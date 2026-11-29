@@ -15,12 +15,12 @@ the changelog only says what changed.
 
 `tests/todoFile.test.cjs` checks this shape.
 
-**Where things are** (2026-11-24). Each repository's own TODO.md has the
+**Where things are** (2026-11-28). Each repository's own TODO.md has the
 details; WeKan's are below.
 
 | Repository | In progress, or not verified yet | Needs a person |
 | --- | --- | --- |
-| WeKan | - | The Firefox and WebKit stages, on a host; push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories; the dev-only glob 13 |
+| WeKan | Import, Export and Sync of OpenProject and Jira (planned) | The Firefox and WebKit stages, on a host; push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories; the dev-only glob 13 |
 | [gitea-patches](https://github.com/wekan/gitea-patches/blob/main/TODO.md) | 90 new upstream Gitea strings not yet in Finnish | Run "Migrate all Gitea to backups" with `--dry-run` first |
 | [omi](https://github.com/wekan/omi/blob/main/TODO.md) | Delete and import not yet run on a real Gitea folder or against the real GitHub; the import has no reactions, review comments, LFS, Actions or fork branches | Stop and back up Gitea before the first real write |
 | [welite](https://github.com/wekan/welite/blob/main/TODO.md) | WeKan data folders: no zip archives, GridFS or object-storage downloads, avatars or cross-target builds yet; retro-browser acceptance | - |
@@ -106,6 +106,77 @@ details; WeKan's are below.
   in particular the Shop, webhooks, Admin Panel addresses and accessibility
   (47) specs, which pass in Chromium.
 
+## Feature requests: Import, Export and Sync with other programs
+
+Asked on 2026-11-28. One Import, Export and Sync of OpenProject and Jira with
+WeKan, so that all their data can be imported and shown in WeKan. What is there
+already: importing a Jira or OpenProject file on Add Board / Import, exporting
+a board as Jira or OpenProject JSON, and List Sync from Jira to one list (list
+menu / Sync, every 15 minutes, items that went away archived, read-only:
+write-back is GitLab's only). What is left:
+
+- **One Import / Export / Sync in every hamburger menu** (asked 2026-11-28):
+  the swimlane's, the list's, the card's and the board's menus each offer
+  Import, Export and Sync with any program that can, choosing the program and
+  typing its API key, token or password in the popup. What each program can
+  do, and in which direction, is one table (a catalog beside
+  `models/lib/apiImportServices.js` and `SYNC_CAPABLE_SOURCES`), so a menu
+  offers only what works: some programs only import (an API to read, none to
+  write), some sync one way, GitLab both ways. There now: Import and Export in
+  the swimlane, list and card menus (files), the import page's API import
+  (Trello, Planka, Microsoft To Do, OneNote, Teams, KanbanFlow, Basecamp,
+  Google Tasks, Google Keep), and List Sync with Jira, GitHub, GitLab (both
+  ways), Gitea, Forgejo, OpenProject, Microsoft To Do, Google Tasks,
+  KanbanFlow, Planka, Todoist projects and a Trello list (one way). Left:
+  - Sync of a **swimlane** and of a single **card**, with Sync settings in
+    their menus, as the list's.
+  - **Asana, ClickUp, Linear, monday.com, Notion, Wrike, Taiga,
+    Redmine** and the other file imports as API imports and Sync sources:
+    each needs an API client through the SSRF guard and its tasks' ids as
+    `externalId`. Todoist API imports active tasks; completed task history,
+    comments and write-back still need support. The npm packages for the other
+    services, their licenses and why none is a
+    dependency yet are in
+    [Sync.md](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
+  - **Write-back** where the API allows it (Microsoft To Do, Google Tasks,
+    Jira, OpenProject, Trello, Planka): WeKan's changes written to the
+    service, as GitLab's are.
+- **Mass import from the service itself**, not only from a file: on Add Board
+  / Import / Jira and / OpenProject, give the address and the API key (Jira
+  Cloud's email and API token, a Data Center personal access token, an
+  OpenProject API key), choose projects, and import everything or what is
+  selected - the same parts as the import page and its popups already choose
+  (description, comments, checklists, custom fields, dates, people,
+  attachments), with one board per project. Only Trello imports from its API
+  now (`server/trelloApiImport.js`).
+- **Export to the service**: the board's Jira and OpenProject JSON exist; a
+  board, list or card is not written to a Jira or OpenProject project yet.
+- **Sync settings from the import's sign-in**: when the address and API key
+  were given at Add Board / Import / Jira or / OpenProject, the board's List
+  menu / Sync Settings offers that source and its projects without asking for
+  them again. The key stays server-only and write-only, as in
+  `ListSyncCredentials` now.
+- **Sync more than a list**: one Jira or OpenProject list (a status, a board
+  column, a JQL filter or a saved query) shown in a WeKan list, and likewise a
+  Swimlane (an epic, a component, a version or a sprint), a single Card (one
+  issue or work package) and other data (sprints and versions to WeKan Scrum,
+  custom fields, people), each with Sync Settings in its own menu.
+- **History of a sync**: what a sync replaced goes to that list's (swimlane's,
+  card's) History, newest visible; now an item that went away is archived and
+  a changed title or description is overwritten when not edited locally.
+- **Two-way sync** for Jira and OpenProject, as GitLab's write-back
+  (`models/lib/listSyncWriteBack.js`): a card's changes written back.
+- **The rest of their data shown in WeKan**: from Jira the issue history
+  (`changelog.histories`) - WeKan's History rows are hash-chained and undoable,
+  so how an imported row behaves under undo needs a decision first - and the
+  voters (a search gives only the count, which is imported); from OpenProject
+  its journals (history), time entries and custom field types, and its
+  sprints and versions in Sync (Sync offers it title and description). Each is
+  imported, shown on the card or board, exported back, and kept by Sync.
+  Watchers, affected versions, worklog entries, web links, votes and the
+  markup's images came in on 2026-11-28 for Jira, and OpenProject is a Sync
+  source.
+
 ## Need accounts on the tools, or a running copy of one
 
 The import/export review asked on 2026-11-20 (everything each tool with a
@@ -120,6 +191,12 @@ color, Blocked), and a WeKan board's every field by
 `tests/wekanCardFields.test.cjs`. What is left needs what this checkout does
 not have:
 
+- Jira Server and Data Center, checked with a real instance: WeKan's Jira
+  import was compared on 2026-11-28 with OpenProject's Jira Migrator
+  (opf/openproject `app/workers/import/jira_*`, which reads
+  `/rest/api/2/search?fields=*all&expand=changelog`) without one, and
+  OpenProject's Sync against its documented API v3 without a running copy;
+  what is not imported yet is in the feature requests above.
 - Each tool's newest release, checked with a real export file of it: Planner,
   Wrike, Teamwork, Businessmap, MeisterTask, Quire and Jira - the
   proprietary ones, whose current export is only seen with an account

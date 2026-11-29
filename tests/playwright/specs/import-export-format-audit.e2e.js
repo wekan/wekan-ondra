@@ -170,6 +170,21 @@ test('zenkit: API entries import stages, checklists, fields and hierarchy', asyn
     const lists = Object.fromEntries(db.find('lists', { boardId }).map(l => [l._id, l.title]));
     expect([lists[first.listId], lists[child.listId]]).toEqual(['Audit list', 'Done']);
     expect(db.find('checklistItems', { boardId }).map(i => [i.title, i.isFinished])).toEqual([['Audit item', true]]);
+    const href = `/api/boards/${boardId}/export/zenkit`;
+    const exportResponse = await page.request.get(`${href}?fields=description,checklists,subtasks,custom-fields`);
+    expect(exportResponse.status()).toBe(200);
+    const exported = await exportResponse.json();
+    expect(exported.stages).toEqual(expect.arrayContaining([{ name: 'Audit list' }, { name: 'Done' }]));
+    expect(exported.items.find(item => item.id === first._id)).toMatchObject({
+      title: first.title, description: expected.description, stage_name: 'Audit list',
+      fields: { 'Audit points': 5 }, checklists: [{ items: [{ text: 'Audit item', checked: true }] }],
+    });
+    expect(exported.items.find(item => item.id === child._id)).toMatchObject({ parent_id: first._id, stage_name: 'Done' });
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    for (const item of (await selected.json()).items) {
+      for (const key of ['parent_id', 'fields', 'checklists']) expect(item).not.toHaveProperty(key);
+    }
     await expect(page.locator('.minicard')).toHaveCount(2);
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -177,7 +192,9 @@ test('zenkit: API entries import stages, checklists, fields and hierarchy', asyn
 test('openproject: parent hierarchy and relations link the imported cards', async ({ loggedInPage: page }) => {
   const wp = (id, subject, extra = {}) => ({ id, subject, _links: { status: { title: 'Open' }, ...extra.links }, ...extra.body });
   const doc = { _embedded: { elements: [
-    wp(10, 'Epic parent'),
+    wp(10, 'Epic parent', { body: { description: { raw: 'Parent notes' }, dueDate: '2026-10-10',
+      _embedded: { activities: [{ _type: 'Activity::Comment', comment: { raw: 'Parent comment' },
+        _links: { user: { title: 'op-user' } } }] } } }),
     wp(11, 'Child item', {
       links: { parent: { href: '/api/v3/work_packages/10' } },
       body: { _embedded: { relations: { elements: [
@@ -200,6 +217,31 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
     expect(parent.parentId || '').toBe('');
     expect(child.cardDependencies.map(d => [d.cardId, d.type])).toEqual([[blocked._id, 'blocks']]);
     await expect(page.locator('.minicard')).toHaveCount(3);
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/openproject?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,dates,comments,people,subtasks`);
+    expect(response.status()).toBe(200);
+    const { _embedded: { elements } } = await response.json();
+    const exported = elements.find(item => item.subject === 'Epic parent');
+    const exportedChild = elements.find(item => item.subject === 'Child item');
+    expect(exported.description.raw).toBe('Parent notes');
+    expect(new Date(exported.dueDate).toISOString().slice(0, 10)).toBe('2026-10-10');
+    const comment = db.findOne('card_comments', { cardId: parent._id });
+    const author = db.findOne('users', { _id: comment.userId });
+    expect(exported._embedded.activities[0]).toMatchObject({
+      _type: 'Activity::Comment', comment: { raw: 'Parent comment' }, _links: { user: { title: author.username } },
+    });
+    expect(exportedChild._links).toMatchObject({ status: { title: 'Open' }, parent: { href: `/api/v3/work_packages/${exported.id}` } });
+    const filtered = await page.request.get(`${href}?fields=description`);
+    expect(filtered.status()).toBe(200);
+    const selected = (await filtered.json())._embedded.elements;
+    expect(selected.find(item => item.subject === 'Epic parent')._embedded).toBeUndefined();
+    expect(selected.find(item => item.subject === 'Child item')._links.parent).toBeUndefined();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -208,7 +250,9 @@ for (const [source, want] of Object.entries(FIDELITY)) {
     let boardId;
     try {
       await navigateInApp(page, `/import/${source}`);
-      await page.locator('#import-textarea').fill(JSON.stringify(read(source)));
+      const input = read(source);
+      if (source === 'asana') input.data[0].actual_time_minutes = 75;
+      await page.locator('#import-textarea').fill(JSON.stringify(input));
       await page.locator('.js-import-without-mapping').click();
       await waitForImportedBoard(page);
       boardId = page.url().match(/\/b\/([^/]+)/)[1];
@@ -234,6 +278,27 @@ for (const [source, want] of Object.entries(FIDELITY)) {
       const board = db.findOne('boards', { _id: boardId });
       const names = board.labels.filter(l => card.labelIds.includes(l._id)).map(l => l.name);
       for (const label of want.labels) expect(names).toContain(label);
+      if (source === 'asana') {
+        expect(card.spentTime).toBe(1.25);
+        const href = `/api/boards/${boardId}/export/asana`;
+        const response = await page.request.get(`${href}?fields=description,comments,checklists,custom-fields,dates`);
+        expect(response.status()).toBe(200);
+        const { data: [task] } = await response.json();
+        expect(task).toMatchObject({
+          gid: card._id, name: card.title, notes: card.description, actual_time_minutes: 75,
+          subtasks: [{ name: 'Audit subtask', completed: true }],
+          stories: [{ resource_subtype: 'comment_added', text: expected.comment }],
+          custom_fields: expect.arrayContaining([
+            { name: 'Audit points', number_value: 5 }, { name: 'Audit stage', text_value: 'Review' },
+          ]),
+        });
+        const selected = await page.request.get(`${href}?fields=description`);
+        expect(selected.status()).toBe(200);
+        const { data: [descriptionOnly] } = await selected.json();
+        for (const key of ['actual_time_minutes', 'stories', 'subtasks', 'custom_fields']) {
+          expect(descriptionOnly).not.toHaveProperty(key);
+        }
+      }
       // The comment and checklist are visible in the opened card, not only stored.
       // The title, not the minicard's middle: a minicard can show its
       // checklist, and a click there edits the checklist instead.
@@ -334,10 +399,13 @@ test('Trello ZIP imports comment, checklist and exact attachment bytes; JSON rou
     const attachments = db.find('attachments', { 'meta.boardId': board._id });
     expect(attachments).toHaveLength(1);
     await openBoard(page, board._id, board.slug);
-    const mtok = await page.evaluate(() => Meteor.connection._lastSessionId);
-    const file = await page.request.get(`/cdn/storage/attachments/${attachments[0]._id}/original/audit.txt`, { headers: { 'x-mtok': mtok } });
+    const file = await page.request.get(`/api/attachment/download/${attachments[0]._id}?raw=1`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+    });
     expect(file.status()).toBe(200);
-    expect(await file.body()).toEqual(bytes);
+    const downloaded = file.headers()['content-type']?.includes('application/json')
+      ? Buffer.from((await file.json()).base64Data, 'base64') : await file.body();
+    expect(downloaded).toEqual(bytes);
     const response = await page.request.get(`/api/boards/${board._id}/export?authToken=${encodeURIComponent(user.token)}`);
     expect(response.status()).toBe(200);
     const exported = await response.json();
@@ -357,7 +425,794 @@ test('Trello ZIP imports comment, checklist and exact attachment bytes; JSON rou
     const again = await page.request.get(`/api/boards/${restored}/export?authToken=${encodeURIComponent(user.token)}`);
     expect(again.status()).toBe(200);
     expect(Buffer.from((await again.json()).attachments[0].file, 'base64')).toEqual(bytes);
+
+    const trello = await page.request.get(`/api/boards/${restored}/export/trellozip?authToken=${encodeURIComponent(user.token)}`);
+    expect(trello.status()).toBe(200);
+    await navigateInApp(page, '/import/trello');
+    await page.locator('.js-import-zip-file').setInputFiles({ name: 'trello.zip', mimeType: 'application/zip', buffer: await trello.body() });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    const importedAgain = page.url().match(/\/b\/([^/]+)/)[1];
+    boardIds.push(importedAgain);
+    const trelloRoundTrip = await page.request.get(`/api/boards/${importedAgain}/export?authToken=${encodeURIComponent(user.token)}`);
+    expect(trelloRoundTrip.status()).toBe(200);
+    const importedAttachments = (await trelloRoundTrip.json()).attachments;
+    expect(importedAttachments).toHaveLength(1);
+    expect(Buffer.from(importedAttachments[0].file, 'base64')).toEqual(bytes);
   } finally { db.cleanup({ boardIds }); }
+});
+
+test('Markdown export preserves task details and honors the export selection', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { labels: [{ _id: 'md-label', name: 'Release notes', color: 'red' }] } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    description: 'A line of prose\n- [ ] Literal checkbox',
+    dueAt: new Date('2024-03-15T16:25:00.000Z'),
+    labelIds: ['md-label'],
+  } });
+  const checklistId = 'md-check-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'md-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId, title: 'Read   draft', isFinished: true, sort: 0 });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/markdown?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toContain('text/markdown');
+  expect(await download.text()).toContain([
+    '- [ ] Alpha Card #Release-notes @{2024-03-15} @@{16:25}',
+    '  A line of prose',
+    '  \\- [ ] Literal checkbox',
+    '  - [x] Read draft',
+  ].join('\n'));
+
+  for (const field of ['description', 'labels', 'dates', 'checklists']) {
+    const checkbox = page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`);
+    await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+    await checkbox.click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  const body = await selected.text();
+  expect(body).toContain('- [ ] Alpha Card\n');
+  for (const detail of ['Release-notes', '2024-03-15', 'Literal checkbox', 'Read draft']) {
+    expect(body).not.toContain(detail);
+  }
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('Leo export preserves the outline, marks and linked card bodies', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const body = 'Draft & notes\nReview 1 < 2';
+  db.updateOne('lists', { _id: card.listId }, { $set: { title: 'Done & signed' } });
+  db.updateOne('cards', { _id: card._id }, { $set: { description: body, createdAt: new Date('2024-03-15T16:25:00Z') } });
+  const checklistId = 'leo-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'leo-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Read <draft>', isFinished: true, sort: 0 });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/leo?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toContain('xml');
+  const outline = await page.evaluate(xml => {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const card = [...doc.querySelectorAll('vnodes > v > v')].find(node => node.firstElementChild.textContent === 'Alpha Card');
+    const id = card?.getAttribute('t');
+    return {
+      title: doc.querySelector('leo_header')?.getAttribute('wekan_board'),
+      list: card?.parentElement.firstElementChild.textContent, id, mark: card?.getAttribute('a'),
+      step: card?.querySelector(':scope > v > v > vh')?.textContent,
+      stepMark: card?.querySelector(':scope > v > v')?.getAttribute('a'),
+      body: [...doc.querySelectorAll('tnodes > t')].find(node => node.getAttribute('tx') === id)?.textContent,
+    };
+  }, await download.text());
+  expect(outline).toMatchObject({
+    title: db.findOne('boards', { _id: board.boardId }).title, list: 'Done & signed',
+    id: expect.stringMatching(/^wekan\.20240315162500\.\d+$/), mark: 'M', step: 'Read <draft>', stepMark: 'M', body,
+  });
+  const selection = await page.request.get(`/api/boards/${board.boardId}/export/leo?fields=labels`);
+  expect(selection.status()).toBe(200);
+  const selected = await selection.text();
+  for (const detail of ['20240315162500', 'Draft &amp; notes', 'Read &lt;draft&gt;']) expect(selected).not.toContain(detail);
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+});
+
+test('OPML export preserves nested outlines, note whitespace and metadata', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const createdAt = new Date('2024-03-15T16:25:00Z');
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    labels: [{ _id: 'opml-label', name: 'A, B & C', color: 'red' }],
+  } });
+  db.updateOne('lists', { _id: card.listId }, { $set: { title: 'Done & signed' } });
+  db.updateOne('lists', { _id: board.listIds[2] }, { $set: { title: 'Empty' } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    description: 'One\r\nTwo\t"three"', createdAt, labelIds: ['opml-label'],
+  } });
+  const checklistId = 'opml-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'opml-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Read <draft>', isFinished: true, sort: 0 });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/opml?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toContain('text/x-opml');
+  const body = await download.text();
+  expect(body).toContain('<outline text="Done &amp; signed">');
+  expect(body).toContain('<outline text="Alpha Card" _note="One&#10;Two&#9;&quot;three&quot;" _complete="true" created="Fri, 15 Mar 2024 16:25:00 GMT" category="A  B &amp; C">');
+  expect(body).toContain('<outline text="Review">\n          <outline text="Read &lt;draft&gt;" _complete="true"/>');
+  expect(body).toContain('<outline text="Empty"/>');
+  expect(body).not.toContain('Gamma Card');
+
+  for (const field of ['description', 'labels', 'dates', 'checklists']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  expect(await selected.text()).toContain('<outline text="Alpha Card" _complete="true"/>');
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('todo.txt export preserves task dates, list names and priority syntax', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    labels: [
+      { _id: 'todo-priority', name: 'priority:B', color: 'red' },
+      { _id: 'todo-project', name: 'Release notes', color: 'green' },
+      { _id: 'todo-context', name: '@home office', color: 'blue' },
+    ],
+  } });
+  db.updateOne('lists', { _id: card.listId }, { $set: { title: 'Finished work' } });
+  const dates = {
+    createdAt: new Date('2024-03-01T08:00:00Z'),
+    startAt: new Date('2024-03-02T08:00:00Z'),
+    endAt: new Date('2024-03-03T08:00:00Z'),
+    dueAt: new Date('2024-03-04T08:00:00Z'),
+  };
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    ...dates, title: 'Alpha\n Card', labelIds: ['todo-priority', 'todo-project', 'todo-context'],
+  } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, { $set: {
+    ...dates, labelIds: ['todo-priority'],
+  } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/todotxt?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toContain('text/plain');
+  const body = await download.text();
+  expect(body.split('\n')).toEqual(expect.arrayContaining([
+    'x 2024-03-03 2024-03-01 Alpha Card +Release_notes @home_office pri:B due:2024-03-04 t:2024-03-02 list:Finished_work',
+    '(B) 2024-03-01 Beta Card due:2024-03-04 t:2024-03-02 list:List_B',
+  ]));
+  expect(body).not.toContain('Gamma Card');
+
+  for (const field of ['dates', 'labels']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  expect((await selected.text()).split('\n')).toEqual(expect.arrayContaining([
+    'x Alpha Card list:Finished_work',
+    'Beta Card list:List_B',
+  ]));
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('Org mode export preserves planning, repeaters and checklist headings', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    labels: [{ _id: 'org-priority', name: 'priority:2', color: 'red' },
+      { _id: 'org-label', name: 'Équipe / 東京', color: 'green' }],
+  } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    labelIds: ['org-priority', 'org-label'],
+    startAt: new Date('2024-03-14T00:00:00Z'),
+    dueAt: new Date('2024-03-15T16:25:00Z'),
+    createdAt: new Date('2024-03-10T00:00:00Z'),
+    recurrenceInterval: 'weekly',
+    description: 'Notes\r\n* Literal heading',
+  } });
+  const checklistId = 'org-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'org-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Read draft', isFinished: true, sort: 0 });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/orgmode?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-type']).toContain('text/x-org');
+  const body = await download.text();
+  expect(body).toContain('** TODO [#2] Alpha Card :Équipe_東京:\n   SCHEDULED: <2024-03-14 Thu> DEADLINE: <2024-03-15 Fri 16:25 +1w>');
+  expect(body).toContain('   :CREATED:  [2024-03-10 Sun]');
+  expect(body).toContain('   Notes\n   * Literal heading\n*** Review\n**** DONE Read draft');
+  expect(body).toContain('* List C\n');
+  expect(body).not.toContain('Gamma Card');
+  for (const field of ['dates', 'labels', 'description', 'checklists']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  expect(await selected.text()).toContain('** TODO Alpha Card\n* List B');
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('Org mode export resolves custom field values and protects admin-only fields', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const definitions = [
+    { _id: 'org-number-' + card._id, name: 'Estimated hours', type: 'number' },
+    { _id: 'org-check-' + card._id, name: 'Reviewed', type: 'checkbox' },
+    { _id: 'org-select-' + card._id, name: 'Release stage', type: 'dropdownMultiSelect', settings: {
+      dropdownItems: [{ _id: 'draft', name: 'Draft' }, { _id: 'approved', name: 'Approved' }],
+    } },
+    { _id: 'org-secret-' + card._id, name: 'Internal notes', type: 'text', adminOnly: true },
+  ];
+  db.insertMany('customFields', definitions.map((def, sort) => ({
+    settings: {}, ...def, sort, boardIds: [board.boardId],
+  })));
+  db.updateOne('cards', { _id: card._id }, { $set: { customFields: definitions.map((def, index) => ({
+    _id: def._id, value: [0, false, ['draft', 'approved'], 'restricted prose'][index],
+  })) } });
+  db.updateOne('boards', { _id: board.boardId }, { $push: {
+    members: { userId: user2.id, isActive: true, isAdmin: false, isNoComments: false, isCommentOnly: false },
+  } });
+
+  const url = `/api/boards/${board.boardId}/export/orgmode`;
+  const owner = await page.request.get(url + '?fields=custom-fields');
+  expect(owner.status()).toBe(200);
+  const contents = await owner.text();
+  expect(contents).toContain('   :Estimated_hours: 0');
+  expect(contents).toContain('   :Reviewed: false');
+  expect(contents).toContain('   :Release_stage: Draft, Approved');
+  expect(contents).toContain('   :Internal_notes: restricted prose');
+
+  const unselected = await page.request.get(url + '?fields=description');
+  expect(unselected.status()).toBe(200);
+  expect(await unselected.text()).not.toMatch(/Estimated_hours|Reviewed|Release_stage|restricted prose/);
+
+  const member = await page.request.get(url + '?fields=custom-fields&authToken=' + encodeURIComponent(user2.token));
+  expect(member.status()).toBe(403);
+  expect(await member.text()).not.toMatch(/Internal_notes|restricted prose/);
+});
+
+test('Nullboard export preserves list identity, raw notes and selected content', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const createdAt = new Date('2024-03-10T00:00:00.123Z');
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    createdAt, labels: [{ _id: 'nbx-raw', name: 'raw', color: 'red' }],
+  } });
+  db.updateMany('lists', { _id: { $in: board.listIds.slice(0, 2) } }, { $set: { title: 'Same title' } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    title: 'Alpha\n  Card', description: 'First\nSecond  ', labelIds: ['nbx-raw'],
+  } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+  const checklistId = 'nbx-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'nbx-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Read draft', isFinished: true, sort: 0 });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/nullboard?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  expect(download.headers()['content-disposition']).toContain('.nbx');
+  const data = await download.json();
+  expect(data).toMatchObject({ format: 20190412, id: createdAt.getTime(), revision: 1 });
+  expect(data.lists).toEqual([
+    { title: 'Same title', notes: [{ text: 'Alpha Card\nFirst\nSecond\n\nReview\n[x] Read draft', raw: true, min: false }] },
+    { title: 'Same title', notes: [{ text: 'Beta Card', raw: false, min: false }] },
+    { title: 'List C', notes: [] },
+  ]);
+
+  for (const field of ['board-header', 'description', 'labels', 'checklists']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  expect(await selected.json()).toMatchObject({ id: data.id,
+    lists: [{ notes: [{ text: 'Alpha Card', raw: false }] }, { notes: [{ text: 'Beta Card' }] }, { notes: [] }] });
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('Kanri export preserves column identity, due dates, tags and tasks', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const createdAt = new Date('2024-03-10T00:00:00.123Z');
+  const modifiedAt = new Date('2024-03-11T00:00:00.456Z');
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    createdAt, modifiedAt, labels: [{ _id: 'kanri-red', name: 'Release', color: 'red' }],
+  } });
+  db.updateMany('lists', { _id: { $in: board.listIds.slice(0, 2) } }, { $set: { title: 'Same title' } });
+  const dueDate = new Date('2024-03-15T16:25:00Z');
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    labelIds: ['kanri-red'], description: 'Review notes', dueAt: dueDate, dueComplete: true, color: 'red',
+  } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+  const checklistId = 'kanri-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'kanri-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Read draft', isFinished: true, sort: 0 });
+
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/kanri?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  const doc = await download.json();
+  expect(doc).toMatchObject({ id: board.boardId, lastEdited: modifiedAt.toISOString(), createdAt: createdAt.toISOString(),
+    background: null, globalTags: [{ id: 'kanri-red', text: 'Release', color: '#eb4646', style: 'background-color: #eb4646; color: #000000' }] });
+  expect(doc.columns).toMatchObject([
+    { id: board.listIds[0], title: 'Same title', cards: [{ id: card._id, name: 'Alpha Card',
+      description: 'Review notes', dueDate: dueDate.toISOString(), isDueDateCompleted: true, color: 'bg-red-600',
+      tasks: [{ id: card._id + '-task-1', name: 'Read draft', finished: true }], tags: doc.globalTags }] },
+    { id: board.listIds[1], title: 'Same title', cards: [{ name: 'Beta Card' }] },
+    { id: board.listIds[2], title: 'List C', cards: [] },
+  ]);
+  for (const field of ['description', 'dates', 'labels', 'checklists']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  const filtered = await selected.json();
+  expect(filtered.globalTags).toEqual([]);
+  expect(filtered.columns[0].cards[0]).toMatchObject({
+    name: 'Alpha Card', description: '', dueDate: null, isDueDateCompleted: false, tasks: [], tags: [],
+  });
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  const refused = await page.request.get(unauthorized.toString());
+  expect([401, 403]).toContain(refused.status());
+  expect(await refused.text()).not.toContain('Alpha Card');
+});
+
+test('Trello JSON export preserves archived cards, members, comments and checklists', async ({ boardPage: page, board, user, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const modifiedAt = new Date('2024-03-11T00:00:00.456Z');
+  db.updateOne('lists', { _id: board.listIds[0] }, { $set: { archived: true } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    archived: true, assignees: [user.id], modifiedAt, description: 'Review notes',
+  } });
+  const checklist = 'trello-check-' + card._id;
+  db.insertOne('checklists', { _id: checklist, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'trello-item-' + card._id, checklistId: checklist, cardId: card._id,
+    boardId: board.boardId, title: 'Read draft', isFinished: true, sort: 0 });
+  db.insertOne('card_comments', { _id: 'trello-comment-' + card._id, cardId: card._id, boardId: board.boardId,
+    userId: user.id, text: 'Looks good', createdAt: modifiedAt });
+
+  await new BoardPage(page).openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/trello?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const download = await page.request.get(href);
+  expect(download.status()).toBe(200);
+  const output = await download.json();
+  const username = db.findOne('users', { _id: user.id }).username;
+  const cardOut = output.cards.find(item => item.id === card._id);
+  expect(output.lists[0]).toMatchObject({ id: board.listIds[0], closed: true, pos: 1 });
+  expect(cardOut).toMatchObject({ name: 'Alpha Card', desc: 'Review notes', closed: true, dateLastActivity: modifiedAt.toISOString(),
+    idMembers: [username], idChecklists: [card._id + '-checklist-1'] });
+  expect(output.members).toContainEqual({ id: username, username, fullName: username });
+  expect(output.checklists[0]).toMatchObject({ id: cardOut.idChecklists[0], idCard: card._id,
+    checkItems: [{ name: 'Read draft', state: 'complete' }] });
+  expect(output.actions[0]).toMatchObject({ type: 'commentCard', idMemberCreator: username, data: { text: 'Looks good', card: { id: card._id } } });
+
+  for (const field of ['description', 'people', 'comments', 'checklists']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  const filtered = await selected.json();
+  expect(filtered).toMatchObject({ members: [], actions: [], checklists: [] });
+  expect(filtered.cards.find(item => item.id === card._id)).toMatchObject({ desc: '', idMembers: [], idChecklists: [] });
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+});
+
+test('Trello JSON export preserves typed custom fields and protected access', async ({ boardPage: page, board, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const samples = [
+    ['Estimate', 'number', 0, { number: '0' }],
+    ['Reviewed', 'checkbox', false, { checked: 'false' }],
+    ['Deadline', 'date', '2024-03-15T00:00:00.000Z', { date: '2024-03-15T00:00:00.000Z' }],
+    ['Private notes', 'text', 'restricted prose', { text: 'restricted prose' }],
+  ];
+  const definitions = samples.map(([name, type], index) => ({
+    _id: `trello-field-${index}-${card._id}`, name, type, sort: index,
+    settings: {}, boardIds: [board.boardId], adminOnly: name === 'Private notes',
+  }));
+  db.insertMany('customFields', definitions);
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    customFields: definitions.map((def, index) => ({ _id: def._id, value: samples[index][2] })),
+  } });
+  db.updateOne('boards', { _id: board.boardId }, { $push: {
+    members: { userId: user2.id, isActive: true, isAdmin: false },
+  } });
+
+  const path = `/api/boards/${board.boardId}/export/trello`;
+  const result = await page.request.get(path + '?fields=custom-fields');
+  expect(result.status()).toBe(200);
+  const output = await result.json();
+  const values = output.cards.find(item => item.id === card._id).customFieldItems;
+  for (const [name, type, , expectedValue] of samples) {
+    const field = output.customFields.find(item => item.name === name);
+    expect(field).toMatchObject({ type, modelType: 'board', idModel: board.boardId });
+    expect(values.find(item => item.idCustomField === field.id)).toMatchObject({
+      idModel: card._id, modelType: 'card', value: expectedValue,
+    });
+  }
+
+  const selected = await page.request.get(path + '?fields=description');
+  expect(selected.status()).toBe(200);
+  const filtered = await selected.json();
+  expect(filtered.customFields).toEqual([]);
+  expect(filtered.cards.every(item => item.customFieldItems.length === 0)).toBe(true);
+
+  const member = await page.request.get(path + '?fields=custom-fields&authToken=' + encodeURIComponent(user2.token));
+  expect(member.status()).toBe(403);
+  expect(await member.text()).not.toContain('restricted prose');
+
+  output.customFields.push({ id: 'trello-stage', name: 'Stage', type: 'list',
+    display: { cardFront: true }, options: [{ id: 'option-ready', value: { text: 'Ready' } }] });
+  values.push({ idCustomField: 'trello-stage', idValue: 'option-ready' });
+  let restoredId;
+  try {
+    await navigateInApp(page, '/import/trello');
+    await page.locator('#import-textarea').fill(JSON.stringify(output));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    restoredId = page.url().match(/\/b\/([^/]+)/)[1];
+    const restored = db.findOne('cards', { boardId: restoredId, title: 'Alpha Card' });
+    const restoredFields = db.find('customFields', { boardIds: restoredId });
+    const restoredValue = name => restored.customFields.find(item =>
+      item._id === restoredFields.find(field => field.name === name)._id).value;
+    expect(restoredValue('Estimate')).toBe(0);
+    expect(restoredValue('Reviewed')).toBe(false);
+    expect(restoredValue('Deadline')).toBe('2024-03-15T00:00:00.000Z');
+    expect(restoredValue('Private notes')).toBe('restricted prose');
+    const stage = restoredFields.find(field => field.name === 'Stage');
+    expect(stage.type).toBe('dropdown');
+    expect(stage.settings.dropdownItems.find(option => option._id === restoredValue('Stage')).name).toBe('Ready');
+  } finally {
+    if (restoredId) db.cleanup({ boardIds: [restoredId] });
+  }
+});
+
+test('Trello ZIP export keeps same-named attachments separate and supports field selection', async ({ boardPage: page, request, board, user, user2 }) => {
+  const JSZip = require('jszip');
+  const cards = db.find('cards', { boardId: board.boardId });
+  const files = [];
+  for (const [index, card] of cards.slice(0, 2).entries()) {
+    const bytes = Buffer.from([0, index, 255, 42]);
+    const query = new URLSearchParams({ boardId: board.boardId, swimlaneId: board.swimlaneId,
+      listId: card.listId, cardId: card._id, fileName: 'same.bin', fileType: 'application/octet-stream' });
+    const upload = await request.post(`/api/attachment/upload?${query}`, {
+      headers: { Authorization: `Bearer ${user.token}`, 'Content-Type': 'application/octet-stream' }, data: bytes,
+    });
+    expect(upload.status()).toBe(200);
+    const { attachmentId } = await upload.json();
+    const stored = db.findOne('attachments', { _id: attachmentId });
+    files.push({ attachmentId, cardId: card._id, name: stored.name, bytes });
+  }
+  await new BoardPage(page).openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/trellozip?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const result = await page.request.get(href);
+  expect(result.status()).toBe(200);
+  expect(result.headers()['content-type']).toContain('application/zip');
+  const archive = await JSZip.loadAsync(await result.body());
+  const doc = JSON.parse(await archive.file('board.json').async('string'));
+  for (const { attachmentId, cardId, name, bytes } of files) {
+    const card = doc.cards.find(item => item.id === cardId);
+    expect(card.attachments).toMatchObject([{ id: attachmentId, fileName: name, bytes: bytes.length }]);
+    expect(await archive.file(`attachments/${attachmentId}_${name}`).async('nodebuffer')).toEqual(bytes);
+  }
+  await page.locator('.js-pop-over .js-export-field-toggle[data-field="attachments"]').click();
+  const selected = await page.request.get(await anchor.getAttribute('href'));
+  expect(selected.status()).toBe(200);
+  const withoutFiles = await JSZip.loadAsync(await selected.body());
+  expect(Object.keys(withoutFiles.files)).toEqual(['board.json']);
+  const filtered = JSON.parse(await withoutFiles.file('board.json').async('string'));
+  expect(filtered.cards.every(card => card.attachments.length === 0)).toBe(true);
+
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+
+  let importedId;
+  try {
+    await navigateInApp(page, '/import/trello');
+    await page.locator('.js-import-zip-file').setInputFiles({
+      name: 'trello.zip', mimeType: 'application/zip', buffer: await result.body(),
+    });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    importedId = page.url().match(/\/b\/([^/]+)/)[1];
+    const reexport = await page.request.get(`/api/boards/${importedId}/export?authToken=${encodeURIComponent(user.token)}`);
+    expect(reexport.status()).toBe(200);
+    const restored = await reexport.json();
+    for (const original of files) {
+      const source = cards.find(card => card._id === original.cardId);
+      const target = restored.cards.find(card => card.title === source.title);
+      const file = restored.attachments.find(item => item.cardId === target._id);
+      expect(Buffer.from(file.file, 'base64')).toEqual(original.bytes);
+    }
+  } finally {
+    if (importedId) db.cleanup({ boardIds: [importedId] });
+  }
+});
+
+test('Trello ZIP imports multiple boards without mixing same-named attachments', async ({ loggedInPage: page, user }) => {
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  const suffix = db.uniqueSuffix();
+  const boards = [['first', Buffer.from([0, 1, 255])], ['second', Buffer.from([0, 2, 255])]];
+  for (const [name, bytes] of boards) {
+    const title = name + suffix;
+    zip.file(`${title}/board.json`, JSON.stringify({
+      name: title, prefs: { background: 'blue', permissionLevel: 'private' },
+      lists: [{ id: 'list', name: 'List', pos: 1, closed: false }],
+      cards: [{ id: 'card', idList: 'list', name: title, pos: 1,
+        dateLastActivity: '2024-03-15T00:00:00.000Z',
+        attachments: [{ id: 'file', fileName: 'same.bin', name: 'same.bin', mimeType: 'application/octet-stream', isUpload: true }] }],
+      labels: [], members: [], actions: [], checklists: [],
+    }));
+    zip.file(`${title}/attachments/file_same.bin`, bytes);
+  }
+  const importedIds = [];
+  try {
+    await navigateInApp(page, '/import/trello');
+    await page.locator('.js-import-zip-file').setInputFiles({
+      name: 'boards.zip', mimeType: 'application/zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+    });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    for (const [name, bytes] of boards) {
+      const imported = db.findOne('boards', { title: name + suffix });
+      expect(imported).toBeTruthy();
+      importedIds.push(imported._id);
+      const result = await page.request.get(`/api/boards/${imported._id}/export?authToken=${encodeURIComponent(user.token)}`);
+      expect(result.status()).toBe(200);
+      const restored = await result.json();
+      expect(restored.attachments).toHaveLength(1);
+      expect(Buffer.from(restored.attachments[0].file, 'base64')).toEqual(bytes);
+    }
+  } finally {
+    const ids = boards.map(([name]) => db.findOne('boards', { title: name + suffix })?._id).filter(Boolean);
+    db.cleanup({ boardIds: [...new Set([...importedIds, ...ids])] });
+  }
+});
+
+test('Trello import resolves existing usernames and keeps unmatched people inactive', async ({ loggedInPage: page, user2 }) => {
+  const username = db.findOne('users', { _id: user2.id }).username;
+  const title = 'Trello people ' + db.uniqueSuffix();
+  const document = {
+    name: title, prefs: { background: 'blue', permissionLevel: 'private' },
+    members: [{ id: 'existing', username, fullName: 'Existing user' },
+      { id: 'unmatched', username: 'trello-' + db.uniqueSuffix(), fullName: 'Imported reviewer' }],
+    lists: [{ id: 'list', name: 'List', pos: 1, closed: false }],
+    cards: [{ id: 'card', idList: 'list', name: 'Task', pos: 1,
+      dateLastActivity: '2024-03-15T00:00:00.000Z', idMembers: ['existing', 'unmatched'] }],
+    labels: [], checklists: [],
+    actions: [{ id: 'comment', type: 'commentCard', idMemberCreator: 'unmatched',
+      date: '2024-03-15T00:00:00.000Z', data: { card: { id: 'card' }, text: 'Review complete' } }],
+  };
+  let boardId, placeholder;
+  try {
+    await navigateInApp(page, '/import/trello');
+    await page.locator('#import-textarea').fill(JSON.stringify(document));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const board = db.findOne('boards', { _id: boardId });
+    const card = db.findOne('cards', { boardId, title: 'Task' });
+    const comment = db.findOne('card_comments', { cardId: card._id });
+    placeholder = comment.userId;
+    expect(placeholder).not.toBe(user2.id);
+    expect(db.findOne('users', { _id: placeholder })).toMatchObject({
+      loginDisabled: true, profile: { fullname: 'Imported reviewer' },
+    });
+    expect(card.assignees).toEqual(expect.arrayContaining([user2.id, placeholder]));
+    for (const userId of [user2.id, placeholder]) {
+      expect(board.members.find(member => member.userId === userId)).toMatchObject({ isActive: false, isAdmin: false });
+    }
+  } finally {
+    if (boardId) db.cleanup({ boardIds: [boardId] });
+    if (placeholder && placeholder !== user2.id) db.deleteOne('users', { _id: placeholder, loginDisabled: true });
+  }
+});
+
+for (const source of ['ZIP', 'JSON']) test(`Trello ${source} member mapping overrides a username without granting board access`, async ({ loggedInPage: page, user2 }) => {
+  const JSZip = require('jszip');
+  const title = 'Trello mapping ' + db.uniqueSuffix();
+  const username = db.findOne('users', { _id: user2.id }).username;
+  const extra = source === 'ZIP' ? Array.from({ length: 180 }, (_, index) => ({
+    id: 'trello-person-with-a-long-source-identifier-' + index,
+    username: 'external-' + index,
+  })) : [];
+  const trello = JSON.stringify({
+    name: title, prefs: { background: 'blue', permissionLevel: 'private' },
+    members: [{ id: 'person', username: 'external', fullName: 'Source member' }, ...extra],
+    lists: [{ id: 'list', name: 'List', pos: 1, closed: false }],
+    cards: [{ id: 'card', idList: 'list', name: 'Task', pos: 1, dateLastActivity: '2024-03-15T00:00:00.000Z', idMembers: ['person'] }],
+    labels: [], checklists: [], actions: [],
+  });
+  let imported;
+  try {
+    await navigateInApp(page, '/import/trello');
+    if (source === 'ZIP') {
+      const archive = new JSZip();
+      archive.file('board.json', trello);
+      await page.locator('.js-import-zip-file').setInputFiles({
+        name: 'board.zip', mimeType: 'application/zip', buffer: await archive.generateAsync({ type: 'nodebuffer' }),
+      });
+    } else {
+      await page.locator('#import-textarea').fill(trello);
+    }
+    await page.locator('.js-trello-people').click();
+    const usernameField = page.getByRole('textbox', { name: 'Source member' });
+    await expect(usernameField).toBeVisible();
+    expect(db.findOne('boards', { title })).toBeNull();
+    await usernameField.fill('missing-' + db.uniqueSuffix());
+    await page.locator('.js-import-without-mapping').click();
+    await expect(page.locator('.js-trello-mapping-error')).toBeVisible();
+    expect(db.findOne('boards', { title })).toBeNull();
+    await usernameField.fill(username);
+    if (extra.length) {
+      const overrides = Object.fromEntries(extra.map(person => [person.id, username]));
+      expect(Buffer.byteLength(JSON.stringify(overrides))).toBeGreaterThan(8192);
+      await page.locator('.js-trello-member-username').evaluateAll((fields, overrides) => {
+        for (const field of fields) {
+          const username = overrides[field.dataset.personId];
+          if (username) field.value = username;
+        }
+      }, overrides);
+    }
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    imported = db.findOne('boards', { title });
+    expect(imported.members.find(member => member.userId === user2.id))
+      .toMatchObject({ isActive: false, isAdmin: false });
+    expect(db.findOne('cards', { boardId: imported._id, title: 'Task' }).assignees).toContain(user2.id);
+  } finally {
+    if (imported) db.cleanup({ boardIds: [imported._id] });
+  }
+});
+
+test('Deck export separates same-named stacks and preserves completed cards', async ({ boardPage: page, board, user, user2 }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const username = db.findOne('users', { _id: user.id }).username;
+  const due = new Date('2024-03-15T16:25:00Z');
+  db.updateMany('lists', { _id: { $in: board.listIds.slice(0, 2) } }, { $set: { title: 'Same title' } });
+  db.updateOne('boards', { _id: board.boardId }, { $set: {
+    labels: [{ _id: 'deck-label', name: 'Release', color: 'blue' }],
+  } });
+  db.updateOne('cards', { _id: card._id }, { $set: {
+    description: 'Review notes', dueAt: due, dueComplete: true, assignees: [user.id],
+    labelIds: ['deck-label'], userId: user.id,
+  } });
+  db.updateOne('cards', { boardId: board.boardId, title: 'Gamma Card' }, { $set: { archived: true } });
+  db.insertOne('card_comments', { _id: 'deck-comment-' + card._id, cardId: card._id, boardId: board.boardId,
+    userId: user.id, text: 'Looks good', createdAt: due });
+
+  await new BoardPage(page).openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/deck?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const response = await page.request.get(href);
+  expect(response.status()).toBe(200);
+  const output = await response.json();
+  expect(output.stacks).toMatchObject([
+    { title: 'Same title', cards: [{ title: 'Alpha Card', description: 'Review notes', duedate: due.toISOString(),
+      done: true, labels: [{ title: 'Release' }], owner: { uid: username },
+      assignedUsers: [{ participant: { uid: username } }],
+      comments: [{ message: 'Looks good', actorId: username, creationDateTime: due.toISOString() }] }] },
+    { title: 'Same title', cards: [{ title: 'Beta Card' }] },
+    { title: 'List C', cards: [] },
+  ]);
+
+  for (const field of ['description', 'dates', 'labels', 'people', 'comments']) {
+    await page.locator(`.js-pop-over .js-export-field-toggle[data-field="${field}"]`).click();
+  }
+  const filtered = await page.request.get(await anchor.getAttribute('href'));
+  expect(filtered.status()).toBe(200);
+  expect((await filtered.json()).stacks[0].cards[0]).toEqual({ title: 'Alpha Card', description: '', labels: [], done: true });
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+
+  let importedId;
+  try {
+    await navigateInApp(page, '/import/deck');
+    await page.locator('#import-textarea').fill(JSON.stringify(output));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    importedId = page.url().match(/\/b\/([^/]+)/)[1];
+    const restored = db.findOne('cards', { boardId: importedId, title: 'Alpha Card' });
+    const second = db.findOne('cards', { boardId: importedId, title: 'Beta Card' });
+    expect(second.listId).not.toBe(restored.listId);
+    expect(restored).toMatchObject({ description: 'Review notes', dueComplete: true });
+    expect(new Date(restored.dueAt).toISOString()).toBe(due.toISOString());
+    expect(db.findOne('card_comments', { cardId: restored._id }).text).toBe('Looks good');
+  } finally {
+    if (importedId) db.cleanup({ boardIds: [importedId] });
+  }
 });
 
 test('every external export menu link returns text and refuses an unrelated user', async ({ boardPage: page, board, user2 }) => {
@@ -382,22 +1237,58 @@ test('every external export menu link returns text and refuses an unrelated user
       expect([401, 403]).toContain(refused.status());
     });
   }
-  // The Wrike workflow is the board's lists, not its cards: Wrike's GET
-  // /workflows JSON with a custom status per list (models/lib/wrikeWorkflow.js).
-  await test.step('wrikeworkflow', async () => {
-    const anchor = page.locator('.js-pop-over a[href*="/export/wrikeworkflow?"]');
-    await expect(anchor).toBeVisible();
-    const href = await anchor.getAttribute('href');
-    const response = await page.request.get(href);
-    expect(response.status()).toBe(200);
-    const workflow = await response.json();
-    expect(workflow.kind).toBe('workflows');
-    const lists = db.find('lists', { boardId: board.boardId, archived: false }).map(list => list.title);
-    expect(workflow.data[0].customStatuses.map(status => status.name)).toEqual(expect.arrayContaining(lists));
-    const unauthorized = new URL(href, page.url());
-    unauthorized.searchParams.set('authToken', user2.token);
-    expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+});
+
+test('Jira: the board menu exports issue fields and honors field selection', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('cards', { _id: card._id }, { $set: { description: 'Jira audit notes', spentTime: 1.25,
+    dueAt: new Date('2026-10-10T00:00:00Z') } });
+  const checklistId = 'jira-' + card._id;
+  db.insertOne('checklists', { _id: checklistId, cardId: card._id, boardId: board.boardId, title: 'Review', sort: 0 });
+  db.insertOne('checklistItems', { _id: 'jira-item-' + card._id, checklistId, cardId: card._id, boardId: board.boardId,
+    title: 'Review draft', isFinished: true, sort: 0 });
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/jira?"]');
+  await expect(anchor).toBeVisible();
+  const href = (await anchor.getAttribute('href')).split('?')[0];
+  const response = await page.request.get(`${href}?fields=description,dates,checklists`);
+  expect(response.status()).toBe(200);
+  const { issues } = await response.json();
+  const { key, fields } = issues.find(issue => issue.fields.summary === 'Alpha Card');
+  expect(key).toMatch(/^WEKAN-\d+$/);
+  expect(fields).toMatchObject({ description: 'Jira audit notes',
+    status: { name: db.findOne('lists', { _id: card.listId }).title },
+    timetracking: { timeSpentSeconds: 4500 },
+    subtasks: [{ fields: { summary: 'Review draft', status: { statusCategory: { key: 'done' } } } }],
   });
+  expect(new Date(fields.duedate).toISOString().slice(0, 10)).toBe('2026-10-10');
+  expect(fields.reporter).toBeUndefined();
+  const filtered = await page.request.get(`${href}?fields=description`);
+  expect(filtered.status()).toBe(200);
+  const selected = (await filtered.json()).issues.find(issue => issue.key === key).fields;
+  for (const name of ['timetracking', 'duedate', 'subtasks']) expect(selected).not.toHaveProperty(name);
+});
+
+test('Wrike workflow: the export menu downloads list statuses and refuses an unrelated user', async ({ boardPage: page, board, user2 }) => {
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  const anchor = page.locator('.js-pop-over a[href*="/export/wrikeworkflow?"]');
+  await expect(anchor).toBeVisible();
+  const href = await anchor.getAttribute('href');
+  const response = await page.request.get(href);
+  expect(response.status()).toBe(200);
+  const workflow = await response.json();
+  expect(workflow.kind).toBe('workflows');
+  const lists = db.find('lists', { boardId: board.boardId, archived: false }).map(list => list.title);
+  expect(workflow.data[0].customStatuses.map(status => status.name)).toEqual(expect.arrayContaining(lists));
+  const unauthorized = new URL(href, page.url());
+  unauthorized.searchParams.set('authToken', user2.token);
+  expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
 });
 
 // A Kanri single-board export: columns, a card with its description, due date,
@@ -526,8 +1417,16 @@ test('Export all boards: one workbook with a sheet per board, or a .zip with a f
     const settings = page.locator('.js-export-all-boards');
     if (!(await settings.isVisible().catch(() => false))) await page.locator('.js-toggle-page-sidebar').first().click();
     await settings.click();
-    await expect(page.locator('.js-pop-over a.export-all-boards-format[href*="/api/export-all-boards/excel?"]')).toBeVisible();
-    await expect(page.locator('.js-pop-over a.export-all-boards-format[href*="/api/export-all-boards/wrike?"]')).toBeVisible();
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/excel"]')).toBeVisible();
+    await expect(page.locator('a.export-all-boards-format[href$="/api/export-all-boards/wrike"], a.export-all-boards-format[href*="/api/export-all-boards/wrike?"]')).toBeVisible();
+    const wrike = await page.request.get(`/api/export-all-boards/wrike?boardIds=${board.boardId}`);
+    expect(wrike.status()).toBe(200);
+    const [wrikeFile] = Object.values(unzipSync(new Uint8Array(await wrike.body())));
+    const wrikeBook = new ExcelJS.Workbook();
+    await wrikeBook.xlsx.load(Buffer.from(wrikeFile));
+    const tasks = wrikeBook.getWorksheet('Tasks');
+    expect(tasks.getRow(1).values.slice(1, 4)).toEqual(['Key', 'Parent Task', 'Title']);
+    expect(tasks.getSheetValues().flat()).toContain('Alpha Card');
     const excel = await page.request.get(`/api/export-all-boards/excel?authToken=${encodeURIComponent(user.token)}`);
     expect(excel.status()).toBe(200);
     const workbook = new ExcelJS.Workbook();
@@ -544,6 +1443,111 @@ test('Export all boards: one workbook with a sheet per board, or a .zip with a f
     expect(theirs.status()).toBe(404);
     expect((await page.request.get(`/api/export-all-boards/pdf?authToken=${encodeURIComponent(user.token)}`)).status()).toBe(404);
   } finally { db.cleanup({ boardIds: [extra.boardId] }); }
+});
+
+test('Export all boards ZIP only includes selected boards the user may export', async ({ boardPage: page, board, user, user2 }) => {
+  const { unzipSync, strFromU8 } = require('../../../node_modules/fflate');
+  const extra = db.seedBoard({ ownerId: user.id, title: 'Second: board' });
+  const other = db.seedBoard({ ownerId: user2.id, title: 'Other board' });
+  try {
+    await navigateInApp(page, '/');
+    const menu = page.locator('.js-export-all-boards');
+    if (!(await menu.isVisible().catch(() => false))) await page.locator('.js-toggle-page-sidebar').first().click();
+    await menu.click();
+    const anchor = page.locator('a.export-all-boards-format[href*="/api/export-all-boards/markdown"]').first();
+    await expect(anchor).toBeVisible();
+    for (const format of ['jira', 'obsidian', 'taiga', 'wrikeworkflow']) {
+      await expect(page.locator(`a.export-all-boards-format[href*="/api/export-all-boards/${format}"]`).last()).toBeVisible();
+    }
+    const endpoint = '/api/export-all-boards/markdown';
+    const response = await page.request.get(`${endpoint}?boardIds=${board.boardId},${extra.boardId},${other.boardId}&fields=description`);
+    expect(response.status()).toBe(200);
+    const files = unzipSync(new Uint8Array(await response.body()));
+    expect(Object.keys(files)).toHaveLength(2);
+    expect(strFromU8(files['Second-board.md'])).toContain('# Second: board');
+    expect((await page.request.get(`${endpoint}?boardIds=${other.boardId}`)).status()).toBe(404);
+    const ids = Array.from({ length: 1000 }, (_, index) => String(index));
+    expect((await page.request.get(`${endpoint}?boardIds=${ids.join(',')},${extra.boardId}`)).status()).toBe(404);
+    const withinLimit = ['0', '../invalid', ...ids.slice(0, 999), extra.boardId].join(',');
+    const limited = await page.request.get(`${endpoint}?boardIds=${withinLimit}`);
+    expect(limited.status()).toBe(200);
+    expect(Object.keys(unzipSync(new Uint8Array(await limited.body())))).toEqual(['Second-board.md']);
+    const Papa = require('papaparse');
+    for (const [format, filename, delimiter] of [['csv', 'Second-board.csv', ','], ['scsv', 'Second-board.csv', ';'], ['tsv', 'Second-board.tsv', '\t']]) {
+      await expect(page.locator(`a.export-all-boards-format[href$="/${format}"], a.export-all-boards-format[href*="/${format}?"]`).first()).toBeVisible();
+      const result = await page.request.get(`/api/export-all-boards/${format}?boardIds=${extra.boardId}&fields=description`);
+      expect(result.status()).toBe(200);
+      const entries = unzipSync(new Uint8Array(await result.body()));
+      expect(Object.keys(entries)).toEqual([filename]);
+      const table = Papa.parse(strFromU8(entries[filename]), { delimiter, skipEmptyLines: true }).data;
+      expect(table[0]).toEqual(expect.arrayContaining(['Title', 'Description']));
+    }
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/wekan"]').first()).toBeVisible();
+    const json = await page.request.get(`/api/export-all-boards/wekan?boardIds=${extra.boardId}&fields=description&attachments=false`);
+    expect(json.status()).toBe(200);
+    const entries = unzipSync(new Uint8Array(await json.body()));
+    expect(Object.keys(entries)).toEqual(['Second-board.json']);
+    expect(JSON.parse(strFromU8(entries['Second-board.json']))).toMatchObject({ title: 'Second: board', comments: [] });
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/vikunja"]').first()).toBeVisible();
+    const vikunja = await page.request.get(`/api/export-all-boards/vikunja?boardIds=${extra.boardId}&fields=description`);
+    expect(vikunja.status()).toBe(200);
+    const archives = unzipSync(new Uint8Array(await vikunja.body()));
+    expect(Object.keys(archives)).toEqual(['Second-board.zip']);
+    const backup = unzipSync(archives['Second-board.zip']);
+    expect(strFromU8(backup['data.json'])).toContain('Second: board');
+    const ExcelJS = require('../../../node_modules/@wekanteam/exceljs');
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/excel"]').first()).toBeVisible();
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/planner"]').first()).toBeVisible();
+    const planner = await page.request.get(`/api/export-all-boards/planner?boardIds=${board.boardId}`);
+    expect(planner.status()).toBe(200);
+    const plans = unzipSync(new Uint8Array(await planner.body()));
+    expect(Object.keys(plans)).toHaveLength(1);
+    const [planFile] = Object.keys(plans);
+    expect(planFile).toMatch(/\.xlsx$/);
+    const plan = new ExcelJS.Workbook();
+    await plan.xlsx.load(Buffer.from(plans[planFile]));
+    const tasks = plan.getWorksheet('Tasks');
+    expect(tasks.getRow(5).values.slice(1, 4)).toEqual(['Task ID', 'Task Name', 'Bucket Name']);
+    expect(tasks.getSheetValues().flat()).toContain('Alpha Card');
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/teamwork"]').first()).toBeVisible();
+    const teamwork = await page.request.get(`/api/export-all-boards/teamwork?boardIds=${board.boardId}&fields=description`);
+    expect(teamwork.status()).toBe(200);
+    const [teamworkFile] = Object.values(unzipSync(new Uint8Array(await teamwork.body())));
+    const teamworkBook = new ExcelJS.Workbook();
+    await teamworkBook.xlsx.load(Buffer.from(teamworkFile));
+    const [teamworkSheet] = teamworkBook.worksheets;
+    expect(teamworkSheet.getRow(1).values.slice(1, 5)).toEqual(['Tasklist', 'Task', 'Description', 'Assign to']);
+    expect(teamworkSheet.getSheetValues().flat()).toContain('Alpha Card');
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/businessmap"]').first()).toBeVisible();
+    const businessmap = await page.request.get(`/api/export-all-boards/businessmap?boardIds=${board.boardId}&fields=description`);
+    expect(businessmap.status()).toBe(200);
+    const [businessmapFile] = Object.values(unzipSync(new Uint8Array(await businessmap.body())));
+    const businessmapBook = new ExcelJS.Workbook();
+    await businessmapBook.xlsx.load(Buffer.from(businessmapFile));
+    const [businessmapSheet] = businessmapBook.worksheets;
+    expect(businessmapSheet.getRow(1).values.slice(1, 5)).toEqual(['Title', 'Description', 'Column', 'Lane']);
+    expect(businessmapSheet.getSheetValues().flat()).toContain('Alpha Card');
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/monday"]').first()).toBeVisible();
+    const monday = await page.request.get(`/api/export-all-boards/monday?boardIds=${board.boardId}&fields=description`);
+    expect(monday.status()).toBe(200);
+    const [mondayFile] = Object.values(unzipSync(new Uint8Array(await monday.body())));
+    const mondayBook = new ExcelJS.Workbook();
+    await mondayBook.xlsx.load(Buffer.from(mondayFile));
+    const [mondaySheet] = mondayBook.worksheets;
+    expect(mondaySheet.getRow(1).values.slice(1, 5)).toEqual(['Name', 'Group', 'Status', 'Person']);
+    expect(mondaySheet.getSheetValues().flat()).toContain('Alpha Card');
+    const excel = await page.request.get(`/api/export-all-boards/excel?boardIds=${board.boardId},${extra.boardId},${other.boardId}`);
+    expect(excel.status()).toBe(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await excel.body());
+    expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(expect.arrayContaining([
+      db.findOne('boards', { _id: board.boardId }).title.slice(0, 31), 'Second board',
+    ]));
+    expect(workbook.worksheets).toHaveLength(2);
+    expect(workbook.worksheets.some(sheet => sheet.getSheetValues().flat().includes('Alpha Card'))).toBe(true);
+  } finally {
+    db.cleanup({ boardIds: [extra.boardId, other.boardId] });
+  }
 });
 
 // Pivotal Tracker's stories CSV: states as lists, repeated Owned By, Comment
@@ -575,6 +1579,26 @@ test('Pivotal Tracker: a stories CSV imports with its states, labels, comments a
     expectCommentsBy(db.find('card_comments', { cardId: open._id }), [['Looks good', 'Ana Lee']]);
     const items = db.find('checklistItems', { cardId: open._id });
     expect(items.map(item => [item.title, item.isFinished]).sort()).toEqual([['Call', true], ['Pay', false]]);
+    const Papa = require('papaparse');
+    const href = `/api/boards/${boardId}/export/pivotal`;
+    const download = await page.request.get(`${href}?fields=description,labels,dates,people,checklists,comments,custom-fields`);
+    expect(download.status()).toBe(200);
+    expect(download.headers()['content-type']).toContain('text/csv');
+    const parsed = Papa.parse(await download.text(), { skipEmptyLines: true });
+    expect(parsed.errors).toEqual([]);
+    const [header, ...rows] = parsed.data;
+    const story = rows.find(row => row[0] === expected.title);
+    expect(story.slice(2, 7)).toEqual(['bug', '2', 'p1 - High', 'started', 'Oct 1, 2026']);
+    expect(story[header.indexOf('Description')]).toBe('Two of them, DN50');
+    expect(story[header.indexOf('Comment')]).toContain('Looks good');
+    expect(story.slice(header.indexOf('Task'))).toEqual(['Call', 'completed', 'Pay', 'not completed']);
+    expect(rows.find(row => row[0] === 'Finished story')[header.indexOf('Accepted at')]).toBe('Sep 3, 2026');
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const [selectedHeader, ...selectedRows] = Papa.parse(await selected.text(), { skipEmptyLines: true }).data;
+    expect(selectedHeader).not.toContain('Comment');
+    expect(selectedHeader).not.toContain('Task');
+    expect(selectedRows.find(row => row[0] === expected.title).slice(1, 5)).toEqual(['', 'feature', '', '']);
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -609,6 +1633,23 @@ test('Redmine: an issues CSV imports with its statuses, tracker, parent task and
     const lists = db.find('lists', { boardId });
     expect(lists.find(list => list._id === open.listId).title).toBe('In Progress');
     expect(db.find('customFields', { boardIds: boardId }).map(field => field.name).sort()).toEqual(['Estimated time', 'Priority']);
+    const Papa = require('papaparse');
+    const href = `/api/boards/${boardId}/export/redmine`;
+    const download = await page.request.get(`${href}?fields=description,labels,dates,subtasks,dependencies,custom-fields`);
+    expect(download.status()).toBe(200);
+    expect((await download.body()).subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    const parsed = Papa.parse(await download.text(), { header: true, skipEmptyLines: true });
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.data.find(row => row.Subject === expected.title)).toMatchObject({
+      'Unique ID': open._id, Tracker: 'Bug', Status: 'In Progress', Priority: 'High',
+      Description: 'Two of them; DN50', 'Due date': '2026-10-05', 'Estimated time': '3.00', 'Blocked by': footer._id,
+    });
+    expect(parsed.data.find(row => row.Subject === 'Child task')['Parent task']).toBe(open._id);
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    for (const row of Papa.parse(await selected.text(), { header: true, skipEmptyLines: true }).data) {
+      expect(row).toMatchObject({ Tracker: '', Priority: '', 'Due date': '', 'Estimated time': '', 'Blocked by': '', 'Parent task': '' });
+    }
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -652,6 +1693,29 @@ test('Tasks.org: a backup imports with its lists, notes, tags, priority, due dat
     const lists = db.find('lists', { boardId });
     expect(lists.find(list => list._id === open.listId).title).toBe('Doing');
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/tasksorg?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,labels,dates,subtasks`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    expect(exported.version).toBe(151300);
+    const parent = exported.data.tasks.find(entry => entry.task.title === expected.title);
+    const child = exported.data.tasks.find(entry => entry.task.title === 'Audit subtask');
+    expect(parent.task).toMatchObject({ notes: 'Two of them, DN50', dueDate: due });
+    expect(parent.tags).toEqual([expect.objectContaining({ name: expected.label })]);
+    expect(child.task.completionDate).toBe(due);
+    expect(child.caldavTasks[0].remoteParent).toBe(parent.task.remoteId);
+    expect(exported.data.caldavCalendars.find(calendar => calendar.uuid === parent.caldavTasks[0].calendar).name).toBe('Doing');
+    const restricted = await page.request.get(`${href}?fields=description`);
+    expect(restricted.status()).toBe(200);
+    const limited = (await restricted.json()).data.tasks.find(entry => entry.task.title === expected.title);
+    expect(limited.task.dueDate).toBeUndefined();
+    expect(limited.tags).toBeUndefined();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -699,6 +1763,26 @@ test('Super Productivity: a backup imports with its projects, lists, labels and 
     expect(sub.parentId).toBe(open._id);
     expect(db.find('swimlanes', { boardId }).map(lane => lane.title)).toContain('From Super Productivity');
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/superproductivity?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,dates,labels,subtasks`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    const tasks = Object.values(exported.data.task.entities);
+    const parent = tasks.find(task => task.title === expected.title);
+    const child = tasks.find(task => task.title === 'Sub-task from Super Productivity');
+    const started = tasks.find(task => task.title === 'Started task');
+    expect(parent).toMatchObject({ notes: 'Two of them, DN50', dueDay: '2026-10-10', timeSpent: 1800000, subTaskIds: [child.id] });
+    expect(child).toMatchObject({ parentId: parent.id, isDone: true });
+    expect(started.tagIds).toContain('KANBAN_IN_PROGRESS');
+    expect(parent.tagIds.map(id => exported.data.tag.entities[id].title)).toContain(expected.label);
+    expect(exported.data.project.entities[parent.projectId].taskIds).toEqual(expect.arrayContaining([parent.id, started.id]));
+    expect(exported.data.boards.boardCfgs[0].panels.map(panel => panel.title)).toEqual(expect.arrayContaining(['To Do', 'In Progress', 'Done']));
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -746,6 +1830,28 @@ test('Taiga: a project dump imports with its stories, tasks, epics, issues, comm
     expect(story.scrum.sprintId).toBe(sprints[0]._id);
     expect(db.find('attachments', { 'meta.boardId': boardId })).toHaveLength(0);
     await expect(page.locator('.minicard-title', { hasText: 'Write copy' })).toBeVisible();
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/taiga?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,dates,comments,labels,subtasks,scrum`);
+    expect(response.status()).toBe(200);
+    const dump = await response.json();
+    const exportedStory = dump.user_stories.find(row => row.subject === 'Write copy');
+    expect(exportedStory).toMatchObject({ status: 'In progress', milestone: 'Sprint 1',
+      history: [expect.objectContaining({ comment: 'Looks good' })] });
+    expect(dump.milestones).toMatchObject([{ name: 'Sprint 1', estimated_start: '2024-03-01', estimated_finish: '2024-03-14' }]);
+    expect(dump.tasks.filter(row => row.user_story === exportedStory.ref).map(row => row.subject).sort())
+      .toEqual(['Intro paragraph', 'Outro paragraph']);
+    expect(dump.epics.find(row => row.subject === 'Content').related_user_stories)
+      .toContainEqual(expect.objectContaining({ user_story: exportedStory.ref }));
+    expect(dump.issues.find(row => row.subject === 'Broken footer link')).toMatchObject({ type: 'Bug', priority: 'High', severity: 'Critical' });
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    expect((await selected.json()).milestones).toEqual([]);
   } finally {
     if (boardId) {
       db.deleteMany('scrumSprints', { boardId });
@@ -774,12 +1880,12 @@ test('ClickUp: a task export imports with its status, list, tags, due date and s
   try {
     await navigateInApp(page, '/import/clickup');
     await page.locator('#import-textarea').fill([
-      'Task ID,Task Name,Task Content,Status,Due date,Parent ID,Subtask IDs,Tags,Priority,List Name,Space Name',
+      'Task ID,Task Name,Task Content,Status,Due date,Parent ID,Subtask IDs,Tags,Priority,List Name,Space Name,Time Spent',
       // A cell holding a comma is quoted, as ClickUp's export (and WeKan's,
       // formatClickUpCsv) writes it; the unquoted tag list split into two cells
       // and moved every later column one to the right.
-      `t1,${expected.title},"Two of them, DN50",in progress,${Date.UTC(2026, 9, 10)},,[t2],"[${expected.label},web]",high,Website,From ClickUp`,
-      't2,Child task,,to do,,t1,,[],,Website,From ClickUp',
+      `t1,${expected.title},"Two of them, DN50",in progress,${Date.UTC(2026, 9, 10)},,[t2],"[${expected.label},web]",high,Website,From ClickUp,4500000`,
+      't2,Child task,,to do,,t1,,[],,Website,From ClickUp,',
     ].join('\r\n'));
     await page.locator('.js-import-without-mapping').click();
     await waitForImportedBoard(page);
@@ -793,6 +1899,25 @@ test('ClickUp: a task export imports with its status, list, tags, due date and s
     const board = db.findOne('boards', { _id: boardId });
     expect(open.labelIds.map(id => board.labels.find(l => l._id === id).name).sort()).toEqual([expected.label, 'web'].sort());
     expect(db.find('swimlanes', { boardId }).map(lane => lane.title)).toContain('Website');
+    expect(open.spentTime).toBe(1.25);
+    const child = cards.find(card => card.title === 'Child task');
+    const Papa = require('papaparse');
+    const href = `/api/boards/${boardId}/export/clickup`;
+    const response = await page.request.get(`${href}?fields=description,labels,dates,subtasks,custom-fields`);
+    expect(response.status()).toBe(200);
+    const parsed = Papa.parse(await response.text(), { header: true, skipEmptyLines: true });
+    expect(parsed.errors).toEqual([]);
+    const task = parsed.data.find(row => row['Task ID'] === open._id);
+    expect(task).toMatchObject({
+      'Task Content': 'Two of them, DN50', 'List Name': 'Website', 'Due date': String(Date.UTC(2026, 9, 10)),
+      'Subtask IDs': `[${child._id}]`, 'Time Spent': '4500000', Priority: 'high',
+    });
+    expect(parsed.data.find(row => row['Task ID'] === child._id)['Parent ID']).toBe(open._id);
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    for (const row of Papa.parse(await selected.text(), { header: true, skipEmptyLines: true }).data) {
+      expect(row).toMatchObject({ Tags: '', Priority: '', 'Parent ID': '', 'Subtask IDs': '', 'Due date': '', 'Time Spent': '' });
+    }
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -805,8 +1930,8 @@ test('TickTick: a backup imports with its list, column, tags, due date and check
     await navigateInApp(page, '/import/ticktick');
     await page.locator('#import-textarea').fill([
       q('Date: 2026-10-08+0000'), q('Version: 7.2'), q('Status: \n0 Normal\n1 Completed\n2 Archived'),
-      ['Folder Name', 'List Name', 'Title', 'Kind', 'Tags', 'Content', 'Is Check list', 'Due Date', 'Status', 'Column Name', 'taskId', 'parentId'].map(q).join(','),
-      ['', 'Sprint', expected.title, 'CHECKLIST', expected.label, 'Two of them\n▪Quote\n▫Order', 'Y', '2026-10-10T08:00:00+0000', '0', 'Doing', '1', ''].map(q).join(','),
+      ['Folder Name', 'List Name', 'Title', 'Kind', 'Tags', 'Content', 'Is Check list', 'Due Date', 'Priority', 'Status', 'Column Name', 'taskId', 'parentId'].map(q).join(','),
+      ['Office', 'Sprint', expected.title, 'CHECKLIST', expected.label, 'Two of them\n▪Quote\n▫Order', 'Y', '2026-10-10T08:00:00+0000', '5', '0', 'Doing', '1', ''].map(q).join(','),
     ].join('\n'));
     await page.locator('.js-import-without-mapping').click();
     await waitForImportedBoard(page);
@@ -818,6 +1943,24 @@ test('TickTick: a backup imports with its list, column, tags, due date and check
     expect(db.find('checklistItems', { cardId: card._id }).map(item => [item.title, item.isFinished])).toEqual([['Quote', true], ['Order', false]]);
     expect(db.find('lists', { boardId }).find(list => list._id === card.listId).title).toBe('Doing');
     expect(db.find('swimlanes', { boardId }).map(lane => lane.title)).toContain('Sprint');
+    db.updateOne('cards', { _id: card._id }, { $set: { recurrenceInterval: 'weekly' } });
+    const href = `/api/boards/${boardId}/export/ticktick`;
+    const response = await page.request.get(`${href}?fields=description,labels,dates,checklists,custom-fields`);
+    expect(response.status()).toBe(200);
+    const Papa = require('papaparse');
+    const parseTasks = csv => Papa.parse(csv.slice(csv.indexOf('"Folder Name"')), { header: true, skipEmptyLines: true });
+    const parsed = parseTasks(await response.text());
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.data[0]).toMatchObject({
+      Title: expected.title, 'Column Name': 'Doing', Content: 'Two of them\n▪Quote\n▫Order',
+      'Due Date': '2026-10-10T08:00:00+0000', 'Is All Day': 'false',
+      'Folder Name': 'Office', Priority: '5', Repeat: 'RRULE:FREQ=WEEKLY;INTERVAL=1',
+    });
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    expect(parseTasks(await selected.text()).data[0]).toMatchObject({
+      Kind: 'TEXT', Content: 'Two of them', 'Due Date': '', Repeat: '', 'Folder Name': '', Priority: '0',
+    });
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -845,6 +1988,26 @@ test('Linear: a CSV export imports with its statuses, team, labels, priority and
     expect(open.labelIds.map(id => board.labels.find(l => l._id === id).name).sort()).toEqual([expected.label, 'UI'].sort());
     expect(db.find('swimlanes', { boardId }).map(lane => lane.title)).toContain('Engineering');
     expect(db.find('customFields', { boardIds: boardId }).map(field => field.name)).toContain('Priority');
+    const Papa = require('papaparse');
+    db.updateOne('cards', { _id: child._id }, { $set: { description: '=1+1' } });
+    const href = `/api/boards/${boardId}/export/linear`;
+    const exportResponse = await page.request.get(`${href}?fields=description,dates,labels,subtasks,custom-fields`);
+    expect(exportResponse.status()).toBe(200);
+    expect(exportResponse.headers()['content-type']).toContain('text/csv');
+    const parsed = Papa.parse(await exportResponse.text(), { header: true, skipEmptyLines: true });
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.data.find(row => row.ID === open._id)).toMatchObject({
+      Team: 'Engineering', Status: 'In Progress', Description: 'Two of them, DN50',
+      Priority: 'High', 'Due Date': '2026-10-10',
+    });
+    expect(parsed.data.find(row => row.ID === child._id)).toMatchObject({
+      'Parent issue': open._id, Description: "'=1+1",
+    });
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    for (const row of Papa.parse(await selected.text(), { header: true, skipEmptyLines: true }).data) {
+      expect(row).toMatchObject({ Priority: 'No priority', Labels: '', 'Due Date': '', 'Parent issue': '' });
+    }
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -875,6 +2038,25 @@ test('Quire: a project CSV imports with its statuses, subtask, tags, dates and p
     expect(open.labelIds.map(id => board.labels.find(l => l._id === id).name).sort()).toEqual([expected.label, 'UI'].sort());
     expect(db.find('lists', { boardId }).map(list => list.title)).toEqual(expect.arrayContaining(['In progress', 'Completed']));
     expect(db.find('customFields', { boardIds: boardId }).map(field => field.name)).toContain('Priority');
+    const Papa = require('papaparse');
+    const href = `/api/boards/${boardId}/export/quire`;
+    const download = await page.request.get(`${href}?fields=description,labels,dates,subtasks,custom-fields`);
+    expect(download.status()).toBe(200);
+    expect(download.headers()['content-type']).toContain('text/csv');
+    const parsed = Papa.parse(await download.text(), { skipEmptyLines: true });
+    expect(parsed.errors).toEqual([]);
+    const [header, ...rows] = parsed.data;
+    expect(header.filter(name => name === 'Tag')).toHaveLength(2);
+    const parentRow = rows.find(row => row[2] === expected.title);
+    const childRow = rows.find(row => row[2] === 'Child task');
+    expect(parentRow.slice(3, 8)).toEqual(['In progress', '', 'High', 'Oct 1, 2026', 'Oct 10, 2026']);
+    expect(childRow[1]).toBe(parentRow[0]);
+    expect(childRow[4]).toBe('Oct 5, 2026');
+    expect(parentRow.filter((_, index) => header[index] === 'Tag').sort()).toEqual([expected.label, 'UI'].sort());
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const [, ...selectedRows] = Papa.parse(await selected.text(), { skipEmptyLines: true }).data;
+    for (const row of selectedRows) expect([row[1], row[4], row[5], row[6], row[7], row[9]]).toEqual(['', '', 'Medium', '', '', '']);
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -907,6 +2089,28 @@ test('Obsidian Kanban: a plugin board imports with its lanes, limit, tags, due d
     const done = cards.find(card => card.title === 'Finished task');
     expect(done.labelIds.map(id => board.labels.find(l => l._id === id).name)).toEqual(['done']);
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/obsidian?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,labels,dates`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/markdown');
+    const markdown = await response.text();
+    expect(markdown).toContain('kanban-plugin: board');
+    expect(markdown).toContain('## Doing (2)');
+    expect(markdown).toContain(`- [ ] ${expected.title} #${expected.label.replace(/ /g, '-')} @{2026-10-10}`);
+    expect(markdown).toContain('    Two of them');
+    expect(markdown).toContain('- [x] Finished task');
+    expect(markdown).toContain('%% kanban:settings');
+    const selected = await page.request.get(`${href}?fields=labels`);
+    expect(selected.status()).toBe(200);
+    const selectedMarkdown = await selected.text();
+    expect(selectedMarkdown).not.toContain('Two of them');
+    expect(selectedMarkdown).not.toContain('@{2026-10-10}');
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -933,6 +2137,22 @@ test('MeisterTask: a project CSV imports with its sections, notes, due date and 
     expect(new Date(open.dueAt).toISOString()).toBe('2026-10-10T08:00:00.000Z');
     const lists = db.find('lists', { boardId });
     expect(lists.find(list => list._id === open.listId).title).toBe('Doing');
+    const completed = cards.find(card => card.title === 'Finished task');
+    db.updateOne('cards', { _id: completed._id }, { $set: { endAt: new Date('2026-10-09T08:00:00Z') } });
+    const href = `/api/boards/${boardId}/export/meistertask`;
+    const download = await page.request.get(`${href}?fields=description,labels,dates`);
+    expect(download.status()).toBe(200);
+    expect(download.headers()['content-type']).toContain('text/csv');
+    const csv = await download.text();
+    expect(csv).toContain('project,section,name,notes,due_date,status,tags\r\n');
+    expect(csv).toContain(`From MeisterTask,Doing,${expected.title},"Two of them, DN50",2026-10-10T08:00:00+00:00,1,`);
+    expect(csv).toContain('From MeisterTask,Done,Finished task,,,2,');
+    expect(csv).toContain(expected.label);
+    expect(csv).toContain('urgent');
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const descriptionOnly = await selected.text();
+    for (const detail of [expected.label, 'urgent', '2026-10-10']) expect(descriptionOnly).not.toContain(detail);
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -1155,9 +2375,45 @@ test('Microsoft Planner: the export menu link returns a Planner workbook and ref
   const titles = [];
   sheet.eachRow((row, number) => { if (number > 5) titles.push(row.getCell(2).value); });
   expect(titles).toContain('Alpha Card');
+  const descriptionOnly = new URL(href, page.url());
+  descriptionOnly.searchParams.set('fields', 'description');
+  const selected = await page.request.get(descriptionOnly.toString());
+  expect(selected.status()).toBe(200);
+  const selectedBook = new ExcelJS.Workbook();
+  await selectedBook.xlsx.load(await selected.body());
+  const selectedSheet = selectedBook.getWorksheet('Tasks');
+  const alpha = selectedSheet.getRows(6, selectedSheet.rowCount - 5).find(row => row.getCell(2).value === 'Alpha Card');
+  for (const column of [6, 7, 8, 9, 10, 12, 15, 16, 17]) {
+    expect(alpha.getCell(column).value || '').toBe('');
+  }
   const unauthorized = new URL(href, page.url());
   unauthorized.searchParams.set('authToken', user2.token);
   expect([401, 403]).toContain((await page.request.get(unauthorized.toString())).status());
+});
+
+test('External workbook links download one board as Wrike, Teamwork.com, Businessmap and monday.com', async ({ boardPage: page }) => {
+  const ExcelJS = require('../../../node_modules/@wekanteam/exceljs');
+  const bp = new BoardPage(page);
+  await bp.openSidebar();
+  await page.locator('.board-sidebar .js-open-board-menu').click();
+  await page.locator('.js-pop-over .js-export-board').click();
+  for (const [format, headings] of [
+    ['wrike', ['Key', 'Parent Task', 'Title']],
+    ['teamwork', ['Tasklist', 'Task', 'Description']],
+    ['businessmap', ['Title', 'Description', 'Column']],
+    ['monday', ['Name', 'Group', 'Status']],
+  ]) {
+    const anchor = page.locator(`.js-pop-over a[href*="/export/${format}?"]`);
+    await expect(anchor).toBeVisible();
+    const response = await page.request.get(await anchor.getAttribute('href'));
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('spreadsheetml.sheet');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(await response.body());
+    const [sheet] = book.worksheets;
+    expect(sheet.getRow(1).values.slice(1, 4)).toEqual(headings);
+    expect(sheet.getSheetValues().flat()).toContain('Alpha Card');
+  }
 });
 
 // A real Planner export (tests/fixtures/planner/, from the plannr package):
@@ -1347,12 +2603,27 @@ test('Notion: a pasted database CSV imports, and a zip without a database is ref
       catch (e) { return `${e.error} ${e.reason}`; }
     }, Buffer.from(require('../../../node_modules/fflate').zipSync({ 'page.md': new Uint8Array([35, 32, 104, 105]) })).toString('base64'));
     expect(refused).toMatch(/^invalid-import-format .*no database CSV/);
-    await page.locator('#import-textarea').fill(`Name,Stage\n${expected.title},Doing\nOther,Review\n`);
+    await page.locator('#import-textarea').fill(`Name,Stage,Approved,Due\n${expected.title},Doing,Yes,10/10/2026\nOther,Review,No,\n`);
     await page.locator('.js-import-without-mapping').click();
     await waitForImportedBoard(page);
     boardId = page.url().match(/\/b\/([^/]+)/)[1];
     expect(db.find('lists', { boardId }).map(list => list.title).sort()).toEqual(expect.arrayContaining(['Doing', 'Review']));
     expect(db.find('cards', { boardId }).map(card => card.title).sort()).toEqual([expected.title, 'Other'].sort());
+    const Papa = require('papaparse');
+    const href = `/api/boards/${boardId}/export/notion`;
+    const response = await page.request.get(`${href}?fields=dates,custom-fields`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/csv');
+    const data = Papa.parse(await response.text(), { header: true, skipEmptyLines: true });
+    expect(data.errors).toEqual([]);
+    expect(data.data.find(row => row.Name === expected.title)).toMatchObject({ Status: 'Doing', Approved: 'Yes', Due: '10/10/2026' });
+    expect(data.data.find(row => row.Name === 'Other')).toMatchObject({ Status: 'Review', Approved: 'No', Due: '' });
+    expect(data.meta.fields).not.toContain('Swimlane');
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const selectedData = Papa.parse(await selected.text(), { header: true, skipEmptyLines: true });
+    expect(selectedData.meta.fields).not.toContain('Approved');
+    expect(selectedData.data.every(row => row.Due === '')).toBe(true);
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -1480,6 +2751,31 @@ test('Focalboard: a board.jsonl imports with its lists, labels, description, che
     expect(lists.find(list => list._id === open.listId).title).toBe('Doing');
     expect(lists.find(list => list._id === cards.find(card => card.title === 'Finished task').listId).title).toBe('Done');
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
+    const bp = new BoardPage(page);
+    await bp.openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-export-board').click();
+    const anchor = page.locator('.js-pop-over a[href*="/export/focalboard?"]');
+    await expect(anchor).toBeVisible();
+    const href = (await anchor.getAttribute('href')).split('?')[0];
+    const response = await page.request.get(`${href}?fields=description,labels,dates,checklists,comments`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-disposition']).toContain('.boardarchive');
+    const [header, boardLine, ...blockLines] = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+    expect(header.version).toBe(1);
+    const blocks = blockLines.map(line => line.data);
+    const exported = blocks.find(block => block.type === 'card' && block.title === expected.title);
+    const properties = Object.fromEntries(boardLine.data.cardProperties.map(property => [property.name, property]));
+    const [status] = properties.Status.options.filter(option => option.id === exported.fields.properties[properties.Status.id]);
+    expect(status.value).toBe('Doing');
+    expect(properties.Labels.options.filter(option => exported.fields.properties[properties.Labels.id].includes(option.id)).map(option => option.value)).toEqual([expected.label]);
+    expect(JSON.parse(exported.fields.properties[properties.Due.id])).toEqual({ from: Date.UTC(2026, 9, 10) });
+    const content = exported.fields.contentOrder.map(id => blocks.find(block => block.id === id));
+    expect(content).toMatchObject([{ type: 'text', title: 'Two of them' }, { type: 'checkbox', title: 'Call vendor', fields: { value: true } }]);
+    expect(blocks.find(block => block.type === 'comment' && block.parentId === exported.id).title).toContain('Ordered');
+    const limited = await page.request.get(`${href}?fields=dates`);
+    expect(limited.status()).toBe(200);
+    expect(await limited.text()).not.toMatch(/Two of them|Call vendor|Ordered/);
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
@@ -1515,6 +2811,25 @@ test('Todoist: a project template imports with its sections, labels, description
     const lists = db.find('lists', { boardId });
     expect(lists.find(list => list._id === open.listId).title).toBe('Doing');
     expect(lists.find(list => list._id === cards.find(card => card.title === 'Finished task').listId).title).toBe('Done');
+    db.updateOne('cards', { _id: open._id }, { $set: { startAt: new Date('2026-10-09T14:30:00Z') } });
+    const checklistId = db.findOne('checklists', { cardId: open._id })._id;
+    db.insertOne('checklistItems', { _id: 'todoist-' + open._id, boardId, cardId: open._id,
+      checklistId, title: 'Completed checklist entry', isFinished: true, sort: 99 });
+    const href = `/api/boards/${boardId}/export/todoist`;
+    const download = await page.request.get(`${href}?fields=description,labels,dates,checklists,comments`);
+    expect(download.status()).toBe(200);
+    expect(download.headers()['content-type']).toContain('text/csv');
+    const csv = await download.text();
+    expect(csv).toContain('meta,view_style=board');
+    expect(csv).toContain('section,Doing');
+    expect(csv).toContain(`task,${expected.title} @${label},"Two of them, DN50",1,1,,,2026-10-09 14:30,en,UTC,,,2026-10-10,en\r\n`);
+    expect(csv).toContain('task,Call vendor,,4,2');
+    expect(csv).toContain('note,Ordered');
+    expect(csv).not.toContain('Completed checklist entry');
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const descriptionOnly = await selected.text();
+    for (const detail of ['2026-10-09', 'Call vendor', 'note,Ordered', `@${label}`]) expect(descriptionOnly).not.toContain(detail);
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -1639,6 +2954,26 @@ test('Taskwarrior: tasks import with their list, labels, dates, annotations and 
     const done = cards.find(card => card.title === 'Finished task');
     expect(lists.find(list => list._id === done.listId).title).toBe('Done');
     expect((done.cardDependencies || []).map(dep => dep.cardId)).toEqual([open._id]);
+    db.updateOne('cards', { _id: open._id }, { $set: { recurrenceInterval: 'weekly' } });
+    const href = `/api/boards/${boardId}/export/taskwarrior`;
+    const exportResponse = await page.request.get(`${href}?fields=labels,dates,comments,dependencies`);
+    expect(exportResponse.status()).toBe(200);
+    const tasks = await exportResponse.json();
+    const waiting = tasks.find(task => task.description === 'Finished task');
+    const blocker = tasks.find(task => task.description === expected.title);
+    expect(blocker).toMatchObject({
+      uuid: expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+      priority: 'H', project: 'Plant', due: '20261010T000000Z', recur: 'weekly',
+      annotations: [expect.objectContaining({ description: expect.stringContaining('Call the vendor') })],
+    });
+    expect(waiting).toMatchObject({ status: 'completed', end: '20261009T120000Z', depends: [blocker.uuid] });
+    const selected = await page.request.get(`${href}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const selectedTasks = await selected.json();
+    expect(selectedTasks.map(task => task.uuid)).toEqual(tasks.map(task => task.uuid));
+    for (const task of selectedTasks) {
+      for (const key of ['priority', 'due', 'annotations', 'depends', 'recur']) expect(task).not.toHaveProperty(key);
+    }
     await expect(page.locator('.minicard-title', { hasText: expected.title })).toBeVisible();
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
@@ -1808,6 +3143,7 @@ test('Trello HTTP import enforces the Admin Panel import switch and rejects inva
   const original = !!settings.disableAllImport;
   const count = () => db.find('boards', { 'members.userId': adminUser.id }).length;
   const before = count();
+  const importedIds = [];
   try {
     if (!original) await selector.click();
     await expect.poll(() => db.findOne('settings', { _id: settings._id }).disableAllImport).toBe(true);
@@ -1833,7 +3169,32 @@ test('Trello HTTP import enforces the Admin Panel import switch and rejects inva
     const anonymous = await request.post('/import-trello', { data: { board: read('trello') } });
     expect(anonymous.status()).toBe(401);
     expect(count()).toBe(before);
+
+    const JSZip = require('jszip');
+    for (const contentType of ['application/json', 'application/zip']) {
+      const board = {
+        name: `Trello HTTP ${db.uniqueSuffix()}`,
+        lists: [{ id: 'list', name: 'Todo' }],
+        cards: [{ id: 'card', idList: 'list', name: 'Imported task' }],
+      };
+      let data = { board };
+      if (contentType === 'application/zip') {
+        const zip = new JSZip();
+        zip.file('board.json', JSON.stringify(board));
+        data = await zip.generateAsync({ type: 'nodebuffer' });
+      }
+      const response = await request.post('/import-trello', {
+        headers: { Authorization: `Bearer ${adminUser.token}`, 'Content-Type': contentType }, data,
+      });
+      expect(response.status()).toBe(200);
+      const { boardIds } = await response.json();
+      importedIds.push(...boardIds);
+      expect(boardIds).toHaveLength(1);
+      expect(db.findOne('boards', { _id: boardIds[0] }).title).toBe(board.name);
+      expect(db.find('cards', { boardId: boardIds[0] }).map(card => card.title)).toEqual(['Imported task']);
+    }
   } finally {
+    db.cleanup({ boardIds: importedIds });
     db.updateOne('settings', { _id: settings._id }, { $set: { disableAllImport: original } });
   }
 });
@@ -1848,7 +3209,7 @@ for (const language of ['ary', 'ckb', 'ku', 'bho', 'mai', 'or_IN', 'kok', 'tk_TM
       await page.locator('#import-textarea').fill('{broken');
       await page.locator('.js-import-without-mapping').click();
       await expect(page.locator('.warning').first()).toBeVisible();
-      await expect(page.locator('.js-import-report')).toHaveCount(0);
+      await expect(page.locator('.js-import-report')).toBeHidden();
       await page.locator('#import-textarea').fill(JSON.stringify(read('deck')));
       await page.locator('.js-import-without-mapping').click();
       const report = page.locator('.js-import-report');
@@ -1856,7 +3217,7 @@ for (const language of ['ary', 'ckb', 'ku', 'bho', 'mai', 'or_IN', 'kok', 'tk_TM
       await expect(report.locator('h2')).toHaveText(strings['import-report-heading']);
       await expect(report.locator('p')).toHaveText(strings['import-report-description']);
       await expect(report.locator('.js-open-imported-board')).toHaveText(strings['import-report-open-board']);
-      await expect(page).toHaveURL(/\/import\/deck$/);
+      await expect(page).toHaveURL(/\/import\/deck(?:\/report\?board=[^&#]+)?$/);
       await waitForImportedBoard(page);
       boardId = page.url().match(/\/b\/([^/]+)/)[1];
       await expect(page.locator('.minicard-title').first()).toContainText(expected.title);
@@ -1897,15 +3258,29 @@ test('kanboard: task links import as a parent card and one dependency per link',
     const events = db.find('recoveryEvents', { boardIds: boardId });
     expect(events.map(e => e.detail).join('\n')).toContain('/tasks/2/links/1');
     await expect(page.locator('.minicard')).toHaveCount(3);
+    const exported = await page.request.get(`/api/boards/${boardId}/export/kanboard?fields=description,dependencies,subtasks`);
+    expect(exported.status()).toBe(200);
+    const { tasks } = await exported.json();
+    const byTitle = Object.fromEntries(tasks.map(task => [task.title, task]));
+    expect(byTitle[epic.title].links).toEqual(expect.arrayContaining([
+      expect.objectContaining({ task_id: byTitle[story.title].id, label: 'is a parent of' }),
+      expect.objectContaining({ task_id: byTitle[blocked.title].id, label: 'blocks' }),
+    ]));
+    expect(byTitle[story.title].links).toEqual([
+      expect.objectContaining({ task_id: byTitle[epic.title].id, label: 'is a child of' }),
+    ]);
+    expect(byTitle[blocked.title].links).toEqual([
+      expect.objectContaining({ task_id: byTitle[epic.title].id, label: 'is blocked by' }),
+    ]);
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
 test('github: an embedded issue comment becomes a card comment, not description text', async ({ loggedInPage: page }) => {
   const issues = [{
-    number: 5, title: 'GitHub commented issue', body: 'Issue body only', state: 'open', comments: 1,
+    number: 5, created_at: '2026-08-31T12:00:00.000Z', title: 'GitHub commented issue', body: 'Issue body only', state: 'open', comments: 1,
     comments_data: [{ id: 50, body: 'Embedded GitHub reply', user: { login: 'gh-commenter' }, created_at: '2026-09-02T10:00:00Z' }],
   }];
-  let boardId;
+  let boardId, roundTripId;
   try {
     await navigateInApp(page, '/import/github');
     await page.locator('#import-textarea').fill(JSON.stringify(issues));
@@ -1913,15 +3288,89 @@ test('github: an embedded issue comment becomes a card comment, not description 
     await waitForImportedBoard(page);
     boardId = page.url().match(/\/b\/([^/]+)/)[1];
     const card = db.findOne('cards', { boardId, title: 'GitHub commented issue' });
+    expect(new Date(card.createdAt).toISOString()).toBe('2026-08-31T12:00:00.000Z');
     expect(card.description).not.toContain('Embedded GitHub reply');
     expect(card.description).toContain('Issue body only');
     const comments = db.find('card_comments', { boardId });
     expect(comments.map(c => c.cardId)).toEqual([card._id]);
     expectCommentsBy(comments, [['Embedded GitHub reply', 'gh-commenter']]);
     expect(new Date(comments[0].createdAt).toISOString()).toBe('2026-09-02T10:00:00.000Z');
+    const authorLogin = db.findOne('users', { _id: comments[0].userId }).username;
+    for (const format of ['github', 'gitea', 'forgejo']) {
+      const href = `/api/boards/${boardId}/export/${format}`;
+      const full = await page.request.get(`${href}?fields=description,comments,people,dates`);
+      expect(full.status()).toBe(200);
+      const [issue] = await full.json();
+      expect(issue).toMatchObject({
+        title: card.title, body: card.description, state: 'open',
+        comments_data: [{ body: 'Embedded GitHub reply', user: { login: authorLogin }, created_at: '2026-09-02T10:00:00.000Z' }],
+      });
+      const selected = await page.request.get(`${href}?fields=description`);
+      expect(selected.status()).toBe(200);
+      const [bodyOnly] = await selected.json();
+      expect(bodyOnly).toMatchObject({ body: card.description });
+      for (const key of ['comments_data', 'user', 'created_at']) expect(bodyOnly).not.toHaveProperty(key);
+    }
+    const gitlab = `/api/boards/${boardId}/export/gitlab`;
+    const full = await page.request.get(`${gitlab}?fields=description,comments,people,dates`);
+    expect(full.status()).toBe(200);
+    const [issue] = await full.json();
+    expect(issue).toMatchObject({
+      title: card.title, description: card.description, state: 'opened',
+      notes: [{ body: 'Embedded GitHub reply', author: { username: authorLogin }, created_at: '2026-09-02T10:00:00.000Z', system: false }],
+    });
+    const selected = await page.request.get(`${gitlab}?fields=description`);
+    expect(selected.status()).toBe(200);
+    const [bodyOnly] = await selected.json();
+    expect(bodyOnly.description).toBe(card.description);
+    for (const key of ['notes', 'author', 'created_at']) expect(bodyOnly).not.toHaveProperty(key);
     await page.locator('.minicard .minicard-title').first().click();
     await expect(page.locator('.comment-text').first()).toContainText('Embedded GitHub reply');
-  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+    const exported = await page.request.get(`/api/boards/${boardId}/export/github?fields=description,dates`);
+    expect(exported.status()).toBe(200);
+    await navigateInApp(page, '/import/github');
+    await page.locator('#import-textarea').fill(await exported.text());
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    roundTripId = page.url().match(/\/b\/([^/]+)/)[1];
+    const roundTrip = db.findOne('cards', { boardId: roundTripId, title: card.title });
+    expect(new Date(roundTrip.createdAt).toISOString()).toBe('2026-08-31T12:00:00.000Z');
+  } finally { db.cleanup({ boardIds: [boardId, roundTripId].filter(Boolean) }); }
+});
+
+test('GitLab export maps selected board planning to iterations and milestones', async ({ boardPage: page, board, user2 }) => {
+  const id = db.uniqueSuffix();
+  const sprint = `sprint-${id}`;
+  const release = `release-${id}`;
+  const cancelled = `cancelled-${id}`;
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const second = db.find('cards', { boardId: board.boardId }).find(row => row._id !== card._id);
+  const dates = { plannedStart: new Date('2026-10-01T00:00:00.000Z'), plannedEnd: new Date('2026-10-14T00:00:00.000Z') };
+  try {
+    db.insertOne('scrumSprints', { _id: sprint, boardId: board.boardId, name: 'Sprint', goal: 'Ship', state: 'active', ...dates });
+    db.insertOne('scrumSprints', { _id: cancelled, boardId: board.boardId, name: 'Cancelled', state: 'cancelled', ...dates });
+    db.insertOne('scrumReleases', { _id: release, boardId: board.boardId, name: 'Release', notes: 'Notes', state: 'released', ...dates });
+    db.updateOne('cards', { _id: card._id }, { $set: { scrum: { sprintId: sprint, releaseIds: [release] } } });
+    db.updateOne('cards', { _id: second._id }, { $set: { scrum: { sprintId: cancelled } } });
+    const href = `/api/boards/${board.boardId}/export/gitlab`;
+    const response = await page.request.get(`${href}?fields=scrum`);
+    expect(response.status()).toBe(200);
+    const issues = await response.json();
+    const issue = issues.find(row => row.title === card.title);
+    expect(issue.iteration).toEqual({ id: 1, iid: 1, title: 'Sprint', description: 'Ship', state: 2, start_date: '2026-10-01', due_date: '2026-10-14' });
+    expect(issue.milestone).toEqual({ id: 1, iid: 1, title: 'Release', description: 'Notes', state: 'closed', start_date: '2026-10-01', due_date: '2026-10-14' });
+    expect(issues.find(row => row.title === second.title)).not.toHaveProperty('iteration');
+    const omitted = await page.request.get(`${href}?fields=description`);
+    expect(omitted.status()).toBe(200);
+    const omittedIssue = (await omitted.json()).find(row => row.title === card.title);
+    expect(omittedIssue).not.toHaveProperty('iteration');
+    expect(omittedIssue).not.toHaveProperty('milestone');
+    const denied = await page.request.get(`${href}?fields=scrum&authToken=${encodeURIComponent(user2.token)}`);
+    expect([401, 403]).toContain(denied.status());
+  } finally {
+    db.deleteMany('scrumSprints', { _id: { $in: [sprint, cancelled] } });
+    db.deleteMany('scrumReleases', { _id: release });
+  }
 });
 
 // Hawaiian instructions preserve the external tools' commands and exclusions.

@@ -1,4 +1,6 @@
 import { jiraTimeTracking } from './jiraTimeTracking.js';
+import { jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
+import { API_SYNC_TYPES } from './apiSyncSources.js';
 import { mstodoBodyText } from './mstodoApiFormat.js';
 import { kanboardRecurrence, KANBOARD_ESTIMATE_FIELD, KANBOARD_COLORS } from './kanboardFields.js';
 import { parseTodoTxt } from './todoTxtFormat.js';
@@ -37,7 +39,9 @@ import { parseOnenoteApi } from './onenoteApiFormat.js';
 import { SANDSTORM_APPS, sandstormParser } from './sandstorm/grainApps.js';
 import { parseKanbanflowApi } from './kanbanflowApiFormat.js';
 import { parseBasecampApi } from './basecampApiFormat.js';
+import { parseTodoistApi } from './todoistApiFormat.js';
 import { parseGoogleTasksApi } from './googletasksApiFormat.js';
+import { parseTrelloListApi } from './trelloListApiFormat.js';
 import { parseGoogleKeepApi } from './googlekeepApiFormat.js';
 import { issueAttachments } from './issueAttachments.js';
 import { parseICalendar } from './icalendarFormat.js';
@@ -516,6 +520,8 @@ export function parseOpenProject(data) {
     ].filter(Boolean);
     return {
       ...(files.length ? { attachments: files } : {}),
+      // The work package's id: what List Sync matches a card by.
+      ...(id !== undefined ? { externalId: id } : {}),
       ref: id,
       parent_ref: halId(links.parent),
       dependencies,
@@ -1259,6 +1265,8 @@ export function parseMarkdownKanban(text) {
 // match a re-fetched issue back to the card it already created.
 export function parseJira(data) {
   const issues = Array.isArray(data) ? data : data.issues || [];
+  // Server and Data Center (REST v2) give wiki markup; Cloud v3 gives ADF.
+  const markdown = jiraTextIsMarkdown(data);
   const tasks = issues.map(issue => {
     const fields = issue.fields || {};
     const reporter = fields.reporter;
@@ -1268,7 +1276,7 @@ export function parseJira(data) {
       externalId: issue.key,
       title: [issue.key ? `[${issue.key}]` : null, fields.summary]
         .filter(Boolean).join(' ') || 'Imported issue',
-      description: adfPlainText(fields.description),
+      description: jiraTextToMarkdown(fields.description, adfPlainText, { markdown }),
       column_name: (fields.status && fields.status.name) || 'Imported',
       swimlane_name: 'Default',
       date_due: fields.duedate,
@@ -1362,6 +1370,8 @@ export const EXTERNAL_PARSERS = {
   kanbanflow: parseKanbanflowApi,
   basecamp: parseBasecampApi,
   googletasks: parseGoogleTasksApi,
+  todoistapi: parseTodoistApi,
+  trellolist: parseTrelloListApi,
   googlekeep: parseGoogleKeepApi,
   // Calendars and chats. Mail, Slack, Google Takeout and Evernote are read on
   // the server (models/import.js): their decoders are server-only.
@@ -1378,6 +1388,9 @@ export const EXTERNAL_PARSERS = {
 // Sync-capable sources: sources whose normalized tasks carry `externalId`, so
 // models/lib/listSyncReconcile.js can match a re-fetched item back to the
 // card it already created. Deliberately a SUBSET of EXTERNAL_PARSERS -
-// deck/openproject/asana/zenkit/markdown parsers do not emit externalId yet,
-// so listing them here would silently recreate every card on every sync run.
-export const SYNC_CAPABLE_SOURCES = ['jira', 'github', 'gitlab', 'gitea', 'forgejo'];
+// deck/asana/zenkit/markdown parsers do not emit externalId yet, so listing
+// them here would silently recreate every card on every sync run. OpenProject
+// does since 2026-11-28 (the work package's id), and so do the services
+// WeKan imports from through their API (models/lib/apiSyncSources.js:
+// Microsoft To Do, Google Tasks, KanbanFlow and Planka), one way.
+export const SYNC_CAPABLE_SOURCES = ['jira', 'github', 'gitlab', 'gitea', 'forgejo', 'openproject', ...API_SYNC_TYPES];

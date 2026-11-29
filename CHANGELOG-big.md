@@ -96,6 +96,174 @@ Which databases WeKan supports
 
 </details>
 
+# v13.37 2026-11-30 WeKan ® release
+
+**In short:** Jira imports from **Jira Server and Data Center** as formatted
+text, with its people, watchers, worklogs and attachments, checked against
+**OpenProject's Jira Migrator**. A list can be synced with **OpenProject**,
+**Microsoft To Do**, **Google Tasks**, **KanbanFlow**, **Planka** and **Trello**
+too. The Problems panel shows the latest History integrity check and opens
+Data health findings for review. Todoist projects can be imported, and
+their active tasks can sync into a WeKan list.
+
+This release adds the following new features:
+
+**Todoist**
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/48be13689c98ee800626861ad26f32375c548d57">Import Todoist projects and sync their active tasks</a>. Thanks to xet7.</summary>
+
+Choose a Todoist project with an API token. Import creates lists from
+sections and keeps active tasks, descriptions, labels, due dates and
+parent links. List Sync reads the selected project's active tasks into
+one WeKan list, matching cards by Todoist task ID.
+
+</details>
+
+**Admin Panel / Problems**
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/efdfb081c85bb960bb2324a81f06b5f85c8af6ae">Current History integrity results, Data health details and CSV summaries</a>. Thanks to xet7.</summary>
+
+Security Report shows how many History rows the last completed check read,
+with separate counts for checksum mismatches and concurrent forks. Summary
+lets administrators browse duplicate card numbers and their cards, and
+select an active member to administer a board without an active admin.
+CSV downloads include the Problems overview, the latest History check
+and event totals by severity.
+
+</details>
+
+**Jira import** - what OpenProject's Jira Migrator brings across, WeKan's Jira
+import brings too.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a85ec72963c7700747db2d863927b373da9d867a">Watchers, affected versions, worklog entries, web links, votes and the markup's images</a>. Thanks to xet7.</summary>
+
+A Jira issue's watchers become the card's watchers when mapped, its affected
+versions labels (`affects:2.0`), its worklog entries time entries with their
+day, author and comment (`models/lib/jiraTimeEntries.js`), its web links
+(`remotelinks`) a Links list under the description, its vote count a "Jira
+votes" field, and an image of the markup (`!name.png!`) shows the imported
+attachment of that name. Watchers and worklog authors are offered for member
+mapping too. Worklog entries the export left out are reported, and the card's
+total time spent is kept. WeKan's own Jira export is Markdown and now says so
+(`wekanTextFormat: markdown`): reading it as wiki markup, as the import did
+since the Jira Server change below, turned a heading into a numbered list;
+the import and List Sync keep it as it is. `tests/jiraServerImport.test.cjs`
+and `tests/playwright/specs/jira-server-import.e2e.js` check each, the round
+trip and the negative cases (no votes, no watchers, an entry over the
+maximum, an inherited name).
+
+</details>
+
+**List Sync** - a list kept in step with OpenProject, a Jira Data Center and
+the services WeKan imports from through their API.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/410e2d584979d9c1167a35e99c3f5247785f1274">OpenProject is a Sync source, and Jira Sync takes a Data Center personal access token</a>. Thanks to xet7.</summary>
+
+A list's Sync settings offer OpenProject: its work packages, every status and
+every page of `/api/v3/projects/<project>/work_packages`, read with the API
+key (Basic `apikey:KEY`) through the SSRF guard. Each work package's id is its
+card's external id, so a re-fetched one updates its card instead of adding
+another; Sync offers it the title and description. Jira Sync sends a token
+given without a username as Bearer outside Cloud, as a Data Center personal
+access token needs; Cloud keeps Basic email and API token.
+`tests/listSyncOpenProject.test.cjs` checks the pages, the sign-in, the
+external id and the coverage report, with negative cases (malformed,
+shrinking and changing pages, a project identifier with a path in it), and
+`tests/playwright/specs/list-sync-error.e2e.js` saves an OpenProject source
+from the list menu.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1b11365ab2f32643321ecdcac61f0096f892b2be">Microsoft To Do, Google Tasks, KanbanFlow and Planka are Sync sources, one way</a>. Thanks to xet7.</summary>
+
+A list is kept in step with a Microsoft To Do list, a Google Tasks task list,
+a KanbanFlow board or a Planka board, with the same API clients, parsers and
+SSRF-guarded request as the import from their API
+(`models/lib/apiSyncSources.js`). Each parser gives a task its own id as the
+card's external id, so a re-fetched task updates its card. A hosted
+service's address is its own, whatever is typed; the Sync popup's "List what
+can be imported" button lists what the service has, with the sign-in typed
+there. Nothing is written back. The Sync documentation lists the npm API
+packages for these and other programs with their licenses, and why none is a
+dependency yet. `tests/apiSyncSources.test.cjs` checks the external ids, the
+sign-in, the fixed addresses and the fetcher, with negative cases (no token,
+Planka without its username, an attacker's address for a hosted service),
+and `tests/playwright/specs/list-sync-error.e2e.js` picks a To Do list from
+the popup and saves it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ec280e50ec6891b6d69de193477707c76bc93511">A list syncs with a Trello list, one way</a>. Thanks to xet7.</summary>
+
+A WeKan list is kept in step with one Trello list - its cards, archived ones
+too - through Trello's REST API (`models/lib/apiImport/trellolist.js`), each
+card's Trello id its card's external id. The Sync popup's list button lists
+the open lists of the member's open boards; the API key goes in the username
+field and the token as the credential, both sent only to api.trello.com in
+the Authorization header, never in a URL. A Trello list is a Sync source
+only; a whole board is imported by Add Board / Import / Trello. The SyncBleed
+and RelayBleed guards allow the new client and check that every request of it
+goes to its fixed address. `tests/apiSyncSources.test.cjs` covers the parser,
+the client and the negative cases (no key, a list id with a path in it, a key
+that would inject a header); `tests/playwright/specs/list-sync-error.e2e.js`
+lists a Trello list from the popup and saves it.
+
+</details>
+
+and updates the following dependencies:
+
+- **papaparse 5.7.0 → 5.7.1** — the CSV import and export
+  ([#6949](https://github.com/wekan/wekan/pull/6949)).
+- **mongodb 7.8.0 → 7.9.1**, and **7.9.0 → 7.9.1** in tests/playwright — the
+  driver of the Cloud Panel, the text-database migration and the browser
+  tests' database helpers
+  ([#6951](https://github.com/wekan/wekan/pull/6951),
+  [#6950](https://github.com/wekan/wekan/pull/6950)); its message for a
+  malformed username no longer names the username, which
+  [the db-ready test](https://github.com/wekan/wekan/commit/b7a55a0184eb08cd532571bdf5ad49d38b62358d)
+  now takes.
+- **jquery 4.0.0 → 4.1.0** — the client; fixes a selector ReDoS
+  ([#6953](https://github.com/wekan/wekan/pull/6953)).
+- **chart.js 4.5.1 → 4.6.2** — the board charts and the Gantt view
+  ([#6954](https://github.com/wekan/wekan/pull/6954)).
+- **minimatch 11.0.4 → 11.0.9** — glob matching
+  ([#6952](https://github.com/wekan/wekan/pull/6952)).
+
+Thanks to dependabot.
+
+and fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6886b2ea03fe381b0c720bd478b12bab52855479">A Jira Server or Data Center export keeps its formatting, people and attachments</a>. Thanks to xet7.</summary>
+
+Compared with [OpenProject's Jira Migrator](https://www.openproject.org/blog/jira-migration/),
+which reads Jira Server and Data Center through REST API v2
+(`/rest/api/2/search?fields=*all&expand=changelog`). There a description and a
+comment are Jira wiki markup, not Cloud's ADF, and WeKan kept them as typed: a
+numbered list item `# step` was a heading, `*bold*` was italic, and `{code}`,
+`[text|url]`, `h2.` and `||tables||` showed as typed.
+`models/lib/jiraWikiMarkup.js` writes them as Markdown, leaving code blocks
+and inline code as they are; Cloud's ADF is read as before. The reporter, the
+creator and every comment's author are offered for member mapping, not only
+assignees, so a comment is written as its mapped author. An attachment is
+downloaded with a Data Center personal access token as Bearer when no username
+is given; Jira Cloud still needs its email.
+`tests/jiraServerImport.test.cjs` checks the markup, the people and the
+sign-in, with negative cases (words with `*`, ranges, Markdown, unsafe links,
+Cloud without its email), and `tests/playwright/specs/jira-server-import.e2e.js`
+imports a Server export through the import page and checks the mapping step
+and the formatted card.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.36 2026-11-27 WeKan ® release
 
 **In short:** Filtering a board by **yourself as assignee** now survives a page
@@ -8098,117 +8266,6 @@ Since Board Settings / Card became the card's Card Settings, its Draggable
 table is in the Card section's hamburger, and the test failed in every
 language waiting for it in the popup. It opens Card as the cog menu does, as
 `board-settings-columns.e2e.js` already does.
-
-</details>
-
-Thanks to above GitHub users for their contributions and translators for their translations.
-
-# v12.69 2026-10-29 WeKan ® release
-
-**In short:** **ImportPlacementBleed** is fixed: an import is placed only on its
-own board. **Invite via Email** adds the invited new user again, instead of
-the first user of the database. The **OpenBSD** bundle starts again, and
-**History** works on **FerretDB**: date custom field changes are recorded there,
-and the database migration says when documents did not arrive.
-
-This release fixes the following CRITICAL SECURITY ISSUE of [ImportPlacementBleed](https://wekan.fi/hall-of-fame/importplacementbleed/):
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/0d6d481fcb">An import into a board is placed only beside that board's own list, swimlane or card</a>. Thanks to Zachariah Mithani (AploSec) and xet7.</summary>
-
-The scoped importer, reached by `POST /api/import/zip` and the `importScoped`
-method, authorized the import on `boardId` alone. The `listId` and
-`swimlaneId` beside it were written onto the new cards as given, and a `cardId`
-was looked up with no board, so a writer of board A could create cards on A
-whose list and swimlane were board B's, and probe whether a card id existed on
-a board they cannot see. Before anything is written, the list, swimlane and
-card are now looked up together with the board's id; an id of another board is
-refused (400 over REST, `error-import-placement` from the method), with the
-same answer for a foreign card and a missing one. A refusal is shown in Admin
-Panel → Problems as ImportPlacementBleed, without blocking the account, since
-an import menu left open while its list moved can reach it.
-`tests/importPlacementBleed.test.cjs` pins the decision, the check before every
-write and a negative scan for a target id used without the board;
-`security-import-placement.e2e.js` runs the reporter's attack by both routes
-and fails on the previous code.
-
-</details>
-
-and fixes the following bugs:
-
-**Board members** - who an invitation adds to a board.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/8556459f97">Invite via Email adds the invited new user, not the first user of the database</a>. Thanks to momosari and xet7.</summary>
-
-Meteor 3's server `Accounts.createUser` is `createUserAsync`, and
-`inviteUserToBoard` called it without `await`. The new user's id was a Promise,
-which `findOneAsync` read as the empty selector `{}`, so it returned the FIRST
-user - usually the site administrator - who was added to the board and got the
-invitee's language and invited boards
-([#6831](https://github.com/wekan/wekan/issues/6831)). It happened on any
-database, not only FerretDB. `createUser` and `sendEnrollmentEmail` are awaited,
-the user found must be the one just created, and every server `ReactiveCache`
-getter now refuses a Promise as its id or selector, so a missing `await` fails
-loudly instead of picking the first document.
-`tests/inviteNewUserByEmail.test.cjs`
-pins the guard, the reporter's case and that no server file calls an async
-Accounts API without `await`; `invite-member-email-case.e2e.js` invites a new
-address and checks that exactly that account joined - it fails on the previous
-code.
-
-</details>
-
-**Bundles** - starting WeKan on the BSDs.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/ec6cf66bff">The OpenBSD bundle starts again, start-wekan.sh takes only a number from sysctl</a>. Thanks to xet7.</summary>
-
-OpenBSD's `sysctl` prints nothing and exits 0 for a name it does not have, so
-`sysctl -n hw.memsize || sysctl -n hw.physmem` stopped at the empty
-`hw.memsize`, and `$(( / 1048576 ))` ended `start-wekan.sh` before WeKan
-answered (the v12.68 BSD bundles job). Both `start-wekan.sh` copies now try
-`hw.memsize`, `hw.physmem64` (NetBSD, whose `hw.physmem` is 32-bit) and
-`hw.physmem` in turn and take the first numeric answer.
-`tests/macosShellPortability.test.cjs` runs those lines against fake OpenBSD,
-NetBSD and macOS `sysctl`s, and shows the old chain failing on the OpenBSD one.
-
-</details>
-
-**History on FerretDB** - what the History of a card keeps, and what the
-database migration copies.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/01968fc637">Date custom field changes are recorded on FerretDB, and the migration reports refused documents</a>. Thanks to vijlautens and xet7.</summary>
-
-A History row of a date-valued custom field held `datePaths` as an array of
-path arrays, `[["3","value"]]`. FerretDB v1 does not store an array inside an
-array, so on FerretDB the change was not recorded, and the text database
-migration to FerretDB dropped those rows while it swallowed the per-document
-error and still reported success
-([#6832](https://github.com/wekan/wekan/issues/6832)). Each path is now a JSON
-string, `'["3","value"]'`; rows already written in the array form on MongoDB
-still restore, and the migration to FerretDB rewrites them to strings. The
-migration counts every document the target refuses and ends as failed, with the
-count per collection and the first error. `tests/changeHistoryGroups.test.cjs`
-pins the string form, the legacy restore, the rewrite with no array left inside
-an array, and that a refused document is counted before success;
-`history-nested-dates.e2e.js` checks the stored row.
-
-</details>
-
-and has the following release-tooling fix:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/99d9958e39">Release all missing builds the missing assets even when the rerun of failed jobs fails again</a>. Thanks to xet7.</summary>
-
-The planner needed `recover`, so one job failing again in the rerun of the full
-release skipped the planner and every build after it. For v12.68 the rerun
-failed on four Launchpad snaps (503 / timeout) and on the OpenBSD bundle, whose
-`start-wekan.sh` fault is in the tagged code and so in every rerun of it. The
-planner now runs unless the run is cancelled, each job after it checks the
-planner's own result, and `recover` stays red and names the jobs that failed
-again. `tests/retryFailedRelease.test.py` pins both.
 
 </details>
 

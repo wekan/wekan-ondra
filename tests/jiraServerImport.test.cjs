@@ -1,0 +1,212 @@
+'use strict';
+
+// A Jira Server / Data Center export, as OpenProject's Jira Migrator reads
+// one (REST API v2: /rest/api/2/search?fields=*all&expand=changelog), imported
+// into WeKan:
+//
+//   * a description and a comment are Jira WIKI MARKUP strings there, not
+//     Cloud's ADF objects, and become Markdown (models/lib/jiraWikiMarkup.js):
+//     kept as typed, `# step` was a heading, `*bold*` italic, and {code},
+//     [text|url], h2. and ||tables|| showed as typed;
+//   * people are keyed by their username (`name`), and the reporter, creator
+//     and comment authors are offered for mapping, not only assignees;
+//   * an attachment is downloaded with Basic USERNAME:PASSWORD, or - with no
+//     username - a Data Center personal access token as Bearer.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const root = path.join(__dirname, '..');
+const load = rel => import(pathToFileURL(path.join(root, rel)).href);
+
+(async () => {
+  const { jiraWikiToMarkdown, jiraTextToMarkdown } = await load('models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await load('models/lib/externalParsers.js');
+  const { jiraIssueExtras } = await load('models/lib/jiraIssueExtras.js');
+  const { jiraGetMembersToMap } = await load('models/lib/jiraMembersMapper.js');
+  const { attachmentSignIn, attachmentAuthFields } = require('../models/lib/importAttachmentAuth.js');
+  const md = jiraWikiToMarkdown;
+
+  // --- Wiki markup -> Markdown ------------------------------------------------
+  assert.equal(md('h1. Release plan'), '# Release plan');
+  assert.equal(md('h3. Steps'), '### Steps');
+  assert.equal(md('# first\n# second\n## nested'), '1. first\n1. second\n   1. nested');
+  assert.equal(md('* one\n** two\n*# mixed'), '- one\n   - two\n   1. mixed');
+  assert.equal(md('- dash item'), '- dash item');
+  assert.equal(md('This is *bold* and _italic_.'), 'This is **bold** and _italic_.');
+  assert.equal(md('*a*'), '**a**');
+  assert.equal(md('was -removed- now'), 'was ~~removed~~ now');
+  assert.equal(md('+underlined+ text'), 'underlined text');
+  assert.equal(md('x^2^ and H~2~O'), 'x<sup>2</sup> and H<sub>2</sub>O');
+  assert.equal(md('Use {{npm ci}} here'), 'Use `npm ci` here');
+  assert.equal(md('See [the docs|https://example.com/a] now'), 'See [the docs](https://example.com/a) now');
+  assert.equal(md('Go to [https://example.com]'), 'Go to <https://example.com>');
+  assert.equal(md('Ask [~jsmith] please'), 'Ask @jsmith please');
+  assert.equal(md('!screenshot.png|thumbnail!'), '![screenshot.png](screenshot.png)');
+  assert.equal(md('{color:red}Warning{color} text'), 'Warning text');
+  assert.equal(md('bq. A quote'), '> A quote');
+  assert.equal(md('{quote}\nline one\nline two\n{quote}'), '> line one\n> line two');
+  assert.equal(md('line one\\\\line two'), 'line one  \nline two');
+  assert.equal(md('above\n----\nbelow'), 'above\n---\nbelow');
+  assert.equal(md('{code:java}\nint x = 1 * 2 * 3;\n# not a list\n{code}'), '```java\nint x = 1 * 2 * 3;\n# not a list\n```');
+  assert.equal(md('{code:title=Main.java|borderStyle=solid}\nmain();\n{code}'), '```\nmain();\n```');
+  assert.equal(md('{noformat}\n*raw* h1. text\n{noformat}'), '```\n*raw* h1. text\n```');
+  assert.equal(md('||Name||Value||\n|a|1|\n|b|*2*|'), '| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | **2** |');
+  assert.equal(md('|C:\\temp\\|x|'), '|  |  |\n| --- | --- |\n| C:\\\\temp\\\\ | x |', 'a backslash in a cell cannot end it');
+  assert.equal(md('|no|header|'), '|  |  |\n| --- | --- |\n| no | header |');
+  assert.equal(md('{panel:title=Note}\nInside\n{panel}'), 'Inside');
+  assert.equal(md('line\r\nnext'), 'line\nnext');
+
+  // Negative: what is not wiki markup is left as it is.
+  assert.equal(md('2*3*4 = 24'), '2*3*4 = 24', 'a * inside a word is no bold');
+  assert.equal(md('pages 10-20 and 30-40'), 'pages 10-20 and 30-40', 'a range is no deletion');
+  assert.equal(md('a well-known re-run'), 'a well-known re-run');
+  assert.equal(md('**already markdown**'), '**already markdown**');
+  assert.equal(md('snake_case_name'), 'snake_case_name');
+  assert.equal(md('cd ~/repos and ~/tmp'), 'cd ~/repos and ~/tmp', 'a home directory is no subscript');
+  assert.equal(md('2^10 = 1024'), '2^10 = 1024', 'one ^ is no superscript');
+  assert.equal(md('[not a link]'), '[not a link]');
+  assert.equal(md('[x|javascript:alert(1)]'), '[x|javascript:alert(1)]', 'only web and mail addresses become links');
+  assert.equal(md('{{a ` b}}'), '``a ` b``', 'inline code with a backtick in it');
+  assert.equal(md('{code}\n```\n{code}'), '````\n```\n````', 'a fence longer than the code it holds');
+  assert.equal(md('Price!: 5! no'), 'Price!: 5! no', 'two ! are no image');
+  assert.equal(md(''), '');
+  assert.equal(md(null), '');
+  assert.equal(md(undefined), '');
+
+  // Cloud's ADF still goes through adfPlainText, unchanged.
+  const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '*not bold* # here' }] }] };
+  assert.equal(jiraTextToMarkdown(adf, adfPlainText), '*not bold* # here');
+  assert.equal(jiraTextToMarkdown('*bold*', adfPlainText), '**bold**');
+
+  // --- A Jira Server v2 issue --------------------------------------------------
+  const server = name => ({ self: `https://jira.example.org/rest/api/2/user?username=${name}`, name, key: `JIRAUSER1${name.length}`, displayName: name.toUpperCase(), emailAddress: `${name}@example.org` });
+  const issue = {
+    key: 'OPS-7',
+    fields: {
+      summary: 'Rotate certificates',
+      description: 'h2. Steps\n# Renew\n# Deploy *today*',
+      reporter: server('rita'),
+      creator: server('carl'),
+      assignee: server('anna'),
+      comment: { comments: [
+        { author: server('carl'), body: 'Done with {{certbot}}, see [log|https://ci.example.org/7]', created: '2026-11-20T10:00:00.000+0000' },
+        { author: server('wendy'), body: 'Thanks!', created: '2026-11-20T11:00:00.000+0000' },
+      ] },
+      attachment: [{ filename: 'cert.png', content: 'https://jira.example.org/secure/attachment/10100/cert.png' }],
+    },
+  };
+  const extras = jiraIssueExtras(issue, { importedKeys: new Set(['OPS-7']) });
+  assert.equal(extras.comments[0].text, 'Done with `certbot`, see [log](https://ci.example.org/7)');
+  assert.equal(extras.comments[0].author, 'carl', 'a Server user is keyed by username');
+  assert.deepEqual(extras.attachments, [{ name: 'cert.png', url: 'https://jira.example.org/secure/attachment/10100/cert.png' }]);
+  assert.deepEqual(extras.unsupported, []);
+
+  const people = jiraGetMembersToMap({ issues: [issue, { fields: { assignee: server('anna') } }, { fields: {} }, null] });
+  assert.deepEqual(people.map(p => p.id), ['anna', 'rita', 'carl', 'wendy'], 'assignee, reporter, creator and comment authors, once each');
+  assert.deepEqual(people[3], { id: 'wendy', username: 'wendy', fullName: 'WENDY', wekanId: null });
+  // Cloud keeps the account id as the key.
+  assert.deepEqual(jiraGetMembersToMap({ issues: [{ fields: { reporter: { accountId: 'a1', displayName: 'Ann' } } }] }).map(p => p.id), ['a1']);
+  assert.deepEqual(jiraGetMembersToMap(null), []);
+
+  // --- Affected versions, watchers, worklogs, votes, web links ------------------
+  const { jiraTimeEntries } = require('../models/lib/jiraTimeEntries.js');
+  const { linkImportedImages } = await load('models/lib/jiraWikiMarkup.js');
+  const rich = {
+    key: 'OPS-9',
+    watchers: [server('anna'), server('wendy'), server('anna')],
+    remotelinks: [
+      { object: { url: 'https://ci.invalid/build/9', title: 'Build [9]' } },
+      { object: { url: 'javascript:alert(1)', title: 'bad' } },
+      { object: { title: 'no address' } },
+    ],
+    fields: {
+      versions: [{ name: '2.0' }],
+      fixVersions: [{ name: '2.1' }],
+      votes: { votes: 3, hasVoted: false },
+      worklog: { startAt: 0, maxResults: 20, total: 3, worklogs: [
+        { author: server('anna'), timeSpentSeconds: 5400, started: '2026-11-20T09:00:00.000+0000', comment: 'Fixed *it*' },
+        { author: server('zoe'), timeSpentSeconds: 1800, started: '2026-11-21T09:00:00.000+0000' },
+        { author: server('anna'), timeSpentSeconds: 0, started: '2026-11-22T09:00:00.000+0000' },
+      ] },
+    },
+  };
+  const more = jiraIssueExtras(rich, { importedKeys: new Set(['OPS-9']) });
+  assert.ok(more.tags.includes('affects:2.0') && more.tags.includes('version:2.1'));
+  assert.deepEqual(more.watchers, ['anna', 'wendy']);
+  assert.deepEqual(more.remoteLinks, [{ title: 'Build  9', url: 'https://ci.invalid/build/9' }], 'web addresses only, no brackets in the title');
+  assert.equal(more.custom_fields['Jira votes'], 3);
+  assert.deepEqual(more.worklogs.map(w => [w.seconds, w.day, w.author, w.note]),
+    [[5400, '2026-11-20', 'anna', 'Fixed **it**'], [1800, '2026-11-21', 'zoe', '']]);
+  assert.deepEqual(more.unsupported, [{ path: '/issues/OPS-9/worklog', reason: '1 worklog entries are not in the export; the issue\'s total time spent is kept' }]);
+  // Watchers also from GET /issue/<key>/watchers' { watchers: [] } and fields.watches.
+  assert.deepEqual(jiraIssueExtras({ key: 'A', watchers: { watchers: [server('rita')] }, fields: {} }).watchers, ['rita']);
+  assert.deepEqual(jiraIssueExtras({ key: 'A', fields: { watches: { watchCount: 1, watchers: [server('carl')] } } }).watchers, ['carl']);
+  // Negative: no votes, no watchers, no worklog: nothing invented.
+  const bare = jiraIssueExtras({ key: 'B', fields: { votes: { votes: 0 }, watches: { watchCount: 2 } } });
+  assert.deepEqual([bare.watchers, bare.worklogs, bare.remoteLinks, bare.custom_fields], [[], [], [], {}]);
+
+  // Time entries: the mapped author's own, the unmapped one's name in the
+  // note, and the rest of the card's time spent as one undated entry.
+  assert.deepEqual(jiraTimeEntries(more.worklogs, { anna: 'wekanAnna' }, 2.5), [
+    { hours: 1.5, date: '2026-11-20', source: 'manual', userId: 'wekanAnna', note: 'Fixed **it**' },
+    { hours: 0.5, date: '2026-11-21', source: 'manual', note: 'ZOE:' },
+    { hours: 0.5, date: null, source: 'legacy' },
+  ]);
+  assert.deepEqual(jiraTimeEntries(more.worklogs, {}, 2).map(e => e.hours), [1.5, 0.5], 'no rest when they add up');
+  assert.deepEqual(jiraTimeEntries([], {}, 5), [], 'negative: no worklog, no entries');
+  assert.deepEqual(jiraTimeEntries([{ seconds: 3600 * 2000 }], {}, 0), [], 'negative: over the entry maximum');
+  // The members to map include the watchers and the worklog authors.
+  assert.deepEqual(jiraGetMembersToMap({ issues: [rich] }).map(p => p.id), ['anna', 'wendy', 'zoe']);
+
+  // An image of the markup shows the imported file of that name.
+  assert.equal(linkImportedImages('a ![cert.png](cert.png) b ![x.png](x.png)', { 'cert.png': '/cdn/storage/attachments/F1' }),
+    'a ![cert.png](/cdn/storage/attachments/F1) b ![x.png](x.png)');
+  assert.equal(linkImportedImages('![constructor](constructor)', {}), '![constructor](constructor)', 'negative: no inherited names');
+  assert.equal(linkImportedImages(undefined, {}), undefined);
+
+  // --- Signing in for the attachment files ------------------------------------
+  const basic = (u, p) => `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
+  const url = 'https://jira.example.org';
+  assert.equal(attachmentSignIn('jira', { url, username: 'anna', token: 'pw' }).headers.Authorization, basic('anna', 'pw'));
+  assert.equal(attachmentSignIn('jira', { url, username: 'ann@example.org', token: 'api' }).headers.Authorization, basic('ann@example.org', 'api'));
+  assert.equal(attachmentSignIn('jira', { url, token: 'NjQ2MDk1' }).headers.Authorization, 'Bearer NjQ2MDk1', 'a Data Center personal access token');
+  assert.deepEqual(attachmentAuthFields('jira'), { url: true, username: true }, 'the page still asks for the username');
+  // Negative: still no sign-in without a token or an address, and the other
+  // sources that need a username still need one.
+  assert.equal(attachmentSignIn('jira', { url, username: 'anna' }), null);
+  assert.equal(attachmentSignIn('jira', { token: 'x' }), null);
+  assert.equal(attachmentSignIn('deck', { url, token: 'x' }), null);
+  assert.equal(attachmentSignIn('jira', { url: 'https://acme.atlassian.net', token: 'x' }), null, 'Cloud still needs the email');
+  assert.equal(attachmentSignIn('jira', { url: 'https://ACME.Atlassian.NET', token: 'x' }), null);
+
+  // --- WeKan's own Jira export is Markdown: a round trip keeps it -------------
+  const { jiraTextIsMarkdown } = await load('models/lib/jiraWikiMarkup.js');
+  const { parseJira } = await load('models/lib/externalParsers.js');
+  const markdownText = '# Heading\n- item *em*';
+  assert.equal(jiraTextToMarkdown(markdownText, adfPlainText, { markdown: true }), markdownText);
+  assert.equal(jiraTextIsMarkdown({ wekanTextFormat: 'markdown', issues: [] }), true);
+  assert.equal(jiraTextIsMarkdown({ issues: [] }), false, 'negative: a real Jira export is wiki markup');
+  assert.equal(jiraTextIsMarkdown([]), false);
+  const own = { wekanTextFormat: 'markdown', issues: [{ key: 'W-1', fields: { summary: 's', description: markdownText,
+    comment: { comments: [{ body: markdownText, author: { name: 'x' } }] } } }] };
+  assert.equal(parseJira(own).tasks[0].description, markdownText, 'List Sync and import read the export back as it was');
+  assert.equal(jiraIssueExtras(own.issues[0], { markdown: true }).comments[0].text, markdownText);
+  assert.equal(parseJira({ issues: own.issues }).tasks[0].description, '1. Heading\n- item **em**', 'a Server export is converted');
+  const formatters = fs.readFileSync(path.join(root, 'models/lib/externalExportFormatters.js'), 'utf8');
+  assert.match(formatters, /board: \{ name: board\.title \},[\s\S]{0,200}wekanTextFormat: 'markdown'/, 'the Jira export says its text is Markdown');
+
+  // --- Everywhere: no Jira text reaches a card unconverted ----------------------
+  for (const rel of ['models/jiraCreator.js', 'models/lib/jiraIssueExtras.js', 'models/lib/externalParsers.js']) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.doesNotMatch(src, /adfPlainText\((?:fields\.description|c\.body|comment\.body)\)/, `${rel}: a body through adfPlainText alone`);
+  }
+  assert.match(fs.readFileSync(path.join(root, 'models/jiraCreator.js'), 'utf8'), /description: jiraTextToMarkdown\(fields\.description, adfPlainText, \{ markdown: jiraTextIsMarkdown\(data\) \}\)/);
+
+  console.log('jiraServerImport: ok');
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});
