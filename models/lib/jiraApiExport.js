@@ -1,5 +1,5 @@
 import { exportDay, planExportDependencies } from './exportFields.js';
-import { jiraApiClient, listCreateIssueTypes } from './apiImport/jira.js';
+import { jiraApiClient, listCreateIssueTypes, listJiraCloudCreateHierarchy } from './apiImport/jira.js';
 import { jiraCloudDescription, jiraDataCenterDescription } from './jiraDescriptionWriteBack.js';
 import { jiraWikiToMarkdown } from './jiraWikiMarkup.js';
 import { cardParentIds } from './cardParents.js';
@@ -27,7 +27,7 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
       (Array.isArray(metadata.operations) && metadata.operations.includes('set'));
     if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
       available.set(field, metadata.allowedValues);
-    } else if (!optionFields.has(field) && field !== 'startDate' && requested.has(field) && (field !== 'timetracking' || canSet)) {
+    } else if (!optionFields.has(field) && field !== 'startDate' && requested.has(field) && (!['timetracking', 'parent'].includes(field) || canSet)) {
       available.set(field, field);
     }
     if (wantsStart && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
@@ -142,8 +142,56 @@ function planJiraSubtasks(cards, subtaskTypeId) {
     if (parentOf.has(index)) order.add(parentOf.get(index));
     order.add(index);
   }
-  return { parentOf, order: [...order],
+  return { parentOf, order: [...order], parents,
     skippedParents: parentIds.reduce((count, ids) => count + ids.length, 0) - parentOf.size };
+}
+
+async function planJiraCloudHierarchy(cards, fallback, levels, issueTypeId, subtaskTypeId, canSetParent) {
+  const typesByLevel = new Map([[-1, [subtaskTypeId]], [0, [issueTypeId]]]);
+  for (const { id, hierarchyLevel } of levels) {
+    if (hierarchyLevel < 1) continue;
+    if (!typesByLevel.has(hierarchyLevel)) typesByLevel.set(hierarchyLevel, []);
+    typesByLevel.get(hierarchyLevel).push(id);
+  }
+  const parentOf = new Map(fallback.parentOf);
+  const sourceParents = new Map(fallback.parents.map(({ index, parent }) => [index, parent]));
+  const roots = new Map();
+  for (const index of sourceParents.keys()) {
+    let root = index;
+    let depth = 0;
+    while (sourceParents.has(root)) {
+      root = sourceParents.get(root);
+      depth += 1;
+    }
+    if (!roots.has(root)) roots.set(root, []);
+    roots.get(root).push({ index, depth });
+  }
+  const types = new Map();
+  for (const [root, descendants] of roots) {
+    const rootLevel = descendants.reduce((max, { depth }) => Math.max(max, depth - 1), 0);
+    if (!rootLevel || rootLevel >= typesByLevel.size) continue;
+    const typeAt = [];
+    for (let level = 0; level <= rootLevel; level += 1) {
+      const candidates = typesByLevel.get(level);
+      if (candidates?.length !== 1 || (level < rootLevel && !await canSetParent(candidates[0]))) break;
+      typeAt.push(candidates[0]);
+    }
+    if (typeAt.length !== rootLevel + 1) continue;
+    types.set(root, typeAt[rootLevel]);
+    for (const { index, depth } of descendants) {
+      parentOf.set(index, sourceParents.get(index));
+      types.set(index, typeAt[rootLevel - depth] || subtaskTypeId);
+    }
+  }
+  if (!types.size) return fallback;
+  const order = new Set();
+  for (const index of cards.keys()) {
+    const ancestors = [];
+    for (let cursor = index; cursor !== undefined && !order.has(cursor); cursor = parentOf.get(cursor)) ancestors.push(cursor);
+    for (const ancestor of ancestors.reverse()) order.add(ancestor);
+  }
+  return { parentOf, types, order: [...order],
+    skippedParents: cards.reduce((count, card) => count + cardParentIds(card).length, 0) - parentOf.size };
 }
 
 export async function createJiraIssues(credentials, projectKey, issueTypeId, cards, request, subtaskTypeId) {
@@ -152,13 +200,34 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   if (subtaskTypeId && (subtaskTypeId === issueTypeId || !/^[1-9]\d{0,15}$/.test(subtaskTypeId))) {
     throw new Error('Choose a Jira subtask type');
   }
-  const { parentOf, order, skippedParents } = planJiraSubtasks(cards, subtaskTypeId);
+  let hierarchy = planJiraSubtasks(cards, subtaskTypeId);
   const client = jiraApiClient(credentials, request);
   const { cloud, post } = client;
+  if (hierarchy.parentOf.size) {
+    const createTypes = await listCreateIssueTypes(credentials, projectKey, request, true);
+    if (!createTypes.some(type => type.id === subtaskTypeId && type.subtask)) throw new Error('Choose a Jira subtask type');
+    const children = new Set(hierarchy.parents.map(({ index }) => index));
+    if (cloud && hierarchy.parents.some(({ parent }) => children.has(parent))) {
+      const levels = await listJiraCloudCreateHierarchy(client, projectKey, createTypes);
+      if (levels.some(type => type.id === issueTypeId && type.hierarchyLevel === 0) &&
+          levels.some(type => type.id === subtaskTypeId && type.hierarchyLevel === -1)) {
+        const parentFields = new Map();
+        async function canSetParent(typeId) {
+          if (!parentFields.has(typeId)) {
+            const fields = await availableCreateFields(client, projectKey, typeId, new Set(['parent']));
+            parentFields.set(typeId, fields.has('parent'));
+          }
+          return parentFields.get(typeId);
+        }
+        hierarchy = await planJiraCloudHierarchy(cards, hierarchy, levels, issueTypeId, subtaskTypeId, canSetParent);
+      }
+    }
+  }
+  const { parentOf, order, skippedParents } = hierarchy;
   const base = `/rest/api/${cloud ? '3' : '2'}`;
   const requestedByType = new Map();
   const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking }, index) => {
-    const typeId = parentOf.has(index) ? subtaskTypeId : issueTypeId;
+    const typeId = hierarchy.types?.get(index) || (parentOf.has(index) ? subtaskTypeId : issueTypeId);
     if (!requestedByType.has(typeId)) requestedByType.set(typeId, new Set());
     const requested = requestedByType.get(typeId);
     const summary = typeof title === 'string' ? title.trim() : '';
@@ -201,10 +270,6 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names };
   });
 
-  if (parentOf.size) {
-    const types = await listCreateIssueTypes(credentials, projectKey, request, true);
-    if (!types.some(type => type.id === subtaskTypeId && type.subtask)) throw new Error('Choose a Jira subtask type');
-  }
   const availableByType = new Map();
   for (const [typeId, requested] of requestedByType) {
     availableByType.set(typeId, requested.size

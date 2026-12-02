@@ -98,6 +98,28 @@ function tableRow(line, keep) {
   return { header, cells };
 }
 
+// Keep only documented plain-text options. They are encoded in fence
+// metadata, never emitted as HTML or interpreted as styling by WeKan.
+export function jiraCodeMacroLanguage(options, macro) {
+  if (typeof options !== 'string' || options.length > 512 || !options.includes('=') || !options.isWellFormed()) return false;
+  const seen = new Set();
+  const parts = options.split('|');
+  let language = macro === 'noformat' ? 'noformat' : 'text';
+  if (macro === 'code' && /^[a-z0-9_+.#-]{1,32}$/i.test(parts[0]) && parts[0].toLowerCase() !== 'noformat') {
+    language = parts.shift().toLowerCase();
+  }
+  for (const part of parts) {
+    const match = /^(title|borderStyle|borderWidth|borderColor|bgColor|titleBGColor)=([^{}<>\x00-\x1f\x7f]+)$/.exec(part);
+    if (!match || seen.has(match[1])) return false;
+    const [, name, value] = match;
+    if (name === 'borderStyle' && !/^(?:solid|dashed|dotted|double|none)$/.test(value)) return false;
+    if (name === 'borderWidth' && !/^\d{1,2}(?:px)?$/.test(value)) return false;
+    if (name.endsWith('Color') && !/^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(value)) return false;
+    seen.add(name);
+  }
+  return language;
+}
+
 export function jiraWikiToMarkdown(value) {
   if (typeof value !== 'string' || !value) return '';
   const kept = [];
@@ -108,6 +130,11 @@ export function jiraWikiToMarkdown(value) {
   let text = value.replace(/\r\n?/g, '\n');
   // Blocks whose content is literal, first.
   text = text.replace(/\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\1\}/g, (all, macro, options, body) => {
+    const language = jiraCodeMacroLanguage(options, macro);
+    if (language) {
+      const info = language + ' jira-macro:' + encodeURIComponent(options);
+      return `\n${keep(fence(body.replace(/^\n/, ''), info, { preserveBlankLines: true }))}\n`;
+    }
     if (macro === 'noformat') {
       const block = options === undefined
         ? fence(body.replace(/^\n/, ''), 'noformat', { preserveBlankLines: true })
@@ -127,6 +154,12 @@ export function jiraWikiToMarkdown(value) {
     const quote = restore(wikiBlocks(body, keep)).replace(/^\n+|\n+$/g, '')
       .split('\n').map(line => line ? `> ${line}` : '>').join('\n');
     return `\n${keep(quote)}\n`;
+  });
+  text = text.replace(/\{panel(?::([^}]*))?\}\n([\s\S]*?)\n\{panel\}/g, (all, options, body) => {
+    if (options !== undefined && !jiraCodeMacroLanguage(options, 'noformat')) return all;
+    const content = restore(wikiBlocks(body, keep)).trim();
+    if (!content) return all;
+    return `\n${keep(`<!-- jira-panel:${encodeURIComponent(options || '')} -->\n\n${content}\n\n<!-- /jira-panel -->`)}\n`;
   });
   return restore(wikiBlocks(text, keep)).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
 }
@@ -393,9 +426,21 @@ export function jiraAdfExpandTitle(attrs) {
   return typeof attrs?.title === 'string' && !/[\x00-\x1f\x7f]/.test(attrs.title) ? attrs.title : undefined;
 }
 
+export function jiraAdfExpandMedia(node) {
+  return ['mediaSingle', 'mediaGroup'].includes(node?.type) && Array.isArray(node.content) &&
+    node.content.length > 0 && (node.type !== 'mediaSingle' || node.content.length === 1) &&
+    node.content.every(child => child?.type === 'media' && typeof child.attrs?.id === 'string');
+}
+
+export const jiraAdfPanelTypes = Object.freeze(['info', 'note', 'warning', 'success', 'error']);
+export const jiraAdfPanelBlocks = Object.freeze(['paragraph', 'heading', 'bulletList', 'orderedList']);
+
+const expandMediaMarker = Symbol();
+
 // Convert Markdown-capable nodes before the plain reader joins the document.
 function adfWithMarkdown(node, readText, alternateListMarker = false) {
   if (!node || typeof node !== 'object') return node;
+  if (node[expandMediaMarker]) return { type: 'text', text: node[expandMediaMarker] };
   if (node.type === 'mention' || node.type === 'emoji') {
     const isMention = node.type === 'mention';
     const attrs = isMention ? jiraAdfMentionAttributes(node.attrs) : jiraAdfEmojiAttributes(node.attrs);
@@ -448,7 +493,14 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
     const list = adfListToMarkdown(node, readText, alternateListMarker);
     return { type: 'text', text: `\n${list}\n\n` };
   }
-  const content = adfMarkdownContent(node.content, readText);
+  let mediaIndex = 0;
+  const children = node.type === 'expand' ? node.content.map(child => jiraAdfExpandMedia(child)
+    ? { [expandMediaMarker]: '\x60[Jira media ' + (++mediaIndex) + ']\x60' } : child) : node.content;
+  const content = adfMarkdownContent(children, readText);
+  if (node.type === 'panel' && jiraAdfPanelTypes.includes(node.attrs?.panelType)) {
+    const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');
+    return { type: 'text', text: `\n<div data-jira-panel="${node.attrs.panelType}">\n\n${body}\n\n</div>\n\n` };
+  }
   if (node.type === 'expand') {
     const title = jiraAdfExpandTitle(node.attrs);
     const html = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };

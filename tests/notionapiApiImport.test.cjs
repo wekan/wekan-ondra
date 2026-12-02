@@ -525,12 +525,13 @@ test('Notion can assemble a page beyond the per-run download budget over two syn
   const first = '00aa1234-1234-1234-1234-123456789ab3';
   const second = '00aa1234-1234-1234-1234-123456789ab4';
   const marker = value => `<unknown url="https://www.notion.so/${value}"/>`;
+  let secondSize = 2560 * 1024;
   const request = async (target, { method }) => {
     if (method === 'POST') return { results: [{ ...card, last_edited_time: '2026-12-01T10:00:00Z' }], has_more: false };
     if (!target.includes('/markdown?')) return source;
     const block = new URL(target).pathname.split('/')[3];
     const markdown = block === card.id ? [marker(first), marker(second)].join('\n')
-      : 'x'.repeat(block === first ? 3 * 1024 * 1024 : 1536 * 1024);
+      : 'x'.repeat(block === first ? 3 * 1024 * 1024 : secondSize);
     const unknown = block === card.id ? [first, second] : [];
     return { object: 'page_markdown', id: block, markdown, truncated: unknown.length > 0, unknown_block_ids: unknown };
   };
@@ -538,12 +539,13 @@ test('Notion can assemble a page beyond the per-run download budget over two syn
   assert.ok(partial.bodyCheckpoint);
   assert.equal(partial.pages[0].bodyOmitted, 'limit');
   const complete = await fetchForSync(credentials, id, request, ['description'], partial.nextBodyAfter, partial.bodyCheckpoint);
-  assert.equal(complete.pages[0].body.length, 4608 * 1024 + 1);
+  assert.equal(complete.pages[0].body.length, 5632 * 1024 + 1);
   assert.equal(complete.pages[0].bodyOmitted, undefined);
   assert.equal(complete.bodyCheckpoint, undefined);
 
+  secondSize = 3 * 1024 * 1024;
   const imported = await fetch(credentials, id, request, ['description'], { importBodyAfter: '' });
-  assert.equal(imported.pages[0].body.length, 4608 * 1024 + 1);
+  assert.equal(imported.pages[0].body.length, 6 * 1024 * 1024 + 1);
   assert.equal(imported.pages[0].bodyOmitted, undefined);
   assert.equal(imported.nextImportBodyAfter, null);
 });
@@ -805,4 +807,30 @@ test('Notion batch fetch can resume a saved cursor and report completion', async
   }, 8, { progress, onProgress: checkpoint => checkpoints.push(checkpoint) });
   assert.equal(doc.pages[0].body, 'Saved');
   assert.deepEqual(checkpoints, [{ cursor: null, document: doc }]);
+});
+
+test('Notion Sync resumes a rollup with more than 25 unverified external pages', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/notionapi.js');
+  const remoteSource = '00aa1234-1234-1234-1234-123456789ab4';
+  const remotePages = Array.from({ length: 26 }, (_, index) => ({
+    id: '00aa1234-1234-1234-1234-' + String(index).padStart(12, '0'),
+  }));
+  const schema = { ...source, properties: { ...source.properties, Dependencies: { type: 'rollup' } } };
+  const seen = [];
+  const request = async (url, { method }) => {
+    if (method === 'POST') return { results: [{ ...card, properties: { ...card.properties,
+      Dependencies: { rollup: { type: 'array', array: [{ type: 'relation', relation: remotePages }] } },
+    } }], has_more: false };
+    if (url.endsWith(`/data_sources/${id}`)) return schema;
+    const target = new URL(url).pathname.split('/').at(-1);
+    seen.push(target);
+    return { object: 'page', id: target, parent: { data_source_id: remoteSource } };
+  };
+  const first = await fetchForSync(credentials, id, request, ['dependencies']);
+  assert.equal(first.pages[0].crossRelations, undefined);
+  assert.equal(first.rollupCheckpoint.targets.length, 25);
+  const resumed = await fetchForSync(credentials, id, request, ['dependencies'], '', undefined, first.rollupCheckpoint);
+  assert.deepEqual(seen, remotePages.map(page => page.id));
+  assert.deepEqual(resumed.pages[0].crossRelations, remotePages.map(page => ({ sourceId: remoteSource, pageId: page.id })));
+  assert.equal(resumed.rollupCheckpoint, undefined);
 });

@@ -27,7 +27,7 @@ function harness(responses, extras = {}) {
       calls.push({ url, options });
       const response = responses.shift();
       if (!response) throw new Error('Unexpected request');
-      return { ok: true, headers: new Headers(response.headers || {}), json: async () => response.body };
+      return { ok: (response.status || 200) < 400, status: response.status || 200, headers: new Headers(response.headers || {}), json: async () => response.body };
     } };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(root, 'server/lib/listSyncFetch.js'), 'utf8')
@@ -265,6 +265,9 @@ test('selected OpenProject milestone dates distinguish null from missing and rej
   assert.deepEqual(addIssueDueDates('openproject', { _embedded: { elements } }, tasks), [
     { externalId: '1', dueDate: '2028-02-29' }, { externalId: '2', dueDate: '' }, { externalId: '3' },
   ]);
+  assert.deepEqual(addIssueDueDates('openproject', { _embedded: { elements } }, tasks, 'startDate'), [
+    { externalId: '1', startDate: '' }, { externalId: '2', startDate: '' }, { externalId: '3' },
+  ]);
   elements[0].date = '2028-02-30';
   assert.throws(() => addIssueDueDates('openproject', { _embedded: { elements } }, tasks), /invalid due date/);
 });
@@ -334,8 +337,9 @@ test('OpenProject write-back requires a version and sends the selected fields to
 
 test('OpenProject milestone write-back clears its date through the milestone field', async () => {
   const { context, calls } = harness([{ body: { id: 41, date: null } }]);
-  await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41, lockVersion: 2, date: '2028-03-01' },
-    { dueDate: '' });
+  const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41, lockVersion: 2, date: '2028-03-01' },
+    { dueDate: '', startDate: '2028-02-29' });
+  assert.match(warning, /milestones do not have a start date/);
   assert.deepEqual(JSON.parse(calls[0].options.body), { lockVersion: 2, date: null });
 });
 
@@ -468,4 +472,121 @@ test('OpenProject priority write-back ignores choices outside the priority resou
   assert.match(await context.updateOpenProjectWorkPackage(config, credential, workPackage, { priority: 'High' }),
     /priority as a unique allowed value/);
   assert.equal(calls.length, 1);
+});
+
+test('OpenProject writes a work package type only after the versioned form confirms it', async () => {
+  const credential = { token: 'fixture' };
+  const workPackage = { id: 41, lockVersion: 7 };
+  const href = '/api/v3/types/6';
+  const type = { href };
+  const choices = { body: { _embedded: { schema: {
+    type: { writable: true, _links: { allowedValues: [{ href, title: 'Bug' }] } },
+  } } } };
+  const confirmed = schema => ({ body: { _type: 'Form', _embedded: {
+    schema, validationErrors: {}, payload: { _links: { type } },
+  } } });
+  const valid = harness([choices, confirmed({ dueDate: { type: 'Date' } }),
+    { body: { id: 41, _links: { type } } }]);
+  assert.equal(await valid.context.updateOpenProjectWorkPackage(config, credential, workPackage, { type: 'Bug' }), undefined);
+  assert.deepEqual(valid.calls.map(call => [call.options.method, JSON.parse(call.options.body)]), [
+    ['POST', { lockVersion: 7 }],
+    ['POST', { lockVersion: 7, _links: { type } }],
+    ['PATCH', { lockVersion: 7, _links: { type } }],
+  ]);
+  const incompatible = harness([choices, confirmed({ date: { type: 'Date' } }),
+    { body: { id: 41, subject: 'Independent edit' } }]);
+  assert.match(await incompatible.context.updateOpenProjectWorkPackage(config, credential, workPackage,
+    { type: 'Bug', title: 'Independent edit' }), /compatible work package type/);
+  assert.deepEqual(JSON.parse(incompatible.calls[2].options.body), { lockVersion: 7, subject: 'Independent edit' });
+  const filtered = harness([]);
+  await assert.rejects(filtered.context.updateOpenProjectWorkPackage({ ...config, filterId: '4' },
+    credential, workPackage, { type: 'Bug' }), /unfiltered list/);
+  assert.equal(filtered.calls.length, 0);
+});
+
+test('OpenProject writes or clears a budget through the current project edit form', async () => {
+  const { openProjectBudgetLinks } = await import('../models/lib/apiImport/openproject.js');
+  const budgetPath = '/api/v3/projects/10/budgets';
+  const href = '/api/v3/budgets/12';
+  const workPackage = { id: 41, lockVersion: 7, _links: { project: { href: '/api/v3/workspaces/10' } } };
+  const form = (path, writable = true) => ({ body: { _embedded: { schema: {
+    budget: { writable, _links: { allowedValues: { href: path } } },
+  } } } });
+  const catalog = { body: { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+    { _type: 'Budget', subject: 'Operations', id: 12, _links: { self: { href } } },
+  ] } } };
+  const confirmed = href => ({ body: { id: 41, _links: { budget: { href } } } });
+  const credential = { token: 'fixture' };
+  const valid = harness([form(budgetPath), catalog, confirmed(href)], { openProjectBudgetLinks });
+  assert.equal(await valid.context.updateOpenProjectWorkPackage(config, credential, workPackage, { budget: 'Operations' }), undefined);
+  assert.equal(new URL(valid.calls[1].url).pathname, budgetPath);
+  assert.deepEqual(JSON.parse(valid.calls[2].options.body), { lockVersion: 7, _links: { budget: { href } } });
+  const clear = harness([form(budgetPath), confirmed(null)]);
+  await clear.context.updateOpenProjectWorkPackage(config, credential, workPackage, { budget: null });
+  assert.deepEqual(JSON.parse(clear.calls[1].options.body), { lockVersion: 7, _links: { budget: { href: null } } });
+  const foreign = harness([form('/api/v3/projects/11/budgets')]);
+  assert.match(await foreign.context.updateOpenProjectWorkPackage(config, credential, workPackage, { budget: 'Operations' }),
+    /not report this budget/);
+  assert.equal(foreign.calls.length, 1);
+});
+
+test('Jira Sync discovers and reads one Start date field on Cloud and Data Center', async () => {
+  const { addIssueDueDates } = require('../models/lib/listSyncIssueDueDates');
+  const field = { id: 'customfield_105', name: 'Start date', schema: { type: 'date' } };
+  const issues = [
+    { key: 'DEMO-1', fields: { [field.id]: '2028-02-29', duedate: '2028-03-01' } },
+    { key: 'DEMO-2', fields: { [field.id]: null } },
+    { key: 'DEMO-3', fields: {} },
+  ];
+  for (const [url, version, result] of [
+    ['https://demo.atlassian.net', 3, { issues, isLast: true }],
+    ['https://jira.example.test', 2, { issues, startAt: 0, total: issues.length }],
+  ]) {
+    const source = { url, projectKey: 'DEMO', fields: ['startDate'] };
+    const { context, calls } = harness([{ body: [field] }, { body: result }]);
+    const raw = await context.fetchJiraIssues(source, { token: 'fixture', username: 'test@example.test' });
+    assert.equal(new URL(calls[0].url).pathname, `/rest/api/${version}/field`);
+    assert.match(new URL(calls[1].url).searchParams.get('fields'), /customfield_105/);
+    const tasks = issues.map(issue => ({ externalId: issue.key }));
+    assert.deepEqual(addIssueDueDates('jira', raw, tasks, 'startDate'), [
+      { externalId: 'DEMO-1', startDate: '2028-02-29', startDateMapping: field.id },
+      { externalId: 'DEMO-2', startDate: '', startDateMapping: field.id }, tasks[2],
+    ]);
+    const ambiguous = harness([{ body: [field, { ...field, id: 'customfield_106' }] }]);
+    await assert.rejects(ambiguous.context.fetchJiraIssues(source, { token: 'fixture', username: 'test@example.test' }),
+      /one visible date field/);
+    assert.equal(ambiguous.calls.length, 1);
+  }
+  assert.throws(() => addIssueDueDates('jira', { jiraStartDateFieldId: field.id,
+    issues: [{ key: 'DEMO-1', fields: { [field.id]: '2028-02-30' } }] }, [], 'startDate'), /invalid start date/);
+});
+
+test('Jira start date writes require edit metadata and an unchanged remote field', async () => {
+  const field = 'customfield_105';
+  const issue = { id: '10', key: 'DEMO-1', fields: { [field]: '2028-02-29' } };
+  const credential = { token: 'fixture' };
+  const source = { url: 'https://jira.example.test', projectKey: 'DEMO' };
+  const metadata = (operations, required = false) => ({ body: {
+    fields: { [field]: { schema: { type: 'date' }, operations, required } },
+  } });
+  const extras = { require };
+  for (const [responses, value, expected, skippedStartDate = false] of [
+    [[metadata(['set']), { body: issue }, { status: 204 }], '2028-03-04', true],
+    [[metadata(['set']), { body: { ...issue, fields: { [field]: '2028-03-02' } } }], '2028-03-04', false],
+    [[metadata([])], '2028-03-04', false, true],
+    [[metadata(['set'], true)], null, false, true],
+  ]) {
+    const { context, calls } = harness(responses, extras);
+    const result = await context.updateJiraIssue(source, credential, issue, { [field]: value }, async () => true, undefined, field);
+    assert.deepEqual({ ...result }, { updated: expected, skippedStartDate });
+    assert.equal(calls.some(call => call.options.method === 'PUT'), expected);
+  }
+  const current = { ...issue, fields: { ...issue.fields, summary: 'Old' } };
+  const { context, calls } = harness([{ status: 404 }, { body: current }, { status: 204 }], extras);
+  const updated = await context.updateJiraIssue(source, credential, current, {
+    summary: 'New', [field]: '2028-03-04',
+  }, async () => true, undefined, field);
+  assert.deepEqual({ ...updated }, { updated: true, skippedStartDate: true });
+  assert.deepEqual(JSON.parse(calls[2].options.body), { fields: { summary: 'New' } });
+
 });

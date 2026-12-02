@@ -15,13 +15,13 @@
 const { apiImportService } = require('./apiImportServices');
 
 const SYNC_PROVIDERS = {
-  jira: { writeBack: ['title', 'description', 'due-date', 'scrum-estimate'] },
+  jira: { writeBack: ['title', 'description', 'card-start', 'due-date', 'scrum-estimate'] },
   github: { name: 'GitHub' },
   gitlab: { name: 'GitLab', writeBack: [] },
   gitea: { name: 'Gitea' },
   forgejo: { name: 'Forgejo' },
   openproject: { writeBack: ['title', 'description', 'card-start', 'due-date',
-    'sync-original-time', 'sync-remaining-time', 'scrum-estimate'] },
+    'sync-original-time', 'sync-remaining-time', 'scrum-estimate', 'type', 'billing-budget'] },
   mstodo: { url: 'https://graph.microsoft.com', sign: 'token', writeBack: ['title', 'description', 'due-date', 'card-start'] },
   googletasks: { url: 'https://tasks.googleapis.com', sign: 'token', writeBack: ['title', 'description', 'due-date'] },
   todoistapi: { url: 'https://api.todoist.com', sign: 'token', writeBack: ['title', 'description', 'comments'] },
@@ -55,7 +55,7 @@ const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => 
 
 const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
 const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'googletasks', 'wrikeapi', 'mondayapi'];
-const CALENDAR_START_DATE_SOURCES = ['openproject', 'redmineapi', 'wrikeapi', 'mondayapi'];
+const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi'];
 const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi'];
 const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi'];
 
@@ -134,7 +134,7 @@ const { OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN
 function listSyncFields(type) {
   if (!SYNC_CAPABLE_SOURCES.includes(type)) return [];
   const planning = SOURCE_PLANNING[type] || [];
-  if (type === 'jira') return ['title', 'description', 'dueDate', 'spentTime', 'estimate',
+  if (type === 'jira') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', 'estimate',
     'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraVoterIdentities', 'jiraHistory', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
   if (type === 'openproject') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', ...planning,
     'dependencies', 'subtasks', 'comments', 'labels', 'timeEntries', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',

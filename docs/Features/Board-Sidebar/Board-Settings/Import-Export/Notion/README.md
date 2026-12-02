@@ -38,7 +38,8 @@ mapping when **Labels** is selected.
 The full-board import page fetches page contents in batches. If the fetch
 leaves page contents pending, click **Fetch** again on the same page to
 continue before importing the board. The first page in a batch can supply
-up to 5 MiB of Markdown across its responses.
+up to 7 MiB of Markdown across its responses. List Sync uses a 6 MiB
+limit because it also keeps the source value for conflict detection.
 
 After reloading the same tab, enter the same Notion token and select the
 same source and fields to continue. WeKan compresses the checkpoint when
@@ -54,8 +55,10 @@ To create several boards at once, select multiple data sources and click
 contents and reports any missing content through its import report. If a
 fetch pauses, that source stays available to retry. Repeat the import with the
 same source, token, and selected fields within one hour to continue from its
-server checkpoint. Each source checkpoint can hold up to 64 MiB before
-compression.
+server checkpoint. Each source checkpoint can hold up to 256 MiB of decoded
+data and 64 MiB after compression and storage encoding. If an incomplete
+source exceeds either limit, WeKan reports that it is too large to import
+and leaves it available for a smaller import.
 
 When importing into an existing board, choose **Notion (API)** in the
 destination's import menu. WeKan fetches up to eight batches at a time.
@@ -103,8 +106,9 @@ Incomplete rollups preserve existing assignments.
 
 With **Dependencies** selected, a rollup named **Dependencies** or
 **Related pages** can supply links to pages in the same or another data
-source. WeKan verifies up to 25 distinct external target pages per run.
-Targets already verified through a direct relation use no page lookups,
+source. WeKan verifies up to 25 new external targets per run. A later run
+can resume the same verification within one hour using the same list and
+credentials. Targets already verified through a direct relation use no page lookups,
 even when that relation appears on another page of the source.
 An empty or incomplete rollup, or a target that cannot be verified,
 keeps existing links intact.

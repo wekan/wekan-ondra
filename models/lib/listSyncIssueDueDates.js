@@ -13,10 +13,16 @@ function addIssueDueDates(type, raw, tasks, syncField = 'dueDate') {
     // OpenProject milestones expose "date" instead of "dueDate", including null.
     const fields = jira ? issue.fields : issue;
     let field = syncField;
-    if (jira) field = 'duedate';
+    if (jira) {
+      field = syncField === 'startDate' ? raw.jiraStartDateFieldId : 'duedate';
+      if (syncField === 'startDate' && !/^customfield_[1-9]\d{0,15}$/.test(field || '')) continue;
+    }
     else if (redmine) field = syncField === 'startDate' ? 'start_date' : 'due_date';
     else if (type === 'openproject' && Object.hasOwn(issue, 'date')) {
-      if (syncField === 'startDate') continue;
+      if (syncField === 'startDate') {
+        dates.set(String(issue.id), '');
+        continue;
+      }
       field = 'date';
     }
     const date = fields?.[field];
@@ -27,7 +33,8 @@ function addIssueDueDates(type, raw, tasks, syncField = 'dueDate') {
     dates.set(String(jira ? issue.key : issue.id), date ?? '');
   }
   return tasks.map(task => dates.has(String(task.externalId))
-    ? { ...task, [syncField]: dates.get(String(task.externalId)) } : task);
+    ? { ...task, [syncField]: dates.get(String(task.externalId)),
+      ...(jira && syncField === 'startDate' ? { startDateMapping: raw.jiraStartDateFieldId } : {}) } : task);
 }
 
 function asanaDate(task, field) {

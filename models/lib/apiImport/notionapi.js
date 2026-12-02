@@ -1,4 +1,4 @@
-import { isNotionId } from '../notionApiFormat.js';
+import { isNotionId, MAX_NOTION_IMPORT_MARKDOWN_BYTES } from '../notionApiFormat.js';
 
 const API = 'https://api.notion.com/v1';
 const MAX_RESULTS = 10000;
@@ -104,7 +104,7 @@ const MAX_BODY_PAGES = 100;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 // A synced card also stores a source baseline. Keep the assembled value well
 // below half of MongoDB's document limit even when the baseline repeats it.
-const MAX_PAGE_BYTES = 5 * 1024 * 1024;
+const MAX_SYNC_PAGE_BYTES = 6 * 1024 * 1024;
 
 function unknownBlockReference(url, ids) {
   // Notion uses hyphenated UUIDs and compact UUIDs in links. Match the
@@ -163,7 +163,7 @@ async function recoverPageMarkdown(getMarkdown, id, maxPageBytes, ancestors = []
 }
 
 async function readPageBodies(get, pages, after, resume, forSync) {
-  const maxPageBytes = MAX_PAGE_BYTES;
+  const maxPageBytes = forSync ? MAX_SYNC_PAGE_BYTES : MAX_NOTION_IMPORT_MARKDOWN_BYTES;
   let total = 0;
   let received = 0;
   let downloadBudget = MAX_BODY_BYTES;
@@ -374,11 +374,11 @@ async function pagePeople(get, page, name, state, isRollup) {
   return { emails: [...emails], complete };
 }
 
-export function fetchForSync(credentials, id, request, fields = ['title', 'description'], after = '', resume) {
-  return fetch(credentials, id, request, fields, { forSync: true, after, resume });
+export function fetchForSync(credentials, id, request, fields = ['title', 'description'], after = '', resume, rollupResume) {
+  return fetch(credentials, id, request, fields, { forSync: true, after, resume, rollupResume });
 }
 
-export async function fetch(credentials, id, request, fields, { forSync = false, after, resume, importBodyAfter } = {}) {
+export async function fetch(credentials, id, request, fields, { forSync = false, after, resume, rollupResume, importBodyAfter } = {}) {
   if (!isNotionId(id)) throw new Error('Choose a Notion data source');
   const get = notionRequest(credentials, request);
   const source = await get(`data_sources/${id}`);
@@ -467,7 +467,10 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
       }
     }
   }
-  const rollupTargets = new Map();
+  const previousRollupTargets = rollupResume?.sourceId === id ? rollupResume.targets : [];
+  const rollupTargets = new Map(previousRollupTargets);
+  let rollupLookups = 0;
+  let rollupDeferred = false;
   const rollupReads = { rateLimited: false, nextRequestAt: 0 };
   const statusType = source.properties[status]?.type;
   const seen = new Set();
@@ -492,6 +495,7 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
     let links = includeRelations && relationsComplete ? await pageRelations(get, row, relations, forSync) : undefined;
     const checkedRollupSources = new Set();
     if (links && relationRollups.length) {
+      let complete = true;
       const ids = new Set(links.relations);
       const directTargets = new Set(links.crossRelations.map(target => target.pageId));
       for (const name of relationRollups) {
@@ -510,16 +514,22 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
               continue;
             }
             const knownParent = directRollupParents.get(link.id);
-            if (!knownParent && !rollupTargets.has(link.id) && rollupTargets.size < 25) {
-              const target = await getNotionDetail(get, `pages/${link.id}`, rollupReads);
-              const parent = target?.parent?.data_source_id;
-              rollupTargets.set(link.id, target?.object === 'page' && target.id === link.id &&
-                !target.in_trash && !target.archived && isNotionId(parent) ? parent : null);
+            if (!knownParent && !rollupTargets.has(link.id)) {
+              if (rollupLookups < 25 && rollupTargets.size < MAX_RESULTS && !rollupReads.rateLimited) {
+                rollupLookups += 1;
+                const target = await getNotionDetail(get, `pages/${link.id}`, rollupReads);
+                const parent = target?.parent?.data_source_id;
+                if (!rollupReads.rateLimited) {
+                  rollupTargets.set(link.id, target?.object === 'page' && target.id === link.id &&
+                    !target.in_trash && !target.archived && isNotionId(parent) ? parent : null);
+                }
+              }
+              if (!rollupTargets.has(link.id)) rollupDeferred = true;
             }
             const parent = knownParent || rollupTargets.get(link.id);
             if (!parent || parent === id) {
-              links = undefined;
-              break;
+              complete = false;
+              continue;
             }
             checkedRollupSources.add(parent);
             if (!links.crossRelations.some(target => target.sourceId === parent && target.pageId === link.id)) {
@@ -530,7 +540,8 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
         }
         if (!links) break;
       }
-      if (links) links.relations = [...ids];
+      if (links && complete) links.relations = [...ids];
+      else links = undefined;
     }
     const formula = props[description]?.formula;
     const descriptionText = formulaDescription
@@ -573,6 +584,10 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
   const bodyState = fields?.includes('description') || (!forSync && !fields?.length)
     ? await readPageBodies(get, normalized, forSync ? after : importBodyAfter, resume, forSync) : undefined;
   return {
+    ...(rollupDeferred && rollupTargets.size ? { rollupCheckpoint: {
+      sourceId: id, startedAt: rollupResume?.sourceId === id ? rollupResume.startedAt : Date.now(),
+      targets: [...rollupTargets],
+    } } : {}),
     ...(forSync && bodyState ? { nextBodyAfter: bodyState.nextBodyAfter, bodyCheckpoint: bodyState.checkpoint } : {}),
     ...(importBodyAfter !== undefined ? { nextImportBodyAfter: bodyState?.limited ? bodyState.nextBodyAfter : null } : {}),
     source: {

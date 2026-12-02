@@ -13,10 +13,10 @@ const sanitizeInput = new Function('require', sanitizerSource
   .replace(/export /g, '') + '\nreturn sanitizeInput;')(require);
 const sanitizeTransferValue = new Function(read('models/lib/importExportBoundary.js')
   .replace(/export \{[^}]+\};/, '') + '\nreturn sanitizeTransferValue;')();
-const secureTransfer = new Function('sanitizeTransferValue', 'sanitizeInput', 'require',
+const secureTransfer = new Function('sanitizeTransferValue', 'sanitizeInput', 'randomUUID', 'require',
   read('server/lib/secureTransfer.js').replace(/^import .*;$/gm, '')
     .replace('export default secureTransfer;', '').replace(/export /g, '')
-    + '\nreturn secureTransfer;')(sanitizeTransferValue, sanitizeInput,
+    + '\nreturn secureTransfer;')(sanitizeTransferValue, sanitizeInput, require('node:crypto').randomUUID,
   () => ({ record() {} }));
 const source = read('models/exporter.js');
 const method = source.slice(source.indexOf('  async buildStream(res) {'), source.indexOf('  async buildCsv('));
@@ -140,6 +140,30 @@ function response() {
     }), [{ description: 'Warning' }]);
     assert.equal(sanitizeInput('<span style="color:red;position:fixed">One</span><span style="position:fixed">Two</span>',
       { allowJiraTextColor: true }), '<span style="color:red">One</span>Two');
+    const inlineMarks = '<u class="discard">Underlined</u> H<sub>2</sub>O x<sup>2</sup> <cite>Handbook</cite>';
+    const cleanMarks = '<u>Underlined</u> H<sub>2</sub>O x<sup>2</sup> ';
+    for (const jiraCloud of [false, true]) {
+      assert.deepEqual(secureTransfer([{ description: inlineMarks, title: inlineMarks }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud,
+      }), [{
+        description: cleanMarks + (jiraCloud ? 'Handbook' : '<cite>Handbook</cite>'),
+        title: 'Underlined H2O x2 Handbook',
+      }]);
+    }
+    const panel = '<!-- jira-panel:title%3DNotes -->\n\n<u>Safe</u>\n\n<!-- /jira-panel -->';
+    for (const jiraCloud of [false, true]) {
+      const [result] = secureTransfer([{ description: panel, title: panel }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud,
+      });
+      assert.equal(result.description, jiraCloud ? '<u>Safe</u>' : panel);
+      assert.equal(result.title, 'Safe');
+    }
+    const cloudPanel = '<div data-jira-panel="info">\n\nText\n\n</div>';
+    const [exportedPanel] = secureTransfer([{
+      description: cloudPanel.replace('<div ', '<div class="discard" '), title: cloudPanel,
+    }], { direction: 'export', source: 'export:jira-api', jiraCloud: true });
+    assert.equal(exportedPanel.description, cloudPanel);
+    assert.equal(exportedPanel.title, 'Text');
     const highlight = '<span style="background-color:#fedec8">Marked</span>';
     assert.deepEqual(secureTransfer([{ description: highlight, title: highlight }], {
       direction: 'export', source: 'export:jira-api', jiraCloud: true,

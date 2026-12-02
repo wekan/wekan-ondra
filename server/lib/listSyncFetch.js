@@ -21,7 +21,7 @@ import { validateAttachmentUrl } from '/models/lib/attachmentUrlValidation';
 import { attachRepositoryComments, rateLimitWait } from '/models/lib/listSyncIssueDetails';
 // The services' API clients, as the API import uses them (server/apiImport.js).
 import { apiImportRequest } from '/server/lib/apiImportRequest';
-import { openProjectSchemaPath, readOpenProjectHierarchyMetadata, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails } from '/models/lib/apiImport/openproject';
+import { openProjectBudgetLinks, openProjectSchemaPath, readOpenProjectHierarchyMetadata, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails } from '/models/lib/apiImport/openproject';
 import { openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId } from '/models/lib/openProjectVersions';
 import { OPENPROJECT_TIME_FIELDS, isoDurationHours, sameOpenProjectDuration } from '/models/lib/openProjectDurations';
 import { readJiraSyncComments, readJiraCloudIssueHistories, completeJiraDataCenterHistories, readJiraProjectSprints } from '/models/lib/apiImport/jira';
@@ -212,6 +212,16 @@ async function fetchJiraSprintField(base, headers) {
 // the planning reader (models/lib/jiraScrumPlanning.js jiraPlanningFields) reads.
 const sprintSchema = id => ({ [id]: { type: 'array', items: 'json', custom: JIRA_SPRINT_SCHEMA } });
 
+async function fetchJiraStartDateField(get, version) {
+  const fields = await get(`/rest/api/${version}/field`);
+  if (!Array.isArray(fields)) throw new Error('Invalid Jira field list');
+  const ids = new Set(fields.filter(field => typeof field?.name === 'string' &&
+    field.name.trim().toLowerCase() === 'start date' && field.schema?.type === 'date' &&
+    /^customfield_[1-9]\d{0,15}$/.test(field.id || '')).map(field => field.id));
+  if (ids.size !== 1) throw new Error('Jira requires one visible date field named Start date.');
+  return ids.values().next().value;
+}
+
 async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, planning = {}) {
   const issues = [], tokens = new Set();
   const url = new URL(`${base}/rest/api/3/search/jql`);
@@ -225,6 +235,7 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
     fields.push(estimateFieldId);
   }
   if (planning.sprintField) fields.push(planning.sprintField);
+  if (planning.startDateField) fields.push(planning.startDateField);
   if (planning.labels) fields.push('priority', 'components', 'versions');
   if (planning.releases || planning.labels) fields.push('fixVersions');
   if (planning.dependencies) fields.push('issuelinks');
@@ -282,6 +293,7 @@ export async function fetchJiraIssues(syncSource, credential) {
   const history = fields.includes('jiraHistory');
   const apiVersion = cloud ? 3 : 2;
   const get = async path => (await fetchJson(base + path, headers)).body;
+  const startDateField = fields.includes('startDate') ? await fetchJiraStartDateField(get, apiVersion) : undefined;
   const complete = async result => {
     if (labels && result.issues.some(issue => !Array.isArray(issue?.fields?.labels) ||
         issue.fields.labels.some(label => typeof label !== 'string' || !label.trim()))) {
@@ -305,12 +317,13 @@ export async function fetchJiraIssues(syncSource, credential) {
     }
     return {
       ...withHistory,
+      ...(startDateField ? { jiraStartDateFieldId: startDateField } : {}),
       ...(projectVersions ? { jiraProjectVersions: projectVersions } : {}),
       ...(fields.includes('sprint') && catalogEligible ? await readJiraProjectSprints(get, syncSource.projectKey) : {}),
       ...(voterIdentities ? { jiraVoterSnapshots: await readJiraSyncVoters(get, apiVersion, syncSource.projectKey, result.issues) } : {}),
     };
   };
-  const planning = { labels, releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
+  const planning = { startDateField, labels, releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
     subtasks: fields.includes('subtasks'), votes: fields.includes('jiraVotes'),
     sprintField: fields.includes('sprint') ? await fetchJiraSprintField(base, headers) : null };
   if (cloud) {
@@ -318,7 +331,7 @@ export async function fetchJiraIssues(syncSource, credential) {
   }
   const estimateFieldId = syncSource.estimateFieldId;
   if (estimateFieldId !== undefined && !/^customfield_\d{1,20}$/.test(estimateFieldId)) throw new Error('Invalid Jira estimate field');
-  const extraFields = [...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'fixVersions', 'versions'] : []), ...(planning.votes ? ['votes'] : [])];
+  const extraFields = [...(startDateField ? [startDateField] : []), ...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'fixVersions', 'versions'] : []), ...(planning.votes ? ['votes'] : [])];
   const selectedFields = extraFields.length ? `&fields=*navigable,${extraFields.join(',')}` : '';
   const issues = []; let total;
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
@@ -449,7 +462,7 @@ export function isJiraCloud(url) {
   return new URL(url).hostname.endsWith('.atlassian.net');
 }
 
-export async function updateJiraIssue(source, credential, issue, fields, assertCurrent, timetracking) {
+export async function updateJiraIssue(source, credential, issue, fields, assertCurrent, timetracking, startDateField) {
   if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
   if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
   const base = String(source.url || '').replace(/\/+$/, '');
@@ -457,11 +470,27 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
   const url = `${base}/rest/api/${version}/issue/${issue.id}`;
   const auth = { Authorization: jiraAuthorization(base, credential) };
   const { isDeepStrictEqual } = require('node:util');
+  let skippedStartDate = false;
+  if (startDateField) {
+    const { body: metadata } = await fetchJson(`${url}/editmeta`, { ...auth, Accept: 'application/json' })
+      .catch(error => {
+        if ([403, 404].includes(error.status)) return {};
+        throw error;
+      });
+    const date = metadata?.fields?.[startDateField];
+    if (date?.schema?.type !== 'date' || (!Array.isArray(date.operations) || !date.operations.includes('set')) ||
+        (fields[startDateField] === null && date.required !== false)) {
+      fields = { ...fields };
+      delete fields[startDateField];
+      skippedStartDate = true;
+    }
+  }
+  if (!Object.keys(fields).length && !timetracking) return { updated: false, skippedStartDate };
   const selected = Object.keys(fields);
   const requested = timetracking ? [...selected, 'timetracking'] : selected;
   const { body: current } = await fetchJson(`${url}?fields=${requested.join(',')}`, { ...auth, Accept: 'application/json' });
   if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
-      selected.some(field => !Object.hasOwn(current.fields || {}, field) || !isDeepStrictEqual(current.fields[field], issue.fields[field]))) return false;
+      selected.some(field => !Object.hasOwn(current.fields || {}, field) || !isDeepStrictEqual(current.fields[field], issue.fields[field]))) return { updated: false, skippedStartDate };
   if (timetracking) {
     const previous = issue.fields?.timetracking;
     const latest = current.fields?.timetracking;
@@ -469,14 +498,14 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
       const seconds = field + 'Seconds';
       return !Object.hasOwn(previous || {}, seconds) || !Object.hasOwn(latest || {}, seconds) || latest[seconds] !== previous[seconds];
     });
-    if (changed) return false;
+    if (changed) return { updated: false, skippedStartDate };
   }
-  if (!await assertCurrent()) return false;
+  if (!await assertCurrent()) return { updated: false, skippedStartDate };
   await writeSyncJson(url, 'PUT', auth, {
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(timetracking ? { update: { timetracking: [{ edit: timetracking }] } } : {}),
   }, true);
-  return true;
+  return { updated: true, skippedStartDate };
 }
 
 export async function updateJiraIssuePriority(source, credential, issue, name, assertCurrent) {
@@ -766,23 +795,43 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     payload.storyPoints = points;
   }
   const warnings = [];
+  if (dueField === 'date' && fields.startDate) {
+    warnings.push('OpenProject milestones do not have a start date.');
+  }
   const linkFields = [
+    ['budget', /^\/api\/v3\/budgets\/[1-9]\d*$/],
     ['status', /^\/api\/v3\/statuses\/[1-9]\d*$/],
+    ['type', /^\/api\/v3\/types\/[1-9]\d*$/],
     ['priority', /^\/api\/v3\/priorities\/[1-9]\d*$/],
   ].filter(([field]) => Object.hasOwn(fields, field));
   if (linkFields.length) {
-    if (source.statusId || source.filterId || linkFields.some(([field]) => typeof fields[field] !== 'string' || !fields[field].trim())) {
-      throw new Error('OpenProject status and priority write-back require a named value on an unfiltered list.');
+    if (source.statusId || source.filterId || linkFields.some(([field]) =>
+        !(field === 'budget' && fields.budget === null) && (typeof fields[field] !== 'string' || !fields[field].trim()))) {
+      throw new Error('OpenProject link fields require an allowed value on an unfiltered list.');
     }
     const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, { lockVersion });
     if (stillCurrent && !await stillCurrent()) return;
     for (const [field, path] of linkFields) {
       const property = form?._embedded?.schema?.[field];
-      const links = property?._links?.allowedValues;
+      let links = property?._links?.allowedValues;
+      if (field === 'budget' && property?.writable === true) {
+        if (fields.budget === null) {
+          (payload._links ||= {}).budget = { href: null };
+          continue;
+        }
+        const project = workPackage._links?.project?.href;
+        const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
+        const budgetsPath = projectId ? `/api/v3/projects/${projectId}/budgets` : undefined;
+        if (budgetsPath && links?.href === budgetsPath) {
+          links = await fetchJson(base + budgetsPath, { ...auth, Accept: 'application/hal+json' })
+            .then(({ body }) => openProjectBudgetLinks(body)).catch(() => undefined);
+          if (stillCurrent && !await stillCurrent()) return;
+        }
+      }
       const embedded = property?._embedded?.allowedValues;
       const candidates = [
         ...(Array.isArray(links) ? links : []),
-        ...(Array.isArray(embedded) ? embedded.map(value => ({ title: value?.name, href: value?._links?.self?.href })) : []),
+        ...(Array.isArray(embedded) ? embedded.map(value => ({ title: field === 'budget' ? value?.subject : value?.name, href: value?._links?.self?.href })) : []),
       ];
       const matches = new Set(candidates.filter(link => link?.title === fields[field] &&
         typeof link.href === 'string' && path.test(link.href)).map(link => link.href));
@@ -791,7 +840,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       } else {
         warnings.push(field === 'status'
           ? 'OpenProject does not report a unique allowed transition to this status.'
-          : 'OpenProject does not report this priority as a unique allowed value.');
+          : `OpenProject does not report this ${field} as a unique allowed value.`);
       }
     }
   }
@@ -817,6 +866,22 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const { remote } = OPENPROJECT_TIME_FIELDS[field];
     payload[remote] = seconds === null ? null : `PT${seconds}S`;
     estimates.push([remote, value]);
+  }
+  const type = payload._links?.type;
+  if (type) {
+    // Changing type can change fields and workflow. Preview the full update,
+    // keeping milestone conversion separate from ordinary type write-back.
+    const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, payload);
+    if (stillCurrent && !await stillCurrent()) return;
+    const { schema, payload: preview, validationErrors } = form?._embedded || {};
+    const compatibleDates = dueField === 'date' ? schema?.date?.type === 'Date'
+      : schema?.dueDate?.type === 'Date' && !schema.date;
+    if (form?._type !== 'Form' || !compatibleDates || preview?._links?.type?.href !== type.href ||
+        Object.keys(validationErrors || {}).length) {
+      delete payload._links.type;
+      if (!Object.keys(payload._links).length) delete payload._links;
+      warnings.push('OpenProject did not confirm a compatible work package type.');
+    }
   }
   const warning = warnings.join(' ') || undefined;
   if (Object.keys(payload).length === 1) return warning;
@@ -948,7 +1013,7 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
 function apiSyncFetcher(type, client, request = () => apiImportRequest) {
   // `client` and `request` are functions, read at the call: the module's
   // imports are not there yet when the table below is built in a test.
-  return async (syncSource, credential, { notionBodyResume } = {}) => {
+  return async (syncSource, credential, { notionBodyResume, notionRollupResume } = {}) => {
     if (inGrain()) throw new Error('Sync from this service is not available in Sandstorm.');
     const { apiSyncCredentials, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES } = require('/models/lib/apiSyncSources');
     const { cleanApiImportCredentials } = require('/models/lib/apiImportServices');
@@ -957,7 +1022,7 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
       const api = client();
       const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['todoistapi', 'notionapi', 'planka'].includes(type)
         ? [syncSource.fields] : [];
-      if (type === 'notionapi') fields.push(syncSource.notionBodyAfter, notionBodyResume);
+      if (type === 'notionapi') fields.push(syncSource.notionBodyAfter, notionBodyResume, notionRollupResume);
       return await (api.fetchForSync || api.fetch)(sign, String(syncSource.projectKey || ''), request(), ...fields);
     } catch (error) {
       throw syncFetchError(error);

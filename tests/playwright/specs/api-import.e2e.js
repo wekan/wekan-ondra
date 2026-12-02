@@ -363,6 +363,9 @@ test('API batch selection reports each project and keeps failed projects availab
       meteor.applyAsync = function (name, ...args) {
         if (name !== 'apiImportProjects') return originalApply.call(this, name, ...args);
         window.__projectImportCalls.push(args);
+        if (args[0][0] === 'notionapi' && args[0][2].length === 1) {
+          return Promise.resolve([{ id: 'B', ok: false, error: 'import-too-large' }]);
+        }
         return Promise.resolve([{ id: 'A', ok: true },
           { id: 'B', ok: false, error: args[0][0] === 'notionapi' ? 'history-request-retry' : 'api-import-failed' }]);
       };
@@ -387,6 +390,13 @@ test('API batch selection reports each project and keeps failed projects availab
     expect(args[2]).toEqual(['A', 'B']);
     expect(args[5]).toBe(service === 'jira');
     expect(options.noRetry).toBe(true);
+    if (service === 'notionapi') {
+      await page.locator('#api-import-token').fill('test-token');
+      await page.locator('.js-api-import-select-all').click();
+      await page.locator('.js-api-import-projects').click();
+      await expect(results.locator('.is-failed')).toContainText('too large to import');
+      await expect(page.locator('.js-api-import-item option')).toHaveText(['Second project']);
+    }
   }
 });
 
@@ -653,7 +663,48 @@ for (const [service, title] of [
 
 for (const scope of ['card', 'list']) test(`OpenProject API export sends only the selected WeKan ${scope} to the chosen project`, async ({ boardPage: page, board }) => {
   const calls = [];
+  const isMilestone = scope === 'card';
+  const dateRange = { startDate: '2026-12-03', dueDate: '2026-12-09' };
+  const typeName = isMilestone ? 'Gate' : 'Bug';
+  const boardDoc = db.findOne('boards', { _id: board.boardId });
+  const assignee = db.findOne('users', { _id: boardDoc.members[0].userId });
+  const assigneeName = assignee.profile?.fullname || assignee.username;
+  const versions = [{ href: '/api/v3/versions/4' }, { href: '/api/v3/versions/7' }];
   const server = http.createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/api/v3/work_packages/21') {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'WorkPackage', id: 21, lockVersion: 4, scheduleManually: true,
+      }));
+      return;
+    }
+    if (request.method === 'GET' && request.url.startsWith('/api/v3/workspaces/7/labels?')) {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'Collection', offset: 1, total: 1, _embedded: { elements: [
+          { _type: 'Label', id: 8, name: 'Urgent', _links: { self: { href: '/api/v3/labels/8' } } },
+        ] },
+      }));
+      return;
+    }
+    if (request.method === 'GET' && request.url.startsWith('/api/v3/workspaces/7/available_assignees?')) {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'Collection', offset: 1, total: 1, _embedded: { elements: [
+          { _type: 'User', name: assigneeName, _links: { self: { href: '/api/v3/users/11' } } },
+        ] },
+      }));
+      return;
+    }
+    if (request.method === 'GET' && request.url === '/api/v3/projects/7/budgets') {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+          { _type: 'Budget', id: 12, subject: 'Operations', _links: { self: { href: '/api/v3/budgets/12' } } },
+        ] },
+      }));
+      return;
+    }
     if (request.method === 'GET') {
       calls.push({ method: 'GET', path: new URL(request.url, 'http://localhost').pathname });
       response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
@@ -666,14 +717,37 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       calls.push({ path: request.url, method: request.method, body: JSON.parse(body) });
+      if (request.url === '/api/v3/work_packages/21/form' || request.method === 'PATCH') {
+        const result = request.method === 'PATCH'
+          ? { _type: 'WorkPackage', id: 21, scheduleManually: false }
+          : { _type: 'Form', _embedded: { schema: { scheduleManually: { writable: true } }, validationErrors: {} } };
+        response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(result));
+        return;
+      }
+      if (request.url.endsWith('/form') && JSON.parse(body)._links?.targetVersions?.length > 1) {
+        response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+          _type: 'Form', _embedded: { validationErrors: {}, payload: { _links: { targetVersions: versions } } },
+        }));
+        return;
+      }
       if (request.url.endsWith('/form')) {
         response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
-          _type: 'Form', _embedded: { schema: { estimatedTime: { writable: true }, percentageDone: { writable: scope === 'card' } } },
+          _type: 'Form', _embedded: { schema: {
+            budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/7/budgets' } } },
+            assignee: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/available_assignees' } } },
+            labels: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/labels' } } },
+            categories: { writable: true, _links: { allowedValues: [{ title: 'Incident', href: '/api/v3/categories/4' }] } },
+            projectPhase: { writable: true, _links: { allowedValues: [{ title: 'Delivery', href: '/api/v3/project_phases/9' }] } },
+            targetVersions: { writable: true, _links: { allowedValues: versions.map((link, index) => ({ ...link, title: index ? 'Later' : 'Next' })) } },
+            type: { writable: true, _links: { allowedValues: [{ title: typeName, href: '/api/v3/types/3' }] } },
+            priority: { writable: JSON.parse(body)._links?.type?.href === '/api/v3/types/3', _links: { allowedValues: [{ title: 'High', href: '/api/v3/priorities/4' }] } },
+            ...(isMilestone && JSON.parse(body)._links?.type ? { date: { type: 'Date', writable: true } } : {}),
+            estimatedTime: { writable: true }, storyPoints: { writable: true }, ignoreNonWorkingDays: { writable: true }, percentageDone: { writable: scope === 'card' } } },
         }));
         return;
       }
       const result = request.url.endsWith('/relations') ? { _type: 'Relation', id: 101 } : {
-        _type: 'WorkPackage', id: 19 + calls.filter(call => !call.path.endsWith('/form')).length, _links: { project: { href: '/api/v3/projects/7' } },
+        _type: 'WorkPackage', id: 20 + calls.filter(call => call.method === 'POST' && call.path === '/api/v3/projects/7/work_packages').length, _links: { project: { href: '/api/v3/projects/7' } },
       };
       response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(result));
     });
@@ -681,12 +755,35 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
   const url = await listenReachable(server);
   try {
     const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+    db.updateOne('boards', { _id: board.boardId }, { $set: { labels: [
+      { _id: 'work-package-label', name: 'OpenProject label: Urgent', color: 'red' },
+      { _id: 'version-label', name: 'version:Next', color: 'green' },
+      { _id: 'later-version-label', name: 'version:Later', color: 'green' },
+      { _id: 'category-label', name: 'OpenProject category: Incident', color: 'blue' },
+      { _id: 'phase-label', name: 'OpenProject phase: Delivery', color: 'yellow' },
+    ] } });
     const estimated = db.uid('estimate');
     const progress = db.uid('progress');
+    const points = db.uid('points');
+    db.insertOne('customFields', { _id: points, boardIds: [board.boardId], name: 'Story points', type: 'number' });
+    const budget = db.uid('budget');
+    db.insertOne('customFields', { _id: budget, boardIds: [board.boardId], name: 'OpenProject budget name', type: 'text' });
+    const priority = db.uid('priority');
+    const type = db.uid('type');
+    const milestone = db.uid('milestone');
+    db.insertOne('customFields', { _id: milestone, boardIds: [board.boardId], name: 'OpenProject milestone', type: 'checkbox' });
+    db.insertOne('customFields', { _id: type, boardIds: [board.boardId], name: 'OpenProject work package type', type: 'text' });
+    db.insertOne('customFields', { _id: priority, boardIds: [board.boardId], name: 'OpenProject work package priority', type: 'text' });
+    const nonWorkingDays = db.uid('nonWorkingDays');
+    const manualScheduling = db.uid('manualScheduling');
+    db.insertOne('customFields', { _id: manualScheduling, boardIds: [board.boardId], name: 'OpenProject manual scheduling', type: 'checkbox' });
+    db.insertOne('customFields', { _id: nonWorkingDays, boardIds: [board.boardId], name: 'OpenProject allow non-working days', type: 'checkbox' });
     db.insertOne('customFields', { _id: estimated, boardIds: [board.boardId], name: 'Estimated time (hours)', type: 'number' });
     db.insertOne('customFields', { _id: progress, boardIds: [board.boardId], name: 'Progress (%)', type: 'number' });
     db.updateOne('cards', { _id: card._id }, { $set: {
-      customFields: [{ _id: estimated, value: 1.5 }, { _id: progress, value: 40 }], description: 'Details to omit', startAt: new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
+      assignees: [assignee._id],
+      labelIds: ['work-package-label', 'version-label', 'category-label', 'phase-label', ...(scope === 'card' ? ['later-version-label'] : [])], customFields: [{ _id: budget, value: 'Operations' }, { _id: type, value: typeName }, { _id: milestone, value: isMilestone }, { _id: priority, value: 'High' }, { _id: estimated, value: 1.5 }, { _id: points, value: 0 }, { _id: progress, value: 40 }, { _id: nonWorkingDays, value: false },
+        ...(scope === 'list' ? [{ _id: manualScheduling, value: false }] : [])], description: 'Details to omit', startAt: isMilestone ? null : new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
     if (scope === 'list') {
       db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
         $set: { listId: card.listId, swimlaneId: card.swimlaneId, parentId: 'outside-selection', parentIds: ['outside-selection', card._id], sort: -1,
@@ -703,6 +800,10 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     if (await description.getAttribute('aria-checked') === 'true') await description.click();
     const workFields = page.locator('.js-export-field-toggle[data-field="custom-fields"]');
     if (await workFields.getAttribute('aria-checked') !== 'true') await workFields.click();
+    const labels = page.locator('.js-export-field-toggle[data-field="labels"]');
+    if (await labels.getAttribute('aria-checked') !== 'true') await labels.click();
+    const people = page.locator('.js-export-field-toggle[data-field="people"]');
+    if ((await people.getAttribute('aria-checked') === 'true') !== (scope === 'card')) await people.click();
     await page.getByText('OpenProject API', { exact: true }).click();
     const form = page.locator('details').filter({ has: page.getByText('OpenProject API', { exact: true }) }).locator('form');
     await form.locator('[name="url"]').fill(url);
@@ -722,15 +823,30 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     expect(calls).toEqual([
       { method: 'GET', path: '/api/v3/projects' },
       { path: '/api/v3/projects/7/work_packages/form', method: 'POST', body: {
-        subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09' } },
-      { path: '/api/v3/projects/7/work_packages', method: 'POST', body: {
-        subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09',
-        estimatedTime: 'PT5400S', ...(scope === 'card' ? { percentageDone: 40 } : {}),
-      } },
+        subject: 'Alpha Card', ...(isMilestone ? {} : dateRange) } },
+      { path: '/api/v3/projects/7/work_packages/form', method: 'POST', body: {
+        subject: 'Alpha Card', ...(isMilestone ? {} : dateRange), _links: { type: { href: '/api/v3/types/3' } } } },
+      { path: '/api/v3/workspaces/7/labels?offset=1&pageSize=100', method: 'GET' },
+      { path: '/api/v3/projects/7/budgets', method: 'GET' },
+      ...(scope === 'card' ? [{ path: '/api/v3/workspaces/7/available_assignees?offset=1&pageSize=100', method: 'GET' }] : []),
+      ...[...(scope === 'card' ? ['/form'] : []), ''].map(suffix => ({
+        path: '/api/v3/projects/7/work_packages' + suffix, method: 'POST', body: {
+          subject: 'Alpha Card', ...(isMilestone ? { date: '2026-12-09' } : dateRange),
+          estimatedTime: 'PT5400S', storyPoints: 0, ignoreNonWorkingDays: false,
+          _links: { type: { href: '/api/v3/types/3' }, targetVersions: scope === 'card' ? versions : versions.slice(0, 1),
+            categories: [{ href: '/api/v3/categories/4' }], labels: [{ href: '/api/v3/labels/8' }],
+            ...(scope === 'card' ? { assignee: { href: '/api/v3/users/11' } } : {}),
+            projectPhase: { href: '/api/v3/project_phases/9' }, budget: { href: '/api/v3/budgets/12' }, priority: { href: '/api/v3/priorities/4' } },
+          ...(scope === 'card' ? { percentageDone: 40 } : {}),
+        },
+      })),
       ...(scope === 'list' ? [{ path: '/api/v3/projects/7/work_packages', method: 'POST',
         body: { subject: 'Beta Card', _links: { parent: { href: '/api/v3/work_packages/21' } } } },
       { path: '/api/v3/work_packages/21/relations', method: 'POST',
-        body: { type: 'blocks', _links: { to: { href: '/api/v3/work_packages/22' } } } }] : []),
+        body: { type: 'blocks', _links: { to: { href: '/api/v3/work_packages/22' } } } },
+      { path: '/api/v3/work_packages/21', method: 'GET' },
+      { path: '/api/v3/work_packages/21/form', method: 'POST', body: { lockVersion: 4, scheduleManually: false } },
+      { path: '/api/v3/work_packages/21', method: 'PATCH', body: { lockVersion: 4, scheduleManually: false } }] : []),
     ]);
   } finally {
     await new Promise(resolve => server.close(resolve));
@@ -799,7 +915,7 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
       settings: { jiraTimeField: 'original' } });
     db.updateOne('cards', { _id: card._id }, { $set: {
       customFields: [{ _id: estimateId, value: 1.5 }],
-      description: '<span style="color:red">Review <span style="background-color:#fedec8">**Warning**</span> [now](https://example.test/guide) with `--help`</span>', startAt: new Date('2026-12-07T15:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'), labelIds: ['labelone', 'release', 'component'],
+      description: '<!-- jira-panel:title%3DReview -->\n\n<span style="color:red">Review <span style="background-color:#fedec8">**Warning**</span> [now](https://example.test/guide) with `--help`</span>. <u class="discard">Underline</u> H<sub>2</sub>O x<sup>2</sup> <cite>Handbook</cite>\n\n<!-- /jira-panel -->', startAt: new Date('2026-12-07T15:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'), labelIds: ['labelone', 'release', 'component'],
     } });
     if (listExport) db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
       $set: { listId: card.listId, swimlaneId: card.swimlaneId, sort: (card.sort || 0) - 1, parentId: 'outside-selection', parentIds: ['outside-selection', card._id],
@@ -860,7 +976,7 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
         .map(path => ({ path, method: 'GET', auth: 'Bearer test-token' })),
       { path: '/rest/api/2/issue', method: 'POST', auth: 'Bearer test-token',
         body: { fields: { project: { key: 'PROJ' }, issuetype: { id: '10000' }, summary: 'Alpha Card',
-          ...(includeDescription ? { description: '{color:red}Review *Warning* [now|https://example.test/guide] with {{--help}}{color}' } : {}),
+          ...(includeDescription ? { description: '{panel:title=Review}\n{color:red}Review *Warning* [now|https://example.test/guide] with {{--help}}{color}. +Underline+ H~2~O x^2^ ??Handbook??\n{panel}' } : {}),
           ...(dueDateAvailable ? { duedate: '2026-12-09', customfield_10400: '2026-12-07', components: [{ id: '6' }], priority: { id: '2' }, fixVersions: [{ id: '4' }], timetracking: { originalEstimate: '90m' } } : {}) } } },
       ...(listExport ? [
         { path: '/rest/api/2/issue', method: 'POST', auth: 'Bearer test-token',
@@ -1068,6 +1184,8 @@ test('Notion API fetch restores encrypted progress after reload', async ({ logge
 
 test('Notion API documents become cards in lists with their dates and labels', async ({ loggedInPage: page }) => {
   let boardId;
+  const body = '## Checklist\n- Read pressure\n  - Recovered detail\n\n' +
+    'Long Notion page. '.repeat(350000) + '\n\nEnd of imported page';
   try {
     await navigateInApp(page, '/import');
     const notion = page.locator('.js-select-import-source[data-source="notion"]');
@@ -1079,7 +1197,7 @@ test('Notion API documents become cards in lists with their dates and labels', a
     await page.locator('#import-textarea').fill(JSON.stringify({
       source: { name: 'Notion project', statuses: ['Doing', 'Done'] },
       pages: [{ id: '00aa1234-1234-1234-1234-123456789abc', title: 'Inspect pump', description: 'Computed summary',
-        body: '## Checklist\n- Read pressure\n  - Recovered detail', status: 'Doing', tags: ['Maintenance', 'Urgent'], start: '2026-11-29', due: '2026-12-03' }],
+        body, status: 'Doing', tags: ['Maintenance', 'Urgent'], start: '2026-11-29', due: '2026-12-03' }],
     }));
     await page.locator('.js-import-without-mapping').click();
     await waitForImportedBoard(page);
@@ -1088,11 +1206,44 @@ test('Notion API documents become cards in lists with their dates and labels', a
     const board = db.findOne('boards', { _id: boardId });
     const card = db.findOne('cards', { boardId, title: 'Inspect pump' });
     expect(board.title).toBe('Notion project');
-    expect(card.description).toBe('Computed summary\n\n## Checklist\n- Read pressure\n  - Recovered detail');
+    expect(card.description.length).toBe('Computed summary\n\n'.length + body.length);
+    expect(card.description.startsWith('Computed summary\n\n## Checklist')).toBe(true);
+    expect(card.description.endsWith('End of imported page')).toBe(true);
     expect(db.findOne('lists', { _id: card.listId }).title).toBe('Doing');
     expect(card.labelIds).toEqual(expect.arrayContaining(
       ['Maintenance', 'Urgent'].map(name => board.labels.find(label => label.name === name)._id)));
     expect(new Date(card.dueAt).toISOString().slice(0, 10)).toBe('2026-12-03');
+  } finally {
+    if (boardId) db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('Jira Cloud import shows media references inside expandable card descriptions', async ({ loggedInPage: page }) => {
+  let boardId;
+  try {
+    await navigateInApp(page, '/import');
+    await page.locator('.js-select-import-source[data-source="jira"]').click();
+    await page.locator('#import-textarea').fill(JSON.stringify({ issues: [{
+      key: 'PROJ-1',
+      fields: { summary: 'Check the media', status: { name: 'To do' },
+        description: { type: 'doc', version: 1, content: [{ type: 'expand',
+          attrs: { title: 'Supporting files' }, content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Read this first' }] },
+            { type: 'mediaSingle', attrs: { layout: 'center' }, content: [
+              { type: 'media', attrs: { id: 'existing-media-id', type: 'file', collection: 'jira' } },
+            ] },
+          ],
+        }] },
+      },
+    }] }));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    await page.locator('.minicard-title', { hasText: 'Check the media' }).click();
+    const disclosure = page.locator('.js-card-details details').filter({ hasText: 'Supporting files' });
+    await disclosure.locator('summary').click();
+    await expect(disclosure.locator('code')).toHaveText('[Jira media 1]');
+    await expect(disclosure).toContainText('Read this first');
   } finally {
     if (boardId) db.cleanup({ boardIds: [boardId] });
   }

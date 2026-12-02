@@ -648,7 +648,7 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
   const writableTimeMappings = Object.fromEntries(Object.entries(timeMappings)
     .filter(([field]) => ['originalEstimate', 'remainingEstimate', 'scheduleManually', 'ignoreNonWorkingDays', 'duration', 'progress'].includes(field)));
   if (!source.statusId && !source.filterId) {
-    for (const field of ['status', 'priority']) {
+    for (const field of ['status', 'priority', 'type', 'budget']) {
       if (timeMappings[field] && !timeMappings[field].openProjectReadOnly) writableTimeMappings[field] = timeMappings[field];
     }
   }
@@ -720,7 +720,7 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
     .filter(([field, mapping]) => ['originalEstimate', 'remainingEstimate'].includes(field) && !mapping.jiraReadOnly));
   const writableMappings = estimateMapping ? { ...writableTimes, estimate: estimateMapping } : writableTimes;
   const fields = (source.fields || ['title', 'description']).filter(field =>
-    ['title', 'description', 'dueDate'].includes(field) || Object.hasOwn(writableMappings, field));
+    ['title', 'description', 'dueDate', 'startDate'].includes(field) || Object.hasOwn(writableMappings, field));
   const sendComments = source.fields?.includes('comments');
   const sendLabels = source.fields?.includes('labels') && source.jiraLabelWriteBackSince instanceof Date && jiraLabelSnapshots;
   if (!fields.length && !sendComments && !sendLabels) return;
@@ -733,9 +733,12 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
   const { addSyncTimeEstimates, cardSyncTimes } = require('/models/lib/listSyncTimeEstimates');
   let tasks = addSyncTimeEstimates(addSyncEstimates(parseJira(raw).tasks, raw, estimateMapping), raw, writableTimes);
   if (fields.includes('dueDate')) tasks = addIssueDueDates('jira', raw, tasks);
+  if (fields.includes('startDate')) {
+    tasks = addIssueDueDates('jira', raw, tasks, 'startDate');
+  }
   const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey };
   const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...byKey.keys()] } }, {
-    transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, dueAt: 1, syncLastSource: 1, customFields: 1, ...(sendLabels ? { labelIds: 1, jiraLabelBaseline: 1 } : {}) },
+    transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, dueAt: 1, startAt: 1, syncLastSource: 1, customFields: 1, ...(sendLabels ? { labelIds: 1, jiraLabelBaseline: 1 } : {}) },
   }).fetchAsync();
   if (sendLabels) {
     const { planJiraLabelWriteBack, planJiraPriorityWriteBack, planJiraOptionWriteBack } = require('/models/lib/jiraLabelWriteBack');
@@ -763,8 +766,10 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
     }
   }
   const datedCards = cards.map(card => ({ ...card, ...cardSyncTimes(card, writableTimes), estimate: cardSyncEstimate(card, estimateMapping),
+    startDate: card.startAt?.toISOString().slice(0, 10) || '',
     dueDate: card.dueAt?.toISOString().slice(0, 10) || '' }));
   let invalidTimeEstimates = 0;
+  let skippedStartDates = 0;
   for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields, timeMappings: writableMappings })) {
     const issue = byKey.get(card.syncExternalId);
     const prefix = `[${issue.key}] `;
@@ -784,6 +789,9 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
       canonicalDescription = jiraTextToMarkdown(remoteFields.description, adfPlainText);
       assertEquivalentDescription(body.description, canonicalDescription);
     }
+    const startDateField = body.startDate !== undefined && raw.jiraStartDateFieldId &&
+      card.syncLastSource?.startDateMapping === raw.jiraStartDateFieldId ? raw.jiraStartDateFieldId : undefined;
+    if (startDateField) remoteFields[startDateField] = body.startDate || null;
     if (body.dueDate !== undefined) remoteFields.duedate = body.dueDate || null;
     if (body.estimate !== undefined) remoteFields[estimateMapping.estimateFieldId] = body.estimate;
     const edit = {};
@@ -799,12 +807,13 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
     const timetracking = Object.keys(edit).length ? edit : undefined;
     if (!Object.keys(remoteFields).length && !timetracking) continue;
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
-      ['syncExternalId', 'title', 'description', 'archived', 'dueAt', 'syncLastSource', ...(Object.keys(writableMappings).length ? ['customFields'] : [])]) };
+      ['syncExternalId', 'title', 'description', 'archived', 'dueAt', 'startAt', 'syncLastSource', ...(Object.keys(writableMappings).length ? ['customFields'] : [])]) };
     await assertCurrent();
-    const updated = await updateJiraIssue(source, credential, issue, remoteFields, async () => {
+    const { updated, skippedStartDate } = await updateJiraIssue(source, credential, issue, remoteFields, async () => {
       await assertCurrent();
       return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
-    }, timetracking);
+    }, timetracking, startDateField);
+    if (skippedStartDate) skippedStartDates += 1;
     if (!updated) continue;
     const changes = {};
     if (remoteFields.summary && card.title !== prefix + remoteFields.summary) changes.title = prefix + remoteFields.summary;
@@ -859,9 +868,14 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
       send: (issue, body, claim) => addJiraServiceRequestComment(source, credential, issue, body, claim),
     });
   }
+  const warnings = [];
   if (invalidTimeEstimates) {
-    throw new Error(`Jira skipped ${invalidTimeEstimates} time estimate edit(s). Enter a duration in whole minutes, including zero.`);
+    warnings.push(`Jira skipped ${invalidTimeEstimates} time estimate edit(s). Enter a duration in whole minutes, including zero.`);
   }
+  if (skippedStartDates) {
+    warnings.push(`Jira did not allow ${skippedStartDates} Start date edit(s).`);
+  }
+  if (warnings.length) throw new Error(warnings.join(' '));
 }
 
 async function writeJiraCommentEdits({ scope, cards, targets, assertCurrent, prepareBody, send, serviceRequest = false }) {

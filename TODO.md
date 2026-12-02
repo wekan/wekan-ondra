@@ -86,9 +86,11 @@ details; WeKan's are below.
   WeKan's Card Settings specs toggle them in desktop Chromium and pass; it
   needs the reporter's details to reproduce - which popup, whether as a board
   admin, and the browser console's error. The comment's spacing is fixed.)
-- Run the full Firefox and WebKit Playwright stages with the Docker backend
-  on the host. Native Firefox and WebKit need their own browser sandboxes,
-  which cannot start inside Flatpak.
+- Finish the full Firefox and WebKit Playwright verification with the Docker
+  backend on the host. The Firefox run on 2026-12-02 reported 4,000 passed,
+  15 failed and 224 skipped. The 15 failures passed targeted reruns after
+  the relevant fixes. A full Firefox run on the updated checkout and the
+  full WebKit results are still pending.
 
 ## Feature requests: Import, Export and Sync with other programs
 
@@ -110,28 +112,29 @@ Completed import, export and sync changes are recorded in the
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
-  - **Notion** still needs durable resumption for bulk imports above the 64 MiB server
-    checkpoint budget, and support for assembled Markdown above the
-    5 MiB single-page limit, and verification of relation rollups beyond
-    the 25 external page lookups available in one List Sync run when
-    the targets have no verified direct relations anywhere in the source.
+  - **Notion** still needs durable resumption for bulk imports above the 256 MiB decoded
+    or 64 MiB encoded server checkpoint budget, support for List Sync Markdown
+    above 6 MiB per page and one-time imports above 7 MiB.
   - **Jira Cloud and Data Center** still need additional rich formatting
-    in write-back, including Jira Cloud media inside expandable sections,
-    additional marks, and Data Center macro combinations. More writable
+    in write-back, including other Jira Cloud document structures and Data Center
+    macro combinations. More writable
     fields in List Sync also remain open.
 - **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
   and preserve other project-wide records.
 - **Export to the service**: the OpenProject export menu creates work
   packages with their title, optional description, start and due dates,
   writable work estimates and progress, parent relationships, and supported
-  dependencies between selected cards.
+  dependencies between selected cards. The export can also match one card
+  assignee to an eligible destination user. Responsible and other person
+  fields remain open.
   The Jira export menu creates issues with a title, optional description,
   due dates, supported start dates, labels, matching priorities and versions, Jira component assignments,
   and mapped time estimates in the
   selected project and issue type.
   It creates supported dependency links and exports first-level children
-  using the selected Jira subtask type. Support more fields in both services
-  and deeper Jira hierarchies where the target project supports them.
+  using the selected Jira subtask type. Support more fields in both services.
+  Verify the Jira Cloud hierarchy export against a live project with levels
+  above Epic.
 - **Sync more than a list**: add swimlane and single-card Sync targets,
   each with Sync Settings and History in its own menu. Support additional
   custom fields and people mappings.

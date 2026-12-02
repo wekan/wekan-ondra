@@ -346,15 +346,32 @@ test.beforeAll(async () => {
       }));
       return;
     }
-    if (url.pathname === '/api/v3/work_packages/41/form' && req.method === 'POST') {
+    if (url.pathname === '/api/v3/projects/10/budgets' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-        _embedded: { schema: {
-          status: { writable: true, _links: { allowedValues: [{ href: '/api/v3/statuses/6', title: 'Done' }] } },
-          priority: { writable: true, _embedded: { allowedValues: [
-            { name: 'High', _links: { self: { href: '/api/v3/priorities/7' } } },
-          ] } },
-        } },
+        _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+          { _type: 'Budget', id: 12, subject: 'Operations', _links: { self: { href: '/api/v3/budgets/12' } } },
+        ] },
       }));
+      return;
+    }
+    if (url.pathname === '/api/v3/work_packages/41/form' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const payload = JSON.parse(raw);
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          _type: 'Form',
+          _embedded: { payload, validationErrors: {}, schema: {
+            dueDate: { type: 'Date' },
+            budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/10/budgets' } } },
+            type: { writable: true, _links: { allowedValues: [{ href: '/api/v3/types/9', title: 'Bug' }] } },
+            status: { writable: true, _links: { allowedValues: [{ href: '/api/v3/statuses/6', title: 'Done' }] } },
+            priority: { writable: true, _embedded: { allowedValues: [
+              { name: 'High', _links: { self: { href: '/api/v3/priorities/7' } } },
+            ] } },
+          } },
+        }));
+      });
       return;
     }
     if (url.pathname === '/api/v3/work_packages/41' && req.method === 'PATCH') {
@@ -369,6 +386,9 @@ test.beforeAll(async () => {
         }
         if (body.lockVersion !== writablePackage.lockVersion) return res.writeHead(409).end();
         if (body.subject !== undefined) writablePackage.subject = body.subject;
+        if (body._links?.budget) writablePackage._links.budget = body._links.budget.href === null
+          ? { href: null } : { ...body._links.budget, title: 'Operations' };
+        if (body._links?.type) writablePackage._links.type = { ...body._links.type, title: 'Bug' };
         if (body._links?.status) writablePackage._links.status = { ...body._links.status, title: 'Done' };
         if (body._links?.priority) writablePackage._links.priority = { ...body._links.priority, title: 'High' };
         if (body.description !== undefined) writablePackage.description = body.description;
@@ -473,6 +493,13 @@ test.beforeAll(async () => {
         });
         return;
       }
+    }
+    if (url.pathname === '/rest/api/2/issue/901/editmeta') {
+      if (writableJiraIssue?.denyStartDateEditMetadata) return res.writeHead(404).end();
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        fields: { customfield_105: { schema: { type: 'date' }, operations: ['set'], required: false } },
+      }));
+      return;
     }
     if (url.pathname === '/rest/api/2/issue/901') {
       if (req.method === 'GET') {
@@ -593,6 +620,7 @@ test.beforeAll(async () => {
     }
     if (url.pathname === '/rest/api/2/field') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { id: 'customfield_105', name: 'Start date', schema: { type: 'date' } },
         { id: 'customfield_44', schema: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } },
       ]));
       return;
@@ -1344,18 +1372,26 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
     db.updateOne('cards', { _id: card._id }, { $set: { description: '', customFields: [] } });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: expect.any(Number) });
     expect(jiraWrites[1].body).toEqual({ fields: { description: null, customfield_100: null } });
+    const panel = '{panel:title=Review|borderStyle=solid}\nOriginal note\n\n{code:js|title=Example}\nconst ready = true;\n{code}\n{panel}';
+    writableJiraIssue.fields.description = panel;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    const panelCard = db.findOne('cards', { _id: card._id });
+    expect(panelCard.description).toContain('<!-- jira-panel:');
+    db.updateOne('cards', { _id: card._id }, { $set: { description: panelCard.description.replace('Original note', '**Edited** note') } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[2].body).toEqual({ fields: { description: panel.replace('Original note', '*Edited* note') } });
     writableJiraIssue.fields.description = '{include:original}';
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     db.updateOne('cards', { _id: card._id }, { $set: { description: 'Replacement' } });
     await call(page, 'syncListNow', listId);
-    expect(jiraWrites).toHaveLength(2);
+    expect(jiraWrites).toHaveLength(3);
     expect(writableJiraIssue.fields.description).toBe('{include:original}');
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('does not support this formatting');
     db.updateOne('cards', { _id: card._id }, { $set: { description: '{include:original}' } });
     db.updateOne('cards', { _id: card._id }, { $set: { title: 'Second local edit' } });
     changeJiraBeforeWrite = true;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ conflicts: [expect.objectContaining({ field: 'title' })] });
-    expect(jiraWrites).toHaveLength(2);
+    expect(jiraWrites).toHaveLength(3);
     expect(writableJiraIssue.fields.summary).toBe('New Jira title');
     changeJiraBeforeWrite = false;
     writableJiraIssue.fields.customfield_100 = 8;
@@ -1363,10 +1399,58 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
       customFields: [{ _id: fieldId, value: 2 }] } });
     const conflict = await call(page, 'syncListNow', listId);
     expect(conflict.conflicts).toContainEqual(expect.objectContaining({ field: 'estimate', local: 2, incoming: 8 }));
-    expect(jiraWrites).toHaveLength(2);
+    expect(jiraWrites).toHaveLength(3);
   } finally {
     db.deleteOne('customFields', { _id: fieldId });
     changeJiraBeforeWrite = false;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Jira List Sync syncs the selected Start date and distinguishes missing from cleared', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  writableJiraIssue = { id: '901', key: 'JIRAWB-1', fields: { summary: 'Scheduled issue', customfield_105: '2028-02-29' } };
+  jiraWrites = [];
+  changeJiraBeforeWrite = false;
+  const card = () => db.findOne('cards', { listId, syncExternalId: 'JIRAWB-1' });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, {
+      type: 'jira', url: base, projectKey: 'JIRAWB', token: 'fixture', fields: ['title', 'startDate'], writeBack: true,
+    });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="startDate"] .materialCheckBox')).toHaveClass(/is-checked/);
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(card().startAt).toBe('2028-02-29T00:00:00.000Z');
+    expect(card().syncLastSource.startDateMapping).toBe('customfield_105');
+    db.updateOne('cards', { _id: card()._id }, { $set: { startAt: new Date('2028-03-04T12:00:00Z') } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[0].body).toEqual({ fields: { customfield_105: '2028-03-04' } });
+    expect(card().syncLastSource.startDate).toBe('2028-03-04');
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites).toHaveLength(1);
+    delete writableJiraIssue.fields.customfield_105;
+    await call(page, 'syncListNow', listId);
+    expect(card().startAt.slice(0, 10)).toBe('2028-03-04');
+    expect(jiraWrites).toHaveLength(1);
+    writableJiraIssue.fields.customfield_105 = '2028-03-04';
+    db.updateOne('cards', { _id: card()._id }, { $unset: { startAt: '' } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[1].body).toEqual({ fields: { customfield_105: null } });
+    expect(card().startAt ?? null).toBeNull();
+    writableJiraIssue.denyStartDateEditMetadata = true;
+    db.updateOne('cards', { _id: card()._id }, { $set: { title: 'Updated schedule', startAt: new Date('2028-03-05T00:00:00Z') } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[2].body).toEqual({ fields: { summary: 'Updated schedule' } });
+    expect(writableJiraIssue.fields.customfield_105).toBeNull();
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('Jira did not allow 1 Start date edit');
+    delete writableJiraIssue.denyStartDateEditMetadata;
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[3].body).toEqual({ fields: { customfield_105: '2028-03-05' } });
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toBeFalsy();
+  } finally {
+    writableJiraIssue = undefined;
     db.deleteMany('listSyncCredentials', { listId });
   }
 });
@@ -1824,7 +1908,7 @@ test('OpenProject List Sync mirrors milestone type, scheduling and read-only sta
     await loginWithToken(page, user.id, user.token);
     await openBoard(page, board.boardId, board.slug);
     await call(page, 'setListSyncSource', listId, { type: 'openproject', url: base, projectKey: 'dates', token: 'fixture',
-      fields: ['title', 'scheduleManually', 'ignoreNonWorkingDays', 'openProjectMilestone', 'readonly', 'displayId', 'createdAt', 'hasProjectAttributes', 'budget', 'projectPhaseDefinition', 'project', 'type', 'status'] });
+      fields: ['title', 'startDate', 'dueDate', 'scheduleManually', 'ignoreNonWorkingDays', 'openProjectMilestone', 'readonly', 'displayId', 'createdAt', 'hasProjectAttributes', 'budget', 'projectPhaseDefinition', 'project', 'type', 'status'] });
     await openSync(page, listId);
     await expect(page.locator('[data-field="scheduleManually"] .materialCheckBox')).toHaveClass(/is-checked/);
     await expect(page.locator('[data-field="displayId"] .materialCheckBox')).toHaveClass(/is-checked/);
@@ -1864,7 +1948,7 @@ test('OpenProject List Sync mirrors milestone type, scheduling and read-only sta
     expect(card().customFields).toContainEqual({ _id: attributes, value: true });
     expect(card().syncLastSource.createdAt).toBe(sourceCreatedAt);
     const localCreatedAt = card().createdAt;
-    openProjectScheduleFlags = { hasProjectAttributes: false, displayId: 'MOVED-17', scheduleManually: false, dueDate: null, readonly: false };
+    openProjectScheduleFlags = { hasProjectAttributes: false, displayId: 'MOVED-17', scheduleManually: false, startDate: '2028-03-02', dueDate: null, readonly: false };
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     expect(card().customFields).toEqual(expect.arrayContaining([{ _id: manual, value: false }, { _id: days, value: false }, { _id: milestone, value: false }, { _id: readonly, value: false }, { _id: identifier, value: 'MOVED-17' }]));
     expect(card().syncLastSource).toMatchObject({ scheduleManually: false, ignoreNonWorkingDays: false, openProjectMilestone: false, readonly: false, displayId: 'MOVED-17' });
@@ -1879,6 +1963,15 @@ test('OpenProject List Sync mirrors milestone type, scheduling and read-only sta
     expect(card().customFields).toContainEqual({ _id: workPackageType, value: 'Bug' });
     expect(card().customFields).toContainEqual({ _id: workPackageStatus, value: 'Done' });
     expect(card().listId).toBe(listId);
+    expect(card().startAt).toBe('2028-03-02T00:00:00.000Z');
+    delete openProjectScheduleFlags.startDate;
+    delete openProjectScheduleFlags.dueDate;
+    openProjectScheduleFlags.date = '2028-03-04';
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    expect(card().startAt ?? null).toBeNull();
+    expect(card().dueAt).toBe('2028-03-04T00:00:00.000Z');
+    expect(card().syncLastSource).toMatchObject({ startDate: '', dueDate: '2028-03-04', openProjectMilestone: true });
+
     openProjectWorkspace = null;
     const clearing = (await call(page, 'previewListSync', listId)).preview.coverage.source.rows;
     expect(clearing).toContainEqual(expect.objectContaining({
@@ -3012,7 +3105,7 @@ test('switching projects isolates overlapping IDs, archives and credentials thro
     await expect.poll(() => db.find('cards', { listId, syncExternalId: 'SAME-1' }).length).toBe(2);
     expect(db.findOne('cards', { _id: first._id }).title).toBe(first.title);
     expect(db.findOne('cards', { _id: first._id }).archived).toBe(false);
-    expect(requests.at(-1).auth).toBe(`Basic ${Buffer.from(':two-test-token').toString('base64')}`);
+    expect(requests.at(-1).auth).toBe('Bearer two-test-token');
     emptyProjects.add('TWO');
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 0, archived: 1 });
     expect(db.findOne('cards', { _id: first._id }).archived).toBe(false);
@@ -3058,7 +3151,7 @@ test('only the committed credential version is used and clearing cannot adopt an
     db.insertOne('listSyncCredentials', { _id: `staged-${listId}`, configurationId: `staged-${listId}`,
       listId, sourceKey: syncSourceKey(config), token: 'unfinished-test-token' });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
-    expect(requests.at(-1).auth).toBe(`Basic ${Buffer.from(':committed-test-token').toString('base64')}`);
+    expect(requests.at(-1).auth).toBe('Bearer committed-test-token');
     await call(page, 'setListSyncSource', listId, null);
     expect(await call(page, 'hasListSyncCredential', listId)).toBe(false);
     expect(db.findOne('listSyncCredentials', { _id: saved.syncRevision })).toBeNull();
@@ -3185,7 +3278,7 @@ test('credential cleanup keeps the selected token usable and later settings save
     expect(db.findOne('lists', { _id: listId }).syncRevision).toBe(selected.syncRevision);
     expect(await call(page, 'hasListSyncCredential', listId)).toBe(true);
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
-    expect(requests.at(-1).auth).toBe(`Basic ${Buffer.from(':cleanup-selected-token').toString('base64')}`);
+    expect(requests.at(-1).auth).toBe('Bearer cleanup-selected-token');
     await call(page, 'setListSyncSource', listId, { ...config, token: null });
     const saved = db.findOne('lists', { _id: listId });
     expect(db.findOne('listSyncCredentials', { _id: saved.syncRevision }).generation).toBe(1);
@@ -3466,14 +3559,18 @@ test('OpenProject catalog Sync keeps same-named source releases separate', async
 });
 
 
-test('OpenProject List Sync writes only allowed work package status and priority values', async ({ page, user, board }) => {
+test('OpenProject List Sync writes only allowed work package status, priority, type and budget values', async ({ page, user, board }) => {
   const listId = board.listIds[0];
+  const budgetId = db.uid('op-writable-budget');
+  const typeId = db.uid('op-writable-type');
   const fieldId = db.uid('op-writable-status');
   const priorityId = db.uid('op-writable-priority');
+  db.insertOne('customFields', { _id: budgetId, boardIds: [board.boardId], type: 'text', name: 'OpenProject budget name' });
+  db.insertOne('customFields', { _id: typeId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package type' });
   db.insertOne('customFields', { _id: priorityId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package priority' });
   db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package status' });
   writablePackage = { id: 41, subject: 'Status change', lockVersion: 7,
-    _links: { status: { href: '/api/v3/statuses/4', title: 'In progress' }, priority: { href: '/api/v3/priorities/5', title: 'Normal' } } };
+    _links: { project: { href: '/api/v3/projects/10' }, budget: { href: null }, type: { href: '/api/v3/types/3', title: 'Feature' }, status: { href: '/api/v3/statuses/4', title: 'In progress' }, priority: { href: '/api/v3/priorities/5', title: 'Normal' } } };
   openProjectWrites = [];
   raceOpenProject = false;
   try {
@@ -3481,12 +3578,12 @@ test('OpenProject List Sync writes only allowed work package status and priority
     await openBoard(page, board.boardId, board.slug);
     await call(page, 'setListSyncSource', listId, {
       type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture',
-      fields: ['title', 'status', 'priority'], writeBack: true,
+      fields: ['title', 'status', 'priority', 'type', 'budget'], writeBack: true,
     });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
     const card = () => db.findOne('cards', { listId, syncExternalId: '41' });
-    const edit = (value, priority = 'Normal') => db.updateOne('cards', { _id: card()._id }, {
-      $set: { customFields: [{ _id: fieldId, value }, { _id: priorityId, value: priority }] },
+    const edit = (value, priority = 'Normal', type = 'Feature', budget = null) => db.updateOne('cards', { _id: card()._id }, {
+      $set: { customFields: [{ _id: fieldId, value }, { _id: priorityId, value: priority }, { _id: typeId, value: type }, ...(budget ? [{ _id: budgetId, value: budget }] : [])] },
     });
     edit('Unavailable');
     db.updateOne('cards', { _id: card()._id }, { $set: { title: 'Edited title' } });
@@ -3495,15 +3592,19 @@ test('OpenProject List Sync writes only allowed work package status and priority
     expect(openProjectWrites[0].body).toEqual({ lockVersion: 7, subject: 'Edited title' });
     expect(writablePackage._links.status.title).toBe('In progress');
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('unique allowed transition');
-    edit('Done', 'High');
+    edit('Done', 'High', 'Bug', 'Operations');
     await call(page, 'syncListNow', listId);
     expect(openProjectWrites).toHaveLength(2);
-    expect(openProjectWrites[1].body).toEqual({ lockVersion: 8, _links: { status: { href: '/api/v3/statuses/6' }, priority: { href: '/api/v3/priorities/7' } } });
-    expect(card().syncLastSource).toMatchObject({ status: 'Done', priority: 'High' });
+    expect(openProjectWrites[1].body).toEqual({ lockVersion: 8, _links: { budget: { href: '/api/v3/budgets/12' }, type: { href: '/api/v3/types/9' }, status: { href: '/api/v3/statuses/6' }, priority: { href: '/api/v3/priorities/7' } } });
+    expect(card().syncLastSource).toMatchObject({ status: 'Done', priority: 'High', type: 'Bug', budget: 'Operations' });
     await call(page, 'syncListNow', listId);
     expect(openProjectWrites).toHaveLength(2);
+    edit('Done', 'High', 'Bug');
+    await call(page, 'syncListNow', listId);
+    expect(openProjectWrites[2].body).toEqual({ lockVersion: 9, _links: { budget: { href: null } } });
+    expect(card().syncLastSource.budget).toBeNull();
   } finally {
-    db.deleteMany('customFields', { _id: { $in: [fieldId, priorityId] } });
+    db.deleteMany('customFields', { _id: { $in: [fieldId, priorityId, typeId, budgetId] } });
     db.deleteMany('listSyncCredentials', { listId });
   }
 });

@@ -4,6 +4,7 @@ import { Meteor } from 'meteor/meteor';
 import { Random } from 'meteor/random';
 import {
   NotionBodyCheckpoints, notionBulkCheckpointId, readNotionBulkCheckpoint, writeNotionBulkCheckpoint,
+  readNotionRollupCheckpoint, writeNotionRollupCheckpoint,
 } from '/server/lib/notionBodyCheckpoints';
 
 describe('Notion bulk checkpoint storage', function () {
@@ -37,6 +38,40 @@ describe('Notion bulk checkpoint storage', function () {
       assert.equal(await NotionBodyCheckpoints.findOneAsync(id), undefined);
     } finally {
       await writeNotionBulkCheckpoint(id, null);
+    }
+  });
+
+  it('resumes compressed Markdown snapshots larger than 64 MiB', async function () {
+    if (!Meteor.isAppTest) this.skip();
+    this.timeout(15000);
+    const id = notionBulkCheckpointId(Random.id(), Random.id(), ['description'], Random.secret());
+    const body = 'Markdown paragraph. '.repeat(210000);
+    const progress = { cursor: 'next-page', document: {
+      pages: Array.from({ length: 17 }, (_, index) => ({ id: String(index), body })),
+    } };
+    try {
+      assert.ok(body.length * progress.document.pages.length > 64 * 1024 * 1024);
+      assert.equal(await writeNotionBulkCheckpoint(id, progress), true);
+      assert.deepEqual(await readNotionBulkCheckpoint(id), progress);
+    } finally {
+      await writeNotionBulkCheckpoint(id, null);
+    }
+  });
+
+  it('isolates rollup progress by list and credential and respects its deadline', async function () {
+    if (!Meteor.isAppTest) this.skip();
+    const list = { _id: Random.id(), boardId: Random.id() };
+    const credential = { _id: Random.id() };
+    const progress = { sourceId: Random.id(), startedAt: Date.now(), targets: [[Random.id(), Random.id()]] };
+    try {
+      await writeNotionRollupCheckpoint(list, credential, progress);
+      assert.deepEqual(await readNotionRollupCheckpoint(list, credential), progress);
+      assert.equal(await readNotionRollupCheckpoint({ ...list, _id: Random.id() }, credential), undefined);
+      assert.equal(await readNotionRollupCheckpoint(list, { _id: Random.id() }), undefined);
+      await writeNotionRollupCheckpoint(list, credential, { ...progress, startedAt: progress.startedAt - 3600001 });
+      assert.equal(await readNotionRollupCheckpoint(list, credential), undefined);
+    } finally {
+      await writeNotionRollupCheckpoint(list, credential, null);
     }
   });
 

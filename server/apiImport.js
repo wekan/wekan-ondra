@@ -15,7 +15,7 @@ import { ReactiveCache } from '/imports/reactiveCache';
 import { Exporter } from '/models/exporter';
 import { externalExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled } from '/models/lib/importExportSecurity';
-import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } from '/models/lib/openProjectApiExport';
+import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportLabelValues } from '/models/lib/openProjectApiExport';
 import { createJiraIssues } from '/models/lib/jiraApiExport';
 import { secureTransfer } from '/server/lib/secureTransfer';
 import * as planka from '/models/lib/apiImport/planka';
@@ -127,8 +127,8 @@ Meteor.methods({
               if (!complete) saved = await writeNotionBulkCheckpoint(checkpointId, checkpoint);
             },
           });
-          if (stalled || (!complete && saved)) {
-            result.push({ id, ok: false, error: 'history-request-retry' });
+          if (!complete) {
+            result.push({ id, ok: false, error: stalled || saved ? 'history-request-retry' : 'import-too-large' });
             continue;
           }
         } else {
@@ -190,20 +190,41 @@ Meteor.methods({
     const includeSubtasks = !fields?.length || fields.includes('subtasks');
     const includeDependencies = !fields?.length || fields.includes('dependencies');
     const workMappings = fields?.includes('custom-fields')
-      ? openProjectExportWorkFields(await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number' })) : new Map();
+      ? openProjectExportWorkFields(await ReactiveCache.getCustomFields({ boardIds: boardId, type: { $in: ['number', 'text', 'checkbox'] } })) : new Map();
+    const includePeople = fields?.includes('people');
+    const includeLabels = fields?.includes('labels');
+    const board = includeLabels ? await ReactiveCache.getBoard(boardId) : null;
+    const labelsById = new Map((board?.labels || []).map(({ _id, name }) => [_id, name]));
     const selector = await exporter._scopedCardSelector(boardId);
     const cards = await ReactiveCache.getCards(selector, {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
         ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
-        ...(includeDependencies ? { cardDependencies: 1 } : {}), ...(workMappings.size ? { customFields: 1 } : {}) },
+        ...(includeDependencies ? { cardDependencies: 1 } : {}), ...(workMappings.size ? { customFields: 1 } : {}),
+        ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
     const records = cards.map(card => ({
       cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt,
       parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
-      ...(workMappings.size ? { workFields: openProjectExportWorkValues(card, workMappings) } : {}),
+      ...(workMappings.size || includeLabels ? { workFields: {
+        ...openProjectExportWorkValues(card, workMappings),
+        ...openProjectExportLabelValues(card.labelIds?.map(id => labelsById.get(id))),
+      } } : {}),
     }));
-    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const anonymized = await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    if (includePeople && !anonymized) {
+      // OpenProject supports one assignee. Preserve an unambiguous assignment
+      // and leave multi-person cards unassigned.
+      const assignments = cards.map(card => [...new Set(card.assignees || [])]);
+      const ids = [...new Set(assignments.filter(ids => ids.length === 1).map(([id]) => id))];
+      const users = ids.length ? await ReactiveCache.getUsers({ _id: { $in: ids } }, {
+        fields: { username: 1, 'profile.fullname': 1 },
+      }) : [];
+      const names = new Map(users.map(user => [user._id, user.profile?.fullname || user.username]));
+      assignments.forEach((ids, index) => {
+        if (ids.length) records[index].assigneeName = ids.length === 1 ? names.get(ids[0]) || '' : '';
+      });
+    }
     const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:openproject-api' });
     try {
       return await createOpenProjectWorkPackages(clean, projectId, safeRecords, apiImportRequest);

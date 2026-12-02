@@ -17,7 +17,10 @@ Meteor.startup(async () => {
 const lifetime = 60 * 60 * 1000;
 const compress = promisify(gzip);
 const decompress = promisify(gunzip);
-const maxBulkBytes = 64 * 1024 * 1024;
+// Bound both the stored snapshot and its expansion. Most Markdown compresses
+// much smaller than its decoded size.
+const maxBulkBytes = 256 * 1024 * 1024;
+const maxEncodedBytes = 64 * 1024 * 1024;
 const chunkSize = 8 * 1024 * 1024;
 
 export async function readNotionBodyCheckpoint(list, credential) {
@@ -35,6 +38,26 @@ export async function writeNotionBodyCheckpoint(list, credential, checkpoint) {
   await NotionBodyCheckpoints.upsertAsync(identity, { $set: { checkpoint, expiresAt: new Date(Date.now() + lifetime) } });
 }
 
+function rollupCheckpointIdentity(list, credential) {
+  return { _id: `rollup:${credential._id}`, listId: list._id, boardId: list.boardId };
+}
+
+export async function readNotionRollupCheckpoint(list, credential) {
+  return (await NotionBodyCheckpoints.findOneAsync({
+    ...rollupCheckpointIdentity(list, credential), expiresAt: { $gt: new Date() },
+  }))?.checkpoint;
+}
+
+export async function writeNotionRollupCheckpoint(list, credential, checkpoint) {
+  const identity = rollupCheckpointIdentity(list, credential);
+  if (!checkpoint) {
+    await NotionBodyCheckpoints.removeAsync(identity);
+    return;
+  }
+  await NotionBodyCheckpoints.upsertAsync(identity,
+    { $set: { checkpoint, expiresAt: new Date(checkpoint.startedAt + lifetime) } });
+}
+
 export function notionBulkCheckpointId(userId, sourceId, fields, token) {
   return `bulk:${createHash('sha256').update(JSON.stringify([userId, sourceId, fields, token])).digest('hex')}`;
 }
@@ -48,7 +71,7 @@ export async function readNotionBulkCheckpoint(id) {
     if (pieces.length !== saved.parts || pieces.some((piece, index) => piece.part !== index)) return undefined;
     contents = pieces.map(piece => piece.contents).join('');
   }
-  if (!contents) return undefined;
+  if (!contents || contents.length > maxEncodedBytes) return undefined;
   return JSON.parse((await decompress(Buffer.from(contents, 'base64'), { maxOutputLength: maxBulkBytes })).toString());
 }
 
@@ -60,6 +83,7 @@ export async function writeNotionBulkCheckpoint(id, progress) {
   const bytes = Buffer.from(JSON.stringify(progress));
   if (bytes.length > maxBulkBytes) return false;
   const contents = (await compress(bytes)).toString('base64');
+  if (contents.length > maxEncodedBytes) return false;
   const expiresAt = new Date(Date.now() + lifetime);
   const previous = await NotionBodyCheckpoints.findOneAsync(id, { fields: { generation: 1 } });
   if (contents.length <= chunkSize) {

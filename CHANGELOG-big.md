@@ -97,6 +97,345 @@ Which databases WeKan supports
 
 </details>
 
+# v13.40 2026-12-02 WeKan ® release
+
+**In short:** Native **WeKan board imports** preserve required list fields
+and handle **Notion** and **Planka** synchronization metadata. Multiline
+board labels save correctly. **OpenProject** transfers preserve assignees and
+milestone dates and budgets. List Sync can write back compatible type
+changes and budget choices.
+**Jira** transfers retain description panels and API exports preserve inline
+formatting. List Sync can also read and update Jira start dates. The
+**Univention App Center** package starts with the shell-free WeKan image.
+
+This release fixes the following issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/06e17c935b677a055a886ac62b0d5f50788571ef">Preserve required list fields in native WeKan imports</a>. Thanks to xet7.</summary>
+
+Required dates carry over directly. Custom-field requirements follow the
+new field IDs on the imported board.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3522c10d2b0f25e2e2780757f67dfc27528f669b">Check which Notion and Planka Sync data stays out of native imports</a>. Thanks to xet7.</summary>
+
+Native board imports keep user data and leave behind the synchronization
+metadata that tracks ownership and write-back on the source board.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/744b7fed03e3693ed47b793207d8c0fa10402569">Save new board labels with the server-side duplicate check</a>. Thanks to xet7.</summary>
+
+Creating a label from the card popup preserves line breaks in the name.
+The board label update checks for duplicates on the server.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/240a87e9cf1abf1cfaccdb7ce1adab6f8c3c44cc">Keep Board View help beside its menu when the header wraps</a>. Thanks to xet7.</summary>
+
+The help button wraps with the Board View menu and follows the language's
+reading direction.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/90c0ec8736345af9488582f99f12aeffe720a917">Improve Apple Glass Pastel card control contrast</a>. Thanks to xet7.</summary>
+
+Primary buttons use a darker blue and a softer highlight. The add-reminder
+icon uses dark blue on a light background.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7b1a65c40aa44d9d6ea9e388d9e0d7acc9cc5aa0">Export OpenProject work package scheduling fields</a>. Thanks to xet7.</summary>
+
+Card and list exports send the mapped scheduling duration and non-working
+day setting when the destination allows them. When both calendar dates are
+present, OpenProject calculates the duration.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ddcd0339c5897024f61d90bcc47885567918bc0a">Restore OpenProject automatic scheduling after exporting relationships</a>. Thanks to xet7.</summary>
+
+WeKan restores automatic scheduling after creating the work packages and
+their relationships, when the destination accepts the scheduling change.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/150f26e6afc1fd4d07bf676a5e14fc642fe980d4">Export OpenProject status and priority by destination name</a>. Thanks to xet7.</summary>
+
+Card and list exports match imported status and priority names against the
+destination's inline allowed values. Unknown or ambiguous values are skipped.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/de92f4006f517843dc14e6e525ba72eeb2f2c668">Preserve the OpenProject work package type in API exports</a>. Thanks to xet7.</summary>
+
+Card and list exports match the imported work package type by name and
+check the remaining mapped fields against that type's creation schema.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5a92400d379163d961d6a96bf5724729fb7fddcc">Preserve three-level Jira Cloud export hierarchies when supported</a>. Thanks to xet7.</summary>
+
+Jira Cloud exports preserve an epic, its issues and their subtasks when
+project metadata identifies a single eligible epic type and allows setting
+the parent on the selected issue type.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e6db086827b6ae2fb192ae34125b4157029f6230">Preserve deeper Jira Cloud issue hierarchies in exports</a>. Thanks to xet7.</summary>
+
+Exports include parent levels above epics when project metadata provides a
+unique creatable type at every level and allows the required parent links.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/56ad2221a9c3cbe93243807781719c51490ba6b5">Resume larger Notion bulk imports without creating partial boards</a>. Thanks to xet7.</summary>
+
+Notion bulk imports can resume with up to 256 MiB of decoded checkpoint
+data and 64 MiB after compression and storage encoding. An incomplete
+import that cannot save a checkpoint reports the size limit.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9a09e792a932dbae1deefb172786335c8e85a468">Import larger assembled Notion Markdown pages</a>. Thanks to xet7.</summary>
+
+One-time Notion API imports can assemble and store pages with up to 7 MiB
+of Markdown. List Sync uses a 5 MiB limit because it also stores the
+source value for conflict detection.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/79d170689326688128fc6294d2b40334454a1936">Allow up to six MiB of Markdown per Notion List Sync page</a>. Thanks to xet7.</summary>
+
+Notion List Sync can assemble up to 6 MiB of Markdown per page across
+runs, with room in the card document for the conflict-detection baseline.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1fcdeeb60fb17b914be62280f2137ce032fb7577">Resume Notion external rollup verification across List Sync runs</a>. Thanks to xet7.</summary>
+
+Notion List Sync checkpoints external rollup lookups so a later run can
+finish verifying dependencies that exceed the 25-page lookup budget.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/36179889f9ea1b790c9ed5ca987dbecf8610fc2b">Preserve Jira Cloud disclosure media during description write-back</a>. Thanks to xet7.</summary>
+
+Card descriptions display references to Jira media in expandable sections.
+Text edits can be written back while preserving the original media blocks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b6ce696029a95fc3a21fde5aa8c54f2ce6db5c2e">Preserve Jira Data Center code macro options in write-back</a>. Thanks to xet7.</summary>
+
+Description write-back preserves titles and supported border styles in
+code and noformat blocks, including blocks inside quotes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/af7082e359abd80f5172b36118e991e3c5957900">Keep Jira macro language, colors and border width in write-back</a>. Thanks to xet7.</summary>
+
+Jira Data Center code and noformat blocks retain their language, supported
+colors and border width when descriptions are written back.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3ae484014c196858f4fc571abfde1373375b42b6">Export OpenProject story points from mapped card fields</a>. Thanks to xet7.</summary>
+
+Card and list exports send the mapped story point estimate, including zero,
+when the destination work package type allows it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b5415e4d7d4b78fd97480822e9b56ff80b1d6699">Export OpenProject target and observed versions from card labels</a>. Thanks to xet7.</summary>
+
+With Labels selected, card and list exports match imported version labels
+against the destination's allowed values. The target version also works
+with servers that expose only the older single-version field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ff42e16e37049a13dcacb92b24fbddd044015f48">Export OpenProject categories and project phases from card labels</a>. Thanks to xet7.</summary>
+
+Card and list exports match imported category and project phase labels
+against the destination's allowed values.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0e844410a27fc1edcd0bba1a6ffd50ccbd76475b">Export OpenProject work package labels from the destination workspace catalog</a>. Thanks to xet7.</summary>
+
+Card and list exports match imported work package labels by name, including
+when the destination supplies its allowed labels as a paginated collection.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a2923a65915dffcb9c7f2f336cdcf254c9a8a7cc">Export multiple OpenProject target versions when the form confirms them</a>. Thanks to xet7.</summary>
+
+The export saves multiple mapped target versions when the destination's
+creation form confirms the full selection.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7269c2767f95e40364c137d6abf0d5afe7f2b26e">Export card assignees to OpenProject</a>. Thanks to xet7.</summary>
+
+With People selected, a card with one assignee can keep that assignment
+when exactly one eligible OpenProject user has the matching name.
+Export anonymization suppresses assignments.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8811a8e8598f685fdf313fc414af10ef7b772947">Preserve mapped assignees when importing OpenProject work packages</a>. Thanks to xet7.</summary>
+
+With People selected, mapped OpenProject assignees appear in the WeKan
+card's assignee field and can be exported back through the API.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bfa76c03361615c839e7ae26ac0ea63a8620b4c2">Honor the People selection in OpenProject board imports</a>. Thanks to xet7.</summary>
+
+With People unchecked, imported work packages omit their assignee,
+responsible person, author and watchers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/07a252412d7447f7b3133b9442ad86f8c820e6eb">Export OpenProject milestone dates</a>. Thanks to xet7.</summary>
+
+With Dates and Custom Fields selected, a milestone card's due date becomes
+the milestone date when the destination type exposes a writable date field.
+The export reports unsupported milestone fields as skipped.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/69b84e5bf4029d70f704a265a5929dda92ed71eb">Clear synchronized start dates when OpenProject changes to a milestone</a>. Thanks to xet7.</summary>
+
+With Start Date selected, List Sync clears the old start date when the
+source work package becomes a milestone. The milestone date syncs as the
+card's due date when Due Date is selected.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3d99f32903149a26835426e6b8ba63e74706af58">Write back OpenProject work package type changes from List Sync</a>. Thanks to xet7.</summary>
+
+With Type and Write Back selected on an unfiltered list, a change to the
+mapped text field updates the work package type when OpenProject's
+versioned form confirms the change. The type must keep its milestone
+or regular work package date fields.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a06ac78eedb650bc8906ed5673a769570605e38e">Preserve inline formatting in Jira API description exports</a>. Thanks to xet7.</summary>
+
+Card descriptions retain underlines, subscripts and superscripts when
+exported to Jira Cloud and Data Center. Data Center exports also preserve
+citations.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6a2e20d533563fb9825df951ad08a859b09eb043">Preserve Jira Data Center panels during description write-back</a>. Thanks to xet7.</summary>
+
+List Sync can write back edits inside a panel while preserving its
+validated options and nested code or noformat blocks.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f7d3e8b76fcfde9bea06cb69e0e0089b4dbcf065">Preserve Jira Data Center panels in direct API export</a>. Thanks to xet7.</summary>
+
+Card descriptions retain their panels and the supported formatting inside
+them when exported directly to Jira Data Center.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ffcb88bda267c0661701310e16aa6fd798e25208">Preserve Jira Cloud panels in card descriptions</a>. Thanks to xet7.</summary>
+
+Imported panels are visible on the card. API export and List Sync can
+reconstruct their type and supported formatted content.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b02cd66e94e41b08a5854af4d2b79fa3fb96ad1b">Check checklist refusal audit counts in Playwright</a>. Thanks to xet7.</summary>
+
+The test waits for the affected user's audit counts for checklist and
+checklist item refusals.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d86f2be606345c87d69dcd86d76fdff2e0ae3650">Match OpenProject budgets during API export</a>. Thanks to xet7.</summary>
+
+With Custom Fields selected, the export matches the card's budget name
+against the destination project's writable budget choices. Ambiguous or
+unavailable choices are reported as skipped.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/eaabe86b916c269e9735219270af0f529fadf3d2">Write back OpenProject budget changes in List Sync</a>. Thanks to xet7.</summary>
+
+With Budget and Write Back selected on an unfiltered list, a change to the
+mapped field updates or clears the work package budget if its current edit
+form allows the operation.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1ad00a9bf45df3e53246e881fc34309d273aac26">Read Jira start dates in List Sync</a>. Thanks to xet7.</summary>
+
+With Start Date selected, Jira Cloud and Data Center lists can read a
+uniquely named Start date field. A cleared field removes the card date,
+while a missing field leaves it in place.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ede3a6a4653ba620c2e65036ad33dc88387c35c7">Write back Jira start dates in List Sync</a>. Thanks to xet7.</summary>
+
+With Start Date and Write Back selected, edits or clears can be sent to
+the mapped Jira date field after checking the field's edit metadata and
+the most recent source value.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/669c999108058054535fb3d78b2280a0a03c9e2a">Keep Jira List Sync edits when Start date is unavailable</a>. Thanks to xet7.</summary>
+
+Other fields can still sync when Jira does not allow an edit to the Start
+date. List Sync reports the skipped date in its write-back warning.
+
+</details>
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a7b9cb757d150331270bc5fb5ced483b0dc3beba">Prepare Univention App Center releases for the shell-free WeKan image</a>. Thanks to the Univention App Center team and xet7.</summary>
+
+Compose starts WeKan with Node after checking the UCS migration marker.
+The installation hook uses the migration helper bundled in the WeKan
+image. See the [Compose and installation hook changes](https://github.com/wekan/univention/commit/aa1636b3682c2fbb82b8b332957dc066d5a36a14)
+in the Univention repository.
+
+</details>
+
 # v13.39 2026-12-02 WeKan ® release
 
 **In short:** The export menu sends selected WeKan cards to a chosen **Jira**
@@ -8512,323 +8851,6 @@ could only exclude archived swimlanes it had loaded. Their ids are now
 published on their own and excluded; the cards themselves are not changed.
 `tests/archivedSwimlaneCards6927.test.cjs` and
 `archived-swimlane-cards-6927.e2e.js` cover it.
-
-</details>
-
-Thanks to above GitHub users for their contributions and translators for their translations.
-
-# v13.16 2026-11-19 WeKan ® release
-
-**In short:** **ListLockBulkBleed** is fixed, and a list that refuses a role
-now also refuses that role's bulk writes, dependency lines, rule actions and
-changes to the list or swimlane itself. Administrators can give chosen users,
-teams and organizations a smaller WeKan with opt-in **feature profiles**. A
-server no longer runs out of memory in the hourly **History integrity audit**,
-**scheduled rules** can create cards again, and **Card Excel export** and
-clearing a card's text work again.
-
-This release fixes the following CRITICAL SECURITY ISSUE of [ListLockBulkBleed](https://wekan.fi/hall-of-fame/listlockbulkbleed/):
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/ba3d94390ba724344a2d5cfe50e9dee3cc6f8d89">Bulk REST card writes and server-side card writes ask the list's role exception</a>. Thanks to immanuwell and xet7.</summary>
-
-[GHSA-83w9-74mx-7v83](https://github.com/wekan/wekan/security/advisories/GHSA-83w9-74mx-7v83),
-CWE-863. A board admin can refuse a role write access in one list (#4527).
-`DELETE /api/boards/:boardId/cards/bulk` and
-`POST /api/boards/:boardId/cards/labels` take their cards from the body, so no
-URL names a list, and asked only for board write access; the methods
-`archiveSelectedCards`, `copyCard` and `createLinkedCard` write from server
-code, past the Cards allow/deny rules. A normal member the list refused could
-permanently delete its cards in one request, relabel and archive them, and copy
-or link new cards into it.
-
-The bulk routes now read every card and ask each list before the first write:
-any refusal is a 403 and nothing changes, and each removal and relabel is keyed
-on the list that was checked. The refusal shows in Admin Panel / Problems as
-ListLockBulkBleed (`authz.list-locked-bulk`, medium, never disables). The
-methods answer `not-authorized` and are not recorded, because Copy Card and
-Multi-Selection reach them in ordinary use. The same shape was fixed in twelve
-more paths: converting a card to a board, adding a subtask,
-`createCardWithDueDate`, the iCalendar import, sending and receiving board
-email, creating a version-control issue, moving board objects, History and
-position-history undo and redo, renaming an attachment, the scoped import and a
-card's rule button. Dependency lines keep their own board-wide rule.
-`tests/listLockBulkBleed.test.cjs` runs the gate on the reporter's board and
-pins every path; `tests/playwright/specs/list-lock-bulk.e2e.js` replays the
-proof of concept.
-
-</details>
-
-and adds the following new feature:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/fc21b0b177dc8f8902efa39d0f89c8b041c7cf2d">Feature profiles hide features from the users, teams and organizations an administrator chooses</a>. Thanks to mimZD and xet7.</summary>
-
-[#6837](https://github.com/wekan/wekan/issues/6837): Admin Panel / Settings /
-Visibility / Features gains feature profiles - a name, the optional features it
-hides, and the users, teams and organizations it applies to. It is strictly
-opt-in: a user with no profile sees everything, a profile only hides and changes
-no data or permission, and the member menu tells the user which profile hides
-how many features, so nothing looks missing. Every place that hides a disabled
-feature follows it. The new strings are in every language.
-`tests/featureProfiles.test.cjs` and `feature-profiles.e2e.js` cover it.
-
-</details>
-
-and fixes the following bugs:
-
-**Per-list role exceptions** - what else a list that refuses a role refuses,
-as decided after ListLockBulkBleed.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/da6d9d39b8bd209006fc02fe735f1c277a2be693">Dependency lines follow the card's list</a>. Thanks to xet7.</summary>
-
-A dependency line is stored on its source card, but it followed only the
-board-wide dependency rule, so a role a list refused could still add, change and
-remove lines on that list's cards. Now the methods answer `not-authorized`, the
-REST dependency routes answer 403 recorded as ListLockBleed, and the import
-skips such lines; board and site admins are not restricted.
-`tests/listLockDependencies.test.cjs` and `tests/listPermissions.test.cjs` pin
-it, and `list-lock-bulk.e2e.js` replays it over REST.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/3202a1d7ac1027b41af5a5dfbe03893ccbc89c36">Deleting, archiving or moving a list or swimlane follows the list</a>. Thanks to xet7.</summary>
-
-These do the same to the cards in them, yet were gated by board write access
-alone. A list that refuses a role now also refuses that role deleting,
-restoring, archiving or moving it, and deleting, archiving or moving a swimlane
-holding its cards - on DDP, REST (403, recorded as ListLockBleed) and client
-writes alike. The list menu no longer offers its archive actions there.
-Renaming and reordering stay allowed, and board admins are never restricted.
-`tests/listLockStructure.test.cjs` pins it.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/ee24453dcb5d9ed8af5c07b848cbd5bd8979ae28">A rule action into a refusing list is skipped, and the rest of the rule runs</a>. Thanks to xet7.</summary>
-
-A rule's move, archive, create-card, copy, link and list actions checked only
-board write access. Each now asks the lists it writes in as the user who
-triggered the rule; a refusing list skips that action and shows in Admin Panel /
-Problems as ListLockRule (detected, low), since a rule meeting a locked list is
-not an attack. `tests/listLockRules.test.cjs` pins it.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/a0f36819610e6d0aa9c170340f8421c1b7fc2bbe">List Sync's rule replay skips such an action too</a>. Thanks to xet7.</summary>
-
-The journaled List Sync replay still wrote with board write access only. Each of
-its list-writing runners now decides before saving its command, records a
-durable skip and lets the rest of the plan run; a replay reads the saved skip,
-so it never re-decides and never skips a half-finished action.
-`tests/listSyncRuleListSkip.test.cjs` pins it.
-
-</details>
-
-**Server memory and timed jobs** - what runs on its own, every hour.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/cfd9a62466a64b58d514d46c3c6560f003704523">Swap alone is not high RAM usage, and resource monitors are not named like vulnerabilities</a>. Thanks to xet7.</summary>
-
-A laptop with many programs open showed "RamBleed, high: high RAM usage started
-(>= 90%)" at RAM 52% and swap 60%: swap at 25% started a period by itself. Swap
-now counts only while RAM is also tight, the row says what started it, and only
-RAM near full is high severity. The RAM, CPU, disk and speed rows are named for
-what happened (HighRamUsage, HighCpuUsage, HighDiskUsage, SlowRequest) without a
-CWE, and old rows are renamed at startup. `tests/ramHighTracker.test.cjs` and
-`tests/resourceStreamNames.test.cjs` cover it.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/7459c5bde66ea22966526a7179eede62b5233f0e">The History integrity audit streams each board instead of loading it whole</a>. Thanks to xet7.</summary>
-
-A production server died twice with "JavaScript heap out of memory", 42 and 74
-seconds after the hourly History integrity audit started, both times in its
-first run after a restart. The audit fetched each board's whole History - every
-row with its full previous and new content - into memory. It now streams each
-board through a cursor and keeps only hashes and small summaries; the findings
-are the same, in the same order. `tests/historyIntegrityStreaming.test.cjs`
-compares both on forked, tampered and orphaned chains and fails if a board is
-fetched whole.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/f23695cc1bf6447fb38693ea8fe2e1ce4ab51f8f">Scheduled rules act as the board's admin, so a created card has an author</a>. Thanks to xet7.</summary>
-
-Every run of a scheduled rule with a "create card" action failed with "User ID
-is required in cards insertAsync". Scheduled rules, auto-archive and attachment
-retention acted as `board.createdBy`, but boards have no such field, so they ran
-as nobody. They now act as the board's first active admin
-(`models/lib/boardActor.js`), and the rule's new card names its author.
-`tests/boardActor.test.cjs` scans the tree so nothing reads `board.createdBy`
-again.
-
-</details>
-
-**Cards** - exporting a card, and clearing its text.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/997c6d88ad4c67850831aa99de1f874765c90a41">Card Excel export works with only Description or only Labels selected</a>. Thanks to AhmedLukman and xet7.</summary>
-
-The card Excel exporter loads the board, list and swimlane only when the
-selected fields need them, and passes `null` for the rest. The shared card
-document builder defaulted them with `board = {}`, which applies only to
-`undefined`, so it read `.title` of `null` and the download ended in "Export
-failed". The titles are optional now (`board?.title || ''`), which also covers
-a PDF card export of a card with no swimlane.
-`tests/cardExportDocument.test.cjs`
-fails on the old code with that TypeError, and
-`tests/playwright/specs/card-excel-field-selection.e2e.js` downloads both
-workbooks from the real route and checks that each holds only its own field.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/c59c751547aa36fabda088eed4cfd7b8ce6b37e4">REST card update can clear a card title</a>. Thanks to AhmedLukman and xet7.</summary>
-
-`PUT` with `{"title":""}` answered 404 and kept the old title, because the
-handler read the title by truthiness. An empty title is a value now, a title
-that is not a string is a 400 before anything is written, and
-[an update that matches no card](https://github.com/wekan/wekan/commit/79a98822cbe6f1aaa0da0ad2646c7b2cb4fb2726)
-is a 404 again. `tests/restCardSort.test.cjs` and
-`tests/playwright/specs/rest-card-title.e2e.js` cover it.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/aacb2fd4d68c4873bd01685dceee172c24e48379">A cleared card title or description can be undone and redone</a>. Thanks to AhmedLukman and xet7.</summary>
-
-Clearing a value is an edit kept in History, not a deletion, so it is
-restorable whatever Admin Panel / Problems / Delete says. Undo already put the
-old text back, but redo and Restore of the clearing threw: collection2 removes
-`''` from `$set` and then refuses the empty modifier. History, the card details,
-the board description and the REST card update now write `''` as it is, and a
-REST title of only spaces no longer fails with a 500.
-`tests/emptyStringClearWrites.test.cjs` and
-`tests/playwright/specs/card-clear-undo-redo.e2e.js` cover it.
-
-</details>
-
-and has the following developer-facing changes:
-
-**Card Excel export** - the browser test for the fix above.
-
-- [A Playwright spec drives the card Excel export with one field selected](https://github.com/wekan/wekan/commit/320a3ca8672b6a70867baa0c3f657d3a5eb53536).
-  Thanks to AhmedLukman and xet7.
-
-**Node test suites** - a sandbox that resolves its helpers.
-
-- [The attachment cleanup test resolves the Playwright helpers' own requires](https://github.com/wekan/wekan/commit/74dd0b705e21ecb4723dcb8a6055c7edc5aae9aa).
-  Thanks to xet7.
-
-**WeLite REST API** - the upstream REST specs, run against the native WeLite
-target as well.
-
-- [Ownership selection](https://github.com/wekan/wekan/commit/049b628a0310a33026de423a590a6c33489d5b41). Thanks to xet7.
-- [Card title edits](https://github.com/wekan/wekan/commit/22dae19a64325695a17dd90ea7f4675ffeecfbed). Thanks to xet7.
-- [Board card sorting](https://github.com/wekan/wekan/commit/5f06b28aef680d2682e7fa4e965a0e797b502214). Thanks to xet7.
-- [Archive and restore](https://github.com/wekan/wekan/commit/11fc468ff77f9126b97d1eca72de9c2d90314022). Thanks to xet7.
-- [Subtasks](https://github.com/wekan/wekan/commit/db3f489ab27f672c9d1ab4db5feaf3a116eba928). Thanks to xet7.
-- [Overtime](https://github.com/wekan/wekan/commit/2033c177ce452f59bc6cb9d3d07a6566169ed015). Thanks to xet7.
-- [People features](https://github.com/wekan/wekan/commit/72ee1c8b231896586086ac7067ea6dd96135506c). Thanks to xet7.
-- [User update](https://github.com/wekan/wekan/commit/e4115e68905f4b9a2d521a749a9fe77dde322aa9). Thanks to xet7.
-- [Checklists](https://github.com/wekan/wekan/commit/ede46c7a9873f20864a77eeda7cb5007762824ff). Thanks to xet7.
-- [Write-route scope](https://github.com/wekan/wekan/commit/399a8defec10165e1cf7fa18faa5113d5bb7176f). Thanks to xet7.
-- [Assignment removal](https://github.com/wekan/wekan/commit/8abb9504bb1f714873419f7b481650d758294ef7). Thanks to xet7.
-- [Dropdown item rename](https://github.com/wekan/wekan/commit/b8fd94a7e70bf65e85b8d06b491e4d3d13e3a9ec). Thanks to xet7.
-- [Dropdown item deletion](https://github.com/wekan/wekan/commit/f1adc7982eca4aebf8831403f6b4bd219cec51b9). Thanks to xet7.
-- [Custom-field lifecycle](https://github.com/wekan/wekan/commit/6bf2d53d756e59f494ea50587f62bc467afb7b77). Thanks to xet7.
-- [Webhook settings](https://github.com/wekan/wekan/commit/f34fee658206ab4d90583f58746067793f10d12a). Thanks to xet7.
-- [Native Playwright credentials are seeded before an API token is used](https://github.com/wekan/wekan/commit/a9059b7b155aaea4bf9ccb1647a492bab251bb10).
-  Thanks to xet7.
-
-**WeLite attachments** - the attachment workflows in the native browser.
-
-- [The upstream card attachment cascade spec](https://github.com/wekan/wekan/commit/26e27f62c4b6b9e2bcd1e10623de7dd3e0b31b5e). Thanks to xet7.
-- [Attachment rename, and a missing form token is refused](https://github.com/wekan/wekan/commit/7c3b798a1d0ff6e26b6afa8f49c3359a73ba526a). Thanks to xet7.
-- [Direct attachment removal in Chromium](https://github.com/wekan/wekan/commit/c060c6d2db51b2fc22fab72dadecd90ab173bd8f). Thanks to xet7.
-- [The Version Control Attachments workflow](https://github.com/wekan/wekan/commit/b6bc2b200ce7545ca43b2f6b3a3ac39874227812). Thanks to xet7.
-- [The Finnish attachment preview](https://github.com/wekan/wekan/commit/c5344761d856cf5234e5a12ccc61f336c6a9a0e8). Thanks to xet7.
-- [The cascade spec reuses its browser session](https://github.com/wekan/wekan/commit/bd6b00c5f437237a3cab8bf7d51172d948e45462). Thanks to xet7.
-- [The attachment browser workflow gets the time it needs](https://github.com/wekan/wekan/commit/333928f123f9dd061042c8b18b0e44663dc76d04). Thanks to xet7.
-
-**WeLite boards and sessions** - export links and session revocation.
-
-- [Both export links on the board](https://github.com/wekan/wekan/commit/075e6dbe730291543c8a384ce58429167976741c). Thanks to xet7.
-- [Revoking one browser session](https://github.com/wekan/wekan/commit/e30c439fa7f4e82bb2f4f949513aa1fcc4287953). Thanks to xet7.
-
-**WeLite right-to-left captions** - Arabic table captions read in their own
-direction.
-
-- [People table captions](https://github.com/wekan/wekan/commit/f1fe22ac16254fa3d7f14df6c09dd3f250c7d61a). Thanks to xet7.
-- [Regional Arabic People table captions](https://github.com/wekan/wekan/commit/8c1152f23468e76d07c964b5f1358900372c8248). Thanks to xet7.
-- [Arabic webhook field captions](https://github.com/wekan/wekan/commit/6f7292cffdfb42a7accf4955735bbd8a43d4472a). Thanks to xet7.
-- [Regional Arabic attachment captions](https://github.com/wekan/wekan/commit/ba9504d6db8dbd2adf8e72b98cb10c991a379cda). Thanks to xet7.
-
-Thanks to above GitHub users for their contributions and translators for their translations.
-
-# v13.15 2026-11-18 WeKan ® release
-
-**In short:** **RaceBleed** is fixed: deleting a card while somebody moves it
-to another board no longer destroys its checklists, comments and attachments
-while the card itself survives there, and a member deleting a card that was
-just moved keeps their account. REST handlers now answer **404, not 500**, for
-a swimlane, user or board that is not there.
-
-This release fixes the following CRITICAL SECURITY ISSUE of [RaceBleed](https://wekan.fi/hall-of-fame/racebleed/):
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/c7a496c9cfd8f30e5bda16515eedeaa2ec80dc65">A card's children are destroyed only for a card whose own removal happened</a>. Thanks to xingmuse and xet7.</summary>
-
-[GHSA-3vjg-3p4q-8fwh](https://github.com/wekan/wekan/security/advisories/GHSA-3vjg-3p4q-8fwh),
-CWE-367. The REST card delete looked the card up on the board the caller was
-authorised for, destroyed its checklists, checklist items, comments,
-attachments and subcards by card id, and removed the card itself last, keyed
-on that board and list. A move to another board landing in between left the
-card alive on a board the deleter cannot read, stripped of every child, with
-both requests answering 200. Every hooked removal had the same shape:
-collection-hooks runs `Cards.before.remove`, where the cascade was, and then
-removes by the caller's original selector - a swimlane, a delete batch, a
-parent - which a moved card no longer matches. The custom-field link clean-up
-did the same to the cards linked to it.
-
-The card document is now the claim (`models/lib/claimedCardRemoval.js`): the
-single and bulk REST deletes remove the card first and destroy its children
-only when that removal matched, and the hooked removals cascade from
-`Cards.after.remove`, only for a card that is really gone. A list deletion
-removes a card only while it is still in that list, and the REST board move
-that loses to a delete is a 404 instead of a 500.
-
-A delete that lost the race, or arrived after the card was moved away from
-the named board, is refused and shows in Admin Panel / Problems as RaceBleed
-(`authz.card-delete-race`, medium). It never disables the account: a stale
-view is not an attack, and PurgeBleed's critical record used to disable a
-member who deleted a card somebody had just moved.
-`tests/claimedCardRemoval.test.cjs` replays the reported race and scans
-`server/` for any cascade before or without the card's removal;
-`tests/playwright/specs/race-bleed.e2e.js` races twelve moves against
-deletes and checks that a surviving card always keeps its checklist.
-
-</details>
-
-and fixes the following bug:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/baaeea27e3dc6083b5d6a39d5b44a4e6d26ca088">REST API: a handler's not-found error is a 404, not a 500</a>. Thanks to xet7.</summary>
-
-`httpStatusForError` knew only `NotFound`, while about two hundred throw sites
-spell it Meteor's way - `not-found`, `board-not-found`, `user-not-found` and
-the rest. So deleting a missing swimlane, or adding a board member nobody is
-called, answered 500 "Internal server error" on a real server, though the
-unit test, which stubs the helper, saw the 404. Any name that is or ends in
-`not-found` is now a 404 with its message; anything unknown is still a 500
-carrying no detail. `tests/restNotFoundStatus.test.cjs` runs the real helper
-and fails on a spelling it would not map.
 
 </details>
 

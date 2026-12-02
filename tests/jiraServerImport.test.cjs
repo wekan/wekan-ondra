@@ -51,12 +51,13 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(md('line one\\\\line two'), 'line one  \nline two');
   assert.equal(md('above\n----\nbelow'), 'above\n---\nbelow');
   assert.equal(md('{code:java}\nint x = 1 * 2 * 3;\n# not a list\n{code}'), '```java\nint x = 1 * 2 * 3;\n# not a list\n```');
-  assert.equal(md('{code:title=Main.java|borderStyle=solid}\nmain();\n{code}'), '```\nmain();\n```');
+  assert.equal(md('{code:title=Main.java|borderStyle=solid}\nmain();\n{code}'), '```text jira-macro:title%3DMain.java%7CborderStyle%3Dsolid\nmain();\n```');
   assert.equal(md('{noformat}\n*raw* h1. text\n{noformat}'), '```noformat\n*raw* h1. text\n```');
   assert.equal(md('||Name||Value||\n|a|1|\n|b|*2*|'), '| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | **2** |');
   assert.equal(md('|C:\\temp\\|x|'), '|  |  |\n| --- | --- |\n| C:\\\\temp\\\\ | x |', 'a backslash in a cell cannot end it');
   assert.equal(md('|no|header|'), '|  |  |\n| --- | --- |\n| no | header |');
-  assert.equal(md('{panel:title=Note}\nInside\n{panel}'), 'Inside');
+  assert.equal(md('{panel:title=Note}\nInside\n{panel}'),
+    '<!-- jira-panel:title%3DNote -->\n\nInside\n\n<!-- /jira-panel -->');
   assert.equal(md('line\r\nnext'), 'line\nnext');
 
   // Negative: what is not wiki markup is left as it is.
@@ -768,4 +769,81 @@ require('node:test').test('Jira Cloud table disclosures retain their title, form
   assert.match(markdown, /<details data-jira-expand="nested">/);
   assert.deepEqual(jiraCloudDescription(markdown, doc), doc);
   assert.throws(() => jiraCloudDescription(markdown.replace('</details>', ''), doc), /formatting/);
+});
+
+require('node:test').test('editing a Jira Cloud disclosure preserves its media blocks', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const media = { type: 'mediaSingle', attrs: { layout: 'center' }, content: [
+    { type: 'media', attrs: { id: 'existing-media-id', type: 'file', collection: 'jira' } },
+  ] };
+  const mediaGroup = { type: 'mediaGroup', content: [
+    { type: 'media', attrs: { id: 'existing-group-item', type: 'file', collection: 'jira' } },
+  ] };
+  const doc = { type: 'doc', version: 1, content: [{ type: 'expand', attrs: { title: 'Checks' }, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] }, media,
+    { type: 'paragraph', content: [{ type: 'text', text: 'After' }] }, mediaGroup,
+  ] }] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /\[Jira media 1\]/);
+  assert.deepEqual(jiraCloudDescription(markdown, doc), doc);
+  const updated = jiraCloudDescription(markdown.replace('Before', 'Reviewed'), doc);
+  assert.equal(updated.content[0].content[0].content[0].text, 'Reviewed');
+  assert.deepEqual(updated.content[0].content[1], media);
+  assert.deepEqual(updated.content[0].content[3], mediaGroup);
+  assert.throws(() => jiraCloudDescription(markdown.replace('[Jira media 1]', '[Jira media 2]'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace(/`\[Jira media 1\]`/, ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown, null), /formatting/);
+});
+
+require('node:test').test('editing a Jira Data Center quote preserves its code and noformat options', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const source = '{quote}\nSteps\n\n{code:js|title=Run|borderStyle=solid|borderWidth=2px|borderColor=#ccc}\nmain();\n{code}\n\n' +
+    '{noformat:borderStyle=dashed|titleBGColor=#F7D6C1|bgColor=#FFFFCE}\nOutput\n{noformat}\n{quote}';
+  const markdown = jiraWikiToMarkdown(source);
+  assert.match(markdown, /js jira-macro:js%7Ctitle%3DRun%7CborderStyle%3Dsolid/);
+  assert.equal(jiraDataCenterDescription(markdown.replace('Steps', 'Steps verified'), source, jiraWikiToMarkdown),
+    source.replace('Steps', 'Steps verified'));
+  assert.throws(() => jiraDataCenterDescription(markdown.replace('%3Dsolid', '%3Ddashed'), source, jiraWikiToMarkdown), /formatting/);
+  assert.throws(() => jiraDataCenterDescription(markdown.replace('%23ccc', 'invalid'), source, jiraWikiToMarkdown), /formatting/);
+  assert.throws(() => jiraDataCenterDescription('New text', source, jiraWikiToMarkdown), /formatting/);
+});
+
+require('node:test').test('Jira Data Center preserves panel options and nested literal blocks when editing the body', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const previous = '{panel:title=Notes|borderStyle=solid}\nOriginal text\n\n' +
+    '{code:js|title=Example}\nconst ready = true;\n{code}\n\n' +
+    '{noformat:title=Output}\nReady\n{noformat}\n{panel}';
+  const imported = jiraWikiToMarkdown(previous);
+  const updated = imported.replace('Original text', '**Edited** text');
+  const written = jiraDataCenterDescription(updated, previous, jiraWikiToMarkdown);
+  assert.equal(written, previous.replace('Original text', '*Edited* text'));
+  assertEquivalentDescription(updated, jiraWikiToMarkdown(written));
+  assert.throws(() => jiraDataCenterDescription(updated.replace('Notes', 'Other'), previous, jiraWikiToMarkdown),
+    /does not support this formatting/);
+  assert.throws(() => jiraDataCenterDescription(updated.replace('<!-- /jira-panel -->', ''), previous, jiraWikiToMarkdown),
+    /does not support this formatting/);
+});
+
+require('node:test').test('Jira Cloud panels retain their type and editable Markdown blocks', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const previous = { type: 'doc', version: 1, content: [{ type: 'panel', attrs: { panelType: 'warning' },
+    content: [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Read this' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Before editing', marks: [{ type: 'strong' }] }] }],
+  }] };
+  const imported = jiraTextToMarkdown(previous, adfPlainText);
+  assert.match(imported, /<div data-jira-panel="warning">/);
+  const updated = imported.replace('Before editing', 'After editing');
+  const exported = jiraCloudDescription(updated, previous);
+  assert.equal(exported.content[0].attrs.panelType, 'warning');
+  assert.equal(exported.content[0].content[1].content[0].text, 'After editing');
+  assert.deepEqual(exported.content[0].content[1].content[0].marks, [{ type: 'strong' }]);
+  assertEquivalentDescription(updated, jiraTextToMarkdown(exported, adfPlainText));
+  assert.throws(() => jiraCloudDescription(updated.replace('warning', 'custom'), previous), /does not support/);
+  assert.throws(() => jiraCloudDescription(updated.replace('</div>', ''), previous), /does not support/);
 });
