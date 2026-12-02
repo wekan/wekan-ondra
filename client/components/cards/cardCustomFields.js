@@ -1,3 +1,4 @@
+import { dropdownPickerItems } from '/models/lib/customFieldsWD';
 import { formatDateForDisplay } from '/client/lib/dateDisplay';
 import { TAPi18n } from '/imports/i18n';
 import {
@@ -429,6 +430,17 @@ Template['cardCustomField-currency'].events({
 });
 
 // cardCustomField-date
+function storedCalendarDay(value) {
+  const date = new Date(value);
+  return value && isValidDate(date) ? date.toISOString().slice(0, 10) : undefined;
+}
+
+// Translate the stored UTC calendar day into the local date picker's draft.
+function dateOnlyDraft(value) {
+  const day = storedCalendarDay(value);
+  return day ? new Date(day + 'T12:00:00') : new Date(NaN);
+}
+
 Template['cardCustomField-date'].onCreated(function () {
   this.card = getCurrentCardFromContext();
   this.customFieldId = Template.currentData()._id;
@@ -439,7 +451,8 @@ Template['cardCustomField-date'].onCreated(function () {
   self.view.onViewDestroyed(dateNowTicker.unsubscribe);
 
   self.autorun(() => {
-    self.date.set(new Date(Template.currentData().value));
+    const { value, definition } = Template.currentData();
+    self.date.set(definition?.settings?.openProjectDateOnly ? dateOnlyDraft(value) : new Date(value));
   });
 });
 
@@ -455,10 +468,12 @@ Template['cardCustomField-date'].helpers({
     return user.isShowWeekOfYear();
   },
   showDate() {
-    return formatDateForDisplay(Template.instance().date.get(), true);
+    return formatDateForDisplay(Template.instance().date.get(), !this.definition?.settings?.openProjectDateOnly);
   },
   showISODate() {
-    return Template.instance().date.get().toISOString();
+    return this.definition?.settings?.openProjectDateOnly
+      ? storedCalendarDay(this.value)
+      : Template.instance().date.get().toISOString();
   },
   classes() {
     const tpl = Template.instance();
@@ -474,7 +489,9 @@ Template['cardCustomField-date'].helpers({
   // initial due date - so its tooltip is led by the field's own name, never by
   // the Start date's "Starts on".
   showTitle() {
-    const date = formatDateForDisplay(Template.instance().date.get(), true, value => value.toLocaleString());
+    const dateOnly = this.definition?.settings?.openProjectDateOnly;
+    const date = formatDateForDisplay(Template.instance().date.get(), !dateOnly,
+      value => dateOnly ? value.toLocaleDateString() : value.toLocaleString());
     const name = String(this.definition?.name || '').trim();
     return name ? `${name}: ${date}` : date;
   },
@@ -490,8 +507,10 @@ Template['cardCustomField-date'].events({
 // cardCustomField-datePopup
 Template['cardCustomField-datePopup'].onCreated(function () {
   const data = Template.currentData();
+  const dateOnly = Boolean(data.definition?.settings?.openProjectDateOnly);
   setupDatePicker(this, {
-    initialDate: data.value ? data.value : undefined,
+    dateOnly,
+    initialDate: dateOnly ? dateOnlyDraft(data.value) : data.value || undefined,
     storeDate: (date, card) => card.setCustomField(data._id, date),
     deleteDate: card => card.setCustomField(data._id, ''),
   });
@@ -510,8 +529,8 @@ Template['cardCustomField-dropdown'].onCreated(function () {
   const data = Template.currentData();
   this.card = getCurrentCardFromContext();
   this.customFieldId = data._id;
-  this._items = data.definition.settings.dropdownItems;
-  this.items = this._items.slice(0);
+  this._items = data.definition.settings.dropdownItems || [];
+  this.items = dropdownPickerItems(this._items);
   this.items.unshift({
     _id: '',
     name: TAPi18n.__('custom-field-dropdown-none'),
@@ -563,7 +582,7 @@ Template['cardCustomField-dropdownMultiSelect'].onCreated(function () {
 
 Template['cardCustomField-dropdownMultiSelect'].helpers({
   items() {
-    return Template.instance()._items;
+    return dropdownPickerItems(Template.instance()._items);
   },
   isChecked(itemId) {
     return Template.instance().checked.get().includes(itemId);

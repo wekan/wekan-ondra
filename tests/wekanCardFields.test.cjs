@@ -87,6 +87,7 @@ async function main() {
 
   test('negative: running timers, trash and sync state, and other boards\' ids are not imported', () => {
     const out = cardFields.wekanCardFields({ deletedAt: new Date(), pomodoroStartAt: new Date(), syncExternalId: 'x', linkedId: 'other',
+      openProjectTimeEntries: [{ id: '1', hours: 1 }], openProjectTimeEntriesOmitted: 3,
       flowStartAt: new Date(), customFieldLinks: [{ cardId: 'c', mode: 'both', userId: 'u' }], archivedAt: '2026-11-02T00:00:00Z',
       flow: { blocked: true, blockedBy: 'stranger' } });
     assert.deepEqual(Object.keys(out), ['flow'], 'archivedAt only for an archived card');
@@ -174,6 +175,11 @@ async function main() {
     // Negative: an unmapped user, card or comment is left out, not kept as a dangling id.
     assert.deepEqual(records.wekanRecordFields('checklistItems', { assigneeId: 'stranger', linkedCardId: 'gone' }), {});
     assert.deepEqual(records.wekanRecordFields('cardComments', { parentId: 'gone' }), {});
+    assert.deepEqual(records.wekanRecordFields('cardComments', {
+      openProjectJournal: { id: 'bad', details: ['Updated'], internal: true },
+      openProjectActivityDetailLengths: [0],
+      jiraSentCommentId: '123', openProjectSentCommentId: '456',
+    }), { openProjectJournal: { details: ['Updated'] } });
   });
 
   test('the WeKan import writes them in each create step, and links a reply whose comment comes later', () => {

@@ -1,3 +1,4 @@
+import { jiraIssueHistory } from '/models/lib/jiraIssueHistory';
 import { membersMode, membersMappingFor } from '/models/lib/importMembersMode';
 import { adfPlainText } from './lib/externalParsers';
 import { jiraTextToMarkdown, jiraTextIsMarkdown, linkImportedImages } from './lib/jiraWikiMarkup';
@@ -10,6 +11,7 @@ import CustomFields from '/models/customFields';
 const { jiraTimeTracking, JIRA_ESTIMATE_FIELDS } = require('./lib/jiraTimeTracking');
 const { jiraScrumMetadata, jiraScrumListCategories } = require('./lib/jiraScrumMetadata');
 const { validateJiraEstimateMapping, jiraEstimateValue } = require('./lib/jiraEstimateMapping');
+const { jiraProjectComponents, mapJiraComponentPeople } = require('./lib/jiraProjectComponents');
 const { jiraScrumPlanning } = require('./lib/jiraScrumPlanning');
 const { normalizeScrumTransfer } = require('./lib/scrumTransfer');
 import Lists from '/models/lists';
@@ -29,11 +31,10 @@ import {
   importedCustomFieldValues,
   planImportedCustomFields,
 } from '/models/lib/importedTaskPlan';
-import { jiraIssueExtras, jiraPageWarnings } from '/models/lib/jiraIssueExtras';
-import {
-  DEFAULT_DEPENDENCY_TYPE,
-  normalizeDependency,
-} from '/models/metadata/dependencies';
+import { JIRA_VOTES_FIELD, jiraDescriptionWithLinks, jiraIssueExtras, jiraPageWarnings } from '/models/lib/jiraIssueExtras';
+import { jiraGetMembersToMap } from '/models/lib/jiraMembersMapper';
+import { normalizeDependency } from '/models/metadata/dependencies';
+import { jiraIssueDependency } from './lib/jiraIssueDependencies';
 
 // Creates a WeKan board from a Jira export.
 //
@@ -65,6 +66,10 @@ export class JiraCreator {
     // Who the file's people become - chosen users, placeholders, or the
     // person importing - the same for every source (models/lib/importMembersMode.js).
     this.membersMode = membersMode(data);
+    this.includeVoters = !data?.importFields?.length || data.importFields.includes('people');
+    this.includeBoardLabels = !data?.importFields?.length || data.importFields.includes('labels');
+    this.includeProjectPlanning = !data?.importFields?.length || data.importFields.includes('scrum');
+    this.includeIssueHistory = !data?.importFields?.length || data.importFields.includes('comments');
     this.members = membersMappingFor(data, () => Meteor.userId());
     // Imported names are data, including names such as "constructor".
     this.lists = Object.create(null);
@@ -142,16 +147,34 @@ export class JiraCreator {
       stars: 0,
       title,
     };
+    for (const userId of this.voterPlaceholderIds || []) {
+      boardToCreate.members.push({ userId, wekanId: userId, isActive: false, isAdmin: false,
+        isNoComments: false, isCommentOnly: false, swimlaneId: false });
+    }
 
     // Jira labels, priorities, components and fix versions => board labels.
-    const labelNames = new Set();
+    const labelNames = new Set(this.includeBoardLabels && Array.isArray(data.board?.labels)
+      ? data.board.labels.filter(name => typeof name === 'string' && name.trim()).map(name => name.trim()) : []);
     for (const issue of this._issues(data)) {
       const labels = (issue.fields && issue.fields.labels) || [];
       labels.forEach(l => labelNames.add(l));
       this._extras(data, issue).tags.forEach(t => labelNames.add(t));
     }
+    const components = jiraProjectComponents(this.includeBoardLabels ? data.jiraProjectComponents : []);
+    if (this.includeVoters && this.membersMode === 'map' && Array.isArray(data.jiraProjectComponents)) {
+      const handled = new Set();
+      for (const record of data.jiraProjectComponents) {
+        const name = typeof record?.name === 'string' ? record.name.trim() : '';
+        if (!components.has(name) || handled.has(name)) continue;
+        handled.add(name);
+        Object.assign(components.get(name), mapJiraComponentPeople(record, this.members, 'jira'));
+      }
+    }
+    for (const name of components.keys()) labelNames.add(name);
     for (const name of labelNames) {
-      boardToCreate.labels.push({ _id: Random.id(6), color: 'black', name });
+      const component = components.get(name);
+      boardToCreate.labels.push({ _id: Random.id(6), color: 'black', name,
+        ...(component && Object.keys(component).length ? { jiraComponent: component } : {}) });
     }
 
     const boardId = await Boards.direct.insertAsync(boardToCreate);
@@ -256,13 +279,21 @@ export class JiraCreator {
         labelIds: [],
       };
       // The issue's web links (GET /issue/<key>/remotelink), under its text.
-      if (extra.remoteLinks.length) {
-        const links = extra.remoteLinks.map(link => `- [${link.title}](${link.url})`).join('\n');
-        cardToCreate.description = [cardToCreate.description, `**Links**\n\n${links}`].filter(Boolean).join('\n\n');
-      }
+      cardToCreate.description = jiraDescriptionWithLinks(cardToCreate.description, extra.remoteLinks);
       // Watchers who are mapped to WeKan users.
       const watchers = [...new Set(extra.watchers.map(key => this.members[key]).filter(Boolean))];
       if (watchers.length) cardToCreate.watchers = watchers;
+      if (this.includeVoters && this.membersMode !== 'me') {
+        const voters = [...new Set(extra.voters.filter(key => Object.hasOwn(this.members, key))
+          .map(key => this.members[key]))];
+        if (voters.length) cardToCreate.vote = { question: JIRA_VOTES_FIELD, positive: voters, public: true, end: this._now() };
+      }
+      if (this.includeIssueHistory) {
+        const history = jiraIssueHistory(issue);
+        if (history?.length) {
+          cardToCreate.jiraIssueHistory = this.includeVoters ? history : history.map(({ author, ...event }) => event);
+        }
+      }
       const time = jiraTimeTracking(fields);
       const { card: scrum } = jiraScrumMetadata(fields);
       if (Object.keys(scrum).length) {
@@ -305,7 +336,7 @@ export class JiraCreator {
           cardToCreate.members = [this.members[key]];
         }
       }
-      const cardId = await writeImportedEntity(Cards, cardToCreate);
+      const cardId = await writeImportedEntity(Cards, cardToCreate, { preserveModifiedAt: true });
       if (issue.key) this.cardsByKey[issue.key] = cardId;
       await insertImportedChecklists(importedChecklists(extra.checklists), { boardId, cardId, now: this._now() });
       const comments = extra.comments.map(c => importedComment(c, this.members)).filter(Boolean);
@@ -316,7 +347,9 @@ export class JiraCreator {
       const { generateUniversalAttachmentUrl } = require('/models/lib/universalUrlGenerator');
       const urls = Object.fromEntries(Object.entries(files).map(([name, id]) => [name, generateUniversalAttachmentUrl(id)]));
       const description = linkImportedImages(cardToCreate.description, urls);
-      if (description !== cardToCreate.description) await Cards.direct.updateAsync(cardId, { $set: { description } });
+      if (description !== cardToCreate.description) {
+        await Cards.direct.updateAsync(cardId, { $set: { description } }, { getAutoValues: false });
+      }
     }
     // Sub-tasks and child issues imported together keep their parent; a
     // legacy Epic Link names the card's epic the same way.
@@ -325,7 +358,7 @@ export class JiraCreator {
       const parentId = parentKey && this.cardsByKey[parentKey];
       const cardId = this.cardsByKey[issues[index].key];
       if (parentId && cardId && parentId !== cardId) {
-        await Cards.direct.updateAsync(cardId, { $set: { parentId } });
+        await Cards.direct.updateAsync(cardId, { $set: { parentId } }, { getAutoValues: false });
       }
     }
   }
@@ -341,19 +374,9 @@ export class JiraCreator {
       const links = (issue.fields || {}).issuelinks || [];
       const deps = [];
       for (const link of links) {
-        const typeName = ((link.type && link.type.name) || '').toLowerCase();
-        let targetKey = null;
-        let depType = DEFAULT_DEPENDENCY_TYPE;
-        if (link.outwardIssue) {
-          targetKey = link.outwardIssue.key;
-          if (typeName.includes('block')) depType = 'blocks';
-          else if (typeName === 'duplicate' || typeName === 'duplicates') depType = 'duplicates';
-        } else if (link.inwardIssue) {
-          targetKey = link.inwardIssue.key;
-          if (typeName.includes('block')) depType = 'is-blocked-by';
-          else if (typeName === 'duplicate' || typeName === 'duplicates') depType = 'is-duplicated-by';
-        }
-        if (!targetKey) continue;
+        const dependency = jiraIssueDependency(link);
+        if (!dependency) continue;
+        const { ref: targetKey, type: depType } = dependency;
         const toId = this.cardsByKey[targetKey];
         if (!toId || toId === fromId) continue;
         if (deps.find(d => d.cardId === toId)) continue;
@@ -362,7 +385,7 @@ export class JiraCreator {
       if (deps.length) {
         await Cards.direct.updateAsync(fromId, {
           $set: { cardDependencies: deps },
-        });
+        }, { getAutoValues: false });
       }
     }
   }
@@ -460,9 +483,19 @@ export class JiraCreator {
     // checked as a native Scrum transfer before anything is written.
     try {
       this.planning = jiraScrumPlanning(board, { estimate: this.estimateMapping
-        ? { sourceId: 'jira-estimate', unit: this.estimateMapping.estimateUnit, mapping: this.estimateMapping } : null });
+        ? { sourceId: 'jira-estimate', unit: this.estimateMapping.estimateUnit, mapping: this.estimateMapping } : null,
+      includeProjectPlanning: this.includeProjectPlanning });
       if (this.planning.transfer) normalizeScrumTransfer(this.planning.transfer);
     } catch (error) { throw new Meteor.Error('invalid-jira-scrum', error.message); }
+    if (Meteor.isServer && this.includeVoters && this.membersMode !== 'me') {
+      const keys = new Set(this._issues(board).flatMap(issue => this._extras(board, issue).voters));
+      if (keys.size) {
+        const people = jiraGetMembersToMap(board).filter(person => keys.has(person.id))
+          .map(person => ({ key: person.id, name: person.username }));
+        const { createImportPlaceholders } = require('/server/lib/importPlaceholderUsers');
+        this.voterPlaceholderIds = await createImportPlaceholders(people, this.members, { source: 'jira' });
+      }
+    }
     const isSandstorm =
       Meteor.settings && Meteor.settings.public && Meteor.settings.public.sandstorm;
     if (isSandstorm && currentBoardId) {
@@ -480,7 +513,8 @@ export class JiraCreator {
     const issues = this._issues(board);
     await recordImportLosses({
       source: 'jira',
-      warnings: jiraPageWarnings(board),
+      warnings: [...jiraPageWarnings(board), ...(this.includeBoardLabels && board.jiraProjectComponentsUnavailable === true
+        ? [{ path: 'board/labels', reason: 'Jira did not allow reading project components.' }] : [])],
       unsupported: [
         ...issues.flatMap(issue => this._extras(board, issue).unsupported),
         ...this.planning.losses,

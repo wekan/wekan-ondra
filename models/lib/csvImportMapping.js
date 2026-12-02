@@ -12,6 +12,8 @@
 // value of the i18n keys below (server/lib/importHeaderNames.js) and matches
 // against them too.
 
+import Papa from 'papaparse';
+
 // Every field the mapping step offers, in the order it shows them.
 //   field      - the key used in a mapping's `columns`
 //   label      - the i18n key the step shows for it
@@ -78,9 +80,26 @@ const MAX_COLUMNS = 10000;
 // semicolon when the line has more of them than commas (a spreadsheet saved in
 // a locale whose decimal mark is a comma), otherwise a comma.
 export function csvSeparatorOf(text) {
-  const first = String(text == null ? '' : text).replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0];
-  if (first.includes('\t')) return '\t';
-  return (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  let quoted = false;
+  let commas = 0;
+  let semicolons = 0;
+  const records = String(text ?? '').replace(/^(?:\uFEFF)?(?:[ \t]*(?:\r\n|\n|\r))+/, '');
+  for (const char of records) {
+    if (char === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (char === '\n' || char === '\r') break;
+    if (char === '\t') return '\t';
+    if (char === ',') commas++;
+    if (char === ';') semicolons++;
+  }
+  return semicolons > commas ? ';' : ',';
+}
+
+// Parse the same rows for pasted text and uploaded files.
+export function parseCsvImportText(text) {
+  const input = String(text ?? '').replace(/^\uFEFF/, '');
+  const { data } = Papa.parse(input, { delimiter: csvSeparatorOf(input), skipEmptyLines: 'greedy' });
+  return Array.isArray(data) ? data : [];
 }
 
 // Only the header keys of one language's translation file.
@@ -326,6 +345,37 @@ export function resolveCsvMapping(header, mapping, translations = {}) {
   return guessCsvMapping(header, translations);
 }
 
+const ENCODED_CUSTOM_FIELD = 'CustomField-v2:';
+
+export function csvCustomFieldUsesJsonValues(field) {
+  return field.type === 'dropdownMultiSelect' && field.settings.dropdownItems
+    .some(({ name }) => name.includes(',') || name.trim() !== name);
+}
+
+export function csvCustomFieldHeader({ name, type, settings }) {
+  const dropdown = type === 'dropdown' || type === 'dropdownMultiSelect';
+  const options = dropdown ? settings.dropdownItems.map(item => item.name) : [];
+  const currencyCode = type === 'currency' ? settings.currencyCode : '';
+  const jsonValues = csvCustomFieldUsesJsonValues({ type, settings });
+  if (jsonValues || name.includes('-') || options.some(option => option.includes('/'))) {
+    return ENCODED_CUSTOM_FIELD + JSON.stringify({ name, type,
+      ...(dropdown ? { options } : {}), ...(jsonValues ? { jsonValues } : {}),
+      ...(type === 'currency' ? { currencyCode } : {}) });
+  }
+  const suffix = dropdown ? `-${options.join('/')}` : type === 'currency' ? `-${currencyCode}` : '';
+  return `CustomField-${name}-${type}${suffix}`;
+}
+
+export function csvMultiSelectNames(value, jsonValues) {
+  if (!jsonValues) return String(value).split(/\s*,\s*/);
+  try {
+    const names = JSON.parse(value);
+    return Array.isArray(names) ? names.filter(name => typeof name === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 // The CustomField-NAME-TYPE[-OPTIONS] columns WeKan's CSV export writes, and
 // the ordinary columns the mapping chose to import as text custom fields.
 export function customFieldsOf(header, mapping) {
@@ -334,6 +384,21 @@ export function customFieldsOf(header, mapping) {
   (header || []).forEach((cell, position) => {
     const text = typeof cell === 'string' ? cell.trim() : '';
     if (used.has(position) || !text.toLowerCase().startsWith('customfield')) return;
+    if (text.startsWith(ENCODED_CUSTOM_FIELD)) {
+      try {
+        const { name, type, options, currencyCode, jsonValues } = JSON.parse(text.slice(ENCODED_CUSTOM_FIELD.length));
+        if (typeof name === 'string' && typeof type === 'string') {
+          const dropdown = type === 'dropdown' || type === 'dropdownMultiSelect';
+          const optionNames = Array.isArray(options) ? options.filter(option => typeof option === 'string') : [];
+          fields.push({ name, type, position, ...(dropdown ? { options: optionNames } : {}),
+            ...(type === 'dropdownMultiSelect' && jsonValues === true ? { jsonValues: true } : {}),
+            ...(type === 'currency' ? { currencyCode: typeof currencyCode === 'string' ? currencyCode : '' } : {}) });
+          return;
+        }
+      } catch {
+        // Fall through for older headers whose names start with the marker.
+      }
+    }
     const parts = text.split('-');
     const name = parts[1] || text;
     const type = parts[2] || 'text';
@@ -456,6 +521,56 @@ export function planCsvBoard(rows, mapping, { defaultListName = DEFAULT_LIST_NAM
   if (!lists.length) lists.push(fallbackList);
   if (!swimlanes.length) swimlanes.push(defaultSwimlaneName);
   return { lists, swimlanes, labels, customFields, cards };
+}
+
+// Adapt the same CSV plan to the task records used by scoped imports.
+export function parseScopedCsv(text, translations = {}) {
+  const parsed = scopedTableTasks(parseCsvImportText(text), translations);
+  if (!parsed) throw new Error('CSV import requires a title column');
+  return parsed;
+}
+
+function scopedTableTasks(rows, translations, prefix = '') {
+  const mapping = resolveCsvMapping(rows[0], null, translations);
+  if (mapping.columns.title === undefined) return null;
+  const plan = planCsvBoard(rows, mapping);
+  const reference = card => prefix + card.row;
+  const references = new Map();
+  for (const card of plan.cards) {
+    if (!references.has(card.title)) references.set(card.title, reference(card));
+  }
+  const tasks = plan.cards.filter(card => card.title.trim()).map(card => {
+    const customValues = card.customValues.map(({ fieldIndex, value }) => {
+      const field = plan.customFields[fieldIndex];
+      if (field.type === 'dropdownMultiSelect') return [field, csvMultiSelectNames(value, field.jsonValues)];
+      if (field.type === 'number' && value !== '' && Number.isFinite(Number(value))) return [field, Number(value)];
+      if (field.type === 'checkbox') return [field, truthy(value)];
+      return [field, value];
+    });
+    return {
+      ref: reference(card), parent_ref: references.get(card.parentTitle),
+      title: card.title, description: card.description, column_name: card.list, swimlane_name: card.swimlane,
+      tags: card.labels, owner_username: card.owner, assignees: [...new Set([...card.members, ...card.assignees])],
+      date_received: card.receivedAt, date_started: card.startAt, date_due: card.dueAt, date_end: card.endAt,
+      date_creation: card.createdAt, date_modified: card.modifiedAt,
+      archived: card.archived, spentTime: card.spentTime, isOvertime: card.isOvertime,
+      requested_by: card.requestedBy.join(', '), assigned_by: card.assignedBy.join(', '),
+      custom_fields: Object.fromEntries(customValues.map(([field, value]) => [field.name, value])),
+      custom_field_types: Object.fromEntries(customValues.map(([field]) => [field.name, field.type])),
+    };
+  });
+  return { tasks, warnings: [], unsupported: [] };
+}
+
+export function parseScopedExcel({ boards, skipped }, translations = {}) {
+  const tasks = [];
+  const skippedSheets = [...skipped];
+  for (const [index, sheet] of boards.entries()) {
+    const parsed = scopedTableTasks(sheet.rows, translations, `${index}:`);
+    if (parsed?.tasks.length) tasks.push(...parsed.tasks);
+    else skippedSheets.push(sheet.sheet);
+  }
+  return { tasks, warnings: skippedSheets.map(name => `Skipped worksheet: ${name}`), unsupported: [] };
 }
 
 // One cell of an ExcelJS worksheet as a value the import reads: a formula

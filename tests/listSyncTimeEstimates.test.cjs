@@ -8,6 +8,46 @@ const definitions = ['original', 'remaining'].map(key => ({ _id: key, type: 'num
 const source = { type: 'jira', fields: ['originalEstimate', 'remainingEstimate'] };
 const mappings = time.syncTimeMappings(source, definitions);
 const parse = fields => time.addSyncTimeEstimates([{ externalId: 'A' }], { issues: [{ key: 'A', fields }] }, mappings)[0];
+test('OpenProject scheduling maps false as a value and keeps missing flags distinct', () => {
+  const source = { type: 'openproject', fields: ['scheduleManually', 'ignoreNonWorkingDays'] };
+  const fields = [
+    { _id: 'manual', name: 'OpenProject manual scheduling', type: 'checkbox' },
+    { _id: 'days', name: 'OpenProject allow non-working days', type: 'checkbox' },
+  ];
+  const mapped = time.syncTimeMappings(source, fields);
+  const parseFlags = flags => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...flags }] } }, mapped)[0];
+  assert.deepEqual(parseFlags({ scheduleManually: false }), { externalId: '5', scheduleManually: false });
+  assert.throws(() => parseFlags({ scheduleManually: 'false' }), /expected a boolean/);
+  assert.throws(() => time.syncTimeMappings(source, [{ ...fields[0], adminOnly: true }, fields[1]]), /board-visible/);
+  const result = time.syncValueChanges({ ignoreNonWorkingDays: false }, { customFields: [{ _id: 'manual', value: true }] }, null, mapped);
+  assert.deepEqual(time.cardSyncTimes(result, mapped), { scheduleManually: true, ignoreNonWorkingDays: false });
+});
+test('OpenProject milestones use the date field shape, including undated work packages', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['openProjectMilestone'] }, [
+    { _id: 'milestone', name: 'OpenProject milestone', type: 'checkbox' },
+  ]);
+  const parse = fields => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...fields }] } }, mappings)[0];
+  assert.equal(parse({ date: '2026-12-01' }).openProjectMilestone, true);
+  assert.equal(parse({ date: null }).openProjectMilestone, true);
+  assert.equal(parse({ dueDate: null }).openProjectMilestone, false);
+  assert.equal(parse({}).openProjectMilestone, undefined);
+  assert.throws(() => parse({ date: 'invalid' }), /Invalid OpenProject milestone date/);
+});
+test('Jira vote count maps separately from a card vote and preserves zero', () => {
+  const selected = { type: 'jira', fields: ['jiraVotes'] };
+  const field = { _id: 'votes', name: 'Jira votes', type: 'number' };
+  const voteMappings = time.syncTimeMappings(selected, [field]);
+  const read = votes => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields: { votes } }] }, voteMappings)[0];
+  assert.equal(read({ votes: 0 }).jiraVotes, 0);
+  assert.equal(read(undefined).jiraVotes, undefined);
+  for (const votes of [-1, 0.5, '5', null]) assert.throws(() => read({ votes }));
+  assert.throws(() => time.syncTimeMappings(selected, [{ ...field, adminOnly: true }]));
+  assert.deepEqual(time.syncValueChanges({ jiraVotes: 0 }, { vote: { positive: ['user'] } }, null, voteMappings),
+    { customFields: [{ _id: 'votes', value: 0 }] });
+});
 test('time mappings require one unambiguous numeric Jira field and reject shared estimate targets', () => {
   assert.deepEqual(time.syncTimeMappings({ fields: [] }, definitions), {});
   for (const defs of [[], [definitions[0]], [...definitions, definitions[0]], definitions.map(d => ({ ...d, type: 'text' }))]) {
@@ -63,4 +103,168 @@ test('source coverage recognizes selected time fields and labels the unused flat
   const report = describeSyncSourceCoverage('jira', raw, source.fields, null, mappings);
   assert.ok(report.rows.some(row => row.path.endsWith('/timeoriginalestimate') && row.reason === 'fallback'));
   assert.ok(!report.rows.some(row => row.path.endsWith('/originalEstimateSeconds') && row.reason === 'unmapped'));
+});
+
+test('OpenProject estimates use imported numeric fields and distinguish zero, null and omission', () => {
+  const source = { type: 'openproject', fields: ['originalEstimate', 'remainingEstimate'] };
+  const definitions = Object.values(require('../models/lib/openProjectDurations').OPENPROJECT_TIME_FIELDS).map(({ name }, index) => ({
+    _id: String(index), type: 'number', name,
+  }));
+  assert.throws(() => time.syncTimeMappings({ ...source, writeBack: true },
+    [{ ...definitions[0], adminOnly: true }, definitions[1]]), /administrator-only/);
+  const mappings = time.syncTimeMappings(source, definitions);
+  const apply = fields => time.addSyncTimeEstimates([{ externalId: '14' }],
+    { _embedded: { elements: [{ id: 14, ...fields }] } }, mappings)[0];
+  assert.deepEqual(apply({ estimatedTime: 'PT2H15M', remainingTime: 'PT0S' }),
+    { externalId: '14', originalEstimate: 2.25, remainingEstimate: 0 });
+  assert.deepEqual(apply({ remainingTime: null }), { externalId: '14', remainingEstimate: null });
+  assert.throws(() => apply({ estimatedTime: '8 hours' }), /ISO 8601/);
+  assert.throws(() => time.syncTimeMappings(source, [...definitions, definitions[0]]), /exactly one/);
+  const raw = { _embedded: { elements: [{ id: 14, estimatedTime: 'PT1H', remainingTime: 'PT0S' }] } };
+  const rows = describeSyncSourceCoverage('openproject', raw, source.fields, null, mappings).rows;
+  assert.deepEqual(rows.filter(row => row.reason === 'converted').map(row => row.path), [
+    '/_embedded/elements/*/estimatedTime', '/_embedded/elements/*/remainingTime',
+  ]);
+});
+
+test('OpenProject progress accepts only percent integers, explicit null or omission', () => {
+  const source = { type: 'openproject', fields: ['progress'] };
+  const definition = { _id: 'progress', type: 'number', name: 'Progress (%)' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  const apply = fields => time.addSyncTimeEstimates([{ externalId: '14' }],
+    { _embedded: { elements: [{ id: 14, ...fields }] } }, mappings)[0];
+  for (const value of [0, 37, 100, null]) assert.equal(apply({ percentageDone: value }).progress, value);
+  assert.equal(Object.hasOwn(apply({}), 'progress'), false);
+  for (const value of [-1, 0.5, 101, '42']) assert.throws(() => apply({ percentageDone: value }), /percentageDone/);
+  assert.throws(() => time.syncTimeMappings({ ...source, type: 'jira' }, [definition]), /OpenProject source/);
+  assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
+});
+
+test('OpenProject rollups preserve missing, zero and null and validate their mappings', () => {
+  const source = { type: 'openproject', fields: ['derivedEstimatedTime', 'derivedRemainingTime', 'derivedPercentageDone'] };
+  const defs = [
+    { _id: 'work', name: 'Total estimated time (hours)', type: 'number' },
+    { _id: 'remaining', name: 'Total remaining time (hours)', type: 'number' },
+    { _id: 'done', name: 'Total progress (%)', type: 'number' },
+  ];
+  const mapped = time.syncTimeMappings(source, defs);
+  const read = values => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, ...values }] } }, mapped)[0];
+  assert.deepEqual(read({ derivedEstimatedTime: 'PT30M', derivedRemainingTime: null, derivedPercentageDone: 0 }),
+    { externalId: '1', derivedEstimatedTime: 0.5, derivedRemainingTime: null, derivedPercentageDone: 0 });
+  assert.deepEqual(read({}), { externalId: '1' });
+  assert.throws(() => read({ derivedPercentageDone: 100.1 }), /invalid OpenProject/i);
+  assert.throws(() => time.syncTimeMappings({ ...source, type: 'jira' }, defs), /requires an OpenProject source/);
+  assert.throws(() => time.syncTimeMappings(source, defs.map(def => ({ ...def, adminOnly: true }))), /board-visible/);
+});
+
+test('OpenProject derived dates map to date fields and reject invalid calendar days', () => {
+  const source = { type: 'openproject', fields: ['derivedStartDate'] };
+  const definitions = [{ _id: 'start', name: 'Derived start date', type: 'date' }];
+  const mappings = time.syncTimeMappings(source, definitions);
+  const read = value => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, derivedStartDate: value }] } }, mappings)[0];
+  assert.throws(() => read('2028-02-30'), /expected a calendar date/);
+  assert.throws(() => time.syncTimeMappings(source, [{ ...definitions[0], type: 'text' }]), /date field/);
+  const { externalId, ...changes } = read('2028-02-29');
+  const card = time.syncValueChanges(changes, null, null, mappings);
+  assert.deepEqual(card.customFields, [{ _id: 'start', value: new Date('2028-02-29') }]);
+  assert.deepEqual(time.cardSyncTimes(card, mappings), changes);
+  assert.deepEqual(time.cardSyncTimes({ customFields: [{ _id: 'start', value: '' }] }, mappings), { derivedStartDate: null });
+  assert.deepEqual(time.syncValueChanges({ derivedStartDate: null }, card, null, mappings).customFields, []);
+});
+
+test('OpenProject read-only status is mirrored as a checkbox', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['readonly'] }, [
+    { _id: 'read-only', name: 'OpenProject read-only status', type: 'checkbox' },
+  ]);
+  const parse = row => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...row }] } }, mappings)[0];
+  assert.deepEqual(parse({ readonly: false }), { externalId: '5', readonly: false });
+  assert.deepEqual(parse({ readonly: true }), { externalId: '5', readonly: true });
+  assert.deepEqual(parse({}), { externalId: '5' });
+  assert.throws(() => parse({ readonly: 'false' }), /expected a boolean/);
+});
+
+test('OpenProject scheduled duration preserves calendar units and explicit clears', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['duration'] }, [
+    { _id: 'schedule', name: 'OpenProject scheduled duration', type: 'text' },
+  ]);
+  const parse = row => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...row }] } }, mappings)[0];
+  const task = parse({ duration: 'P2D' });
+  assert.equal(task.duration, 'P2D');
+  assert.equal(mappings.duration.identity, JSON.stringify(['schedule', 'duration', 'duration']));
+  assert.equal(time.syncTimeBaseline(task, mappings).duration, 'P2D');
+  const written = time.syncValueChanges({ duration: task.duration }, {}, null, mappings);
+  assert.deepEqual(time.cardSyncTimes(written, mappings), { duration: 'P2D' });
+  assert.deepEqual(time.syncValueChanges({ duration: parse({ duration: null }).duration }, written, null, mappings),
+    { customFields: [] });
+  assert.equal(parse({}).duration, undefined);
+  assert.throws(() => parse({ duration: 'P2DT' }), /Invalid OpenProject scheduled duration/);
+});
+
+
+test('OpenProject source modification timestamps mirror without changing the local card date', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['updatedAt'] }, [
+    { _id: 'changed', name: 'OpenProject last updated', type: 'text' },
+  ]);
+  const parse = row => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...row }] } }, mappings)[0];
+  const updatedAt = '2028-02-29T13:14:15.123456+02:00';
+  const task = parse({ updatedAt });
+  assert.equal(time.syncTimeBaseline(task, mappings).updatedAt, updatedAt);
+  const changes = time.syncValueChanges({ updatedAt: task.updatedAt }, {}, null, mappings);
+  assert.deepEqual(changes, { customFields: [{ _id: 'changed', value: updatedAt }] });
+  assert.deepEqual(time.cardSyncTimes(changes, mappings), { updatedAt });
+  assert.equal(parse({}).updatedAt, undefined);
+  assert.throws(() => parse({ updatedAt: '2028-02-30T12:00:00Z' }), /Invalid OpenProject last updated/);
+});
+
+test('Jira time estimates remain readable when their mapping is restricted for write-back', () => {
+  const restricted = time.syncTimeMappings(source, [
+    { ...definitions[0], adminOnly: true },
+    { ...definitions[1], readOnly: true },
+  ]);
+  assert.equal(restricted.originalEstimate.jiraReadOnly, true);
+  assert.equal(restricted.remainingEstimate.jiraReadOnly, true);
+  assert.deepEqual(time.timeMappingIdentities(restricted), time.timeMappingIdentities(mappings));
+  assert.equal(time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields: { timeoriginalestimate: 5400 } }] }, restricted)[0].originalEstimate, 1.5);
+});
+
+test('OpenProject display identifiers remain text and do not replace the stable task ID', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['displayId'] }, [
+    { _id: 'identifier', name: 'OpenProject work package identifier', type: 'text' },
+  ]);
+  const parse = row => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...row }] } }, mappings)[0];
+  assert.deepEqual(parse({ displayId: 'MOVED-005' }), { externalId: '5', displayId: 'MOVED-005' });
+  assert.equal(parse({ displayId: null }).displayId, null);
+  assert.equal(parse({}).displayId, undefined);
+  assert.throws(() => parse({ displayId: 5 }), /Invalid OpenProject work package identifier/);
+});
+
+test('OpenProject normalizes equivalent whole-day durations without hiding genuine conflicts', () => {
+  const local = { _id: 'card', syncExternalId: '5', duration: 'P2D', syncLastSource: { duration: 'P1D' } };
+  const equivalent = planSyncTextMerge([{ externalId: '5', duration: 'PT48H' }], [local]);
+  assert.deepEqual(equivalent.conflicts, []);
+  assert.equal(equivalent.baselines.get('card').duration, 'PT48H');
+  const different = planSyncTextMerge([{ externalId: '5', duration: 'PT49H' }], [local]);
+  assert.equal(different.conflicts[0].field, 'duration');
+});
+
+test('OpenProject budget sync distinguishes an omitted title from an explicitly cleared link', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['budget'] }, [
+    { _id: 'budget-field', name: 'OpenProject budget name', type: 'text' },
+  ]);
+  const parse = links => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, _links: links }] } }, mappings)[0];
+  const budget = parse({ budget: { href: '/api/v3/budgets/1', title: 'Operating budget' } }).budget;
+  const changes = time.syncValueChanges({ budget }, {}, null, mappings);
+  assert.deepEqual(changes, { customFields: [{ _id: 'budget-field', value: 'Operating budget' }] });
+  assert.equal(parse({}).budget, undefined);
+  assert.equal(parse({ budget: { href: '/api/v3/budgets/1' } }).budget, undefined);
+  assert.deepEqual(time.syncValueChanges({ budget: parse({ budget: { href: null } }).budget }, changes, null, mappings),
+    { customFields: [] });
 });

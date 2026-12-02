@@ -32,6 +32,55 @@ function resolveDropdownItemName(items, id) {
   return id;
 }
 
+// Distinguish imported choices only in the picker. Keep stored labels intact
+// for exports and use local ordinals so external account IDs stay out of labels.
+function dropdownPickerItems(items) {
+  const counts = new Map();
+  const linkedNames = new Set();
+  for (const item of items) {
+    counts.set(item.name, (counts.get(item.name) || 0) + 1);
+    if (item.openProjectHref) linkedNames.add(item.name);
+  }
+  const positions = new Map();
+  const labelled = items.map(item => {
+    if (!linkedNames.has(item.name) || counts.get(item.name) < 2) return item;
+    const position = (positions.get(item.name) || 0) + 1;
+    positions.set(item.name, position);
+    return { ...item, name: `${item.name} (#${position})` };
+  });
+  const byHref = new Map(labelled.filter(item => item.openProjectHref)
+    .map(item => [item.openProjectHref, item]));
+  const children = new Map();
+  const roots = [];
+  for (const item of labelled) {
+    const parent = byHref.get(item.openProjectParentHref);
+    if (!parent || parent === item) {
+      roots.push(item);
+      continue;
+    }
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(item);
+  }
+  if (!children.size) return labelled;
+
+  const ordered = [];
+  const seen = new Set();
+  for (const root of [...roots, ...labelled]) {
+    const stack = [{ item: root, level: 0 }];
+    while (stack.length) {
+      const { item, level } = stack.pop();
+      if (seen.has(item)) continue;
+      seen.add(item);
+      ordered.push(level ? { ...item, name: `${'\u00a0\u00a0'.repeat(Math.min(level, 12))}↳ ${item.name}` } : item);
+      const descendants = children.get(item) || [];
+      for (let index = descendants.length - 1; index >= 0; index--) {
+        stack.push({ item: descendants[index], level: level + 1 });
+      }
+    }
+  }
+  return ordered;
+}
+
 function resolveTrueValue(definition, value) {
   const items =
     definition && definition.settings && definition.settings.dropdownItems;
@@ -133,5 +182,6 @@ export {
   buildCustomFieldsWD,
   resolveTrueValue,
   resolveDropdownItemName,
+  dropdownPickerItems,
   filterAdminOnlyDefinitions,
 };

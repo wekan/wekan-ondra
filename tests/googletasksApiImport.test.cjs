@@ -136,9 +136,32 @@ async function main() {
     await assert.rejects(client.fetch({ token: TOKEN }, 'all', huge), /more than 20000/);
   });
 
+  await test('invalid pages abort before reconciliation and valid empty pages are retained', async () => {
+    const credentials = { token: TOKEN };
+    const response = answer => url => url.includes('/users/@me/lists/L1')
+      ? { id: 'L1', title: 'List' } : answer;
+    for (const page of [{}, [], { items: null }, { items: [], nextPageToken: 123 }, { kind: 'tasks#taskLists', items: [] }]) {
+      await assert.rejects(client.fetch(credentials, 'L1', response(page)), /invalid collection page/);
+    }
+    assert.deepEqual((await client.fetch(credentials, 'L1', response({ kind: 'tasks#tasks' }))).lists[0].tasks, []);
+    await assert.rejects(client.fetch(credentials, 'L1', response({ items: [{ id: 'one' }, { id: 'one' }] })),
+      /repeated item ID/);
+    await assert.rejects(client.fetch(credentials, 'L1', async () => ({ id: 'L2', title: 'Wrong list' })),
+      /selected list/);
+  });
+
+  await test('the default-list alias uses the returned canonical list ID for its tasks', async () => {
+    const fetched = await client.fetch({ token: TOKEN }, '@default', async url => {
+      if (url.includes('/users/@me/lists/')) return { id: 'L1', title: 'Default' };
+      assert.match(url, /\/lists\/L1\/tasks\?/);
+      return { kind: 'tasks#tasks' };
+    });
+    assert.deepEqual(fetched.lists, [{ id: 'L1', title: 'Default', tasks: [] }]);
+  });
+
   await test('a list id is encoded into the path', async () => {
     const urls = [];
-    await client.fetch({ token: TOKEN }, 'a/b?c', async url => { urls.push(url); return url.includes('/tasks?') ? { items: [] } : { title: 'X' }; });
+    await client.fetch({ token: TOKEN }, 'a/b?c', async url => { urls.push(url); return url.includes('/tasks?') ? { items: [] } : { id: 'a/b?c', title: 'X' }; });
     assert.equal(urls[0], 'https://tasks.googleapis.com/tasks/v1/users/@me/lists/a%2Fb%3Fc');
     assert.match(urls[1], /\/lists\/a%2Fb%3Fc\/tasks\?/);
   });
@@ -241,3 +264,55 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exit(1); });
+
+require('node:test').test('Google Tasks List Sync keeps child task IDs and details when subtasks are selected', async () => {
+  const { parseGoogleTasksApi } = await import('../models/lib/googletasksApiFormat.js');
+  const { listSyncFields } = require('../models/lib/apiSyncSources');
+  const raw = { googletasks: true, lists: [{ id: 'list', title: 'Tasks', tasks: [
+    { id: 'parent', title: 'Parent', position: '001' },
+    { id: 'child', title: 'Child', parent: 'parent', position: '002', notes: 'Keep my notes', due: '2026-12-01T00:00:00Z' },
+    { id: 'orphan', title: 'Orphan', parent: 'missing' },
+  ] }] };
+  assert.ok(listSyncFields('googletasks').includes('subtasks'));
+  const { tasks } = parseGoogleTasksApi(raw, { syncSubtasks: true, syncOrder: true });
+  const byId = new Map(tasks.map(task => [task.externalId, task]));
+  assert.equal(byId.get('parent').parent_ref, null);
+  assert.equal(byId.get('child').parent_ref, 'parent');
+  assert.equal(byId.get('orphan').parent_ref, undefined);
+  assert.equal(byId.get('child').description, 'Keep my notes');
+  assert.equal(byId.get('child').date_due, '2026-12-01T00:00:00.000Z');
+  assert.equal(byId.get('parent').checklists, undefined);
+  assert.deepEqual(byId.get('child').googleTaskOrder, { listId: 'list', parent: 'parent', position: '002' });
+  assert.equal(byId.get('orphan').googleTaskOrder, undefined);
+  const original = parseGoogleTasksApi(raw).tasks;
+  assert.equal(original.some(task => task.externalId === 'child'), false);
+  assert.equal(original.find(task => task.externalId === 'parent').checklists[0].items[0].title, 'Child');
+});
+
+require('node:test').test('Google Tasks moves a task with its ETag and omits the parent to move it to the top level', async () => {
+  const { moveTask } = await import('../models/lib/apiImport/googletasks.js');
+  const credentials = { token: 'fixture' };
+  const task = { id: 'Task/1', status: 'needsAction', etag: '"task-v1"' };
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push({ url: new URL(url), options });
+    const parent = calls.at(-1).url.searchParams.get('parent');
+    return { id: task.id, ...(parent ? { parent } : {}), position: '0001' };
+  };
+  await moveTask(credentials, 'List/1', task, request, { parent: 'Parent & 2', previous: 'Sibling 3' });
+  assert.equal(calls[0].url.pathname, '/tasks/v1/lists/List%2F1/tasks/Task%2F1/move');
+  assert.equal(calls[0].url.searchParams.get('parent'), 'Parent & 2');
+  assert.equal(calls[0].url.searchParams.get('previous'), 'Sibling 3');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.headers['If-Match'], task.etag);
+  assert.equal(calls[0].options.body, undefined);
+  await moveTask(credentials, 'List/1', task, request);
+  assert.equal(calls[1].url.search, '');
+  await assert.rejects(moveTask(credentials, 'List/1', { ...task, assignmentInfo: {} }, request), /movable/);
+  await assert.rejects(moveTask(credentials, 'List/1', { ...task, etag: undefined }, request), /movable/);
+  await assert.rejects(moveTask(credentials, '..', task, request), /Invalid/);
+  assert.equal(calls.length, 2);
+  await assert.rejects(moveTask(credentials, 'List/1', task, async () => ({
+    id: task.id, parent: 'wrong', position: '0001',
+  })), /confirm/);
+});

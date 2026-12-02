@@ -24,14 +24,12 @@
 const { createHash } = require('node:crypto');
 const { parseJiraSprint, jiraPlanningFields } = require('./jiraScrumPlanning');
 const { cardReleaseIds, applyCardReleaseChange, MAX_CARD_RELEASES } = require('./scrum');
+const { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectIdsByTitle, openProjectPlanningAssignmentId } = require('./openProjectVersions');
 
 const PLANNING_FIELDS = ['sprint', 'releases'];
 // Which planning a source can carry. A field a source cannot carry is refused
 // when the settings are saved, never silently ignored.
-const SOURCE_PLANNING = {
-  jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'],
-  github: ['releases'], gitea: ['releases'], forgejo: ['releases'],
-};
+const { SOURCE_PLANNING } = require('./apiSyncSources');
 const NAME_MAX = 200;
 
 function invalid(message) {
@@ -83,6 +81,46 @@ function releaseRecord(recordId, name, released, fields) {
 // Jira: the issue's sprint is its active sprint, otherwise the last future one
 // listed (as the Jira import chooses). Only closed sprints: the source names no
 // open sprint, which says nothing about the WeKan card - unchanged.
+function jiraVersionRelease(version) {
+  return version && typeof version === 'object' ? releaseRecord(idOf(version.id),
+    nameOf(version.name), version.released === true, { notes: text(version.description),
+      ...releaseDates(version.startDate, version.releaseDate, version.released === true) }) : null;
+}
+
+function sourceProjectPlanning(type, raw, fields) {
+  if (type === 'openproject') {
+    const { sprints = [], versions = [] } = raw?.openProjectPlanningCatalog || {};
+    const records = [];
+    if (fields.includes('sprint')) {
+      for (const sprint of sprints) {
+        const record = openProjectSprintRecord(String(sprint.id), sprint);
+        if (record) records.push(record);
+      }
+    }
+    if (fields.includes('releases')) {
+      for (const version of versions) {
+        const record = openProjectReleaseRecord(String(version.id), version);
+        if (record) records.push(record);
+      }
+    }
+    return records;
+  }
+  if (type !== 'jira') return [];
+  const records = [];
+  if (fields.includes('releases') && Array.isArray(raw?.jiraProjectVersions)) {
+    records.push(...raw.jiraProjectVersions.map(jiraVersionRelease).filter(Boolean));
+  }
+  if (fields.includes('sprint') && Array.isArray(raw?.jiraProjectSprints)) {
+    for (const value of raw.jiraProjectSprints) {
+      const sprint = parseJiraSprint(value);
+      if (!sprint || sprint.state === 'closed') continue;
+      records.push(sprintRecord(sprint.id, sprint.name, true, { goal: sprint.goal,
+        ...plannedDates(sprint.startDate, sprint.endDate) }));
+    }
+  }
+  return records;
+}
+
 function jiraIssuePlanning(issue, fields, sprintField) {
   const result = {};
   const f = issue.fields || {};
@@ -105,9 +143,7 @@ function jiraIssuePlanning(issue, fields, sprintField) {
     const versions = f.fixVersions;
     if (versions === null) result.releases = [];
     else if (Array.isArray(versions)) {
-      const records = versions.map(version => version && typeof version === 'object' ? releaseRecord(idOf(version.id),
-        nameOf(version.name), version.released === true, { notes: text(version.description),
-          ...releaseDates(version.startDate, version.releaseDate, version.released === true) }) : null);
+      const records = versions.map(jiraVersionRelease);
       if (records.every(Boolean)) result.releases = dedupe(records);
     }
   }
@@ -167,19 +203,91 @@ function issuesPlanning(issue, fields) {
   return result;
 }
 
+function openProjectReleaseRecord(id, record, title) {
+  return releaseRecord(id, nameOf(record?.name || title), record?.status === 'closed', {
+    notes: text(record?.description?.raw ?? record?.description),
+    ...plannedDates(record?.startDate, record?.endDate),
+  });
+}
+
+function openProjectSprintRecord(id, record, title) {
+  const state = record?._links?.status?.href;
+  if (typeof state === 'string' && state.endsWith(':completed')) return null;
+  return sprintRecord(id, nameOf(record?.name || title), true, {
+    goal: text(record?.description?.raw ?? record?.description),
+    ...plannedDates(record?.startDate, record?.finishDate),
+  });
+}
+
+function openProjectReleases(issue, records, idsByTitle) {
+  const links = openProjectVersionLinks(issue);
+  if (!links) return undefined;
+  const releases = new Map();
+  for (const link of links) {
+    const id = openProjectPlanningAssignmentId(issue, link, 'version', idsByTitle);
+    if (!id) return undefined;
+    const record = records.get(id);
+    const release = openProjectReleaseRecord(id, record, link.title);
+    // A partial list must not clear existing assignments in WeKan.
+    if (!release) return undefined;
+    releases.set(id, release);
+    if (releases.size > MAX_CARD_RELEASES) return undefined;
+  }
+  return [...releases.values()];
+}
+
+function openProjectIssuePlanning(issue, fields, records, idsByTitle) {
+  const out = {};
+  if (fields.includes('releases')) {
+    const releases = openProjectReleases(issue, records.version, idsByTitle.version);
+    if (releases) out.releases = releases;
+  }
+  if (!fields.includes('sprint')) return out;
+  const link = issue._links?.sprint;
+  if (link === null || link?.href === null) return { ...out, sprint: null };
+  const id = openProjectPlanningAssignmentId(issue, link, 'sprint', idsByTitle.sprint);
+  if (!id) return out;
+  const record = records.sprint.get(id);
+  const sprint = openProjectSprintRecord(id, record, link.title);
+  return sprint ? { ...out, sprint } : out;
+}
+
 // Every issue's planning, by the external id its task carries
 // (models/lib/externalParsers.js): Jira's key, GitLab's iid, the number
 // otherwise. `fields` are the selected planning fields.
 function sourcePlanning(type, raw, fields) {
   const result = new Map();
   if (!fields.length) return result;
-  const issues = Array.isArray(raw) ? raw : (raw && raw.issues) || [];
+  const embedded = raw?._embedded;
+  const openProject = type === 'openproject';
+  const issues = Array.isArray(raw) ? raw : (openProject ? embedded?.elements : raw?.issues) || [];
+  const catalog = raw?.openProjectPlanningCatalog || raw?.openProjectPlanningLookup;
+  const records = openProject ? {
+    sprint: new Map([...(catalog?.sprints || []), ...(embedded?.sprints || [])].map(record => [String(record.id), record])),
+    version: new Map([...(catalog?.versions || []), ...(embedded?.versions || [])].map(record => [String(record.id), record])),
+  } : null;
+  if (records) {
+    for (const issue of issues) {
+      for (const version of openProjectEmbeddedVersions(issue)) {
+        const id = idOf(version?.id);
+        if (id && !records.version.has(id)) records.version.set(id, version);
+      }
+      const sprint = issue?._embedded?.sprint;
+      const id = idOf(sprint?.id);
+      if (id && !records.sprint.has(id)) records.sprint.set(id, sprint);
+    }
+  }
+  const idsByTitle = records && {
+    sprint: openProjectIdsByTitle(records.sprint),
+    version: openProjectIdsByTitle(records.version),
+  };
   const sprintField = type === 'jira' ? jiraPlanningFields(raw).sprint : null;
   for (const issue of issues) {
     if (!issue || typeof issue !== 'object') continue;
     let id, planning;
     if (type === 'jira') { id = issue.key; planning = jiraIssuePlanning(issue, fields, sprintField); }
     else if (type === 'gitlab') { id = issue.iid ?? issue.id; planning = gitlabIssuePlanning(issue, fields); }
+    else if (openProject) { id = issue.id; planning = openProjectIssuePlanning(issue, fields, records, idsByTitle); }
     else { if (issue.pull_request) continue; id = issue.number ?? issue.id; planning = issuesPlanning(issue, fields); }
     if (id === undefined || id === null) continue;
     if (Object.keys(planning).length) result.set(String(id), planning);
@@ -214,17 +322,25 @@ function resolvePlanningRecords({ boardId, system, origin, records, existing }) 
     release: (existing?.releases || []).filter(row => row && row.boardId === boardId && typeof row._id === 'string'),
   };
   for (const pool of Object.values(pools)) pool.sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+  const idsByName = new Map();
+  for (const record of records) {
+    const key = recordKey(record.kind, fold(record.name));
+    const previous = idsByName.get(key);
+    idsByName.set(key, previous === undefined || previous === record.recordId ? record.recordId : null);
+  }
   for (const record of records) {
     const key = recordKey(record.kind, record.recordId);
     if (resolved.has(key)) continue;
     const pool = pools[record.kind];
     const byId = pool.find(row => sameOrigin(row.provenance, system, origin) && row.provenance.recordId === record.recordId);
-    // By name: a record no other source record of this server claims, and for
-    // a sprint one that can still take work.
-    const byName = byId ? null : pool.find(row => fold(row.name) === fold(record.name) &&
-      !(sameOrigin(row.provenance, system, origin) && row.provenance.recordId !== record.recordId) &&
-      (record.kind !== 'sprint' || OPEN_SPRINT.has(row.state || 'planned')));
-    const found = byId || byName;
+    // A name match must identify one source record and one eligible local record.
+    const name = fold(record.name);
+    const matches = !byId && name && idsByName.get(recordKey(record.kind, name)) === record.recordId
+      ? pool.filter(row => fold(row.name) === name &&
+        !(sameOrigin(row.provenance, system, origin) && row.provenance.recordId !== record.recordId) &&
+        (record.kind !== 'sprint' || OPEN_SPRINT.has(row.state || 'planned')))
+      : [];
+    const found = byId || (matches.length === 1 ? matches[0] : null);
     if (found) {
       resolved.set(key, { _id: found._id, kind: record.kind, state: found.state || 'planned' });
       continue;
@@ -380,5 +496,5 @@ function validatePlanningChange(step, fail) {
 }
 
 module.exports = { PLANNING_FIELDS, SOURCE_PLANNING, syncPlanningFields, sourceDate, sourcePlanning,
-  syncRecordId, resolvePlanningRecords, planningRecords, localPlanning, planCardPlanning,
+  syncRecordId, resolvePlanningRecords, planningRecords, localPlanning, planCardPlanning, sourceProjectPlanning,
   SYNC_SCRUM_KEYS, validStepScrum, validPlanningBaseline, validatePlanningChange };

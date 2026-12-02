@@ -11,28 +11,32 @@ import { check, Match } from 'meteor/check';
 import { DDPRateLimiter } from 'meteor/ddp-rate-limiter';
 import Lists from '/models/lists';
 import Cards from '/models/cards';
+import { assertExportEnabled } from '/models/lib/importExportSecurity';
 import CustomFields from '/models/customFields';
 const { syncEstimateMapping } = require('/models/lib/listSyncEstimate');
 const { syncPlanningFields } = require('/models/lib/listSyncPlanning');
-const { TIME_FIELDS, syncTimeMappings, timeMappingIdentities } = require('/models/lib/listSyncTimeEstimates');
+const { MAPPED_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdentities } = require('/models/lib/listSyncTimeEstimates');
 import ListSyncCredentials from '/models/listSyncCredentials';
+import { readImportSyncCredential } from '/server/lib/importSyncCredentials';
 import ListSyncRunReports from '/server/lib/listSyncRunReports';
-import { assertSyncUrlAllowed } from '/server/lib/listSyncFetch';
+import { assertSyncUrlAllowed, fetchOpenProjectCardTimeEntries } from '/server/lib/listSyncFetch';
 const { reportScope } = require('/server/lib/syncRunReport');
 const { syncRunReportPage } = require('/server/lib/syncRunReportPage');
 import { ReactiveCache } from '/imports/reactiveCache';
 import { allowIsBoardMemberWithWriteAccess } from '/server/lib/utils';
-import { SYNC_CAPABLE_SOURCES } from '/models/lib/externalParsers';
+import { openProjectTimeEntriesByPackage } from '/models/lib/externalParsers';
 import { syncOneList } from '/server/listSync';
 import { withListSyncLease } from '/server/lib/listSyncLease';
 const { normalizeSyncSource, syncSourceKey } = require('/models/lib/listSyncSourceIdentity');
+const { SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, LIST_SYNC_FIELDS, listSyncFields } = require('/models/lib/apiSyncSources');
 const { ISSUE_DETAIL_SOURCES } = require('/models/lib/listSyncIssueDetails');
-const { WRITE_BACK_SOURCES } = require('/models/lib/listSyncWriteBack');
 // The credential of a Jira source in a Sandstorm grain: the sign-in is in the
 // Powerbox grant, and this marker only says so; it is never sent anywhere.
 const SANDSTORM_GRANT_HOLDS_SIGN_IN = 'sandstorm-powerbox-grant';
 const { readSyncCredential, commitSyncConfiguration } = require('/server/lib/listSyncConfiguration');
-const { assignedOnlyCardScope } = require('/models/lib/boardCardScope');
+const { csvLine } = require('/models/lib/adminCsvExport');
+const { listCan } = require('/models/lib/listPermissions');
+const { assignedOnlyAllowsCard, assignedOnlyCardScope } = require('/models/lib/boardCardScope');
 
 async function assertWriteAccess(userId, boardId) {
   if (!userId) {
@@ -50,6 +54,40 @@ async function assertConflictAccess(userId, boardId) {
   return assignedOnlyCardScope(board, userId);
 }
 
+async function readOpenProjectCardEntries(userId, cardId) {
+  if (!userId) throw new Meteor.Error('not-authorized');
+  const access = async () => {
+    const card = await Cards.findOneAsync({ _id: cardId, archived: { $ne: true }, deletedAt: null, syncSourceType: 'openproject' });
+    if (!card) throw new Meteor.Error('not-authorized');
+    const board = await assertWriteAccess(userId, card.boardId);
+    const list = await Lists.findOneAsync({ _id: card.listId, boardId: card.boardId, archived: { $ne: true } });
+    const source = list?.syncSource;
+    if (!list || !listCan(board, list, userId, 'write') || !assignedOnlyAllowsCard(board, userId, card) ||
+        source?.type !== 'openproject' || source.enabled === false || !source.fields?.includes('timeEntries') ||
+        !list.syncRevision || syncSourceKey(source) !== card.syncSourceKey) {
+      throw new Meteor.Error('not-authorized');
+    }
+    return { card, list, source };
+  };
+  const { card, list, source } = await access();
+  const credential = await readSyncCredential(ListSyncCredentials, list);
+  if (credential?.sourceKey !== card.syncSourceKey) throw new Meteor.Error('not-authorized');
+  let rows;
+  try {
+    rows = await fetchOpenProjectCardTimeEntries(source, credential, card.syncExternalId);
+  } catch {
+    throw new Meteor.Error('sync-time-entries-unavailable');
+  }
+  const current = await access();
+  if (current.card.syncSourceKey !== card.syncSourceKey || current.card.syncExternalId !== card.syncExternalId ||
+      current.list._id !== list._id || current.list.syncRevision !== list.syncRevision ||
+      current.list.syncCredentialIncarnation !== list.syncCredentialIncarnation) {
+    throw new Meteor.Error('sync-source-changed');
+  }
+  return openProjectTimeEntriesByPackage(rows, [{ externalId: card.syncExternalId }], Infinity)
+    .get(String(card.syncExternalId)).entries;
+}
+
 Meteor.methods({
   // Configure (or clear) a list's sync source. `token`/`username` are stored
   // separately in ListSyncCredentials; pass `token: null` to leave a
@@ -60,19 +98,24 @@ Meteor.methods({
       type: Match.OneOf(...SYNC_CAPABLE_SOURCES),
       url: Match.Optional(String),
       projectKey: String,
+      statusId: Match.Optional(String),
+      filterId: Match.Optional(String),
       enabled: Match.Optional(Boolean),
       createCards: Match.Optional(Boolean),
       archiveCards: Match.Optional(Boolean),
       issueDetails: Match.Optional(Boolean),
-      // #2698: GitLab only - WeKan's changes written back to the issues.
+      // #2698: supported providers can receive changes from WeKan.
       writeBack: Match.Optional(Boolean),
+      writeBackState: Match.Optional(Boolean),
+      jiraServicePublicComments: Match.Optional(Boolean),
+      openProjectTimeActivityId: Match.Optional(String),
       estimateCustomFieldId: Match.Optional(String),
       estimateSourceField: Match.Optional(Match.OneOf('weight', 'time_estimate')),
       // `sprint` and `releases`: Scrum planning (models/lib/listSyncPlanning.js).
-      fields: Match.Optional([Match.OneOf('title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate',
-        'sprint', 'releases')]),
+      fields: Match.Optional([Match.OneOf(...LIST_SYNC_FIELDS)]),
       token: Match.Optional(Match.OneOf(String, null)),
       username: Match.Optional(String),
+      reuseImportCredential: Match.Optional(Boolean),
     }));
 
     const list = await Lists.findOneAsync(listId);
@@ -82,7 +125,10 @@ Meteor.methods({
     return withListSyncLease(listId, async ({ assertCurrent }) => {
       const list = await Lists.findOneAsync(listId);
       if (!list) throw new Meteor.Error('list-not-found', 'List not found.');
-      await assertWriteAccess(this.userId, list.boardId);
+      const board = await assertWriteAccess(this.userId, list.boardId);
+      if (config?.type === 'openproject' && config.fields?.includes('openProjectHierarchy') && !board.hasAdmin(this.userId)) {
+        throw new Meteor.Error('not-authorized');
+      }
       let source, sourceKey, oldKey;
       try {
         source = config === null ? null : normalizeSyncSource(config);
@@ -107,8 +153,8 @@ Meteor.methods({
         estimateMapping = source && syncEstimateMapping(config,
           config.estimateCustomFieldId && await CustomFields.findOneAsync({
             _id: config.estimateCustomFieldId, boardIds: list.boardId }));
-        if (source) timeMappings = syncTimeMappings(config, config.fields?.some(field => Object.hasOwn(TIME_FIELDS, field))
-          ? await CustomFields.find({ boardIds: list.boardId, 'settings.jiraTimeField': { $in: ['original', 'remaining'] } }).fetchAsync() : [], estimateMapping);
+        if (source) timeMappings = syncTimeMappings(config, config.fields?.some(field => MAPPED_FIELDS.includes(field))
+          ? await CustomFields.find({ boardIds: list.boardId, ...syncTimeFieldSelector(config.type) }).fetchAsync() : [], estimateMapping);
       } catch (error) { throw new Meteor.Error('invalid-sync-source', error.message); }
       // Before replacing or clearing a legacy configuration, retain its identity
       // on its cards. Never infer an old card's project from the NEW config.
@@ -133,13 +179,27 @@ Meteor.methods({
       } else if (source && previousCredential && oldKey === sourceKey &&
         (!previousCredential.sourceKey || previousCredential.sourceKey === sourceKey)) {
         credential = { ...previousCredential, sourceKey };
+      } else if (source && config.reuseImportCredential) {
+        const board = await assertWriteAccess(this.userId, list.boardId);
+        if (!listCan(board, list, this.userId, 'write')) throw new Meteor.Error('not-authorized');
+        const saved = await readImportSyncCredential(list.boardId, this.userId, source);
+        if (!saved) throw new Meteor.Error('invalid-sync-source', 'Enter the Sync credential again.');
+        credential = { token: saved.token, username: saved.username, sourceKey };
       } else if (source && source.type === 'jira' && Meteor.settings?.public?.sandstorm) {
         // In a grain Jira's sign-in is kept in the Powerbox grant, not here
         // (imports/sandstorm/egress.mjs syncApiRoot); the fetcher sends none.
         credential = { token: SANDSTORM_GRANT_HOLDS_SIGN_IN, username: '', sourceKey };
       }
+      const activity = config?.openProjectTimeActivityId?.trim();
+      const timeActivityId = activity ? Number(activity) : null;
+      if (activity && (source?.type !== 'openproject' || config.writeBack !== true ||
+          !config.fields?.includes('timeEntries') || !/^[1-9]\d*$/.test(activity) || !Number.isSafeInteger(timeActivityId))) {
+        throw new Meteor.Error('invalid-sync-source', 'Enter a valid OpenProject time entry activity ID.');
+      }
       const publicSource = source ? {
         type: source.type, url: source.url, projectKey: source.projectKey,
+        ...(source.statusId ? { statusId: source.statusId } : {}),
+        ...(source.filterId ? { filterId: source.filterId } : {}),
         enabled: config.enabled !== false,
         createCards: config.createCards !== false,
         archiveCards: config.archiveCards !== false,
@@ -151,7 +211,52 @@ Meteor.methods({
         ...(config.writeBack === true && WRITE_BACK_SOURCES.includes(source.type) ? { writeBack: true,
           writeBackSince: list.syncSource?.writeBack === true && list.syncSource.writeBackSince && oldKey === sourceKey
             ? list.syncSource.writeBackSince : new Date() } : {}),
-        fields: config.fields || ['title', 'description'],
+        ...(source.type === 'jira' && config.enabled !== false && config.writeBack === true &&
+            config.jiraServicePublicComments === true && config.fields?.includes('comments') ? {
+          jiraServicePublicCommentsSince: oldKey === sourceKey && list.syncSource?.jiraServicePublicCommentsSince
+            ? list.syncSource.jiraServicePublicCommentsSince : new Date(),
+        } : {}),
+        ...(source.type === 'planka' && config.enabled !== false && config.writeBack === true && config.fields?.includes('labels') ? {
+          plankaLabelWriteBackSince: oldKey === sourceKey && list.syncSource?.plankaLabelWriteBackSince
+            ? list.syncSource.plankaLabelWriteBackSince : new Date(),
+        } : {}),
+        ...(source.type === 'mstodo' && config.enabled !== false && config.writeBack === true && config.fields?.includes('labels') ? {
+          msTodoLabelWriteBackSince: oldKey === sourceKey && list.syncSource?.msTodoLabelWriteBackSince
+            ? list.syncSource.msTodoLabelWriteBackSince : new Date(),
+        } : {}),
+        ...(source.type === 'jira' && config.enabled !== false && config.writeBack === true && config.fields?.includes('labels') ? {
+          jiraLabelWriteBackSince: oldKey === sourceKey && list.syncSource?.jiraLabelWriteBackSince
+            ? list.syncSource.jiraLabelWriteBackSince : new Date(),
+        } : {}),
+        ...(timeActivityId ? { openProjectTimeActivityId: timeActivityId,
+          openProjectTimeSince: oldKey === sourceKey && list.syncSource?.openProjectTimeActivityId === timeActivityId &&
+            list.syncSource.openProjectTimeSince ? list.syncSource.openProjectTimeSince : new Date(),
+        } : {}),
+        ...(source.type === 'todoistapi' && config.writeBack === true && config.writeBackState === true ? {
+          todoistStateSince: oldKey === sourceKey && list.syncSource?.todoistStateSince
+            ? list.syncSource.todoistStateSince : new Date(),
+        } : {}),
+        ...(source.type === 'googletasks' && config.enabled !== false && config.writeBack === true && config.fields?.includes('taskOrder') ? {
+          googleTaskOrderWriteBackSince: oldKey === sourceKey && list.syncSource?.googleTaskOrderWriteBackSince
+            ? list.syncSource.googleTaskOrderWriteBackSince : new Date(),
+        } : {}),
+        ...(source.type === 'googletasks' && config.enabled !== false && config.writeBack === true && config.fields?.includes('subtasks') ? {
+          googleTaskParentWriteBackSince: oldKey === sourceKey && list.syncSource?.googleTaskParentWriteBackSince
+            ? list.syncSource.googleTaskParentWriteBackSince : new Date(),
+        } : {}),
+        ...(source.type === 'googletasks' && config.writeBack === true && config.writeBackState === true ? {
+          googleTasksStateSince: oldKey === sourceKey && list.syncSource?.googleTasksStateSince
+            ? list.syncSource.googleTasksStateSince : new Date(),
+        } : {}),
+        ...(source.type === 'mstodo' && config.writeBack === true && config.writeBackState === true ? {
+          mstodoStateSince: oldKey === sourceKey && list.syncSource?.mstodoStateSince
+            ? list.syncSource.mstodoStateSince : new Date(),
+        } : {}),
+        ...(source.type === 'trellolist' && config.writeBack === true && config.writeBackState === true ? {
+          trelloStateSince: oldKey === sourceKey && list.syncSource?.trelloStateSince
+            ? list.syncSource.trelloStateSince : new Date(),
+        } : {}),
+        fields: (config.fields || ['title', 'description']).filter(field => listSyncFields(source.type).includes(field)),
         ...(Object.keys(timeMappings).length ? { timeMappingIdentities: timeMappingIdentities(timeMappings) } : {}),
         ...(estimateMapping ? { estimateCustomFieldId: estimateMapping.localFieldId,
           estimateMappingIdentity: estimateMapping.identity,
@@ -179,6 +284,37 @@ Meteor.methods({
     const credential = await readSyncCredential(ListSyncCredentials, list);
     if (!credential || !list.syncSource) return false;
     try { return credential.sourceKey === syncSourceKey(list.syncSource); } catch (error) { return false; }
+  },
+
+  async listSyncImportSource(listId) {
+    check(listId, String);
+    if (!this.userId) throw new Meteor.Error('not-authorized');
+    const list = await Lists.findOneAsync(listId);
+    if (!list) throw new Meteor.Error('list-not-found');
+    const board = await assertWriteAccess(this.userId, list.boardId);
+    if (!listCan(board, list, this.userId, 'write')) throw new Meteor.Error('not-authorized');
+    if (list.syncSource?.type || !board.importSyncSource) return null;
+    const { type, url, projectKey } = board.importSyncSource;
+    const hasCredential = !!await readImportSyncCredential(board._id, this.userId, { type, url });
+    return { type, url, projectKey, hasCredential };
+  },
+
+  async listSyncImportProjects(listId, type, url) {
+    check(listId, String);
+    check(type, Match.OneOf('jira', 'openproject'));
+    check(url, String);
+    if (!this.userId) throw new Meteor.Error('not-authorized');
+    const list = await Lists.findOneAsync(listId);
+    if (!list) throw new Meteor.Error('list-not-found');
+    const board = await assertWriteAccess(this.userId, list.boardId);
+    if (!listCan(board, list, this.userId, 'write')) throw new Meteor.Error('not-authorized');
+    let source;
+    try { source = normalizeSyncSource({ type, url, projectKey: 'unused' }); }
+    catch (_) { throw new Meteor.Error('invalid-sync-source'); }
+    const saved = await readImportSyncCredential(board._id, this.userId, source);
+    if (!saved) throw new Meteor.Error('invalid-sync-source', 'Enter the Sync credential again.');
+    return Meteor.callAsync('apiImportList', type, { url: source.url, token: saved.token,
+      ...(saved.username ? { username: saved.username } : {}) });
   },
 
   // Manual "sync now" - runs the same reconcile the periodic cron job runs,
@@ -222,10 +358,24 @@ Meteor.methods({
       startedAt: { $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } }, {
       sort: { startedAt: -1, _id: -1 }, limit: 20,
       fields: { startedAt: 1, finishedAt: 1, status: 1, created: 1,
-        updated: 1, archived: 1, coverage: 1 },
+        updated: 1, archived: 1, timeEntriesUpdated: 1, coverage: 1 },
     }).fetchAsync();
     await access();
     return reports;
+  },
+
+  async browseOpenProjectCardTimeEntries(cardId) {
+    check(cardId, String);
+    return readOpenProjectCardEntries(this.userId, cardId);
+  },
+
+  async exportOpenProjectCardTimeEntries(cardId) {
+    check(cardId, String);
+    await assertExportEnabled('export:openproject-time-entries');
+    const entries = await readOpenProjectCardEntries(this.userId, cardId);
+    await assertExportEnabled('export:openproject-time-entries');
+    return csvLine(['ID', 'Date', 'Hours', 'Author', 'Note']) +
+      entries.map(entry => csvLine([entry.id, entry.date, entry.hours, entry.author, entry.note])).join('');
   },
 
   async previewListSync(listId) {
@@ -239,7 +389,7 @@ Meteor.methods({
 
   async resolveListSyncConflict(listId, resolution) {
     check(listId, String);
-    check(resolution, { cardId: String, field: Match.OneOf('title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'syncExternalId', 'archive', 'creation'),
+    check(resolution, { cardId: String, field: Match.OneOf('title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS, 'dueDate', 'startDate', 'reminderDate', 'dueComplete', 'syncExternalId', 'archive', 'creation'),
       choice: Match.OneOf('local', 'source', 'detach', 'replace'), fingerprint: String });
     if (!/^[a-f0-9]{64}$/.test(resolution.fingerprint)) throw new Meteor.Error('invalid-sync-conflict');
     const list = await Lists.findOneAsync(listId);
@@ -254,3 +404,9 @@ DDPRateLimiter.addRule({ type: 'method', name: 'listSyncRunReports',
 
 DDPRateLimiter.addRule({ type: 'method', name: 'syncRecoveryReport',
   connectionId: () => true }, 10, 10000);
+
+DDPRateLimiter.addRule({ type: 'method', name: 'listSyncImportProjects',
+  connectionId: () => true }, 10, 60000);
+
+DDPRateLimiter.addRule({ type: 'method', name: name => ['exportOpenProjectCardTimeEntries', 'browseOpenProjectCardTimeEntries'].includes(name),
+  connectionId: () => true }, 3, 10000);

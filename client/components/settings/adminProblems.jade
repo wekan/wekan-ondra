@@ -24,6 +24,7 @@ template(name="adminProblems")
             +spinner
           else if isPane 'report-summary'
             +problemsSummary
+            +ldapTestConnection(diagnosticsOnly=true)
           else if isPane 'features-performance'
             +featuresPerformance
           else if isPane 'features-backup'
@@ -165,6 +166,14 @@ template(name="featuresPerformance")
     li.layout-form
       .title {{_ 'cards-loading'}}
       p.description {{_ 'cards-loading-description'}}
+    unless exportDisabled
+      li.layout-form
+        h3 {{_ 'export-csv'}}
+        each performanceCsvLinks
+          p
+            a.js-table-page-csv.button(href="{{url}}" data-dataset="{{name}}" download)
+              i.fa.fa-download
+              |  {{_ labelKey}}
 
 //- Admin Panel / Settings / Security (moved from Problems on 2026-11-19).
 template(name="featuresSecurity")
@@ -260,6 +269,8 @@ template(name="fileStatusAudit")
         button.js-file-audit-cancel(type="button") Cancel check
       if result
         button.js-file-audit-download(type="button") Download status summary
+        each csvLinks
+          a.js-file-audit-csv(href=url) {{_ labelKey}}
     if error
       p(role="alert") {{error}}
     if result
@@ -314,6 +325,8 @@ template(name="syncRecoveryReportRow")
           p {{_ 'sync-preview-create'}}: {{created}}
           p {{_ 'sync-preview-update'}}: {{updated}}
           p {{_ 'sync-preview-archive'}}: {{archived}}
+        if hasTimeEntryCount
+          p.sync-time-entries-updated {{_ 'sync-preview-update'}} — {{_ 'time-entries'}} ({{timeEntriesUpdated}})
         each sourceRows
           p {{path}}: {{count}} — {{_ reasonLabel}}
         each normalizedRows
@@ -443,6 +456,8 @@ template(name="syncRuleEmailLegacyCommands")
   section.sync-rule-email-legacy-commands
     h2 {{_ 'rule-email-legacy-heading'}}
     p.quiet {{_ 'rule-email-legacy-description'}}
+    each csvLinks
+      a.js-rule-email-legacy-csv(href=url download) {{_ labelKey}}
     if error
       p.error(role="alert") {{error}}
     if rows.length
@@ -480,6 +495,8 @@ template(name="listSyncStuckOperations")
   section.list-sync-stuck-operations
     h2 {{_ 'stuck-sync-operation-heading'}}
     p.quiet {{_ 'stuck-sync-operation-description'}}
+    each csvLinks
+      a.js-stuck-list-sync-csv(href=url download) {{_ labelKey}}
     if error
       p.error(role="alert") {{error}}
     if rows.length
@@ -517,6 +534,8 @@ template(name="interruptedImports")
   section.interrupted-imports
     h2 {{_ 'interrupted-import-heading'}}
     p.quiet {{_ 'interrupted-import-description'}}
+    each csvLinks
+      a.js-interrupted-import-csv(href=url download) {{_ labelKey}}
     if error
       p.error(role="alert") {{error}}
     if rows.length

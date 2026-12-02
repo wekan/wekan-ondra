@@ -16,9 +16,10 @@ test('Jira source paths expose discarded fields, rich-text conversion and time f
   assert.equal(parseJira(raw).tasks[0].spentTime, 0);
   assert.equal(parseJira(raw).tasks[0].description, 'private-rich-text');
   const result = report('jira', raw, ['title','description','spentTime']);
-  for (const path of ['attachment','comment','customfield_12345','timetracking/originalEstimateSeconds','status']) {
+  for (const path of ['attachment','customfield_12345','timetracking/originalEstimateSeconds','status']) {
     assert.equal(row(result, `/issues/*/fields/${path}`, 'unmapped').count, 1);
   }
+  assert.ok(row(result, '/issues/*/fields/comment', 'excluded'));
   assert.ok(row(result, '/issues/*/fields/description', 'converted'));
   assert.ok(row(result, '/issues/*/fields/timetracking/timeSpentSeconds', 'converted'));
   assert.ok(row(result, '/issues/*/fields/timespent', 'fallback'));
@@ -70,4 +71,127 @@ test('source report bounds paths and memory while counting additional occurrence
   const huge=report('jira',[{key:'ONE',fields:{['x'.repeat(10000)]:true}}]);
   assert.equal(huge.truncated,true);assert.ok(huge.rows[0].path.length<200);
   assert.doesNotMatch(JSON.stringify(result),/private-value/);
+});
+
+test('Jira source coverage distinguishes selected labels and converted comments from omissions', () => {
+  const issue = { key: 'P-1', syncComments: [{ body: 'secret reply' }], fields: {
+    labels: ['private label'], comment: { comments: [{ body: 'embedded reply' }] },
+  } };
+  const rows = report('jira', { issues: [issue] }, ['labels', 'comments']).rows;
+  assert.deepEqual(rows.map(({ path, reason }) => [path, reason]), [
+    ['/issues/*/fields/comment', 'fallback'], ['/issues/*/syncComments', 'converted'],
+  ]);
+  assert.ok(!JSON.stringify(rows).match(/secret reply|private label|embedded reply/));
+  assert.ok(report('jira', { issues: [issue] }, []).rows
+    .some(row => row.path === '/issues/*/fields/labels' && row.reason === 'excluded'));
+});
+
+test('OpenProject counts mirrored and skipped detail rows without their values', async () => {
+  const { openProjectTimeEntriesByPackage, parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const _links = { entity: { href: '/api/v3/work_packages/1' } };
+  const raw = { _embedded: { elements: [{ id: 1, _embedded: { activities: [
+    { id: 5, comment: { raw: 'private text' } },
+    { id: 6, internal: true, comment: { raw: 'internal text' } },
+    { id: 7, details: [{ raw: 'journal text' }] },
+  ] } }] }, timeEntries: [{ id: 1, hours: 'PT1H', _links }, { id: 2, ongoing: true, _links }] };
+  const { tasks } = parseOpenProject(raw);
+  const timeEntries = openProjectTimeEntriesByPackage(raw.timeEntries, tasks);
+  const result = report('openproject', raw, ['comments', 'timeEntries'], null, {}, { tasks, timeEntries });
+  for (const [path, converted, excluded] of [
+    ['/timeEntries', 1, 1], ['/_embedded/elements/*/_embedded/activities', 2, 1],
+  ]) {
+    assert.equal(row(result, path, 'converted').count, converted);
+    assert.equal(row(result, path, 'excluded-item').count, excluded);
+    assert.equal(row(result, path, 'unmapped'), undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /private text|internal text|journal text/);
+});
+
+
+test('OpenProject Sync reports imported custom fields and their comments as unmapped targets', () => {
+  const raw = { _embedded: { elements: [{
+    id: 5, subject: 'Issue', customField8: 0, customComment8: 'private-field-comment',
+    futureFlag: false, _links: { customField9: { title: 'private-option' } },
+  }] } };
+  const result = report('openproject', raw, ['title', 'comments']);
+  for (const path of ['customField8', 'customComment8', '_links/customField9']) {
+    assert.equal(row(result, `/_embedded/elements/*/${path}`, 'unmapped').target, 'custom_fields');
+  }
+  assert.equal(row(result, '/_embedded/elements/*/futureFlag', 'unmapped').target, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /private-field-comment|private-option/);
+});
+
+test('OpenProject coverage recognizes hierarchy selections and clears but keeps ordinary fields unmapped', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const raw = { _embedded: { elements: [{
+    id: 1, subject: 'Issue',
+    _embedded: { schema: { customField8: { name: 'Impact', type: '[]CustomField::Hierarchy::Item' } } },
+    _links: { customField7: { href: '/api/v3/custom_field_items/30' }, customField8: [],
+      customField9: { href: '/api/v3/users/11' } },
+  }] } };
+  const parsed = parseOpenProject(raw);
+  const details = { hierarchyLinkKeys: parsed.openProjectHierarchyLinkKeys };
+  for (const [fields, reason] of [[['openProjectHierarchy'], 'converted'], [[], 'excluded']]) {
+    const reportResult = report('openproject', raw, fields, null, {}, details);
+    for (const key of ['customField7', 'customField8']) {
+      assert.equal(row(reportResult, '/_embedded/elements/*/_links/' + key, reason).target, 'openProjectHierarchy');
+    }
+    assert.equal(row(reportResult, '/_embedded/elements/*/_links/customField9', 'unmapped').target, 'custom_fields');
+    assert.doesNotMatch(JSON.stringify(reportResult), /custom_field_items|users\/11/);
+  }
+  const { syncCoverage } = require('../server/lib/listSyncPreview');
+  assert.equal(syncCoverage(parsed, { type: 'openproject', fields: [] }).rows
+    .find(item => item.field === 'openProjectHierarchySelections').reason, 'excluded');
+  assert.equal(syncCoverage(parsed, { type: 'openproject', fields: ['openProjectHierarchy'] }).rows
+    .some(item => item.field === 'openProjectHierarchySelections'), false);
+});
+
+test('OpenProject linked text coverage distinguishes titled links, unavailable titles and explicit clears', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { project: { href: '/api/v3/projects/12', title: 'Private workspace' } } },
+    { id: 2, _links: { project: { href: '/api/v3/projects/12' } } },
+    { id: 3, _links: { project: null, budget: { href: null } } },
+    { id: 4, _links: {} },
+  ] } };
+  const path = '/_embedded/elements/*/_links/';
+  const result = report('openproject', raw, ['project', 'budget'], null, { project: {}, budget: {} });
+  assert.equal(row(result, path + 'project', 'converted').count, 2);
+  assert.equal(row(result, path + 'project', 'unmapped').count, 1);
+  assert.equal(row(result, path + 'budget', 'converted').count, 1);
+  assert.doesNotMatch(JSON.stringify(result), /Private workspace|\/api\/v3\/projects/);
+  const excluded = report('openproject', raw, [], null, { project: {} });
+  assert.equal(row(excluded, path + 'project', 'excluded').count, 2);
+});
+
+test('OpenProject source coverage uses legacy status text only when the status link is absent', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, status: 'Private legacy status' },
+    { id: 2, status: 'Private duplicate', _links: { status: { title: 'Private linked status' } } },
+  ] } };
+  const result = report('openproject', raw, ['status'], null, { status: {} });
+  assert.equal(row(result, '/_embedded/elements/*/status', 'converted').count, 1);
+  assert.equal(row(result, '/_embedded/elements/*/status', 'fallback').count, 1);
+  assert.equal(row(result, '/_embedded/elements/*/_links/status', 'converted').count, 1);
+  assert.doesNotMatch(JSON.stringify(result), /Private/);
+});
+
+test('OpenProject planning coverage follows resolved assignments and explicit clears', () => {
+  const { sourcePlanning } = require('../models/lib/listSyncPlanning');
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { version: { title: 'Private version' }, sprint: { title: 'Private ambiguous sprint' } } },
+    { id: 2, _links: { targetVersions: [], sprint: null } },
+    { id: 3, _links: { targetVersions: [{ title: 'Private unknown version' }] } },
+  ] }, openProjectPlanningCatalog: {
+    versions: [{ id: 5, name: 'Private version' }],
+    sprints: [{ id: 6, name: 'Private ambiguous sprint' }, { id: 7, name: 'Private ambiguous sprint' }],
+  } };
+  const fields = ['sprint', 'releases'];
+  const result = report('openproject', raw, fields, null, {}, { planningByIssue: sourcePlanning('openproject', raw, fields) });
+  const path = '/_embedded/elements/*/_links/';
+  assert.equal(row(result, path + 'version', 'converted').count, 1);
+  assert.equal(row(result, path + 'targetVersions', 'converted').count, 1);
+  assert.equal(row(result, path + 'targetVersions', 'unmapped').count, 1);
+  assert.equal(row(result, path + 'sprint', 'converted').count, 1);
+  assert.equal(row(result, path + 'sprint', 'unmapped').count, 1);
+  assert.doesNotMatch(JSON.stringify(result), /Private/);
 });

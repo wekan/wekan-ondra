@@ -38,7 +38,7 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(md('This is *bold* and _italic_.'), 'This is **bold** and _italic_.');
   assert.equal(md('*a*'), '**a**');
   assert.equal(md('was -removed- now'), 'was ~~removed~~ now');
-  assert.equal(md('+underlined+ text'), 'underlined text');
+  assert.equal(md('+underlined+ text'), '<u>underlined</u> text');
   assert.equal(md('x^2^ and H~2~O'), 'x<sup>2</sup> and H<sub>2</sub>O');
   assert.equal(md('Use {{npm ci}} here'), 'Use `npm ci` here');
   assert.equal(md('See [the docs|https://example.com/a] now'), 'See [the docs](https://example.com/a) now');
@@ -52,7 +52,7 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(md('above\n----\nbelow'), 'above\n---\nbelow');
   assert.equal(md('{code:java}\nint x = 1 * 2 * 3;\n# not a list\n{code}'), '```java\nint x = 1 * 2 * 3;\n# not a list\n```');
   assert.equal(md('{code:title=Main.java|borderStyle=solid}\nmain();\n{code}'), '```\nmain();\n```');
-  assert.equal(md('{noformat}\n*raw* h1. text\n{noformat}'), '```\n*raw* h1. text\n```');
+  assert.equal(md('{noformat}\n*raw* h1. text\n{noformat}'), '```noformat\n*raw* h1. text\n```');
   assert.equal(md('||Name||Value||\n|a|1|\n|b|*2*|'), '| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | **2** |');
   assert.equal(md('|C:\\temp\\|x|'), '|  |  |\n| --- | --- |\n| C:\\\\temp\\\\ | x |', 'a backslash in a cell cannot end it');
   assert.equal(md('|no|header|'), '|  |  |\n| --- | --- |\n| no | header |');
@@ -76,10 +76,222 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(md(null), '');
   assert.equal(md(undefined), '');
 
-  // Cloud's ADF still goes through adfPlainText, unchanged.
+  // Unmarked cloud text keeps its existing representation.
   const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '*not bold* # here' }] }] };
   assert.equal(jiraTextToMarkdown(adf, adfPlainText), '*not bold* # here');
+  const marked = (text, ...marks) => ({ type: 'text', text, marks });
+  const richAdf = { type: 'doc', content: [{ type: 'paragraph', content: [
+    marked(' Bold ', { type: 'strong' }), marked('both', { type: 'em' }, { type: 'strong' }),
+    marked(' gone', { type: 'strike' }), marked(' a`b', { type: 'code' }),
+    marked(' docs [link]', { type: 'link', attrs: { href: 'https://example.org/(guide)' } }),
+    marked(' unsafe', { type: 'link', attrs: { href: 'javascript:void(0)' } }),
+  ] }] };
+  assert.equal(jiraTextToMarkdown(richAdf, adfPlainText),
+    ' **Bold** ***both*** ~~gone~~ ``a`b`` [docs \\[link\\]](<https://example.org/(guide)>) unsafe');
+  const blocksAdf = { type: 'doc', content: [
+    { type: 'heading', attrs: { level: 2 }, content: [marked('Build notes', { type: 'strong' })] },
+    { type: 'codeBlock', attrs: { language: 'js' }, content: [marked('\nconst fence = "```";\n', { type: 'strong' })] },
+    { type: 'paragraph', content: [marked('Done.')] },
+  ] };
+  assert.equal(jiraTextToMarkdown(blocksAdf, adfPlainText),
+    '## **Build notes**\n\n\n````js\n\nconst fence = "```";\n````\n\nDone.');
   assert.equal(jiraTextToMarkdown('*bold*', adfPlainText), '**bold**');
+
+  const { jiraCloudDescription, jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const cloudEdit = '## **Build notes**\n\nStart with *review*, ~~old~~ and [docs](https://example.org/guide).\n\nThen merge.\n\n```js\nconst ready = true;\n```';
+  const outgoing = jiraCloudDescription(cloudEdit, { ...blocksAdf, version: 1 });
+  assert.equal(outgoing.content[0].attrs.level, 2);
+  assert.deepEqual(outgoing.content[0].content[0].marks, [{ type: 'strong' }]);
+  assert.equal(outgoing.content[3].attrs.language, 'js');
+  assertEquivalentDescription(cloudEdit, jiraTextToMarkdown(outgoing, adfPlainText));
+  assert.equal(jiraCloudDescription('', outgoing), null);
+  const codeFirst = '- ~~~js\n  const ready = true;\n  ~~~\n- Check the result';
+  const codeList = jiraCloudDescription(codeFirst, null);
+  assert.deepEqual(codeList.content[0].content[0].content, [
+    { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const ready = true;\n' }] },
+  ]);
+  assertEquivalentDescription(codeFirst, jiraTextToMarkdown(codeList, adfPlainText));
+  assert.deepEqual(jiraCloudDescription(codeFirst, codeList), codeList);
+  const zeroBased = '0. First\n1. Second';
+  const zeroList = jiraCloudDescription(zeroBased, null);
+  assert.equal(zeroList.content[0].attrs.order, 0);
+  assert.equal(jiraTextToMarkdown(zeroList, adfPlainText), zeroBased);
+  assert.deepEqual(jiraCloudDescription(zeroBased, zeroList), zeroList);
+  for (const markdown of [
+    '- Parent\n\n  0. Child',
+    '999999999. First\n1. Second',
+    '- First\n\n+ Second\n\n- Third',
+    '- Parent\n  1. First\n  4) Second\n  1. Third',
+    '- Parent\n  - First\n  + Second',
+  ]) {
+    const adf = jiraCloudDescription(markdown, null);
+    const canonical = jiraTextToMarkdown(adf, adfPlainText);
+    assertEquivalentDescription(markdown, canonical);
+    assert.deepEqual(jiraCloudDescription(canonical, adf), adf);
+  }
+  for (const [markdown, parent] of [
+    ['- First\n\n+ Second', doc => doc],
+    ['- Parent\n  1. First\n  4) Second', doc => doc.content[0].content[0]],
+  ]) {
+    const adf = jiraCloudDescription(markdown, null);
+    const padded = structuredClone(adf);
+    parent(padded).content.splice(-1, 0, { type: 'paragraph' }, { type: 'paragraph', content: [] });
+    assert.deepEqual(jiraCloudDescription(jiraTextToMarkdown(padded, adfPlainText), padded), adf);
+  }
+  assert.throws(() => jiraDataCenterDescription(zeroBased, null, jiraWikiToMarkdown), /does not support/);
+  const paddedCodeList = structuredClone(codeList);
+  paddedCodeList.content[0].content[0].content.unshift({ type: 'paragraph' });
+  assertEquivalentDescription(codeFirst, jiraTextToMarkdown(paddedCodeList, adfPlainText));
+  for (const markdown of ['- First\n-', '1.', '-\n  - Nested']) {
+    const adf = jiraCloudDescription(markdown, null);
+    const canonical = jiraTextToMarkdown(adf, adfPlainText);
+    assertEquivalentDescription(markdown, canonical);
+    assert.deepEqual(jiraCloudDescription(canonical, adf), adf);
+    assert.throws(() => jiraDataCenterDescription(markdown, null, jiraWikiToMarkdown), /does not support/);
+  }
+  assert.throws(() => jiraDataCenterDescription(codeFirst, null, jiraWikiToMarkdown), /does not support/);
+  const titledLink = '[Runbook](https://example.test/guide "Review &quot;today&quot; &amp; deploy")';
+  const titledAdf = jiraCloudDescription(titledLink, null);
+  const mark = titledAdf.content[0].content[0].marks[0];
+  assert.deepEqual(mark.attrs, { href: 'https://example.test/guide', title: 'Review "today" & deploy' });
+  assertEquivalentDescription(titledLink, jiraTextToMarkdown(titledAdf, adfPlainText));
+  assert.deepEqual(jiraCloudDescription(titledLink, titledAdf), titledAdf);
+  const styledLink = '[**Open** the `runbook`](https://example.test/guide "Review")';
+  const styledAdf = jiraCloudDescription(styledLink, null);
+  const converted = jiraTextToMarkdown(styledAdf, adfPlainText);
+  assertEquivalentDescription(styledLink, converted);
+  assert.deepEqual(jiraCloudDescription(converted, styledAdf), styledAdf);
+  assert.throws(() => jiraDataCenterDescription(titledLink, null, jiraWikiToMarkdown), /does not support/);
+  const literalBrackets = 'Use \\[~reviewer\\] and **\\[draft\\]**.';
+  const escapedBrackets = 'Use \\[~reviewer\\] and *\\[draft\\]*.';
+  assert.equal(jiraDataCenterDescription(literalBrackets, escapedBrackets, jiraWikiToMarkdown), escapedBrackets);
+  assertEquivalentDescription(literalBrackets, jiraWikiToMarkdown(escapedBrackets));
+  assert.equal(jiraWikiToMarkdown('{{\\[draft\\]}}'), '`\\[draft\\]`');
+  assert.throws(() => jiraCloudDescription('New text', { version: 1, type: 'doc', content: [{ type: 'mediaSingle' }] }), /does not support/);
+  assert.throws(() => jiraCloudDescription('> > Nested quote', null), /does not support/);
+  assert.throws(() => assertEquivalentDescription('\\*literal\\*', '*literal*'), /does not support/);
+  const indices = 'H<sub>2</sub>O and x<sup>2</sup>.';
+  const adfIndices = jiraCloudDescription(indices, null);
+  const scriptMarks = adfIndices.content[0].content.flatMap(node => node.marks || []);
+  assert.deepEqual(scriptMarks, ['sub', 'sup'].map(type => ({ type: 'subsup', attrs: { type } })));
+  assertEquivalentDescription(indices, jiraTextToMarkdown(adfIndices, adfPlainText));
+  assert.deepEqual(jiraCloudDescription(indices, adfIndices), adfIndices);
+  assert.equal(jiraDataCenterDescription(indices, 'H~2~O and x^2^.', jiraWikiToMarkdown), 'H~2~O and x^2^.');
+  for (const invalid of ['H<sub id="x">2</sub>', 'x<sup>2</sub>', 'x<sup>2', 'x<sup><sub>2</sub></sup>']) {
+    assert.throws(() => jiraCloudDescription(invalid, null), /does not support/);
+  }
+
+  const underlined = 'Use <u>underlined text</u> and C++.';
+  const underlinedAdf = jiraCloudDescription(underlined, null);
+  assert.deepEqual(underlinedAdf.content[0].content.flatMap(node => node.marks || []), [{ type: 'underline' }]);
+  assertEquivalentDescription(underlined, jiraTextToMarkdown(underlinedAdf, adfPlainText));
+  assert.deepEqual(jiraCloudDescription(underlined, underlinedAdf), underlinedAdf);
+  assert.equal(jiraDataCenterDescription(underlined, '+old text+', jiraWikiToMarkdown), 'Use +underlined text+ and C++.');
+  for (const invalid of ['<u id="x">text</u>', '<u>missing close', '<u>line\nnext</u>', '<u><u>nested</u></u>']) {
+    assert.throws(() => jiraCloudDescription(invalid, null), /does not support/);
+  }
+
+  const citation = 'Read <cite>Project handbook</cite>.';
+  const citationWiki = jiraDataCenterDescription(citation, 'See ??Old title??.', jiraWikiToMarkdown);
+  assert.equal(citationWiki, 'Read ??Project handbook??.');
+  assertEquivalentDescription(citation, jiraWikiToMarkdown(citationWiki));
+  const question = '<cite>Why?</cite>';
+  assertEquivalentDescription(question, jiraWikiToMarkdown(jiraDataCenterDescription(question, null, jiraWikiToMarkdown)));
+  assert.throws(() => jiraCloudDescription(citation, null), /does not support/);
+  assert.throws(() => jiraDataCenterDescription('<cite id="x">Title</cite>', null, jiraWikiToMarkdown), /does not support/);
+  assert.throws(() => jiraDataCenterDescription('<cite>Unclosed', null, jiraWikiToMarkdown), /does not support/);
+
+  const noformat = '{noformat}\n\n  *literal*\n\n{noformat}';
+  const noformatMarkdown = jiraWikiToMarkdown(noformat);
+  assert.equal(noformatMarkdown, '```noformat\n\n  *literal*\n\n```');
+  assert.equal(jiraDataCenterDescription(noformatMarkdown, noformat, jiraWikiToMarkdown), noformat);
+  const literalMacros = '{noformat}\n{code:js}\n*literal*\n{code}\n{noformat}';
+  assert.equal(jiraDataCenterDescription(jiraWikiToMarkdown(literalMacros), literalMacros, jiraWikiToMarkdown), literalMacros);
+  assert.throws(() => jiraDataCenterDescription('New text', '{noformat:borderStyle=dashed}\nold\n{noformat}', jiraWikiToMarkdown), /does not support/);
+  assert.throws(() => jiraDataCenterDescription('```noformat\n{noformat}\n```', null, jiraWikiToMarkdown), /does not support/);
+
+  const forcedBreak = 'first\\\\second';
+  const forcedBreakMarkdown = 'first  \nsecond';
+  assert.equal(jiraDataCenterDescription(forcedBreakMarkdown, forcedBreak, jiraWikiToMarkdown), forcedBreak);
+  assertEquivalentDescription(forcedBreakMarkdown, jiraWikiToMarkdown(forcedBreak));
+  assert.equal(jiraDataCenterDescription('first\nsecond', null, jiraWikiToMarkdown), 'first\nsecond');
+  assert.equal(jiraCloudDescription(forcedBreakMarkdown, null).content[0].content[1].type, 'hardBreak');
+
+  const parenthesizedLink = '[Guide](<https://example.test/guide)>)';
+  const parenthesizedWikiLink = '[Guide|https://example.test/guide)]';
+  assert.equal(jiraDataCenterDescription(parenthesizedLink, null, jiraWikiToMarkdown), parenthesizedWikiLink);
+  assert.equal(jiraWikiToMarkdown(parenthesizedWikiLink), parenthesizedLink);
+  assert.equal(jiraDataCenterDescription(parenthesizedLink, parenthesizedWikiLink, jiraWikiToMarkdown), parenthesizedWikiLink);
+
+  const dataCenterEdit = '## Status\n\nUse **bold**, *italic*, ~~old~~ and `inline`.';
+  const wiki = jiraDataCenterDescription(dataCenterEdit, 'Earlier *text*', jiraWikiToMarkdown);
+  assert.equal(wiki, 'h2. Status\n\nUse *bold*, _italic_, -old- and {{inline}}.');
+  assertEquivalentDescription(dataCenterEdit, jiraWikiToMarkdown(wiki));
+  assert.equal(jiraDataCenterDescription('', wiki, jiraWikiToMarkdown), null);
+  assert.throws(() => jiraDataCenterDescription('Replacement', '{include:source}', jiraWikiToMarkdown), /does not support/);
+
+  const listEdit = '3. **Prepare**\n   - Build\n   - Test\n4. Publish';
+  const cloudList = jiraCloudDescription(listEdit, null);
+  assert.equal(cloudList.content[0].attrs.order, 3);
+  assert.equal(cloudList.content[0].content[0].content[1].type, 'bulletList');
+  assertEquivalentDescription(listEdit, jiraTextToMarkdown(cloudList, adfPlainText));
+  assert.equal(jiraCloudDescription('', cloudList), null);
+  const wikiList = '# *Prepare*\n#* Build\n#* Test\n# Publish';
+  const parsedList = jiraWikiToMarkdown(wikiList);
+  assert.equal(jiraDataCenterDescription(parsedList, wikiList, jiraWikiToMarkdown), wikiList);
+  assert.throws(() => jiraDataCenterDescription(listEdit, null, jiraWikiToMarkdown), /does not support/);
+  const richList = '- Build\n\n  Check the logs.\n\n  ```js\n  const ready = true;\n  ```\n- Verify';
+  const listAdf = jiraCloudDescription(richList, null);
+  assert.deepEqual(listAdf.content[0].content[0].content.map(block => block.type), ['paragraph', 'paragraph', 'codeBlock']);
+  assertEquivalentDescription(richList, jiraTextToMarkdown(listAdf, adfPlainText));
+  assert.deepEqual(jiraCloudDescription(richList, listAdf), listAdf);
+  assert.throws(() => jiraDataCenterDescription(richList, null, jiraWikiToMarkdown), /does not support/);
+
+  const quotation = '> Build **first**.\n>\n> Then review.';
+  const cloudQuote = jiraCloudDescription(quotation, null);
+  assert.equal(cloudQuote.content[0].type, 'blockquote');
+  assertEquivalentDescription(quotation, jiraTextToMarkdown(cloudQuote, adfPlainText));
+  assert.equal(jiraCloudDescription('', cloudQuote), null);
+  const wikiQuote = '{quote}\nBuild *first*.\n\nThen review.\n{quote}';
+  assert.equal(jiraDataCenterDescription(quotation, wikiQuote, jiraWikiToMarkdown), wikiQuote);
+  assertEquivalentDescription(quotation, jiraWikiToMarkdown(wikiQuote));
+  const richQuote = '> Steps\n>\n> 1. Build\n>    - Verify\n>\n> ```js\n> const ready = true;\n> ```';
+  const richWiki = '{quote}\nSteps\n\n# Build\n#* Verify\n\n{code:js}\nconst ready = true;\n{code}\n{quote}';
+  assertEquivalentDescription(richQuote, jiraWikiToMarkdown(richWiki));
+  assert.equal(jiraDataCenterDescription(richQuote, richWiki, jiraWikiToMarkdown), richWiki);
+  const quotedBlocks = '> ## Review\n>\n> ---\n>\n> | Result |\n> | --- |\n> | Pass |';
+  const quotedBlocksWiki = '{quote}\nh2. Review\n\n----\n\n||Result||\n|Pass|\n{quote}';
+  assert.equal(jiraDataCenterDescription(quotedBlocks, quotedBlocksWiki, jiraWikiToMarkdown), quotedBlocksWiki);
+  assertEquivalentDescription(quotedBlocks, jiraWikiToMarkdown(quotedBlocksWiki));
+  assert.throws(() => jiraCloudDescription(quotedBlocks, null), /does not support/);
+  assert.throws(() => jiraDataCenterDescription('Replace', '{quote}\n{include:original}\n{quote}', jiraWikiToMarkdown), /does not support/);
+
+  const separated = 'Before\n\n---\n\nAfter';
+  const cloudRule = jiraCloudDescription(separated, null);
+  assert.deepEqual(cloudRule.content[1], { type: 'rule' });
+  assertEquivalentDescription(separated, jiraTextToMarkdown(cloudRule, adfPlainText));
+  assert.equal(jiraCloudDescription('', cloudRule), null);
+  const wikiRule = 'Before\n\n----\n\nAfter';
+  assert.equal(jiraDataCenterDescription(separated, wikiRule, jiraWikiToMarkdown), wikiRule);
+  assertEquivalentDescription(separated, jiraWikiToMarkdown(wikiRule));
+
+  const descriptionTable = '| Item | State |\n| --- | --- |\n| **Build** | [Guide](https://example.org/guide) |\n| Review | |';
+  const cloudTable = jiraCloudDescription(descriptionTable, null);
+  assert.equal(cloudTable.content[0].content[0].content[0].type, 'tableHeader');
+  assert.equal(cloudTable.content[0].content[1].content[0].type, 'tableCell');
+  assertEquivalentDescription(descriptionTable, jiraTextToMarkdown(cloudTable, adfPlainText));
+  assert.equal(jiraCloudDescription('', cloudTable), null);
+  const pathTable = structuredClone(cloudTable);
+  pathTable.content[0].content[1].content[0].content[0].content = [
+    { type: 'text', text: String.raw`folder\|label` },
+  ];
+  assert.match(jiraTextToMarkdown(pathTable, adfPlainText), /\| folder\\\\\\\|label \|/);
+  const wikiTable = '||Item||State||\n|*Build*|[Guide|https://example.org/guide]|\n|Review| |';
+  assert.equal(jiraDataCenterDescription(descriptionTable, wikiTable, jiraWikiToMarkdown), wikiTable);
+  assertEquivalentDescription(descriptionTable, jiraWikiToMarkdown(wikiTable));
+  const mergedTable = structuredClone(cloudTable);
+  mergedTable.content[0].content[0].content[0].attrs = { colspan: 2 };
+  assert.throws(() => jiraCloudDescription('', mergedTable), /does not support/);
 
   // --- A Jira Server v2 issue --------------------------------------------------
   const server = name => ({ self: `https://jira.example.org/rest/api/2/user?username=${name}`, name, key: `JIRAUSER1${name.length}`, displayName: name.toUpperCase(), emailAddress: `${name}@example.org` });
@@ -125,7 +337,7 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
     fields: {
       versions: [{ name: '2.0' }],
       fixVersions: [{ name: '2.1' }],
-      votes: { votes: 3, hasVoted: false },
+      votes: { votes: 3, hasVoted: false, voters: [server('leo'), server('leo')] },
       worklog: { startAt: 0, maxResults: 20, total: 3, worklogs: [
         { author: server('anna'), timeSpentSeconds: 5400, started: '2026-11-20T09:00:00.000+0000', comment: 'Fixed *it*' },
         { author: server('zoe'), timeSpentSeconds: 1800, started: '2026-11-21T09:00:00.000+0000' },
@@ -138,6 +350,7 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.deepEqual(more.watchers, ['anna', 'wendy']);
   assert.deepEqual(more.remoteLinks, [{ title: 'Build  9', url: 'https://ci.invalid/build/9' }], 'web addresses only, no brackets in the title');
   assert.equal(more.custom_fields['Jira votes'], 3);
+  assert.deepEqual(more.voters, ['leo']);
   assert.deepEqual(more.worklogs.map(w => [w.seconds, w.day, w.author, w.note]),
     [[5400, '2026-11-20', 'anna', 'Fixed **it**'], [1800, '2026-11-21', 'zoe', '']]);
   assert.deepEqual(more.unsupported, [{ path: '/issues/OPS-9/worklog', reason: '1 worklog entries are not in the export; the issue\'s total time spent is kept' }]);
@@ -159,7 +372,7 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.deepEqual(jiraTimeEntries([], {}, 5), [], 'negative: no worklog, no entries');
   assert.deepEqual(jiraTimeEntries([{ seconds: 3600 * 2000 }], {}, 0), [], 'negative: over the entry maximum');
   // The members to map include the watchers and the worklog authors.
-  assert.deepEqual(jiraGetMembersToMap({ issues: [rich] }).map(p => p.id), ['anna', 'wendy', 'zoe']);
+  assert.deepEqual(jiraGetMembersToMap({ issues: [rich] }).map(p => p.id), ['anna', 'wendy', 'leo', 'zoe']);
 
   // An image of the markup shows the imported file of that name.
   assert.equal(linkImportedImages('a ![cert.png](cert.png) b ![x.png](x.png)', { 'cert.png': '/cdn/storage/attachments/F1' }),
@@ -195,8 +408,12 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(parseJira(own).tasks[0].description, markdownText, 'List Sync and import read the export back as it was');
   assert.equal(jiraIssueExtras(own.issues[0], { markdown: true }).comments[0].text, markdownText);
   assert.equal(parseJira({ issues: own.issues }).tasks[0].description, '1. Heading\n- item **em**', 'a Server export is converted');
-  const formatters = fs.readFileSync(path.join(root, 'models/lib/externalExportFormatters.js'), 'utf8');
-  assert.match(formatters, /board: \{ name: board\.title \},[\s\S]{0,200}wekanTextFormat: 'markdown'/, 'the Jira export says its text is Markdown');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const exported = formatters.jira({ board: { title: 'Board' }, items: [
+    { cardId: 'card', title: 'Issue', description: markdownText },
+  ] });
+  assert.equal(exported.wekanTextFormat, 'markdown');
+  assert.equal(parseJira(exported).tasks[0].description, markdownText);
 
   // --- Everywhere: no Jira text reaches a card unconverted ----------------------
   for (const rel of ['models/jiraCreator.js', 'models/lib/jiraIssueExtras.js', 'models/lib/externalParsers.js']) {

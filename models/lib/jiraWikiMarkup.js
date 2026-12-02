@@ -19,11 +19,12 @@
 // Kept text stands in as \u0000<index>\u0000 until the lines are converted.
 const PLACEHOLDER = '\u0000';
 
-function fence(body, lang) {
-  const text = body.replace(/^\n+|\n+$/g, '');
-  const longest = Math.max(2, ...(text.match(/`+/g) || []).map(run => run.length));
+function fence(body, lang, { preserveBlankLines = false } = {}) {
+  const text = preserveBlankLines ? body : body.replace(/^\n+|\n+$/g, '');
+  const longest = (text.match(/`+/g) || []).reduce((length, run) => Math.max(length, run.length), 2);
   const ticks = '`'.repeat(longest + 1);
-  return `${ticks}${lang || ''}\n${text}\n${ticks}`;
+  const newline = preserveBlankLines && (!text || text.endsWith('\n')) ? '' : '\n';
+  return `${ticks}${lang || ''}\n${text}${newline}${ticks}`;
 }
 
 function inlineCode(body) {
@@ -41,7 +42,8 @@ function inline(line, keep) {
   out = out.replace(/\[([^\[\]|\n]*)\|([^\[\]\n]+)\]/g, (all, label, target) => {
     const url = target.split('|')[0].trim();
     if (!/^(https?:|mailto:|ftp:|#)/i.test(url)) return all;
-    return keep(`[${label.trim() || url}](${url})`);
+    const destination = /[()]/.test(url) ? `<${url}>` : url;
+    return keep(`[${label.trim() || url}](${destination})`);
   });
   out = out.replace(/\[~([^\[\]\n]+)\]/g, (all, user) => `@${user.trim()}`);
   out = out.replace(/\[((?:https?|ftp):\/\/[^\[\]\s|]+|mailto:[^\[\]\s|]+)\]/gi, (all, url) => keep(`<${url.replace(/^mailto:/i, '')}>`));
@@ -61,8 +63,8 @@ function inline(line, keep) {
   out = out.replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, (all, pre, body) => `${pre}**${body}**`);
   // -deleted-  ->  ~~deleted~~ (never the - of a list, a range or a word)
   out = out.replace(/(^|[\s(])-(?=[^\s-])([^-\n]*?[^\s-])-(?=$|[\s).,;:!?])/g, (all, pre, body) => `${pre}~~${body}~~`);
-  // +inserted+ has no Markdown form: the text.
-  out = out.replace(/(^|[^\w+])\+(?=[^\s+])([^+\n]*?[^\s+])\+(?![\w+])/g, (all, pre, body) => `${pre}${body}`);
+  // +inserted+ becomes the safe Markdown inline underline tag.
+  out = out.replace(/(^|[^\w+])\+(?=[^\s+])([^+\n]*?[^\s+])\+(?![\w+])/g, (all, pre, body) => `${pre}<u>${body}</u>`);
   // ^superscript^ and ~subscript~ as HTML, as Markdown allows; Jira takes
   // them inside a word too (x^2^, H~2~O), but never across a space.
   out = out.replace(/(?<!\^)\^([^\s^]+)\^(?!\^)/g, (all, body) => `<sup>${body}</sup>`);
@@ -72,10 +74,16 @@ function inline(line, keep) {
   return out;
 }
 
+function escapeTableCell(text) {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+}
+
 function tableRow(line, keep) {
   const header = /^\s*\|\|/.test(line);
-  const cells = line.trim().replace(/^\|\|?/, '').replace(/\|\|?$/, '').split(/\|\|?/)
-    .map(cell => inline(cell.trim(), keep).replace(/\\/g, '\\\\').replace(/\|/g, '\\|'));
+  const protectedCells = line.trim().replace(/^\|\|?/, '').replace(/\|\|?$/, '')
+    .replace(/\[[^\[\]|\n]*\|(?:https?:|mailto:|ftp:|#)[^\[\]|\n]+\]/gi, link => inline(link, keep));
+  const cells = protectedCells.split(/\|\|?/)
+    .map(cell => escapeTableCell(inline(cell.trim(), keep)));
   return { header, cells };
 }
 
@@ -88,16 +96,31 @@ export function jiraWikiToMarkdown(value) {
   };
   let text = value.replace(/\r\n?/g, '\n');
   // Blocks whose content is literal, first.
-  text = text.replace(/\{code(?::([^}]*))?\}([\s\S]*?)\{code\}/g, (all, opts, body) => {
-    const lang = (opts || '').split('|').map(part => part.trim()).find(part => /^[A-Za-z0-9_+#.-]+$/.test(part) && !part.includes('='));
+  text = text.replace(/\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\1\}/g, (all, macro, options, body) => {
+    if (macro === 'noformat') {
+      const block = options === undefined
+        ? fence(body.replace(/^\n/, ''), 'noformat', { preserveBlankLines: true })
+        : fence(body, '');
+      return `\n${keep(block)}\n`;
+    }
+    const lang = (options || '').split('|').map(part => part.trim())
+      .find(part => /^[A-Za-z0-9_+#.-]+$/.test(part) && !part.includes('='));
     return `\n${keep(fence(body, lang ? lang.toLowerCase() : ''))}\n`;
   });
-  text = text.replace(/\{noformat(?::[^}]*)?\}([\s\S]*?)\{noformat\}/g, (all, body) => `\n${keep(fence(body, ''))}\n`);
   text = text.replace(/\{\{([^\n]*?)\}\}/g, (all, body) => keep(inlineCode(body)));
-  // {quote} ... {quote} becomes a block quote; {panel}, {color} blocks keep
-  // their text.
-  text = text.replace(/\{quote\}([\s\S]*?)\{quote\}/g, (all, body) =>
-    `\n${body.replace(/^\n+|\n+$/g, '').split('\n').map(line => `> ${line}`.trimEnd()).join('\n')}\n`);
+  text = text.replace(/(?<!\\)\\([\[\]])/g, (escaped, bracket) => keep(`\\${bracket}`));
+  const restore = text => text.replace(/\u0000(\d+)\u0000/g, (all, i) => kept[Number(i)]);
+  // Convert the quote's blocks before adding Markdown quote prefixes. Code
+  // placeholders must be expanded inside the quote so each line is prefixed.
+  text = text.replace(/\{quote\}([\s\S]*?)\{quote\}/g, (all, body) => {
+    const quote = restore(wikiBlocks(body, keep)).replace(/^\n+|\n+$/g, '')
+      .split('\n').map(line => line ? `> ${line}` : '>').join('\n');
+    return `\n${keep(quote)}\n`;
+  });
+  return restore(wikiBlocks(text, keep)).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+}
+
+function wikiBlocks(text, keep) {
   text = text.replace(/\{panel(?::[^}]*)?\}/g, '\n');
 
   const out = [];
@@ -138,10 +161,172 @@ export function jiraWikiToMarkdown(value) {
     }
   }
   flushTable();
-  return out.join('\n')
-    .replace(/\u0000(\d+)\u0000/g, (all, i) => kept[Number(i)])
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/^\n+|\n+$/g, '');
+  return out.join('\n');
+}
+
+function adfLink(marks) {
+  const { href, title } = marks?.find(mark => mark?.type === 'link')?.attrs || {};
+  if (typeof href !== 'string' || !/^(?:https?:\/\/|mailto:)/i.test(href) ||
+      /[\s<>\\\x00-\x1f\x7f]/.test(href)) return null;
+  return { href, title: typeof title === 'string' && !/[\x00-\x1f\x7f]/.test(title) ? title : undefined };
+}
+
+function markdownLink(body, { href, title }) {
+  const titleEntities = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;', '\\': '&#92;' };
+  const suffix = title === undefined ? '' : ` "${title.replace(/[&"<>\\]/g, character => titleEntities[character])}"`;
+  return `[${body}](<${href}>${suffix})`;
+}
+
+function adfMarkedText(text, marks, wrapLink = true) {
+  const types = new Set(marks.map(mark => mark?.type));
+  const script = marks.find(mark => mark?.type === 'subsup')?.attrs?.type;
+  const scriptTag = ['sub', 'sup'].includes(script) ? script : null;
+  const body = text.trim();
+  if (!body) return text;
+  const safeLink = adfLink(marks);
+  if (!safeLink && !scriptTag && !['code', 'strong', 'em', 'strike', 'underline'].some(type => types.has(type))) return text;
+  let result = types.has('code') ? inlineCode(body) : body.replace(/[\\`*_[\]~<>]/g, '\\$&');
+  if (types.has('em')) result = `*${result}*`;
+  if (types.has('strong')) result = `**${result}**`;
+  if (types.has('strike')) result = `~~${result}~~`;
+  if (types.has('underline')) result = `<u>${result}</u>`;
+  if (scriptTag) result = `<${scriptTag}>${result}</${scriptTag}>`;
+  if (safeLink && wrapLink) result = markdownLink(result, safeLink);
+  const start = text.indexOf(body);
+  return text.slice(0, start) + result + text.slice(start + body.length);
+}
+
+function isEmptyAdfParagraph(node) {
+  return node?.type === 'paragraph' && !node.content?.length;
+}
+
+function adfListToMarkdown(node, readText, alternateMarker = false) {
+  const start = node.attrs?.order;
+  const ordered = node.type === 'orderedList';
+  const order = Number.isSafeInteger(start) && start >= 0 ? start : 1;
+  const delimiters = ordered ? ['.', ')'] : ['-', '+'];
+  const delimiter = delimiters[Number(alternateMarker)];
+  return node.content.map((item, index) => {
+    // Only the first marker sets the start number. Reuse it if advancing
+    // would exceed Markdown's nine-digit list marker limit.
+    const markerNumber = order + index > 999_999_999 ? order : order + index;
+    const marker = ordered ? `${markerNumber}${delimiter} ` : `${delimiter} `;
+    const children = Array.isArray(item?.content) ? item.content : [];
+    // A blank line after a bare Markdown marker would move the next block out
+    // of the list item. ADF can start the item with an empty paragraph.
+    const firstContent = children.findIndex(child => !isEmptyAdfParagraph(child));
+    const startsWithNestedList = ['bulletList', 'orderedList'].includes(children[firstContent]?.type);
+    const start = firstContent < 0 ? children.length : firstContent;
+    const visibleChildren = children.slice(startsWithNestedList ? Math.max(0, start - 1) : start);
+    let previousNestedType;
+    let alternateNestedMarker = false;
+    const body = visibleChildren.map((child, childIndex) => {
+      const nested = child?.type === 'bulletList' || child?.type === 'orderedList';
+      if (nested && Array.isArray(child.content)) {
+        const previous = visibleChildren[childIndex - 1];
+        const needsBlankLine = child.type === 'orderedList' && child.attrs?.order !== undefined &&
+          child.attrs.order !== 1 && previous?.type === 'paragraph' && previous.content?.length;
+        const separator = needsBlankLine ? '\n\n' : childIndex ? '\n' : '';
+        // Markdown joins adjacent lists with the same marker.
+        alternateNestedMarker = previousNestedType === child.type && !alternateNestedMarker;
+        previousNestedType = child.type;
+        return separator + adfListToMarkdown(child, readText, alternateNestedMarker);
+      }
+      if (!isEmptyAdfParagraph(child)) previousNestedType = undefined;
+      const text = readText(adfWithMarkdown(child, readText));
+      return (childIndex ? '\n\n' : '') + (child?.type === 'codeBlock' ? text.replace(/^\n+|\n+$/g, '') : text);
+    }).join('');
+    const [first = '', ...rest] = body.split('\n');
+    const indent = ' '.repeat(marker.length);
+    return [marker + first, ...rest.map(line => line ? indent + line : '')].join('\n');
+  }).join('\n');
+}
+
+function adfTableToMarkdown(node, readText) {
+  const rows = node.content;
+  const width = rows[0]?.content?.length;
+  if (!width || rows.some(row => !Array.isArray(row?.content) || row.content.length !== width ||
+      row.content.some(cell => !cell || (cell.attrs?.rowspan ?? 1) !== 1 || (cell.attrs?.colspan ?? 1) !== 1))) return null;
+  const rendered = rows.map(row => row.content.map(cell =>
+    escapeTableCell(readText(adfWithMarkdown(cell, readText))).replace(/\n+/g, ' ')));
+  if (!rows[0].content.every(cell => cell.type === 'tableHeader')) rendered.unshift(Array(width).fill(''));
+  rendered.splice(1, 0, Array(width).fill('---'));
+  return rendered.map(row => `| ${row.join(' | ')} |`).join('\n');
+}
+
+function adfMarkdownContent(nodes, readText) {
+  const content = [];
+  let previousLink;
+  let linkedText = '';
+  const flush = () => {
+    if (!previousLink) return;
+    const label = linkedText.trim();
+    const offset = linkedText.indexOf(label);
+    const text = label ? linkedText.slice(0, offset) + markdownLink(label, previousLink) +
+      linkedText.slice(offset + label.length) : linkedText;
+    content.push({ type: 'text', text });
+    previousLink = undefined;
+    linkedText = '';
+  };
+  let previousListType;
+  let alternateListMarker = false;
+  for (const node of nodes) {
+    const listType = ['bulletList', 'orderedList'].includes(node?.type) ? node.type : undefined;
+    if (!isEmptyAdfParagraph(node)) {
+      alternateListMarker = Boolean(listType && listType === previousListType && !alternateListMarker);
+      previousListType = listType;
+    }
+    const link = node?.type === 'text' && typeof node.text === 'string' &&
+      Array.isArray(node.marks) && adfLink(node.marks);
+    if (!link || link.href !== previousLink?.href || link.title !== previousLink?.title) flush();
+    if (link) {
+      previousLink = link;
+      linkedText += adfMarkedText(node.text, node.marks, false);
+    } else content.push(adfWithMarkdown(node, readText, alternateListMarker));
+  }
+  flush();
+  return content;
+}
+
+// Convert Markdown-capable nodes before the plain reader joins the document.
+function adfWithMarkdown(node, readText, alternateListMarker = false) {
+  if (!node || typeof node !== 'object') return node;
+  if (node.type === 'rule') return { type: 'text', text: '\n\n---\n\n' };
+  if (node.type === 'codeBlock') {
+    const language = node.attrs?.language;
+    const safeLanguage = typeof language === 'string' && /^[a-z0-9_+.#-]{1,32}$/i.test(language) ? language : '';
+    const code = (Array.isArray(node.content) ? node.content : []).map(child =>
+      child?.type === 'text' && typeof child.text === 'string' ? child.text : child?.type === 'hardBreak' ? '\n' : '').join('');
+    return { type: 'text', text: '\n' + fence(code, safeLanguage, { preserveBlankLines: true }) + '\n\n' };
+  }
+  if (node.type === 'text' && typeof node.text === 'string' && Array.isArray(node.marks)) {
+    return { ...node, text: adfMarkedText(node.text, node.marks) };
+  }
+  if (!Array.isArray(node.content)) return node;
+  if (node.type === 'table') {
+    const table = adfTableToMarkdown(node, readText);
+    if (table !== null) return { type: 'text', text: `\n${table}\n\n` };
+  }
+  if (node.type === 'bulletList' || node.type === 'orderedList') {
+    const list = adfListToMarkdown(node, readText, alternateListMarker);
+    return { type: 'text', text: `\n${list}\n\n` };
+  }
+  const content = adfMarkdownContent(node.content, readText);
+  if (node.type === 'blockquote') {
+    const body = content.map(child => readText(child).replace(/^\n+/, '')).join('\n\n');
+    const quote = body.split('\n').map(line => line ? '> ' + line : '>').join('\n');
+    return { type: 'text', text: `\n${quote}\n\n` };
+  }
+  if (node.type === 'doc') {
+    return { ...node, content: content.flatMap(child => child?.type === 'paragraph'
+      ? [child, { type: 'text', text: '\n' }] : [child]) };
+  }
+  const level = node.attrs?.level;
+  if (node.type === 'heading' && Number.isInteger(level) && level >= 1 && level <= 6) {
+    const text = readText({ ...node, content }).replace(/\r?\n/g, ' ').trim();
+    return { type: 'text', text: `\n${'#'.repeat(level)} ${text}\n\n` };
+  }
+  return { ...node, content };
 }
 
 // A Jira description or comment body, whichever form it came in: ADF from
@@ -151,7 +336,7 @@ export function jiraWikiToMarkdown(value) {
 // round trip would read `# Heading` as a numbered list.
 export function jiraTextToMarkdown(value, adfPlainText, { markdown = false } = {}) {
   if (typeof value === 'string') return markdown ? value : jiraWikiToMarkdown(value);
-  return adfPlainText(value);
+  return adfPlainText(adfWithMarkdown(value, adfPlainText)).replace(/^\n+/, '');
 }
 
 // Whether a Jira document is WeKan's own export, whose text is Markdown.

@@ -1,6 +1,7 @@
 import { Mongo } from 'meteor/mongo';
 import Cards from '/models/cards';
 import { createdAtAutoValue, modifiedAtAutoValue } from '/models/lib/schemaTimestamps';
+const { OPENPROJECT_WEIGHT_PATTERN } = require('/models/lib/openProjectVersions');
 const { SimpleSchema } = require('/imports/simpleSchema');
 
 const CustomFields = new Mongo.Collection('customFields');
@@ -52,6 +53,11 @@ CustomFields.attachSchema(
     },
     'settings.jiraEstimateFieldId': { type: String, optional: true, regEx: /^customfield_\d{1,20}$/ },
     'settings.jiraEstimateUnit': { type: String, optional: true, max: 80 },
+    'settings.openProjectCommentKey': { type: String, optional: true, regEx: /^custom(?:Field|Comment)[1-9]\d{0,15}$/ },
+    'settings.openProjectDateOnly': { type: Boolean, optional: true },
+    'settings.openProjectScalarType': { type: String, optional: true, allowedValues: ['Integer', 'Float', 'Boolean', 'String'] },
+    'settings.openProjectLink': { type: Boolean, optional: true },
+    'settings.openProjectFormattable': { type: Boolean, optional: true },
     'settings.currencyCode': {
       type: String,
       optional: true,
@@ -71,6 +77,12 @@ CustomFields.attachSchema(
            */
           type: String,
         },
+        openProjectParentHref: { type: String, optional: true, regEx: /^\/api\/v3\/custom_field_items\/[1-9]\d{0,15}$/ },
+        openProjectLabel: { type: String, optional: true, max: 500 },
+        openProjectShort: { type: String, optional: true, max: 500 },
+        openProjectUnweighted: { type: Boolean, optional: true },
+        openProjectWeight: { type: String, optional: true, regEx: OPENPROJECT_WEIGHT_PATTERN },
+        openProjectHref: { type: String, optional: true, regEx: /^\/api\/v3\/(?:users|groups|placeholder_users|versions|custom_options|custom_field_items)\/[1-9]\d{0,15}$/ },
         name: {
           /**
            * name of the drop down item

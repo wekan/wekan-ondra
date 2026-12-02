@@ -21,8 +21,8 @@ const basic = (u, p) => `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
 
 const JIRA = { url: 'https://acme.atlassian.net', username: 'me@acme.test', token: 'jira-token' };
 
-test('the six services and what each asks for; Zenkit publishes no download', () => {
-  assert.deepEqual(ATTACHMENT_AUTH_SOURCES, ['jira', 'deck', 'openproject', 'asana', 'gitlab', 'slack']);
+test('the supported services and what each asks for; Zenkit publishes no download', () => {
+  assert.deepEqual(ATTACHMENT_AUTH_SOURCES, ['jira', 'deck', 'openproject', 'asana', 'gitlab', 'linearapi', 'redmineapi', 'slack']);
   assert.deepEqual(attachmentAuthFields('slack'), { url: false, username: false }, 'Slack: a token, on its fixed file host');
   assert.deepEqual(attachmentAuthFields('jira'), { url: true, username: true });
   assert.deepEqual(attachmentAuthFields('deck'), { url: true, username: true });
@@ -44,6 +44,57 @@ test('each service signs in the way its API documents', () => {
     { origin: 'https://app.asana.com', base: 'https://app.asana.com', headers: { Authorization: 'Bearer pat' } });
   assert.deepEqual(attachmentSignIn('gitlab', { url: 'https://gitlab.example.test', token: 'glpat' }).headers,
     { Authorization: 'Bearer glpat' });
+});
+
+test('Redmine sends its API key only to its configured origin and never follows redirects', () => {
+  const auth = { url: 'https://redmine.example/tracker', token: 'redmine-key' };
+  const url = auth.url + '/attachments/download/3/report.txt';
+  assert.deepEqual(attachmentRequest('redmineapi', { url }, auth),
+    { url, headers: { 'X-Redmine-API-Key': auth.token }, maxRedirects: 0 });
+  assert.match(attachmentRequest('redmineapi', { url: 'https://other.example/report.txt' }, auth).lost, /configured Redmine origin/);
+  assert.match(attachmentRequest('redmineapi', { url }, null).lost, /API key/);
+});
+
+require('node:test').test('Redmine downloads authenticated attachment bytes through the guarded request', async () => {
+  const source = read('models/lib/importAttachmentDownload.js')
+    .replace(/^import .*$/m, '')
+    .replace(/^export /gm, '');
+  const origin = 'https://redmine.example';
+  const url = origin + '/tracker/attachments/download/3/report.txt';
+  const bytes = Buffer.from([0, 10, 255, 32]);
+  const validated = [];
+  const requests = [];
+  const validateAttachmentUrl = async address => {
+    validated.push(address);
+    return { valid: true };
+  };
+  const fetchSafe = async (address, options) => {
+    requests.push({ address, options });
+    return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream; charset=binary' } });
+  };
+  const requireImportDependency = id => {
+    if (id === '/server/lib/ssrfGuard') return { fetchSafe };
+    assert.equal(id, './importAttachmentAuth');
+    return { attachmentRequest };
+  };
+  const download = new Function('require', 'validateAttachmentUrl',
+    `${source}\nreturn downloadImportAttachment;`)(requireImportDependency, validateAttachmentUrl);
+  const result = await download('redmineapi', { name: 'report.txt', url }, { url: origin, token: 'test-key' });
+
+  assert.deepEqual(validated, [url]);
+  assert.deepEqual(requests, [{
+    address: url, options: { maxRedirects: 0, headers: { 'X-Redmine-API-Key': 'test-key' } },
+  }]);
+  assert.deepEqual(result, { buffer: bytes, type: 'application/octet-stream' });
+});
+
+test('Linear authorizes only downloads from its exact upload origin', () => {
+  const url = 'https://uploads.linear.app/team/file/report.txt';
+  const auth = { token: 'linear-key' };
+  assert.deepEqual(attachmentRequest('linearapi', { url }, auth),
+    { url, headers: { Authorization: 'linear-key' } });
+  assert.match(attachmentRequest('linearapi', { url }, {}).lost, /Linear API key/);
+  assert.match(attachmentRequest('linearapi', { url: 'https://other.example/report.txt' }, auth).lost, /not a Linear upload/);
 });
 
 test('Jira: the content address, with the sign-in', () => {
@@ -153,7 +204,8 @@ test('never stored, never logged: held beside the creators, checked by the metho
   // The page empties the token field and forgets the sign-in after one call.
   const page = read('client/components/import/import.js');
   assert.match(page, /field\('\.js-import-attachment-token'\)\.value = '';/);
-  assert.match(page, /importTpl\.attachmentAuth = null;\n  return auth \? \{ attachmentAuth: auth \} : \{\};/);
+  const takeAuth = page.match(/function attachmentAuthData\(importTpl\) \{[\s\S]*?\n\}/)[0];
+  assert.match(takeAuth, /importTpl\.attachmentAuth = null;\n  importTpl\.apiImportProject = null;\n  importTpl\.rememberSyncCredential = false;\n  return auth \? \{ attachmentAuth: auth,/);
   assert.doesNotMatch(page, /Session\.set\([^)]*attachment[A-Za-z]*Auth/i, 'not in the Session, which survives a hot code push');
   const jade = read('client/components/import/import.jade');
   assert.match(jade, /input\.js-import-attachment-token\(id='import-attachment-token' type='password' autocomplete='new-password'/);

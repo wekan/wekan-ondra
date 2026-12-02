@@ -1,4 +1,5 @@
 'use strict';
+const { OPENPROJECT_LABEL_COLLECTIONS } = require('./openProjectVersions');
 
 // List sync, "Comments, labels, state and files" (syncSource.issueDetails):
 // what a GitHub / GitLab / Gitea / Forgejo sync brings beyond the title and
@@ -29,6 +30,8 @@
 // Pure, no Meteor: tests/listSyncIssueDetails.test.cjs. The server side is
 // server/lib/listSyncIssueDetails.js.
 
+const { openProjectActivityDetailLengths } = require('./openProjectDurations');
+const { confirmedJiraDeliveries } = require('./jiraCommentDelivery');
 const ISSUE_DETAIL_SOURCES = ['github', 'gitlab', 'gitea', 'forgejo'];
 
 // Tags the parsers add that are not the issue's labels.
@@ -48,6 +51,25 @@ function issueLabelNames(task) {
   return (Array.isArray(task && task.tags) ? task.tags : [])
     .map(t => String(typeof t === 'string' ? t : (t && t.name) || '').trim())
     .filter(name => name && !NOT_LABELS.test(name) && !seen.has(name) && seen.add(name));
+}
+
+function jiraIssueLabelNames(task) {
+  return task.tags.map(name => name.trim());
+}
+
+function selectedIssueLabelNames(task, type, previous = []) {
+  if (type === 'openproject') {
+    if (!OPENPROJECT_LABEL_COLLECTIONS.some(({ field }) => Array.isArray(task[field]))) return undefined;
+    return OPENPROJECT_LABEL_COLLECTIONS.flatMap(({ field, prefix }) =>
+      task[field] || previous.filter(name => name.startsWith(prefix)));
+  }
+  if (type === 'mstodo') return task.microsoftTodoLabels;
+  if (type === 'planka') return task.plankaLabels;
+  return jiraIssueLabelNames(task);
+}
+
+function boardLabelIdsByName(labels) {
+  return new Map((labels || []).filter(label => label?.name).map(label => [label.name, label._id]));
 }
 
 /** A stable colour for a label sync has to create, the same every run. */
@@ -77,30 +99,72 @@ function commentText(comment) {
  *   fileUrls        Set of the urls already attached (meta.syncUrl)
  * Returns { set, insertComments, updateComments, files }.
  */
-function planIssueDetails({ card, task, labelIdByName, comments = [], fileUrls = new Set() }) {
+function planIssueLabels(card, names, labelIdByName, preserveLocalOwnership = false) {
   const set = {};
-  const wanted = issueLabelNames(task).map(name => labelIdByName.get(name)).filter(Boolean);
+  const wanted = [...new Set(names.map(name => labelIdByName.get(name)).filter(Boolean))];
   const owned = Array.isArray(card.syncLabelIds) ? card.syncLabelIds : [];
   const current = Array.isArray(card.labelIds) ? card.labelIds : [];
   // Keep every label WeKan added; replace only what sync owns.
   const local = current.filter(id => !owned.includes(id));
   const labelIds = [...new Set([...local, ...wanted])];
   if (labelIds.length !== current.length || labelIds.some(id => !current.includes(id))) set.labelIds = labelIds;
-  if (wanted.length !== owned.length || wanted.some(id => !owned.includes(id))) set.syncLabelIds = wanted;
-  const state = issueStateOf(task);
-  if (card.syncIssueState !== state) set.syncIssueState = state;
+  const nextOwned = preserveLocalOwnership ? wanted.filter(id => !local.includes(id)) : wanted;
+  if (nextOwned.length !== owned.length || nextOwned.some(id => !owned.includes(id))) set.syncLabelIds = nextOwned;
+  return set;
+}
 
+const MIRRORED_COMMENT_IDS = {
+  jira: /^jira:[1-9]\d*$/,
+  redmineapi: /^redmine:[1-9]\d*$/,
+  openproject: /^[1-9]\d*$/,
+};
+
+function planIssueComments(task, comments = [], sourceType) {
   const byId = new Map(comments.filter(c => c && c.syncCommentId).map(c => [String(c.syncCommentId), c]));
+  const sentField = { jira: 'jiraSentCommentId', openproject: 'openProjectSentCommentId' }[sourceType];
+  const sent = new Set(sentField ? comments.map(comment => comment?.[sentField]).filter(Boolean) : []);
+  const confirmedDeliveries = sourceType === 'jira' ? confirmedJiraDeliveries(task.comments, comments) : [];
+  confirmedDeliveries.forEach(({ remoteId }) => sent.add(remoteId));
   const insertComments = [];
   const updateComments = [];
   for (const comment of Array.isArray(task.comments) ? task.comments : []) {
-    if (!comment || comment.externalId === undefined || comment.externalId === null) continue;
+    if (!comment || comment.externalId === undefined || comment.externalId === null || sent.has(String(comment.externalId))) continue;
     const text = commentText(comment);
     if (!text) continue;
     const existing = byId.get(String(comment.externalId));
-    if (!existing) insertComments.push({ syncCommentId: String(comment.externalId), text, date: comment.date });
-    else if (existing.text !== text) updateComments.push({ _id: existing._id, text });
+    const detailLengths = sourceType === 'openproject' ? openProjectActivityDetailLengths(comment.openProjectActivityDetails) : [];
+    const detailsChanged = sourceType === 'openproject' &&
+      JSON.stringify(existing?.openProjectActivityDetailLengths || []) !== JSON.stringify(detailLengths);
+    const details = detailLengths.length || detailsChanged ? { openProjectActivityDetailLengths: detailLengths } : {};
+    const journal = sourceType === 'openproject' ? comment.openProjectJournal : undefined;
+    const priorJournal = existing?.openProjectJournal;
+    const journalChanged = sourceType === 'openproject' && (
+      !!priorJournal !== !!journal || priorJournal?.id !== journal?.id || priorJournal?.author !== journal?.author ||
+      (priorJournal?.comment || '') !== (journal?.comment || '') ||
+      JSON.stringify(priorJournal?.details || []) !== JSON.stringify(journal?.details || [])
+    );
+    if (!existing) insertComments.push({ syncCommentId: String(comment.externalId), text, date: comment.date, ...details,
+      ...(journal ? { openProjectJournal: journal } : {}) });
+    else if (existing.text !== text || detailsChanged || journalChanged) updateComments.push({ _id: existing._id, text, ...details,
+      ...(journalChanged ? { openProjectJournal: journal || null } : {}) });
   }
+
+  const owned = MIRRORED_COMMENT_IDS[sourceType];
+  let removeComments = [];
+  if (owned && Array.isArray(task.comments)) {
+    const visibleIds = new Set(task.comments.map(comment => String(comment.externalId)));
+    removeComments = comments.filter(comment => owned.test(comment?.syncCommentId) &&
+      (!visibleIds.has(comment.syncCommentId) || sent.has(comment.syncCommentId)));
+  }
+  return { insertComments, updateComments, removeComments, ...(confirmedDeliveries.length ? { confirmedDeliveries } : {}) };
+}
+
+function planIssueDetails({ card, task, labelIdByName, comments = [], fileUrls = new Set() }) {
+  const set = planIssueLabels(card, issueLabelNames(task), labelIdByName);
+  const state = issueStateOf(task);
+  if (card.syncIssueState !== state) set.syncIssueState = state;
+
+  const { insertComments, updateComments } = planIssueComments(task, comments);
 
   const files = (Array.isArray(task.attachments) ? task.attachments : [])
     .filter(f => f && typeof f.url === 'string' && !fileUrls.has(f.url));
@@ -152,10 +216,16 @@ module.exports = {
   ISSUE_DETAIL_SOURCES,
   MAX_DOWNLOADS_PER_RUN,
   issueLabelNames,
+  jiraIssueLabelNames,
+  selectedIssueLabelNames,
+  boardLabelIdsByName,
   labelColor,
   issueStateOf,
   commentText,
   planIssueDetails,
+  planIssueComments,
+  MIRRORED_COMMENT_IDS,
+  planIssueLabels,
   attachRepositoryComments,
   rateLimitWait,
 };

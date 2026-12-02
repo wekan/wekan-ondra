@@ -5,30 +5,17 @@
 //   - Excel: ONE workbook, a sheet per board, the sheet named after the board.
 //   - Every other format: a .zip with one file per board, named after it.
 
+import { SINGLE_BOARD_STREAMING_FORMATS } from './exportFields.js';
 import { EXTERNAL_EXPORT_FORMATS } from './externalExportFormatters.js';
 
-// The extension of one board's file, per format key. The tool formats are
-// those of the board export menu (client/components/boards/exportScope.js);
-// a format not listed here is a JSON document.
-const EXTENSIONS = {
-  wekan: 'json', csv: 'csv', scsv: 'csv', tsv: 'tsv',
-  markdown: 'md', leo: 'leo', opml: 'opml', orgmode: 'org', todotxt: 'txt', taskwarrior: 'json', focalboard: 'jsonl',
-  todoist: 'csv', meistertask: 'csv', obsidian: 'md', linear: 'csv', ticktick: 'csv', clickup: 'csv', nullboard: 'nbx',
-  pivotal: 'csv', redmine: 'csv', notion: 'csv', quire: 'csv', superproductivity: 'json', vikunja: 'zip', fizzy: 'zip',
-  planner: 'xlsx', monday: 'xlsx', wrike: 'xlsx', teamwork: 'xlsx', businessmap: 'xlsx',
-  mbox: 'mbox', enex: 'enex', mattermost: 'jsonl', rocketchat: 'zip',
-  wordpress: 'xml', wordpressjson: 'json', ghost: 'json', blogger: 'xml', markdownsite: 'zip', htmlsite: 'zip',
-  sandstormprioritize: 'zip', sandstormyatl: 'zip', sandstormmutodo: 'zip', sandstormsandchat: 'zip', sandstormethercalc: 'zip', sandstormradicalecalendar: 'zip', sandstormradicalecontacts: 'zip', sandstormdavros: 'zip', sandstormhackercms: 'zip',
-  azuredevops: 'csv', mslists: 'csv', msproject: 'xml', outlook: 'zip', onenote: 'zip', teams: 'json',
-};
-export const extensionOf = format => EXTENSIONS[format] || 'json';
+export { exportFileExtension as extensionOf, massExportFilename } from './exportFields.js';
 
 // The formats "Export all boards" offers: WeKan's own JSON, CSV/TSV, Excel and
 // every tool format. PDF, HTML, iCalendar and the dependency graph are
 // documents of one board and are not among them.
 // The Trello .zip streams a board's files and is not one of them: "Export all
 // boards" makes each board's file whole (server/lib/renderExternalExport.js).
-export const MASS_EXPORT_FORMATS = ['wekan', 'csv', 'scsv', 'tsv', 'excel', ...EXTERNAL_EXPORT_FORMATS.filter(format => format !== 'trellozip')];
+export const MASS_EXPORT_FORMATS = ['wekan', 'csv', 'scsv', 'tsv', 'excel', ...EXTERNAL_EXPORT_FORMATS.filter(format => !SINGLE_BOARD_STREAMING_FORMATS.includes(format))];
 export const MAX_MASS_EXPORT_BOARDS = 1000;
 
 // ?boardIds=a,b,c -> ['a', 'b', 'c'], or null for every board. Ids are
@@ -57,19 +44,17 @@ export function uniqueSheetNames(titles) {
   });
 }
 
-// File names in the .zip: the board's title as the single board export names
-// its file (letters, digits, . _ -), unique regardless of case.
+// Keep board titles recognizable in the ZIP while using one path component
+// per board. Normalize Unicode before checking for case-insensitive collisions.
 export function uniqueFileNames(titles, extension) {
   const used = new Set();
   return (titles || []).map(title => {
-    const base = String(title || '').replace(/[^a-z0-9._-]+/gi, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '')
-      .slice(0, 80) || 'board';
+    const safeTitle = String(title || '').normalize('NFC')
+      .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+    const base = Array.from(safeTitle).slice(0, 80).join('') || 'board';
     let name = `${base}.${extension}`;
     for (let n = 2; used.has(name.toLowerCase()); n += 1) name = `${base}-${n}.${extension}`;
     used.add(name.toLowerCase());
     return name;
   });
 }
-
-// The download's own name.
-export const massExportFilename = format => (format === 'excel' ? 'wekan-boards.xlsx' : `wekan-boards-${format}.zip`);

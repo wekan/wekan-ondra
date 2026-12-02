@@ -1,3 +1,4 @@
+import { openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 'use strict';
 
 // What KanboardCreator writes for one normalized task, decided without a
@@ -25,6 +26,7 @@
 //            Google Takeout Mail): the card is then mail in Board View / Email
 // Every one of them is optional; a task without them imports as before.
 
+import { openProjectActivityDetailLengths } from './openProjectDurations.js';
 import { RECURRENCES } from './recurrenceMap.js';
 import { importedReactions } from './importedReactions.js';
 
@@ -105,6 +107,12 @@ export function importedEmail(email) {
   };
 }
 
+export function importedBlockedFlow(blocked, reason) {
+  if (blocked !== true) return null;
+  const blockedReason = text(reason).trim().slice(0, 1000);
+  return { blocked: true, ...(blockedReason ? { blockedReason } : {}) };
+}
+
 // A comment is attributed to the mapped WeKan user when the source author was
 // mapped. Otherwise it is posted by the importing user, and the source
 // author's name leads the text so who wrote it is not lost.
@@ -118,10 +126,13 @@ export function importedComment(comment, members = {}) {
   const userId = (author && members[author]) || null;
   // Reactions of a chat message (models/lib/importedReactions.js).
   const { reactions, unknown, unmapped } = importedReactions(comment.reactions, members);
+  const detailLengths = openProjectActivityDetailLengths(comment.openProjectActivityDetails);
   return {
     text: userId || !shown ? body : `${shown}: ${body}`,
     userId,
     createdAt: importedDate(comment.date),
+    ...(detailLengths.length ? { openProjectActivityDetailLengths: detailLengths } : {}),
+    ...(comment.openProjectJournal ? { openProjectJournal: comment.openProjectJournal } : {}),
     ...(reactions.length ? { reactions } : {}),
     ...(unknown ? { reactionsUnknown: unknown } : {}),
     ...(unmapped ? { reactionsUnmapped: unmapped } : {}),
@@ -188,8 +199,10 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
   const dates = {
     dueAt: task.date_due,
     startAt: task.date_started,
+    reminderAt: task.date_reminder,
     endAt: task.date_end,
     createdAt: task.date_creation,
+    modifiedAt: task.date_modified,
     receivedAt: task.date_received,
   };
   for (const [field, value] of Object.entries(dates)) {
@@ -202,9 +215,8 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
   if (email) card.email = email;
   if (task.due_complete === true && card.dueAt) card.dueComplete = true;
   // Blocked, with its reason: the card's Blocked flow field.
-  if (task.blocked === true) {
-    card.flow = { blocked: true, ...(text(task.blocked_reason).trim() ? { blockedReason: text(task.blocked_reason).trim().slice(0, 1000) } : {}) };
-  }
+  const blockedFlow = importedBlockedFlow(task.blocked, task.blocked_reason);
+  if (blockedFlow) card.flow = blockedFlow;
   // A repeating source task repeats here too. Its last occurrence counts as
   // now: from its creation date, the recurrence job would make a copy of
   // every imported card at once.
@@ -266,9 +278,16 @@ export function planImportedLabels(tasks, allowedColors = []) {
 // card exists; a reference to anything else is reported, never guessed.
 
 export const MAX_IMPORTED_CUSTOM_FIELDS = 50;
-const MAX_CUSTOM_FIELD_NAME = 100;
+export const MAX_CUSTOM_FIELD_NAME = 100;
 const MAX_CUSTOM_FIELD_TEXT = 10000;
 const DEPENDENCY_TYPES = ['related-to', 'blocks', 'is-blocked-by', 'fixes', 'is-fixed-by', 'duplicates', 'is-duplicated-by'];
+
+const openProjectScalarTypes = new Map([
+  ['Integer', { fieldType: 'number', valueType: 'number' }],
+  ['Float', { fieldType: 'number', valueType: 'number' }],
+  ['Boolean', { fieldType: 'checkbox', valueType: 'boolean' }],
+  ['String', { fieldType: 'text', valueType: 'string' }],
+]);
 
 function customFieldValue(value) {
   if (value === undefined || value === null || value === '') return undefined;
@@ -289,14 +308,20 @@ function customFieldValue(value) {
 // actually present: all numbers -> number, all booleans -> checkbox, else text.
 export function planImportedCustomFields(tasks) {
   const values = new Map();
+  const fieldHints = new Map();
   const unsupported = [];
   (Array.isArray(tasks) ? tasks : []).forEach(task => {
     const fields = task && task.custom_fields;
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return;
-    for (const [rawName, rawValue] of Object.entries(fields)) {
+    const catalogs = task.openProjectChoiceCatalogs || {};
+    const names = new Set([...Object.keys(fields), ...Object.keys(catalogs)]);
+    for (const rawName of names) {
+      const rawValue = fields[rawName];
+      const catalog = catalogs[rawName];
+      const hasCatalog = Array.isArray(catalog?.choices) && catalog.choices.length > 0;
       const name = String(rawName).trim().slice(0, MAX_CUSTOM_FIELD_NAME);
       const value = customFieldValue(rawValue);
-      if (!name || value === undefined) continue;
+      if (!name || (value === undefined && !hasCatalog)) continue;
       if (!values.has(name)) {
         if (values.size >= MAX_IMPORTED_CUSTOM_FIELDS) {
           if (!unsupported.some(u => u.path === '/custom_fields')) {
@@ -306,15 +331,88 @@ export function planImportedCustomFields(tasks) {
         }
         values.set(name, []);
       }
-      values.get(name).push(value);
+      if (value !== undefined) values.get(name).push(value);
+      const hint = task.custom_field_types?.[rawName] || (hasCatalog ? catalog.type : undefined);
+      if (!fieldHints.has(name)) fieldHints.set(name, []);
+      fieldHints.get(name).push({ hint, rawValue, choiceLinks: task.custom_field_choice_links?.[rawName], catalog: hasCatalog ? catalog.choices : undefined, commentKey: task.openProjectCommentKeys?.[rawName] });
     }
   });
-  const fields = [...values.entries()].map(([name, list]) => ({
-    name,
-    type: list.every(v => typeof v === 'number') ? 'number'
-      : list.every(v => typeof v === 'boolean') ? 'checkbox' : 'text',
-  }));
+  const fields = [...values.entries()].map(([name, list]) => {
+    const hints = fieldHints.get(name);
+    if (hints.every(({ hint, rawValue }) => hint === 'openProjectDate' && importedDate(rawValue))) {
+      return { name, type: 'date', settings: { openProjectDateOnly: true } };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'date' && importedDate(rawValue))) {
+      return { name, type: 'date' };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'openProjectFormattable' && typeof rawValue === 'string')) {
+      return { name, type: 'text', settings: { openProjectFormattable: true } };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'openProjectLink' && typeof rawValue === 'string')) {
+      return { name, type: 'text', settings: { openProjectLink: true } };
+    }
+    const type = hints[0].hint;
+    const scalar = openProjectScalarTypes.get(type);
+    if (scalar && hints.every(({ hint, rawValue }) =>
+      hint === type && typeof rawValue === scalar.valueType)) {
+      return { name, type: scalar.fieldType, settings: { openProjectScalarType: type } };
+    }
+    if (['dropdown', 'dropdownMultiSelect'].includes(type) && hints.every(({ hint, rawValue }) =>
+      hint === type && (rawValue == null || (type === 'dropdown' ? typeof rawValue === 'string' :
+        Array.isArray(rawValue) && rawValue.every(value => typeof value === 'string'))))) {
+      const choices = new Map();
+      for (const { rawValue, choiceLinks } of hints) {
+        for (const choice of importedDropdownChoices(rawValue, choiceLinks)) {
+          const key = dropdownChoiceKey(choice);
+          const previous = choices.get(key);
+          choices.set(key, { ...choice, weight: choice.weight === undefined ? previous?.weight : choice.weight, parent: choice.parent ?? previous?.parent,
+            label: choice.label ?? previous?.label, short: choice.short ?? previous?.short });
+        }
+      }
+      const knownHrefs = new Set([...choices.values()].map(choice => choice.href).filter(Boolean));
+      const catalogs = new Set(hints.map(({ catalog }) => catalog).filter(Boolean));
+      for (const catalog of catalogs) {
+        for (const entry of catalog) {
+          const [choice] = importedDropdownChoices(entry?.title, [entry]);
+          if (choice?.href && !knownHrefs.has(choice.href)) {
+            knownHrefs.add(choice.href);
+            choices.set(dropdownChoiceKey(choice), choice);
+          }
+        }
+      }
+      return { name, type, settings: { dropdownItems: [...choices.values()].map(({ title, href, weight, parent, label, short }, index) => ({
+        _id: String(index + 1), name: title, ...(href ? { openProjectHref: href } : {}),
+        ...(weight === null ? { openProjectUnweighted: true } : weight !== undefined ? { openProjectWeight: weight } : {}),
+        ...(parent ? { openProjectParentHref: parent } : {}),
+        ...(label ? { openProjectLabel: label } : {}), ...(short ? { openProjectShort: short } : {}),
+      })) } };
+    }
+    return { name, type: list.every(v => typeof v === 'number') ? 'number'
+      : list.every(v => typeof v === 'boolean') ? 'checkbox' : 'text' };
+  });
+  for (const field of fields) {
+    const keys = new Set(fieldHints.get(field.name).map(({ commentKey }) => commentKey).filter(Boolean));
+    const [key] = keys;
+    if (keys.size === 1 && typeof key === 'string' && /^custom(?:Field|Comment)[1-9]\d{0,15}$/.test(key)) {
+      field.settings = { ...field.settings, openProjectCommentKey: key };
+    }
+  }
   return { fields, unsupported };
+}
+
+function importedDropdownChoices(rawValue, links) {
+  const values = Array.isArray(rawValue) ? rawValue : [rawValue];
+  return values.map((title, index) => {
+    const link = Array.isArray(links) ? links[index] : undefined;
+    const href = link?.title === title ? openProjectChoicePath(link?.href) : undefined;
+    return { title, href, weight: href?.startsWith('/api/v3/custom_field_items/') && link?.weight === null
+      ? null : openProjectChoiceWeight(href, link?.weight), parent: openProjectChoiceParent(href, link?.parent),
+      label: openProjectChoiceText(href, link?.label), short: openProjectChoiceText(href, link?.short) };
+  }).filter(({ title }) => typeof title === 'string' && title);
+}
+
+function dropdownChoiceKey({ title, href }) {
+  return JSON.stringify([title, href]);
 }
 
 // The [{ name, value }] a card stores for its task, given the planned fields.
@@ -328,6 +426,16 @@ export function importedCustomFieldValues(task, fields) {
     let value = customFieldValue(rawValue);
     if (!field || value === undefined) continue;
     if (field.type === 'text') value = String(value);
+    if (field.type === 'date') value = importedDate(rawValue);
+    if (field.type === 'dropdown' || field.type === 'dropdownMultiSelect') {
+      const items = new Map(field.settings.dropdownItems.map(item =>
+        [dropdownChoiceKey({ title: item.name, href: item.openProjectHref }), item._id]));
+      const ids = importedDropdownChoices(rawValue, task.custom_field_choice_links?.[rawName])
+        .map(choice => items.get(dropdownChoiceKey(choice)))
+        .filter(Boolean);
+      value = field.type === 'dropdown' ? ids[0] : Array.isArray(rawValue) ? [...new Set(ids)] : undefined;
+    }
+    if (value === undefined) continue;
     out.push({ name: field.name, value });
   }
   return out;

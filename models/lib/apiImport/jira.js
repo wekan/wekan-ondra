@@ -1,0 +1,364 @@
+import { jiraNumericHistoryId, jiraNumericHistoryNames } from '../jiraEstimateMapping.js';
+import { jiraComponentPeople, jiraProjectComponents } from '../jiraProjectComponents.js';
+import { readJiraIssueVoters } from '../jiraIssueVoters.js';
+
+const MAX_PAGES = 200;
+const MAX_ISSUES = 20000;
+
+function client({ url, username, token }, request) {
+  const cloud = new URL(url).hostname.endsWith('.atlassian.net');
+  if (cloud && !username) throw new Error('Jira Cloud requires the account email');
+  const Authorization = username
+    ? `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` : `Bearer ${token}`;
+  return { cloud, get: path => request(url + path, { method: 'GET', headers: { Authorization, Accept: 'application/json' } }) };
+}
+
+export async function list(credentials, request) {
+  const { cloud, get } = client(credentials, request);
+  const projects = [];
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const result = await get(cloud ? `/rest/api/3/project/search?startAt=${projects.length}&maxResults=100` : '/rest/api/2/project');
+    const rows = cloud ? result?.values : result;
+    if (!Array.isArray(rows)) throw new Error('Invalid Jira project list');
+    projects.push(...rows);
+    if (!cloud || result.isLast === true || projects.length >= result.total) {
+      return projects.filter(project => typeof project?.key === 'string')
+        .map(project => ({ id: project.key, name: project.name || project.key }));
+    }
+    if (!rows.length || result.startAt !== projects.length - rows.length) throw new Error('Invalid Jira project pagination');
+  }
+  throw new Error('Jira project pagination did not finish');
+}
+
+async function issueRecords(get, path, key, options = '') {
+  const rows = [];
+  const seen = new Set();
+  let total;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const result = await get(`${path}?startAt=${rows.length}&maxResults=100${options}`);
+    if (!Array.isArray(result?.[key]) || result.startAt !== rows.length ||
+        !Number.isSafeInteger(result.total) || result.total < 0 || result.total > MAX_ISSUES ||
+        (total !== undefined && total !== result.total)) {
+      throw new Error('Invalid Jira issue details page');
+    }
+    total = result.total;
+    for (const row of result[key]) {
+      if (typeof row?.id !== 'string' || !row.id || seen.has(row.id)) throw new Error('Invalid or repeated Jira issue detail');
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (rows.length === total) return { ...result, [key]: rows, startAt: 0 };
+    if (!result[key].length || rows.length > total) throw new Error('Incomplete Jira issue details');
+  }
+  throw new Error('Jira issue detail pagination did not finish');
+}
+
+// Cloud has a dedicated paginated endpoint. Validate scope before making
+// per-issue requests and keep unavailable history distinct from an empty list.
+export async function readJiraCloudIssueHistories(get, projectKey, issues) {
+  const match = typeof projectKey === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey);
+  const prefix = match && projectKey.toUpperCase() + '-';
+  const keys = new Set();
+  for (const issue of issues) {
+    const key = typeof issue?.key === 'string' ? issue.key.toUpperCase() : '';
+    if (!prefix || !key.startsWith(prefix) || !/^[1-9]\d*$/.test(key.slice(prefix.length)) || keys.has(key)) {
+      throw new Error('Unexpected Jira history source issue');
+    }
+    keys.add(key);
+  }
+
+  const result = [];
+  for (const issue of issues) {
+    if (issue.fields?.security !== null) {
+      result.push(issue);
+      continue;
+    }
+    try {
+      const { values: histories } = await issueRecords(get, `/rest/api/3/issue/${issue.key}/changelog`, 'values');
+      result.push({ ...issue, changelog: { histories } });
+    } catch (error) {
+      if (![403, 404].includes(error.status)) throw error;
+      result.push(issue);
+    }
+  }
+  return result;
+}
+
+export function completeJiraDataCenterHistories(issues) {
+  return issues.map(issue => {
+    const { changelog, ...row } = issue;
+    return issue.fields?.security === null && Array.isArray(changelog?.histories) &&
+      changelog.startAt === 0 && changelog.total === changelog.histories.length ? issue : row;
+  });
+}
+
+async function readJiraServiceRequestComments(get, issueKey) {
+  const path = `/rest/servicedeskapi/request/${issueKey}/comment`;
+  const comments = [];
+  const seen = new Set();
+  let start = 0;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    let result;
+    try {
+      result = await get(`${path}?start=${start}&limit=100&public=true&internal=false`);
+    } catch (error) {
+      // Jira project search also returns issues without a customer request.
+      if (start === 0 && error.status === 404) return undefined;
+      throw error;
+    }
+    const rows = result?.values;
+    if (!Array.isArray(rows) || result.start !== start || typeof result.isLastPage !== 'boolean' ||
+        start + rows.length > MAX_ISSUES) {
+      throw new Error('Invalid Jira service request comments page');
+    }
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || !/^[1-9]\d*$/.test(row.id) || seen.has(row.id)) {
+        throw new Error('Invalid or repeated Jira service request comment');
+      }
+      seen.add(row.id);
+      // Agents can read internal comments. Require an explicit public flag
+      // even when the server accepts the request's visibility filters.
+      if (row.public === true) comments.push({ ...row, created: row.created?.iso8601 });
+    }
+    if (result.isLastPage) return comments;
+    if (!rows.length) throw new Error('Incomplete Jira service request comments');
+    start += rows.length;
+  }
+  throw new Error('Jira service request comment pagination did not finish');
+}
+
+export async function readJiraSyncComments(get, version, projectKey, result, expandProperties = false) {
+  if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) {
+    throw new Error('Invalid Jira project key');
+  }
+  if (!result.issues.length) return result;
+  const base = `/rest/api/${version}`;
+  const project = await get(`${base}/project/${projectKey}`);
+  if (typeof project?.key !== 'string' || project.key.toUpperCase() !== projectKey.toUpperCase() ||
+      !['software', 'business', 'service_desk'].includes(project.projectTypeKey)) {
+    throw new Error('Jira comment sync requires a Software, Business or Service Management project');
+  }
+  const issues = [];
+  let count = 0;
+  const prefix = project.key.toUpperCase() + '-';
+  for (const issue of result.issues) {
+    if (typeof issue?.key !== 'string' || !issue.key.toUpperCase().startsWith(prefix) ||
+        !/^[1-9]\d*$/.test(issue.key.slice(prefix.length))) {
+      throw new Error('Unexpected Jira comment source issue');
+    }
+    let comments = [];
+    if (!issue.fields?.security) {
+      comments = project.projectTypeKey === 'service_desk'
+        ? await readJiraServiceRequestComments(get, issue.key)
+        : (await issueRecords(get, `${base}/issue/${issue.key}/comment`, 'comments',
+          expandProperties && version === 3 ? '&expand=properties' : '')).comments;
+    }
+    if (comments === undefined) {
+      issues.push({ ...issue, syncComments: undefined });
+      continue;
+    }
+    count += comments.length;
+    if (count > MAX_ISSUES) throw new Error('Jira comment sync limit exceeded');
+    if (comments.some(comment => !/^[1-9]\d*$/.test(comment.id))) throw new Error('Invalid Jira comment ID');
+    issues.push({ ...issue, syncComments: comments.filter(comment => !comment.visibility && comment.jsdPublic !== false) });
+  }
+  return { ...result, issues, commentProjectType: project.projectTypeKey };
+}
+
+async function agilePages(get, path, parameters) {
+  const rows = [];
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const query = new URLSearchParams({ ...parameters, startAt: String(rows.length), maxResults: '100' });
+    const result = await readOptionalIssueDetail(get, `${path}?${query}`);
+    if (result === undefined) return null;
+    if (!Array.isArray(result?.values) || result.startAt !== rows.length ||
+        rows.length + result.values.length > MAX_ISSUES) throw new Error('Invalid Jira Agile page');
+    rows.push(...result.values);
+    if (result.isLast === true || rows.length === result.total) return rows;
+    if (!result.values.length) break;
+  }
+  throw new Error('Incomplete Jira Agile pagination');
+}
+
+export async function readJiraProjectSprints(get, projectKey) {
+  const boards = await agilePages(get, '/rest/agile/1.0/board', { projectKeyOrId: projectKey, type: 'scrum' });
+  if (boards === null) return { jiraProjectSprintsUnavailable: true };
+  const sprints = new Map();
+  let unavailable = false;
+  const boardIds = new Set(boards.map(board => board?.id));
+  for (const id of boardIds) {
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid Jira Agile board ID');
+    const page = await agilePages(get, `/rest/agile/1.0/board/${id}/sprint`, {});
+    if (page === null) { unavailable = true; continue; }
+    for (const sprint of page) {
+      // Jira boards can display sprints owned by other boards.
+      if (sprint?.originBoardId !== id || !Number.isSafeInteger(sprint.id) || sprint.id < 1) continue;
+      sprints.set(sprint.id, sprint);
+      if (sprints.size > MAX_ISSUES) throw new Error('Jira project sprint limit exceeded');
+    }
+  }
+  return { jiraProjectSprints: [...sprints.values()], ...(unavailable ? { jiraProjectSprintsUnavailable: true } : {}) };
+}
+
+function includeScrumHistory(fields) {
+  return !fields?.length || fields.includes('scrum');
+}
+
+function scrumIssueHistory(issue, numericFields, numericNames) {
+  const { changelog, ...row } = issue;
+  if (issue.fields?.security !== null || !Array.isArray(changelog?.histories)) return row;
+  const histories = changelog.histories.flatMap(history => {
+    const items = (Array.isArray(history?.items) ? history.items : []).flatMap(item => {
+      const field = typeof item?.field === 'string' ? item.field.toLowerCase() : '';
+      const fieldId = jiraNumericHistoryId(item, numericNames);
+      if (numericFields.has(fieldId)) return [{ fieldId, from: item.from, fromString: item.fromString }];
+      return ['sprint', 'status'].includes(field) ? [{ field, from: item.from, fromString: item.fromString }] : [];
+    });
+    return items.length ? [{ created: history.created, items }] : [];
+  });
+  return { ...row, changelog: { histories } };
+}
+
+async function completeIssueRecords({ issues, names, schema }, get, cloud, fields, projectKey) {
+  const includeComments = !fields?.length || fields.includes('comments');
+  const includeWatchers = !fields?.length || fields.includes('people');
+  const includeLinks = !fields?.length || fields.includes('description');
+  const apiVersion = cloud ? 3 : 2;
+  const base = `/rest/api/${apiVersion}/issue`;
+  for (const issue of issues) {
+    const issuePath = `${base}/${encodeURIComponent(issue.key)}`;
+    for (const [field, key] of [['comment', 'comments'], ['worklog', 'worklogs']]) {
+      if (field === 'comment' && !includeComments) continue;
+      const current = issue.fields?.[field];
+      const count = current?.[key]?.length || 0;
+      if (!(current?.total > count || current?.startAt > 0)) continue;
+      try {
+        issue.fields[field] = await issueRecords(get, `${issuePath}/${field}`, key);
+      } catch (error) {
+        if (![403, 404].includes(error.status)) throw error;
+      }
+    }
+    const watches = issue.fields?.watches || issue.fields?.watcher;
+    if (includeWatchers && watches?.watchCount > 0 &&
+        !Array.isArray(issue.watchers) && !Array.isArray(issue.watchers?.watchers) &&
+        !Array.isArray(watches.watchers)) {
+      const result = await readOptionalIssueDetail(get, `${issuePath}/watchers`);
+      if (Array.isArray(result?.watchers)) issue.watchers = result.watchers;
+    }
+    const votes = issue.fields?.votes;
+    if (includeWatchers && votes?.votes > 0 && !Array.isArray(votes.voters)) {
+      const voters = await readJiraIssueVoters(get, apiVersion, issue.key);
+      if (voters !== undefined) votes.voters = voters;
+    }
+    if (includeLinks && !Array.isArray(issue.remotelinks) && !Array.isArray(issue.remoteLinks)) {
+      const result = await readOptionalIssueDetail(get, `${issuePath}/remotelink`);
+      if (Array.isArray(result)) issue.remotelinks = result;
+    }
+  }
+  let historyIssues = includeComments || includeScrumHistory(fields)
+    ? cloud ? await readJiraCloudIssueHistories(get, projectKey, issues) : completeJiraDataCenterHistories(issues)
+    : issues;
+  if (!includeComments && includeScrumHistory(fields)) {
+    const numericFields = new Set(Object.keys(schema || {}).filter(id =>
+      /^customfield_\d{1,20}$/.test(id) && schema[id]?.type === 'number'));
+    const numericNames = jiraNumericHistoryNames({ names, schema });
+    historyIssues = historyIssues.map(issue => scrumIssueHistory(issue, numericFields, numericNames));
+  }
+  let projectPlanning = {};
+  if (!fields?.length || fields.includes('scrum')) {
+    const versions = await readOptionalIssueDetail(get, `/rest/api/${apiVersion}/project/${encodeURIComponent(projectKey)}/versions`);
+    if (versions === undefined) projectPlanning = { jiraProjectVersionsUnavailable: true };
+    else {
+      if (!Array.isArray(versions) || versions.length > MAX_ISSUES) throw new Error('Invalid Jira project versions');
+      projectPlanning = { jiraProjectVersions: versions };
+    }
+    Object.assign(projectPlanning, await readJiraProjectSprints(get, projectKey));
+    if (historyIssues.some(issue => Array.isArray(issue.changelog?.histories) && issue.changelog.histories.some(event =>
+      Array.isArray(event?.items) && event.items.some(item => /^status$/i.test(item?.field))))) {
+      const types = await readOptionalIssueDetail(get, `/rest/api/${apiVersion}/project/${encodeURIComponent(projectKey)}/statuses`);
+      if (Array.isArray(types)) {
+        const statuses = types.flatMap(type => Array.isArray(type?.statuses) ? type.statuses : []);
+        if (statuses.length <= MAX_ISSUES) {
+          projectPlanning.jiraProjectStatuses = statuses.flatMap(status => {
+            const id = String(status?.id ?? '');
+            const category = status?.statusCategory?.key;
+            return /^\d{1,16}$/.test(id) && ['new', 'indeterminate', 'done', 'undefined'].includes(category)
+              ? [{ id, category }] : [];
+          });
+        }
+      }
+    }
+  }
+  let projectLabels = {};
+  if (!fields?.length || fields.includes('labels')) {
+    const components = await readOptionalIssueDetail(get, `/rest/api/${apiVersion}/project/${encodeURIComponent(projectKey)}/components`);
+    if (components === undefined) projectLabels = { jiraProjectComponentsUnavailable: true };
+    else {
+      if (!Array.isArray(components) || components.length > MAX_ISSUES) throw new Error('Invalid Jira project components');
+      const projectComponents = jiraProjectComponents(components);
+      const peopleByName = new Map();
+      if (!fields?.length || fields.includes('people')) {
+        for (const component of components) {
+          const name = typeof component?.name === 'string' ? component.name.trim() : '';
+          if (name && !peopleByName.has(name)) peopleByName.set(name, Object.fromEntries(jiraComponentPeople(component)));
+        }
+      }
+      projectLabels = { board: { labels: [...projectComponents.keys()] },
+        jiraProjectComponents: [...projectComponents].map(([name, metadata]) => ({ name, ...metadata, ...peopleByName.get(name) })) };
+    }
+  }
+  return { issues: historyIssues, names, schema, ...projectPlanning, ...projectLabels };
+}
+
+async function readOptionalIssueDetail(get, path) {
+  try {
+    return await get(path);
+  } catch (error) {
+    if (![403, 404].includes(error.status)) throw error;
+  }
+}
+
+export async function fetch(credentials, id, request, fields) {
+  if (typeof id !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(id)) throw new Error('Choose a Jira project');
+  const { cloud, get } = client(credentials, request);
+  const issues = [];
+  const tokens = new Set();
+  const ids = new Set();
+  const query = new URLSearchParams({ jql: `project = "${id}" ORDER BY key ASC`, maxResults: '100',
+    fields: '*all', expand: !cloud && (includeScrumHistory(fields) || fields.includes('comments')) ? 'names,schema,changelog' : 'names,schema' });
+  const path = cloud ? '/rest/api/3/search/jql' : '/rest/api/2/search';
+  let total, names, schema;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    if (!cloud) query.set('startAt', String(issues.length));
+    const response = await get(`${path}?${query}`);
+    if (!Array.isArray(response?.issues)) throw new Error('Invalid Jira issue page');
+    if (!cloud) {
+      if (response.startAt !== issues.length || !Number.isSafeInteger(response.total) ||
+          response.total < 0 || response.total > MAX_ISSUES || (total !== undefined && total !== response.total)) {
+        throw new Error('Invalid Jira issue pagination');
+      }
+      total = response.total;
+    }
+    names ??= response.names;
+    schema ??= response.schema;
+    for (const issue of response.issues) {
+      if (typeof issue?.key !== 'string' || !issue.key || ids.has(issue.key)) throw new Error('Invalid or repeated Jira issue');
+      ids.add(issue.key);
+      issues.push(issue);
+      if (issues.length > MAX_ISSUES) throw new Error('Jira issue limit exceeded');
+    }
+    if (!cloud) {
+      if (issues.length === total) return completeIssueRecords({ issues, names, schema }, get, cloud, fields, id);
+      if (issues.length > total || !response.issues.length) throw new Error('Incomplete Jira issue pagination');
+      continue;
+    }
+    if (response.isLast === true) return completeIssueRecords({ issues, names, schema }, get, cloud, fields, id);
+    const token = response.nextPageToken;
+    if (typeof token !== 'string' || !token || token.length > 10000 || tokens.has(token)) {
+      throw new Error('Incomplete or repeating Jira Cloud pagination');
+    }
+    tokens.add(token);
+    query.set('nextPageToken', token);
+  }
+  throw new Error('Jira issue pagination did not finish');
+}

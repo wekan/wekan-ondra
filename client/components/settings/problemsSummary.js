@@ -97,6 +97,7 @@ Template.problemsSummary.helpers({
   areas() {
     return Template.instance().areas.get();
   },
+  loginRefusalCsvLinks() { return adminCsvLinks([{ name: 'login-refusals', labelKey: 'export-csv' }]); },
   loginRefusals() {
     return Template.instance().loginRefusals.get();
   },
@@ -145,6 +146,21 @@ Template.problemsSummary.helpers({
     const tpl = Template.instance();
     const s = tpl.status.get();
     return tpl.dataHealthScanRequested.get() || !!(s && s.dataHealth && s.dataHealth.running);
+  },
+  dataHealthDetailCsvLinks(checkId) {
+    return adminCsvLinks([{ name: `data-health-${checkId}`, labelKey: 'export-csv' }]);
+  },
+  dataHealthCsvLinks() { return adminCsvLinks([{ name: 'data-health', labelKey: 'export-csv' }]); },
+  dataHealthFindingCsvLinks() {
+    return adminCsvLinks([
+      { name: 'data-health-orphan-records', labelKey: 'details' },
+      { name: 'data-health-broken-references', labelKey: 'links-heading' },
+      { name: 'data-health-card-placement', labelKey: 'broken-cards' },
+      { name: 'data-health-board-membership', labelKey: 'members' },
+      { name: 'data-health-custom-fields', labelKey: 'custom-fields' },
+      { name: 'data-health-board-structure', labelKey: 'lists' },
+      { name: 'data-health-duplicate-email', labelKey: 'people' },
+    ]);
   },
   dataHealthStatus() {
     const s = Template.instance().status.get();

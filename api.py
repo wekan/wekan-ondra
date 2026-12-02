@@ -2040,10 +2040,10 @@ TEXT_IMPORT_SOURCES = {'markdown', 'todotxt', 'taskwarrior', 'focalboard', 'todo
                        'linear', 'ticktick', 'clickup', 'nullboard', 'pivotal', 'redmine', 'superproductivity',
                        'quire', 'orgmode', 'leo', 'opml', 'vikunja', 'notion', 'plane',
                        'mail', 'ical', 'mattermost', 'whatsapp', 'evernote', 'slack', 'googletakeout', 'rocketchat', 'fizzy',
-                       'azuredevops', 'mslists', 'msproject'}
+                       'azuredevops', 'mslists', 'msproject', 'wordpress', 'blogger'}
 
 def import_document(source, filepath):
-    import base64, csv, io, os
+    import base64, csv, io, os, re
     ext = os.path.splitext(filepath)[1].lower()
     if source in EXCEL_IMPORT_SOURCES or (source == 'plane' and ext == '.xlsx'):
         with open(filepath, 'rb') as f:
@@ -2058,15 +2058,29 @@ def import_document(source, filepath):
     with open(filepath, encoding='utf-8-sig') as f:
         text = f.read()
     if source == 'csv':
-        # As the import page: a file whose first line has a tab is read with
-        # tabs, so a value with a comma in it stays one value; otherwise the
-        # separator with more of it on the first line, a semicolon or a comma.
-        first = text.split('\n', 1)[0]
-        if '\t' in first:
-            delimiter = '\t'
-        else:
-            delimiter = ';' if first.count(';') > first.count(',') else ','
-        return [row for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+        # Match the browser's first-record separator detection.
+        quoted = False
+        commas = semicolons = 0
+        delimiter = ','
+        records = re.sub(r'^(?:[ \t]*(?:\r\n|\n|\r))+', '', text)
+        for char in records:
+            if char == '"':
+                quoted = not quoted
+            if quoted:
+                continue
+            if char in '\r\n':
+                break
+            if char == '\t':
+                delimiter = '\t'
+                break
+            if char == ',':
+                commas += 1
+            if char == ';':
+                semicolons += 1
+        if delimiter != '\t' and semicolons > commas:
+            delimiter = ';'
+        return [row for row in csv.reader(io.StringIO(records), delimiter=delimiter)
+                if any(cell.strip() for cell in row)]
     if source in TEXT_IMPORT_SOURCES:
         return text
     return json.loads(text)
@@ -2102,24 +2116,57 @@ elif arguments >= 3 and sys.argv[1] == 'importboardfrom':
 # board - what the import page's "Import many boards" does. --split makes one
 # board per project (per swimlane) of each file, for the generalized importer.
 #   python3 api.py importboardsfrom SOURCE [--split] FILE_OR_DIR ...
-def many_import_files(source, paths):
-    import os, zipfile
+def many_import_files(source, paths, extraction_root):
+    import os, tempfile, zipfile, zlib
     files = []
     for path in paths:
         if os.path.isdir(path):
             for root, _, names in os.walk(path):
                 files.extend(os.path.join(root, name) for name in sorted(names) if not name.startswith('.'))
-        elif path.lower().endswith('.zip') and source not in ZIP_IMPORT_SOURCES and source != 'wekan':
-            import tempfile
-            target = tempfile.mkdtemp(prefix='wekan-import-')
-            with zipfile.ZipFile(path) as archive:
-                for info in archive.infolist():
+        elif path.lower().endswith('.zip'):
+            try:
+                opened = zipfile.ZipFile(path)
+            except (OSError, zipfile.BadZipFile) as error:
+                print('{}: not imported: {}'.format(path, error))
+                continue
+            with opened as archive:
+                def board_json(info):
+                    name = info.filename
+                    return (not info.is_dir() and '/' not in name and '\\' not in name
+                            and not name.startswith('.') and name.lower().endswith('.json'))
+
+                entries = archive.infolist()
+                if source != 'wekan' and source in ZIP_IMPORT_SOURCES:
+                    visible = [info for info in entries if not info.is_dir()
+                               and not any(part.startswith('.') or part == '__MACOSX'
+                                           for part in info.filename.split('/'))
+                               and info.filename != 'skipped.txt']
+                    board_zips = [info for info in visible if '/' not in info.filename
+                                  and '\\' not in info.filename and info.filename.lower().endswith('.zip')]
+                    bulk_zip = (os.path.basename(path).lower() == 'wekan-boards-{}.zip'.format(source)
+                                or bool(visible) and len(visible) == len(board_zips))
+                    if not bulk_zip:
+                        files.append(path)
+                        continue
+                    entries = board_zips
+                if source == 'wekan':
+                    boards = [info for info in entries if board_json(info)]
+                    if len(boards) <= 1 and any(info.filename.split('/')[-1] == 'wekan.json' for info in entries):
+                        files.append(path)
+                        continue
+                    entries = boards
+                target = tempfile.mkdtemp(dir=extraction_root)
+                for info in entries:
                     name = info.filename
                     if info.is_dir() or name.startswith('__MACOSX/') or os.path.basename(name).startswith('.'):
                         continue
                     if os.path.isabs(name) or '..' in name.split('/'):
                         continue
-                    archive.extract(info, target)
+                    try:
+                        archive.extract(info, target)
+                    except (OSError, RuntimeError, zipfile.BadZipFile, zlib.error) as error:
+                        print('{}/{}: not imported: {}'.format(path, name, error))
+                        continue
                     files.append(os.path.join(target, name))
         else:
             files.append(path)
@@ -2132,18 +2179,20 @@ if arguments >= 3 and sys.argv[1] == 'importboardsfrom':
     paths = [path for path in rest if path != '--split']
     headers = {'Accept': 'application/json', 'Authorization': 'Bearer {}'.format(apikey), 'Content-Type': 'application/json'}
     url = wekanurl + apiboards + 'import/' + source
-    for filepath in many_import_files(source, paths):
-        try:
-            if source == 'wekan' and filepath.lower().endswith('.zip'):
-                print('{}: {}'.format(filepath, post_wekan_zip(filepath).text))
-                continue
-            body = {'board': import_document(source, filepath)}
-            if split:
-                body['splitBy'] = 'swimlane'
-            response = requests.post(url, headers=headers, json=body)
-            print('{}: {}'.format(filepath, response.text))
-        except Exception as error:
-            print('{}: not imported: {}'.format(filepath, error))
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(prefix='wekan-import-') as extraction_root:
+        for filepath in many_import_files(source, paths, extraction_root):
+            try:
+                if source == 'wekan' and filepath.lower().endswith('.zip'):
+                    print('{}: {}'.format(filepath, post_wekan_zip(filepath).text))
+                    continue
+                body = {'board': import_document(source, filepath)}
+                if split:
+                    body['splitBy'] = 'swimlane'
+                response = requests.post(url, headers=headers, json=body)
+                print('{}: {}'.format(filepath, response.text))
+            except Exception as error:
+                print('{}: not imported: {}'.format(filepath, error))
 
 # Export all boards: every board the user can export, in FORMAT, in one
 # download - Excel as one workbook with a sheet per board, every other format

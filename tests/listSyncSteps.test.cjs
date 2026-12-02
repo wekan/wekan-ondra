@@ -136,3 +136,53 @@ test('cross-board rule actions count only when every board they reach opted in',
   assert.match(app, /const ruleActionTypes = await durableRuleActionTypes\(\{ boardId: list\.boardId, readActions, readBoard,/);
   assert.match(app, /memberCan\(destination\.members, actorId, 'write'\) &&\s*!isAssignedOnlyMember\(destination, actorId\)/);
 });
+
+test('a stored archive records source disappearance for task state write-back providers', () => {
+  for (const source of ['todoistapi', 'googletasks', 'mstodo', 'trellolist']) {
+    const before = card('a', { syncSourceType: source });
+    const now = new Date('2026-11-30T10:00:00Z');
+    const [step] = buildListSyncSteps({ creations: [], updates: [], archives: ['a'],
+      fetched: [before], current: new Map([['a', before]]), now });
+    assert.equal(step.before.syncArchivedFromSourceAt, undefined);
+    assert.equal(step.after.syncArchivedFromSourceAt, now);
+    assert.doesNotThrow(() => validateStep(step));
+  }
+});
+
+test('a journaled Google Tasks change can clear a due date and keep the empty baseline', () => {
+  const before = card('a', { syncSourceType: 'googletasks', dueAt: new Date('2026-12-10T00:00:00Z'),
+    syncLastSource: { dueDate: '2026-12-10' } });
+  const now = new Date('2026-11-30T10:00:00Z');
+  const [step] = buildListSyncSteps({
+    creations: [], updates: [{ cardId: 'a', changes: { dueDate: '', syncLastSource: { dueDate: '' } } }],
+    archives: [], fetched: [before], current: new Map([['a', before]]), now,
+  });
+  assert.equal(step.after.dueAt, null);
+  assert.deepEqual(step.after.syncLastSource, { dueDate: '' });
+  assert.doesNotThrow(() => validateStep(step));
+});
+
+test('a concurrent custom-field edit prevents saving a stale mapped update', () => {
+  const fetched = card('a', { customFields: [{ _id: 'hours', value: 2 }, { _id: 'local', value: 'before' }] });
+  const stored = { ...fetched, customFields: [{ _id: 'hours', value: 2 }, { _id: 'local', value: 'edited' }] };
+  assert.throws(() => buildListSyncSteps({
+    creations: [], updates: [{ cardId: 'a', changes: { originalEstimate: 3 } }], archives: [],
+    fetched: [fetched], current: new Map([['a', stored]]),
+    timeMappings: { originalEstimate: { localFieldId: 'hours' } }, now: new Date(),
+  }), { code: 'sync-card-changed' });
+});
+
+test('a journaled Planka step compares and keeps a false completion flag', () => {
+  const before = card('a', { syncSourceType: 'planka', dueComplete: true, syncLastSource: { dueComplete: true } });
+  const build = stored => buildListSyncSteps({
+    creations: [], updates: [{ cardId: 'a', changes: { dueComplete: false, syncLastSource: { dueComplete: false } } }],
+    archives: [], fetched: [before], current: new Map([['a', stored]]), now: new Date(),
+  });
+  const [step] = build(before);
+  assert.equal(step.before.dueComplete, true);
+  assert.equal(step.after.dueComplete, false);
+  assert.doesNotThrow(() => validateStep(step));
+  assert.throws(() => build({ ...before, dueComplete: false }), { code: 'sync-card-changed' });
+  step.after.syncLastSource.dueComplete = 'false';
+  assert.throws(() => validateStep(step), /invalid-sync-operation-baseline-value/);
+});

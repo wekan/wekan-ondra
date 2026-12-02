@@ -3,8 +3,13 @@
 // or copying their values. Known containers (for example Jira time tracking)
 // are inspected so unused siblings cannot hide beside one mapped field.
 // `sprint` and `releases`: Scrum planning (models/lib/listSyncPlanning.js).
-const WRITABLE_FIELDS = new Set(['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate',
-  'sprint', 'releases']);
+const { OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('../../models/lib/openProjectDurations');
+const openProjectLinkedText = Object.keys(OPENPROJECT_TEXT_FIELDS).filter(field => OPENPROJECT_TEXT_FIELDS[field].linked);
+
+const WRITABLE_FIELDS = new Set(['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'progress',
+  'derivedStartDate', 'derivedDueDate', 'derivedEstimatedTime', 'derivedRemainingTime', 'derivedPercentageDone',
+  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', ...openProjectLinkedText,
+  'sprint', 'releases', 'dueDate', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', 'openProjectHierarchy']);
 const { jiraPlanningFields } = require('../../models/lib/jiraScrumPlanning');
 const mapped = (target, converted = false) => ({ target, converted });
 const unusedFallback = { reason: 'fallback' };
@@ -18,33 +23,71 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
   if (type === 'openproject') {
     // What parseOpenProject reads of a work package (models/lib/externalParsers.js).
     const link = target => mapped(target, true);
-    return { id: mapped('externalId'), subject: mapped('title'),
+    const hasTargets = Object.hasOwn(issue._links || {}, 'targetVersions');
+    const versions = planning('releases', link('tags'));
+    const customProperties = Object.fromEntries(Object.keys(issue)
+      .filter(key => /^custom(?:Field|Comment)\d+$/.test(key))
+      .map(key => [key, mapped('custom_fields')]));
+    const customLinks = Object.fromEntries(Object.keys(issue._links || {})
+      .filter(key => /^customField\d+$/.test(key))
+      .map(key => [key, link('custom_fields')]));
+    const linkedText = Object.fromEntries(openProjectLinkedText.map(field => {
+      const value = openProjectTextValue(issue, field);
+      if (value !== null && !OPENPROJECT_TEXT_FIELDS[field].valid(value)) return [field, { reason: 'unmapped' }];
+      if (!timeMappings[field]) return [field, link(field === 'status' ? 'column_name' : 'custom_fields')];
+      return [field, { ...link(field), includeEmpty: value === null }];
+    }));
+    return { ...customProperties, id: mapped('externalId'), subject: mapped('title'),
+      wekanListName: mapped('column_name'),
+      status: Object.hasOwn(issue._links || {}, 'status') ? unusedFallback : linkedText.status,
       description: { raw: mapped('description'), html: issue.description && issue.description.raw ? unusedFallback : mapped('description', true) },
-      dueDate: mapped('date_due'), startDate: mapped('date_started'), createdAt: mapped('date_creation'),
-      spentTime: mapped('spent_hours', true), estimatedTime: mapped('custom_fields', true),
-      remainingTime: mapped('custom_fields', true), percentageDone: mapped('custom_fields'),
-      storyPoints: mapped('custom_fields'),
-      _links: { status: link('column_name'), assignee: link('owner_username'), responsible: link('assignees'),
-        author: link('requested_by'), type: link('tags'), priority: link('tags'), category: link('tags'),
-        version: link('tags'), parent: link('parent_ref') } };
+      dueDate: Object.hasOwn(issue, 'date') ? unusedFallback : mapped('dueDate', true),
+      date: mapped('dueDate', true), startDate: mapped('startDate', true), createdAt: mapped(timeMappings.createdAt ? 'createdAt' : 'date_creation'),
+      spentTime: mapped('spentTime', true), estimatedTime: mapped(timeMappings.originalEstimate ? 'originalEstimate' : 'custom_fields', true),
+      remainingTime: mapped(timeMappings.remainingEstimate ? 'remainingEstimate' : 'custom_fields', true), percentageDone: mapped(timeMappings.progress ? 'progress' : 'custom_fields'),
+      scheduleManually: mapped(timeMappings.scheduleManually ? 'scheduleManually' : 'custom_fields'),
+      ignoreNonWorkingDays: mapped(timeMappings.ignoreNonWorkingDays ? 'ignoreNonWorkingDays' : 'custom_fields'),
+      updatedAt: mapped(timeMappings.updatedAt ? 'updatedAt' : 'date_modified'),
+      displayId: mapped(timeMappings.displayId ? 'displayId' : 'custom_fields'),
+      duration: mapped(timeMappings.duration ? 'duration' : 'custom_fields'),
+      readonly: mapped(timeMappings.readonly ? 'readonly' : 'custom_fields'),
+      hasProjectAttributes: mapped(timeMappings.hasProjectAttributes ? 'hasProjectAttributes' : 'custom_fields'),
+      derivedStartDate: mapped(timeMappings.derivedStartDate ? 'derivedStartDate' : 'custom_fields', true),
+      derivedDueDate: mapped(timeMappings.derivedDueDate ? 'derivedDueDate' : 'custom_fields', true),
+      derivedEstimatedTime: mapped(timeMappings.derivedEstimatedTime ? 'derivedEstimatedTime' : 'custom_fields', true),
+      derivedRemainingTime: mapped(timeMappings.derivedRemainingTime ? 'derivedRemainingTime' : 'custom_fields', true),
+      derivedPercentageDone: mapped(timeMappings.derivedPercentageDone ? 'derivedPercentageDone' : 'custom_fields'),
+      storyPoints: mapped(estimateMapping?.provider === 'openproject' ? 'estimate' : 'custom_fields'),
+      _embedded: { relations: mapped('dependencies', true) },
+      _links: { ...customLinks, ...linkedText, assignee: link('owner_username'), responsible: link('assignees'),
+        author: link('requested_by'), priority: timeMappings.priority ? linkedText.priority : planning('labels', link('tags')), category: Object.hasOwn(issue._links || {}, 'categories') ? unusedFallback : planning('labels', link('tags')),
+        version: hasTargets ? unusedFallback : versions,
+        ...(Array.isArray(issue._links?.targetVersions) ? { targetVersions: versions } : {}),
+        projectPhase: planning('labels', link('tags')), observedInVersions: planning('labels', link('tags')), labels: planning('labels', link('tags')), categories: planning('labels', link('tags')),
+        sprint: planning('sprint', undefined), parent: link('subtasks') } };
   }
   if (type === 'jira') {
     const fields = issue.fields || {};
     const timeRules = {}, trackingRules = { timeSpentSeconds: mapped('spentTime', true) };
     for (const [field, mapping] of Object.entries(timeMappings)) {
+      if (field === 'jiraVotes') continue;
       timeRules[mapping.flat] = Object.hasOwn(fields.timetracking || {}, mapping.nested) ? unusedFallback : mapped(field, true);
       trackingRules[mapping.nested] = mapped(field, true);
     }
-    return { key: mapped('externalId'), fields: {
+    return { key: mapped('externalId'), syncComments: mapped('comments', true), fields: {
       ...(estimateMapping ? { [estimateMapping.estimateFieldId]: mapped('estimate') } : {}),
-      summary: mapped('title'),
+      summary: mapped('title'), issuelinks: mapped('dependencies', true), parent: mapped('subtasks', true),
       // ADF (Cloud v3) and wiki markup (Server, Data Center, v2) are both
       // converted; only WeKan's own Markdown export is read as it is.
       description: mapped('description', typeof fields.description === 'object' || !markdown),
-      status: mapped('column_name'), labels: mapped('tags'), duedate: mapped('date_due'),
+      status: mapped('column_name'), labels: mapped('labels'),
+      comment: Array.isArray(issue.syncComments) ? unusedFallback : selected.has('comments') ? undefined : mapped('comments'),
+      ...(selected.has('comments') ? { security: mapped('externalId') } : {}),
+      duedate: mapped('dueDate', true),
       assignee: mapped('owner_username'), reporter: mapped('requested_by'),
       timespent: fields.timetracking?.timeSpentSeconds == null ? mapped('spentTime', true) : unusedFallback,
       ...timeRules, timetracking: trackingRules,
+      ...(timeMappings.jiraVotes ? { votes: { votes: mapped('jiraVotes') } } : {}),
       ...(selected.has('releases') ? { fixVersions: mapped('releases', true) } : {}),
       ...(sprintField && selected.has('sprint') ? { [sprintField]: mapped('sprint', true) } : {}),
     } };
@@ -80,7 +123,7 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
     milestone: planning('releases', mapped('tags')), due_date: mapped('date_due') };
 }
 
-function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, timeMappings = {}) {
+function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, timeMappings = {}, openProjectDetails) {
   // The services of models/lib/apiSyncSources.js: their parsers report what
   // they leave out themselves (the import's loss report); here only the count.
   const apiSync = require('../../models/lib/apiSyncSources');
@@ -93,16 +136,17 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
   const selected = new Set(fields === undefined ? ['title', 'description'] : fields);
   const rows = new Map();
   let occurrences = 0, omittedOccurrences = 0, excludedItems = 0, shortenedPaths = false;
-  const add = (path, reason, target) => {
-    occurrences++;
+  const add = (path, reason, target, count = 1) => {
+    if (count <= 0) return;
+    occurrences += count;
     const key = `${reason}:${target || ''}:${path}`;
     let row = rows.get(key);
     if (!row) {
-      if (rows.size >= 100) { omittedOccurrences++; return; }
+      if (rows.size >= 100) { omittedOccurrences += count; return; }
       row = { path, reason, ...(target ? { target } : {}), count: 0 };
       rows.set(key, row);
     }
-    row.count++;
+    row.count += count;
   };
   const childPath = (parent, key) => {
     // Bound strings before escaping, too. An arbitrary source key must not
@@ -118,9 +162,9 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
     }
     for (const key of Object.keys(value)) {
       const entry = value[key];
-      if (!present(entry)) continue;
-      const path = childPath(parent, key);
       const rule = Object.hasOwn(rules, key) ? rules[key] : null;
+      if (!present(entry) && !rule?.includeEmpty && rule?.target !== 'openProjectHierarchy') continue;
+      const path = childPath(parent, key);
       if (!rule) { add(path, 'unmapped'); continue; }
       if (rule.reason) { add(path, rule.reason); continue; }
       if (!rule.target) { inspect(entry, rule, path); continue; }
@@ -135,18 +179,56 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
     : (workPackages ? (raw._embedded && raw._embedded.elements) || [] : raw.issues);
   const sprintField = type === 'jira' ? jiraPlanningFields(raw).sprint || null : null;
   const issuePath = Array.isArray(raw) ? '/*' : (workPackages ? '/_embedded/elements/*' : '/issues/*');
-  for (const issue of issues) {
+  const commentCounts = openProjectDetails?.tasks && new Map(openProjectDetails.tasks.map(task => [
+    String(task.externalId), task.comments.filter(comment => comment.externalId !== undefined).length,
+  ]));
+  for (const [index, issue] of issues.entries()) {
     if (['github', 'gitea', 'forgejo'].includes(type) && issue.pull_request) {
       excludedItems++;
       add(issuePath, 'excluded-item');
       continue;
     }
-    inspect(issue, issueRules(type, issue, estimateMapping, timeMappings, selected, sprintField, markdown), issuePath);
+    const rules = issueRules(type, issue, estimateMapping, timeMappings, selected, sprintField, markdown);
+    if (workPackages) {
+      const plan = openProjectDetails?.planningByIssue?.get(String(issue.id));
+      for (const [key, field] of [
+        ['sprint', 'sprint'],
+        [Object.hasOwn(issue._links || {}, 'targetVersions') ? 'targetVersions' : 'version', 'releases'],
+      ]) {
+        if (!selected.has(field)) continue;
+        rules._links[key] = plan && Object.hasOwn(plan, field)
+          ? { ...mapped(field, true), includeEmpty: true }
+          : { reason: 'unmapped' };
+      }
+      for (const key of openProjectDetails?.hierarchyLinkKeys?.get(index) || []) {
+        rules._links[key] = mapped('openProjectHierarchy', true);
+      }
+    }
+    if (workPackages && commentCounts) {
+      const activities = issue._embedded?.activities;
+      const rows = Array.isArray(activities) ? activities : activities?.elements;
+      if (Array.isArray(rows)) {
+        const mirrored = commentCounts.get(String(issue.id)) || 0;
+        const path = `${issuePath}/_embedded/activities`;
+        add(path, 'converted', 'comments', mirrored);
+        add(path, 'excluded-item', 'comments', rows.length - mirrored);
+        rules._embedded.activities = mapped('externalId');
+      }
+    }
+    inspect(issue, rules, issuePath);
   }
   if (workPackages) {
+    const timeEntries = openProjectDetails?.timeEntries;
+    if (timeEntries) {
+      const mirrored = [...timeEntries.values()].reduce((count, data) => count + data.entries.length, 0);
+      add('/timeEntries', 'converted', 'timeEntries', mirrored);
+      add('/timeEntries', 'excluded-item', 'timeEntries', raw.timeEntries.length - mirrored);
+    }
     // The collection's counters are transport state (server/lib/listSyncFetch.js).
     inspect(raw, { _type: mapped('externalId'), total: mapped('externalId'), count: mapped('externalId'),
-      pageSize: mapped('externalId'), offset: mapped('externalId'), _embedded: { elements: mapped('externalId') } }, '');
+      pageSize: mapped('externalId'), offset: mapped('externalId'), _embedded: { elements: mapped('externalId') },
+      openProjectPlanningLookup: mapped('externalId'),
+      ...(timeEntries ? { timeEntries: mapped('externalId') } : {}) }, '');
   } else if (!Array.isArray(raw)) {
     // Pagination counters/tokens are transport state, not issue data. Other
     // envelope extensions remain visible in the report.

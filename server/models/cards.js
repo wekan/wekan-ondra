@@ -1,5 +1,9 @@
+import { restAssigneeEffort, restCardWithAssigneeEffort } from '/server/lib/assigneeEffort';
+import { parseModifiedSince, removedBoardCardIds } from '/server/lib/restBoardCardChanges';
+import { restCardRelatedCounts } from '/server/lib/restCardRelatedCounts';
 import { cardWithChecklists } from '/server/lib/checklistDeadlines';
 import { canWriteSubtaskDeposit, recordSubtaskDepositDenial } from '/server/lib/subtaskDepositAccess';
+import { getFeatureFlags } from '/models/lib/featureFlags';
 import { recordLinkedWriteDenial } from '/models/lib/linkedWritePolicy';
 const { isAssignedOnlyMember } = require('/models/lib/boardCardScope');
 const { restCardListItem } = require('/models/lib/restCardListItem');
@@ -1043,8 +1047,27 @@ Meteor.startup(async () => {
   // the same way activities indexes commentId and attachmentId.
   await ensureIndex(Cards, { recurrenceInterval: 1 },
     { partialFilterExpression: { recurrenceInterval: { $exists: true } } });
+  await ensureIndex(Cards, { reminderAt: 1 },
+    { partialFilterExpression: { reminderAt: { $exists: true } } });
   Meteor.defer(() => {
     addCronJob();
+    const { SCAN_INTERVAL_MS, scanCardReminders } = require('/models/lib/cardReminderScan');
+    const scan = async () => {
+      try {
+        if (!getFeatureFlags().disableNotifications && !getFeatureFlags().disableActivities) {
+          await scanCardReminders({
+            cards: Cards.rawCollection(),
+            activities: Activities.rawCollection(),
+            insertActivity: activity => Activities.insertAsync(activity),
+          });
+        }
+      } catch (error) {
+        console.error('Card reminder scan failed:', error);
+      } finally {
+        Meteor.setTimeout(scan, SCAN_INTERVAL_MS);
+      }
+    };
+    void scan();
   });
 });
 
@@ -1469,9 +1492,14 @@ WebApp.handlers.get(
       },
       { sort: ['sort'] },
     );
+    const board = await ReactiveCache.getBoard(paramBoardId);
+    const relatedCounts = await restCardRelatedCounts(cards);
     sendJsonResult(res, {
       code: 200,
-      data: cards.map(doc => restCardListItem(doc, 'swimlane')),
+      etag: true,
+      data: cards.map(doc => ({
+        ...restCardListItem(doc, 'swimlane'), ...relatedCounts.get(doc._id), ...restAssigneeEffort(doc, board),
+      })),
     });
   },
 );
@@ -1500,12 +1528,54 @@ WebApp.handlers.get('/api/boards/:boardId/lists/:listId/cards', async function(r
       boardId: paramBoardId,
       listId: paramListId,
       archived: false,
+      deletedAt: null,
     },
     { sort: ['sort'] },
   );
+  const board = await ReactiveCache.getBoard(paramBoardId);
+  const relatedCounts = await restCardRelatedCounts(cards);
   sendJsonResult(res, {
     code: 200,
-    data: cards.map(doc => restCardListItem(doc, 'list')),
+    etag: true,
+    data: cards.map(doc => ({
+      ...restCardListItem(doc, 'list'), ...relatedCounts.get(doc._id), ...restAssigneeEffort(doc, board),
+    })),
+  });
+});
+
+WebApp.handlers.get('/api/boards/:boardId/cards', async function(req, res) {
+  const { boardId } = req.params;
+  await Authentication.checkBoardAccess(req.userId, boardId);
+  const requested = req.query.modifiedSince;
+  const since = requested === undefined ? undefined : parseModifiedSince(requested);
+  if (since === null) {
+    return sendJsonResult(res, { code: 400, data: { error: 'modifiedSince must be an ISO timestamp with a time zone' } });
+  }
+
+  const selector = { boardId, archived: false, deletedAt: null };
+  if (since) {
+    selector.$or = ['modifiedAt', 'dateLastActivity', 'createdAt']
+      .map(field => ({ [field]: { $gte: since } }));
+  }
+  const [cards, removedIds] = await Promise.all([
+    ReactiveCache.getCards(selector, { sort: { sort: 1, _id: 1 } }),
+    since ? removedBoardCardIds(ReactiveCache, boardId, since) : [],
+  ]);
+  const board = await ReactiveCache.getBoard(boardId);
+  const relatedCounts = await restCardRelatedCounts(cards);
+  const items = cards.map(doc => ({
+    ...restCardListItem(doc, 'list'),
+    listId: doc.listId,
+    createdAt: doc.createdAt,
+    userId: doc.userId,
+    ...relatedCounts.get(doc._id),
+    ...restAssigneeEffort(doc, board),
+  }));
+  const present = new Set(items.map(item => item._id));
+  return sendJsonResult(res, {
+    code: 200,
+    etag: true,
+    data: since ? { cards: items, removedIds: removedIds.filter(id => !present.has(id)) } : items,
   });
 });
 
@@ -1514,7 +1584,7 @@ WebApp.handlers.get('/api/boards/:boardId/lists/:listId/cards', async function(r
 // (e.g. to read its listId) and then de-archive it via PUT archive=false.
 WebApp.handlers.get('/api/cards/:cardId', async function(req, res) {
   const paramCardId = req.params.cardId;
-  const card = await ReactiveCache.getCard(paramCardId);
+  const card = await ReactiveCache.getCard({ _id: paramCardId, deletedAt: null });
   if (!card) {
     sendJsonResult(res, { code: 404, data: { error: 'Card not found' } });
     return;
@@ -1522,7 +1592,7 @@ WebApp.handlers.get('/api/cards/:cardId', async function(req, res) {
   await Authentication.checkBoardAccess(req.userId, card.boardId);
   sendJsonResult(res, {
     code: 200,
-    data: await cardWithChecklists(card, ReactiveCache),
+    data: await restCardWithAssigneeEffort(await cardWithChecklists(card, ReactiveCache)),
   });
 });
 
@@ -1541,6 +1611,7 @@ WebApp.handlers.get(
       listId: paramListId,
       boardId: paramBoardId,
       archived: false,
+      deletedAt: null,
     });
     if (!card) {
       sendJsonResult(res, { code: 404, data: { error: 'Card not found' } });
@@ -1548,7 +1619,7 @@ WebApp.handlers.get(
     }
     sendJsonResult(res, {
       code: 200,
-      data: await cardWithChecklists(card, ReactiveCache),
+      data: await restCardWithAssigneeEffort(await cardWithChecklists(card, ReactiveCache)),
     });
   },
 );
@@ -1765,6 +1836,10 @@ WebApp.handlers.post(
       noteAuthorSpoof(req, 'POST cards/bulk');
       const authorId = req.userId;
       const swimlaneId = input.swimlaneId || req.body.swimlaneId;
+      if (swimlaneId === undefined || swimlaneId === null || swimlaneId === '') {
+        results.push({ index: i, error: 'swimlaneId is required' });
+        continue;
+      }
       const swimlaneError = await restPlacementError(paramBoardId, paramListId, swimlaneId);
       if (swimlaneError) {
         results.push({ index: i, error: swimlaneError });
@@ -1841,6 +1916,7 @@ WebApp.handlers.get('/api/boards/:boardId/lists/:listId/cards_count', async func
       boardId: paramBoardId,
       listId: paramListId,
       archived: false,
+      deletedAt: null,
     });
     sendJsonResult(res, {
       code: 200,
@@ -2631,7 +2707,12 @@ WebApp.handlers.post(
       sendJsonResult(res, { code: 404, data: { error: 'Card not found' } });
       return;
     }
-    const updatedCustomFields = (card.customFields || []).map(cf =>
+    const customFields = card.customFields || [];
+    if (!customFields.some(field => field._id === paramCustomFieldId)) {
+      sendJsonResult(res, { code: 409, data: { error: 'Custom field is not attached to this card' } });
+      return;
+    }
+    const updatedCustomFields = customFields.map(cf =>
       cf._id === paramCustomFieldId ? { _id: cf._id, value: paramCustomFieldValue } : cf,
     );
     await Cards.direct.updateAsync(

@@ -1,6 +1,13 @@
+import { MAX_CUSTOM_FIELD_NAME } from './importedTaskPlan.js';
+import { openProjectSchemaPath } from './apiImport/openproject.js';
+import { isCalendarDate } from './listSyncIssueDueDates.js';
+import { jiraIssueHistory } from './jiraIssueHistory.js';
+import { jiraDeliveryId } from './jiraCommentDelivery.js';
+import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
+import timeEntryLimits from './timeEntries.js';
 import { jiraTimeTracking } from './jiraTimeTracking.js';
 import { jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
-import { API_SYNC_TYPES } from './apiSyncSources.js';
 import { mstodoBodyText } from './mstodoApiFormat.js';
 import { kanboardRecurrence, KANBOARD_ESTIMATE_FIELD, KANBOARD_COLORS } from './kanboardFields.js';
 import { parseTodoTxt } from './todoTxtFormat.js';
@@ -16,6 +23,9 @@ import { parseClickUpCsv } from './clickupCsvFormat.js';
 import { parseNullboard } from './nullboardFormat.js';
 import { parseKanri } from './kanriFormat.js';
 import { parsePivotalCsv } from './pivotalCsvFormat.js';
+import { parseLinearApi } from './linearApiFormat.js';
+import { parseClickUpApi } from './clickupApiFormat.js';
+import { parseRedmineApi } from './redmineApiFormat.js';
 import { parseRedmineCsv } from './redmineCsvFormat.js';
 import { parseTasksOrgBackup } from './tasksorgFormat.js';
 import { parseMondaySheets } from './mondayFormat.js';
@@ -419,14 +429,7 @@ export function parseNextcloudDeck(data) {
 // (_embedded.schemas, per the API's resource-schema concept); comments,
 // relations, watchers and attachments are read when embedded on a work
 // package, since the collection itself only links to them.
-// ISO 8601 duration as hours; OpenProject uses PT..H..M and P..D for days.
-export function isoDurationHours(value) {
-  if (typeof value !== 'string') return undefined;
-  const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value);
-  if (!m || value === 'P' || value === 'PT') return undefined;
-  const [, d = 0, h = 0, min = 0, sec = 0] = m;
-  return Math.round((Number(d) * 24 + Number(h) + Number(min) / 60 + Number(sec) / 3600) * 100) / 100;
-}
+export { isoDurationHours };
 
 function halTitle(link) {
   if (Array.isArray(link)) return link.map(halTitle).filter(Boolean).join(', ') || undefined;
@@ -445,49 +448,294 @@ function embeddedElements(owner, key) {
   return (value && Array.isArray(value.elements) && value.elements) || [];
 }
 
+function openProjectJournal(workPackage) {
+  return embeddedElements(workPackage, 'activities').flatMap(activity => {
+    if (!activity || (activity.internal !== undefined && activity.internal !== false)) return [];
+    const comment = typeof activity.comment?.raw === 'string' && activity.comment.raw.trim() ? activity.comment.raw : '';
+    const details = Array.isArray(activity.details) ? activity.details
+      .map(detail => typeof detail?.raw === 'string' ? detail.raw.trim() : '').filter(Boolean) : [];
+    if (!comment && !details.length) return [];
+    return [{
+      comment, details, author: halTitle(activity._links?.user), date: activity.createdAt,
+      ...(Number.isSafeInteger(activity.id) && activity.id > 0 ? { externalId: activity.id } : {}),
+    }];
+  });
+}
+
+function openProjectActivityNotes(journal) {
+  return journal.map(({ comment, details, author, date, externalId }) => ({
+    text: [comment, details.length ? [OPENPROJECT_ACTIVITY_HEADING, ...details].join('\n\n') : ''].filter(Boolean).join('\n\n'),
+    author, date,
+    ...(details.length ? { openProjectActivityDetails: details,
+      openProjectJournal: { ...(comment ? { comment } : {}), details, ...(externalId ? { id: String(externalId) } : {}), ...(author ? { author } : {}) } } : {}),
+    ...(externalId ? { externalId } : {}),
+  }));
+}
+
 const OPENPROJECT_RELATIONS = {
   blocks: 'blocks', blocked: 'is-blocked-by', duplicates: 'duplicates', duplicated: 'is-duplicated-by',
 };
+
+function openProjectWorklogs(rows, path, unsupported, warnings, includeId = false) {
+  return rows.flatMap((row, index) => {
+    const at = `${path}/${index}`;
+    const hours = isoDurationHours(row?.hours, 3600);
+    const seconds = Math.round(hours * 3600);
+    if (row?.ongoing === true) {
+      unsupported.push({ path: at, reason: 'An ongoing OpenProject time entry was skipped.' });
+      return [];
+    }
+    if (!Number.isSafeInteger(seconds) || seconds <= 0 || hours > timeEntryLimits.MAX_HOURS) {
+      unsupported.push({ path: at, reason: 'An OpenProject time entry with an invalid or unsupported duration was skipped.' });
+      return [];
+    }
+    const date = typeof row.spentOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.spentOn)
+      ? new Date(`${row.spentOn}T00:00:00Z`) : null;
+    const day = date && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === row.spentOn
+      ? row.spentOn : undefined;
+    if (row.spentOn != null && day === undefined) {
+      warnings.push({ path: `${at}/spentOn`, reason: 'An invalid OpenProject time entry date was omitted.' });
+    }
+    const author = halTitle(row._links?.user);
+    return [{ ...(includeId ? { id: String(row.id) } : {}), seconds, day, author, note: typeof row.comment === 'string' ? row.comment : row.comment?.raw }];
+  });
+}
+
+export function openProjectTimeEntriesByPackage(rows, tasks, limit = 500) {
+  const packages = new Map(tasks.map(task => [String(task.externalId), []]));
+  for (const row of rows) {
+    const href = row?._links?.entity?.href || row?._links?.workPackage?.href;
+    const key = typeof href === 'string' && /\/api\/v3\/work_packages\/(\d+)\/?$/.exec(href)?.[1];
+    if (packages.has(key)) packages.get(key).push(row);
+  }
+  for (const [key, entries] of packages) {
+    const logs = openProjectWorklogs(entries, '', [], [], true).map(log => ({
+      id: log.id,
+      hours: Math.round(log.seconds / 3600 * 10000) / 10000,
+      ...(log.day ? { date: log.day } : {}),
+      ...(typeof log.author === 'string' && log.author.trim() ? { author: log.author.trim().slice(0, 200) } : {}),
+      ...(typeof log.note === 'string' && log.note.trim() ? { note: log.note.trim().slice(0, 500) } : {}),
+    }));
+    if (logs.length > 500) {
+      logs.sort((a, b) => (b.date || '').localeCompare(a.date || '') || Number(b.id) - Number(a.id));
+    }
+    packages.set(key, { entries: logs.slice(0, limit), omitted: Math.max(0, logs.length - limit) });
+  }
+  return packages;
+}
 
 export function parseOpenProject(data) {
   const elements =
     (data._embedded && data._embedded.elements) ||
     data.elements ||
     (Array.isArray(data) ? data : []);
-  // customFieldN -> its name, from any embedded schema.
-  const fieldNames = {};
-  const schemas = embeddedElements(data, 'schemas');
-  elements.forEach(wp => { if (wp && wp._embedded && wp._embedded.schema) schemas.push(wp._embedded.schema); });
-  schemas.forEach(schema => {
-    Object.keys(schema || {}).filter(k => /^customField\d+$/.test(k)).forEach(key => {
-      if (schema[key] && typeof schema[key].name === 'string') fieldNames[key] = schema[key].name;
-    });
-  });
+  // The same custom field ID can have different schemas across work package types.
+  const schemas = new Map();
+  const fallbackSchema = Object.create(null);
+  for (const schema of embeddedElements(data, 'schemas')) {
+    if (!schema || typeof schema !== 'object') continue;
+    const path = openProjectSchemaPath(schema._links?.self);
+    if (path) schemas.set(path, schema);
+    else Object.assign(fallbackSchema, schema);
+  }
+  const fieldTypes = new Map([['Date', 'openProjectDate'], ['DateTime', 'date'], ['Formattable', 'openProjectFormattable'], ['Link', 'openProjectLink'],
+    ['CustomOption', 'dropdown'], ['User', 'dropdown'], ['Version', 'dropdown'],
+    ['[]User', 'dropdownMultiSelect'], ['[]Version', 'dropdownMultiSelect'],
+    ['CustomField::Hierarchy::Item', 'dropdown'], ['[]CustomField::Hierarchy::Item', 'dropdownMultiSelect'],
+    ['[]CustomOption', 'dropdownMultiSelect'], ['Integer', 'Integer'], ['Float', 'Float'], ['Boolean', 'Boolean'], ['String', 'String']]);
+  const schemaFor = wp => {
+    const path = openProjectSchemaPath(wp._links?.schema);
+    return wp._embedded?.schema || (path ? schemas.get(path) : fallbackSchema);
+  };
+  const catalogs = data._embedded?.customFieldCatalogs || {};
+  const hierarchyItems = new Map([...Object.values(catalogs).flat(), ...embeddedElements(data, 'customFieldItems')].map(item =>
+    [openProjectChoicePath(item?._links?.self?.href), item]));
+  const choiceReference = link => {
+    const href = openProjectChoicePath(link?.href);
+    const item = hierarchyItems.get(href);
+    const weight = openProjectChoiceWeight(href, item?.weight);
+    const parent = openProjectChoiceParent(href, item?._links?.parent?.href);
+    const label = openProjectChoiceText(href, item?.label);
+    const short = openProjectChoiceText(href, item?.short);
+    const suffix = short ?? openProjectChoiceText(href, item?.formattedWeight) ?? weight;
+    const title = halTitle(link) || halTitle(item?._links?.self) ||
+      (label && suffix ? `${label} (${suffix})` : label) ||
+      (href?.startsWith('/api/v3/custom_field_items/') ? `#${href.split('/').pop()}` : undefined);
+    return { title, href, ...(label ? { label } : {}), ...(short ? { short } : {}),
+      ...(weight !== undefined || item?.weight === null ? { weight: weight ?? null } : {}), ...(parent ? { parent } : {}) };
+  };
+  const hierarchyCatalog = new Map(Object.entries(catalogs).flatMap(([key, items]) => {
+    if (!Array.isArray(items) || !/^customField\d+$/.test(key)) return [];
+    return [[key, items.flatMap(item => {
+      const href = openProjectChoicePath(item?._links?.self?.href);
+      const choice = choiceReference({ href, title: halTitle(item?._links?.self) });
+      return choice.label && choice.title ? [choice] : [];
+    })]];
+  }));
+  const customKeys = object => Object.keys(object || {}).filter(key => /^customField\d+$/.test(key));
+  const commentKeys = object => Object.keys(object || {}).filter(key => /^customComment[1-9]\d{0,15}$/.test(key));
+  const associatedFields = new Set(elements.flatMap(wp => commentKeys(wp).map(key => key.replace('Comment', 'Field'))));
+  const fieldName = (schema, key) => typeof schema?.[key]?.name === 'string' && schema[key].name.trim()
+    ? schema[key].name.trim().slice(0, MAX_CUSTOM_FIELD_NAME) : key;
+  const fieldIdentity = (schema, key) => JSON.stringify([key, schema?.[key]?.type || '']);
+  const definitions = new Map();
+  const schemaOwners = elements.length ? elements : [{}];
+  for (const wp of schemaOwners) {
+    const schema = schemaFor(wp);
+    for (const key of [...customKeys(wp), ...customKeys(wp._links), ...commentKeys(wp), ...customKeys(schema).filter(key => hierarchyCatalog.has(key))]) {
+      const name = fieldName(schema, key);
+      if (!definitions.has(name)) definitions.set(name, new Map());
+      definitions.get(name).set(fieldIdentity(schema, key), key);
+    }
+  }
+  const reservedNames = new Set([
+    ...OPENPROJECT_WORK_FIELDS.map(field => field.name), ...Object.values(OPENPROJECT_DERIVED_DATES),
+    ...Object.values(OPENPROJECT_BOOLEAN_FIELDS), ...Object.values(OPENPROJECT_TEXT_FIELDS).map(field => field.name),
+    OPENPROJECT_MILESTONE_FIELD, STORY_POINTS_FIELD,
+  ]);
+  const usedNames = new Set([...definitions.keys(), ...reservedNames]);
+  const distinctNames = new Map();
+  for (const [name, sources] of definitions) {
+    if (sources.size < 2 && !reservedNames.has(name)) continue;
+    const names = new Map();
+    for (const [identity, key] of [...sources].sort(([a], [b]) => a.localeCompare(b))) {
+      const withSuffix = suffix => `${name.slice(0, MAX_CUSTOM_FIELD_NAME - suffix.length)}${suffix}`;
+      const suffix = ` (${key})`;
+      let unique = withSuffix(suffix);
+      for (let index = 2; usedNames.has(unique); index += 1) unique = withSuffix(`${suffix} ${index}`);
+      usedNames.add(unique);
+      names.set(identity, unique);
+    }
+    distinctNames.set(name, names);
+  }
   const unsupported = [];
+  const warnings = data.timeEntriesUnavailable === true ? [{
+    path: '/_embedded/timeEntries', reason: 'OpenProject did not allow reading the project time entries.',
+  }] : [];
+  const unavailableWeights = data.customFieldWeightsUnavailable;
+  if (Number.isSafeInteger(unavailableWeights) && unavailableWeights > 0) warnings.push({
+    path: '/_embedded/customFieldItems',
+    reason: `OpenProject did not provide weight metadata for ${unavailableWeights} selected items.`,
+  });
+  const unavailableCatalogs = data.customFieldCatalogsUnavailable;
+  if (Number.isSafeInteger(unavailableCatalogs) && unavailableCatalogs > 0) warnings.push({
+    path: '/_embedded/customFieldCatalogs',
+    reason: `OpenProject did not provide the choices for ${unavailableCatalogs} hierarchy fields.`,
+  });
+  const projectTime = new Map();
+  for (const row of embeddedElements(data, 'timeEntries')) {
+    const href = row?._links?.entity?.href || row?._links?.workPackage?.href;
+    const id = typeof href === 'string' && /\/work_packages\/(\d+)\/?$/.exec(href)?.[1];
+    if (!id) continue;
+    if (!projectTime.has(id)) projectTime.set(id, []);
+    projectTime.get(id).push(row);
+  }
+  const resolvedOpenProjectFieldName = (schema, key) => {
+    const title = fieldName(schema, key);
+    return distinctNames.get(title)?.get(fieldIdentity(schema, key)) || title;
+  };
+  const catalogChoicesFor = schema => Object.fromEntries(customKeys(schema).flatMap(key => {
+    const choices = hierarchyCatalog.get(key);
+    const type = fieldTypes.get(schema[key]?.type);
+    return choices?.length && ['dropdown', 'dropdownMultiSelect'].includes(type)
+      ? [[resolvedOpenProjectFieldName(schema, key), { type, choices }]] : [];
+  }));
+  const openProjectHierarchyLinkKeys = new Map();
   const tasks = elements.map((wp, index) => {
     const at = `/_embedded/elements/${index}`;
     const links = wp._links || {};
-    const custom = {};
-    const addField = (key, value) => {
+    const custom = Object.create(null);
+    const customTypes = Object.create(null);
+    const choiceLinks = Object.create(null);
+    const hierarchySelections = Object.create(null);
+    const commentKeysByName = Object.create(null);
+    const schema = schemaFor(wp);
+    const fieldType = key => fieldTypes.get(schema?.[key]?.type);
+    const resolvedFieldName = key => resolvedOpenProjectFieldName(schema, key);
+    const catalogChoices = catalogChoicesFor(schema);
+    const addField = (key, value, type = fieldType(key), references) => {
       if (value === undefined || value === null || value === '') return;
-      custom[fieldNames[key] || key] = value;
+      const name = resolvedFieldName(key);
+      custom[name] = value;
+      if (type) customTypes[name] = type;
+      if (references?.length) choiceLinks[name] = references;
+      if (associatedFields.has(key) || /^customComment/.test(key)) commentKeysByName[name] = key;
     };
-    Object.keys(wp).filter(k => /^customField\d+$/.test(k)).forEach(key => {
+    customKeys(wp).forEach(key => {
       const value = wp[key];
-      addField(key, value && typeof value === 'object' && !Array.isArray(value) ? value.raw : value);
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
+      } else {
+        addField(key, value);
+      }
     });
-    Object.keys(links).filter(k => /^customField\d+$/.test(k)).forEach(key => addField(key, halTitle(links[key])));
-    const estimated = isoDurationHours(wp.estimatedTime);
-    if (estimated !== undefined) custom['Estimated time (hours)'] = estimated;
-    const remaining = isoDurationHours(wp.remainingTime);
-    if (remaining !== undefined) custom['Remaining time (hours)'] = remaining;
-    if (typeof wp.percentageDone === 'number') custom['Progress (%)'] = wp.percentageDone;
+    commentKeys(wp).forEach(key => {
+      if (typeof wp[key] === 'string') addField(key, wp[key], 'String');
+    });
+    customKeys(links).forEach(key => {
+      const link = links[key];
+      const isHierarchy = ['CustomField::Hierarchy::Item', '[]CustomField::Hierarchy::Item'].includes(schema?.[key]?.type);
+      const selectedLinks = Array.isArray(link) ? link : [link];
+      const references = selectedLinks.map(choiceReference);
+      const paths = references.map(choice => choice.href);
+      const hasSelection = paths.length && paths.every(path => path?.startsWith('/api/v3/custom_field_items/'));
+      const clearsSelection = isHierarchy && ((Array.isArray(link) && link.length === 0) || link?.href === null);
+      if (hasSelection || clearsSelection) {
+        hierarchySelections[resolvedFieldName(key)] = hasSelection ? paths : [];
+        const keys = openProjectHierarchyLinkKeys.get(index) || new Set();
+        keys.add(key);
+        openProjectHierarchyLinkKeys.set(index, keys);
+      }
+      if (Array.isArray(link)) {
+        const choices = references.filter(choice => choice.title);
+        if (choices.length) addField(key, choices.map(choice => choice.title), 'dropdownMultiSelect', choices);
+      } else {
+        const [reference] = references;
+        addField(key, reference.title, reference.href ? 'dropdown' : fieldType(key), reference.href ? [reference] : undefined);
+      }
+    });
+    for (const { remote, name, duration } of OPENPROJECT_WORK_FIELDS) {
+      const value = duration ? isoDurationHours(wp[remote], 3600) : wp[remote];
+      if (validOpenProjectWorkValue(value, duration)) {
+        custom[name] = value;
+        delete customTypes[name];
+      }
+    }
+    for (const [remote, name] of Object.entries(OPENPROJECT_DERIVED_DATES)) {
+      if (isCalendarDate(wp[remote])) {
+        custom[name] = wp[remote];
+        customTypes[name] = 'date';
+      }
+    }
+    for (const [remote, name] of Object.entries(OPENPROJECT_BOOLEAN_FIELDS)) {
+      if (typeof wp[remote] === 'boolean') {
+        custom[name] = wp[remote];
+        delete customTypes[name];
+      }
+    }
+    for (const [remote, { name, valid }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
+      const value = openProjectTextValue(wp, remote);
+      if (valid(value)) {
+        custom[name] = value;
+        delete customTypes[name];
+      }
+    }
+    const milestone = Object.hasOwn(wp, 'date');
+    if (milestone) {
+      custom[OPENPROJECT_MILESTONE_FIELD] = true;
+      delete customTypes[OPENPROJECT_MILESTONE_FIELD];
+    }
     // Backlogs story points: the board's Scrum estimate (externalScrumPlanning.js).
     if (typeof wp.storyPoints === 'number' && Number.isFinite(wp.storyPoints) && wp.storyPoints >= 0) {
       custom[STORY_POINTS_FIELD] = wp.storyPoints;
     }
 
     const id = wp.id !== undefined && wp.id !== null ? String(wp.id) : undefined;
+    const worklogs = openProjectWorklogs(projectTime.get(id) || embeddedElements(wp, 'timeEntries'),
+      `${at}/timeEntries`, unsupported, warnings);
+    const logHours = worklogs.reduce((sum, entry) => sum + Math.round(entry.seconds / 3600 * 10000), 0) / 10000;
+    const sourceHours = isoDurationHours(wp.spentTime, 10000);
+    const spentHours = worklogs.length ? Math.max(sourceHours || 0, logHours) : sourceHours;
     const dependencies = [];
     embeddedElements(wp, 'relations').forEach(rel => {
       const relLinks = (rel && rel._links) || {};
@@ -512,51 +760,84 @@ export function parseOpenProject(data) {
       return /^https?:\/\//i.test(href) ? { name, url: href } : { name, path: href };
     }).filter(Boolean);
 
+    const labelCollections = {};
+    const sourceLabels = [];
+    for (const { remote, legacy, single, field, prefix } of OPENPROJECT_LABEL_COLLECTIONS) {
+      const singleKey = single ? remote : legacy && !Object.hasOwn(links, remote) ? legacy : undefined;
+      if (singleKey && Object.hasOwn(links, singleKey)) {
+        const link = links[singleKey];
+        const title = typeof link?.title === 'string' ? link.title.trim() : '';
+        if (link === null || link?.href === null) labelCollections[field] = [];
+        else if (title) {
+          labelCollections[field] = [prefix + title];
+          sourceLabels.push(prefix + title);
+        }
+        continue;
+      }
+      if (!Array.isArray(links[remote])) continue;
+      const titles = links[remote].map(link => typeof link?.title === 'string' ? link.title.trim() : '');
+      const names = [...new Set(titles.filter(Boolean))].map(title => prefix + title);
+      sourceLabels.push(...names);
+      if (titles.every(Boolean)) labelCollections[field] = names;
+    }
     const tags = [
       halTitle(links.type),
-      links.priority && halTitle(links.priority) && `priority:${halTitle(links.priority)}`,
-      halTitle(links.category),
-      links.version && halTitle(links.version) && `version:${halTitle(links.version)}`,
+      ...(openProjectVersionLinks(wp) || []).map(halTitle).filter(Boolean).map(title => `version:${title}`),
+      ...sourceLabels,
     ].filter(Boolean);
+    const journal = openProjectJournal(wp);
     return {
       ...(files.length ? { attachments: files } : {}),
       // The work package's id: what List Sync matches a card by.
       ...(id !== undefined ? { externalId: id } : {}),
       ref: id,
-      parent_ref: halId(links.parent),
+      parent_ref: links.parent?.href === null ? null : halId(links.parent),
       dependencies,
       title: wp.subject || wp.name || 'Imported work package',
-      description: (wp.description && (wp.description.raw || wp.description.html)) || '',
-      column_name: halTitle(links.status) || wp.status || 'Imported',
+      description: wp.description?.raw ?? wp.description?.html ?? '',
+      column_name: (typeof wp.wekanListName === 'string' && wp.wekanListName.trim() && wp.wekanListName) ||
+        halTitle(links.status) || wp.status || 'Imported',
       swimlane_name: 'Default',
-      date_due: wp.dueDate || wp.due_date || wp.date,
+      date_due: milestone ? wp.date : wp.dueDate || wp.due_date,
       date_started: wp.startDate,
       date_creation: wp.createdAt,
-      spent_hours: isoDurationHours(wp.spentTime),
+      date_modified: OPENPROJECT_TEXT_FIELDS.updatedAt.valid(wp.updatedAt) ? wp.updatedAt : undefined,
+      spent_hours: spentHours,
+      ...(spentHours !== undefined ? { spentTime: spentHours } : {}),
+      ...(worklogs.length ? { worklogs } : {}),
       owner_username: halTitle(links.assignee),
       assignees: [halTitle(links.responsible)].filter(Boolean),
       requested_by: halTitle(links.author),
       tags,
-      custom_fields: custom,
+      ...labelCollections,
+      custom_fields: { ...custom },
+      ...(Object.keys(hierarchySelections).length ? { openProjectHierarchySelections: hierarchySelections } : {}),
+      ...(Object.keys(catalogChoices).length ? { openProjectChoiceCatalogs: catalogChoices } : {}),
+      ...(Object.keys(customTypes).length ? { custom_field_types: { ...customTypes } } : {}),
+      ...(Object.keys(commentKeysByName).length ? { openProjectCommentKeys: commentKeysByName } : {}),
+      ...(Object.keys(choiceLinks).length ? { custom_field_choice_links: choiceLinks } : {}),
       ...(watchers.length ? { watchers } : {}),
-      comments: embeddedElements(wp, 'activities')
-        .filter(a => a && a._type === 'Activity::Comment' && a.comment && a.comment.raw)
-        .map(a => ({ text: a.comment.raw, author: halTitle(a._links && a._links.user), date: a.createdAt })),
+      comments: openProjectActivityNotes(journal),
     };
   });
   const project = elements[0] && elements[0]._links && halTitle(elements[0]._links.project);
   // Versions as releases, sprints, backlog position and story points.
   const scrum = openProjectScrumPlanning(data, elements);
+  const unavailable = Array.isArray(data.planningCatalogUnavailable) ? data.planningCatalogUnavailable : [];
+  const scrumLosses = [...scrum.losses, ...['sprints', 'versions'].filter(kind => unavailable.includes(kind))
+    .map(kind => ({ path: `/_embedded/${kind}`, reason: `OpenProject did not allow reading the project's ${kind} catalog.` }))];
   return {
     board: { name: (data._links && data._links.self && data._links.self.title) || project || 'Imported OpenProject' },
     columns: uniq(tasks.map(t => t.column_name)).map(title => ({ title })),
     swimlanes: [{ name: 'Default' }],
     tasks,
-    warnings: [],
+    ...(openProjectHierarchyLinkKeys.size ? { openProjectHierarchyLinkKeys } : {}),
+    ...(!tasks.length && hierarchyCatalog.size ? { openProjectChoiceCatalogs: catalogChoicesFor(fallbackSchema) } : {}),
+    warnings,
     unsupported,
     // Applied by the creator only when Scrum is part of the import selection.
     ...(scrum.transfer ? { scrumTransfer: scrum.transfer } : {}),
-    ...(scrum.losses.length ? { scrumLosses: scrum.losses } : {}),
+    ...(scrumLosses.length ? { scrumLosses } : {}),
   };
 }
 
@@ -903,6 +1184,7 @@ export function parseAsana(data) {
     return {
       ...(files.length ? { attachments: files } : {}),
       ref: t.gid !== undefined && t.gid !== null ? String(t.gid) : undefined,
+      ...(t.gid !== undefined && t.gid !== null ? { externalId: String(t.gid) } : {}),
       parent_ref: t.parent && t.parent.gid !== undefined ? String(t.parent.gid) : undefined,
       // Each dependency is also listed on the other task as a dependent; keep
       // one side: this task is blocked by what it depends on.
@@ -941,6 +1223,8 @@ export function parseAsana(data) {
           const likes = (Array.isArray(story.likes) ? story.likes : []).map(like => asanaUser(like && like.user)).filter(Boolean);
           const count = Math.max(Number(story.num_likes) || 0, likes.length);
           return { text: story.text, author: asanaUser(story.created_by), date: story.created_at,
+            ...(story.comment_gid ? { ref: String(story.comment_gid) } : {}),
+            ...(story.anchor_gid && String(story.anchor_gid) !== String(t.gid) ? { reply_to: String(story.anchor_gid) } : {}),
             ...(count ? { reactions: [{ emoji: '👍', authors: likes, count }] } : {}) };
         }),
     };
@@ -1270,16 +1554,30 @@ export function parseJira(data) {
   const tasks = issues.map(issue => {
     const fields = issue.fields || {};
     const reporter = fields.reporter;
+    const parentKey = fields.parent?.key;
     const time = jiraTimeTracking(fields);
+    const history = jiraIssueHistory(issue);
     return {
+      ...(history !== undefined ? { jiraHistory: history } : {}),
       ...(time.spent !== undefined ? { spentTime: time.spent } : {}),
       externalId: issue.key,
+      ...(Array.isArray(issue.syncComments) ? { comments: issue.syncComments.map(comment => {
+        const deliveryId = jiraDeliveryId(comment);
+        return {
+          externalId: `jira:${comment.id}`,
+          ...(deliveryId ? { jiraDeliveryId: deliveryId } : {}),
+          text: jiraTextToMarkdown(comment.body, adfPlainText, { markdown }),
+          authorName: comment.author?.displayName || comment.author?.name,
+          date: comment.created,
+        };
+      }) } : {}),
       title: [issue.key ? `[${issue.key}]` : null, fields.summary]
         .filter(Boolean).join(' ') || 'Imported issue',
       description: jiraTextToMarkdown(fields.description, adfPlainText, { markdown }),
       column_name: (fields.status && fields.status.name) || 'Imported',
       swimlane_name: 'Default',
       date_due: fields.duedate,
+      parent_ref: fields.parent === null ? null : typeof parentKey === 'string' && parentKey ? parentKey : undefined,
       owner_username:
         fields.assignee &&
         (fields.assignee.accountId || fields.assignee.name || fields.assignee.emailAddress),
@@ -1331,6 +1629,9 @@ export const EXTERNAL_PARSERS = {
   pivotal: parsePivotalCsv,
   // Redmine's issues CSV, English column names (redmineCsvFormat.js).
   redmine: parseRedmineCsv,
+  redmineapi: parseRedmineApi,
+  clickupapi: parseClickUpApi,
+  linearapi: parseLinearApi,
   // A Tasks.org backup JSON (tasksorgFormat.js).
   tasksorg: parseTasksOrgBackup,
   // monday.com's Excel export, as sheets of rows (server/lib/mondayWorkbook.js).
@@ -1385,12 +1686,5 @@ export const EXTERNAL_PARSERS = {
   ...Object.fromEntries(SANDSTORM_APPS.map(app => [app.key, sandstormParser(app.key)])),
 };
 
-// Sync-capable sources: sources whose normalized tasks carry `externalId`, so
-// models/lib/listSyncReconcile.js can match a re-fetched item back to the
-// card it already created. Deliberately a SUBSET of EXTERNAL_PARSERS -
-// deck/asana/zenkit/markdown parsers do not emit externalId yet, so listing
-// them here would silently recreate every card on every sync run. OpenProject
-// does since 2026-11-28 (the work package's id), and so do the services
-// WeKan imports from through their API (models/lib/apiSyncSources.js:
-// Microsoft To Do, Google Tasks, KanbanFlow and Planka), one way.
-export const SYNC_CAPABLE_SOURCES = ['jira', 'github', 'gitlab', 'gitea', 'forgejo', 'openproject', ...API_SYNC_TYPES];
+// Compatibility export for callers that pair the capabilities with these parsers.
+export { SYNC_CAPABLE_SOURCES } from './apiSyncSources.js';

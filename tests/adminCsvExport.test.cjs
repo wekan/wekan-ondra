@@ -46,6 +46,16 @@ test('the columns of each dataset, in order', () => {
 });
 
 test('Problems CSVs contain aggregate results and keep zeroes', () => {
+  assert.equal(C.rowLine(C.dataset('email-recovery'), {
+    userId: 'recipient', username: 'name', paused: true, queued: 2, retrying: 1,
+    failed: 0, attempts: 2, failures: [], nextAttemptAt: new Date('2026-11-30T00:00:00Z'),
+    subject: 'private', html: 'private',
+  }), 'recipient,name,yes,2,1,0,2,,,,,\r\n');
+  assert.equal(C.rowLine(C.dataset('activity-notification-recovery'), {
+    intentId: 'intent', activityId: 'activity', boardId: 'board', cardId: 'card',
+    createdAt: new Date('2026-11-29T00:08:00Z'), status: 'pending', paused: false,
+    privateContent: 'private payload', recipients: ['private address'],
+  }), 'intent,activity,board,card,2026-11-29T00:08:00.000Z,pending,no\r\n');
   assert.equal(C.rowLine(C.dataset('history-integrity'), {
     at: new Date('2026-11-29T00:08:00Z'), checked: 31922, checksumMismatches: 0,
     concurrentForks: 35, failures: 35, reported: 0, detail: 'sensitive detail',
@@ -56,7 +66,85 @@ test('Problems CSVs contain aggregate results and keep zeroes', () => {
   assert.equal(C.rowLine(C.dataset('problems-speed'), {
     _id: 'warning', groups: 2, events: 10, ip: 'example',
   }), 'warning,2,10\r\n');
+  assert.equal(C.rowLine(C.dataset('sync-run-reports'), {
+    _id: 'run', boardId: 'board', listId: 'list', startedAt: new Date('2026-11-29T00:08:00Z'),
+    status: 'completed', created: 1, updated: 0, archived: 0, timeEntriesUpdated: 2,
+    coverage: { secret: 'sensitive detail' },
+  }), 'run,board,list,2026-11-29T00:08:00.000Z,,completed,1,0,0,2\r\n');
+  assert.equal(C.rowLine(C.dataset('recovery-events'), {
+    _id: 'event', type: 'import-warnings', db: 'wekan', severity: 'warning', source: 'import:openproject',
+    done: false, deletedData: false, boardIds: ['board-one', 'board-two'],
+    detail: 'sensitive detail', username: 'person', ipv4: '192.0.2.1',
+  }), 'event,,import-warnings,wekan,warning,import:openproject,no,no,board-one board-two\r\n');
+  const broken = C.dataset('broken-cards');
+  assert.deepEqual(broken.query, require('../models/lib/brokenCardsRepair').brokenCardsSelector());
+  assert.equal(C.rowLine(broken, { _id: 'card', title: 'Missing board', type: 'cardType-card',
+    listId: 'list', description: 'private card body' }), 'card,Missing board,,list,,cardType-card,\r\n');
+  assert.equal(C.rowLine(C.dataset('cards'), { _id: 'card', title: 'Card', members: ['one', 'two'] }),
+    'card,Card,,,,one two,\r\n');
+  assert.equal(C.rowLine(C.dataset('files'), { _id: 'file', name: 'hello%20world.txt', size: 0, meta: { cardId: 'card' } }),
+    'file,hello world.txt,0,,,card\r\n');
+  assert.equal(C.rowLine(C.dataset('rules'), { _id: 'rule', title: 'Rule', boardId: 'board', actionId: 'act', extraActionIds: ['act2'] }),
+    'rule,Rule,board,,act act2\r\n');
+  assert.equal(C.rowLine(C.dataset('impersonation'), { _id: 'event', adminId: 'admin', userId: 'user',
+    reason: 'emergency', note: 'private note' }), 'event,,admin,user,,,emergency\r\n');
+  assert.equal(C.rowLine(C.dataset('webhooks'), { _id: 'hook', boardId: '_global', activities: ['createCard'],
+    url: 'private URL', token: 'private token' }), 'hook,,_global,,outgoing-webhooks,yes,createCard,\r\n');
+  assert.equal(C.rowLine(C.dataset('offices'), {
+    address: '2001:db8::1', ipv6: '2001:db8::1', locationLabel: 'Test City', location: { country: 'FI' },
+    count: 3, users: { entries: { recorded: { value: 'private username' } }, overflow: 2 },
+  }), '2001:db8::1,,2001:db8::1,Test City,FI,1,2,3,,\r\n');
+  assert.equal(C.rowLine(C.dataset('password-length'), { _id: 'short', accounts: 2, logins: 3,
+    username: 'private username', ipv4: '192.0.2.1' }), 'short,2,3,,\r\n');
+  assert.equal(C.rowLine(C.dataset('data-health'), { at: new Date(0), durationMs: 12,
+    id: 'check-id', count: 0, examples: ['private example'] }), '1970-01-01T00:00:00.000Z,12,check-id,0\r\n');
+  assert.equal(C.rowLine(C.dataset('login-refusals'), { reason: 'bad-password', count: 2,
+    firstAt: new Date(0), at: new Date(1000), username: 'private username', ip: '192.0.2.1' }),
+  'bad-password,2,1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.000Z\r\n');
+  assert.equal(C.rowLine(C.dataset('backup-runs'), { _id: 'run', startedAt: new Date(1), status: 'running',
+    storage: 'filesystem', error: 'private error', file: 'private file' }),
+  'run,1970-01-01T00:00:00.001Z,,,,filesystem,failed,,\r\n');
+  assert.equal(C.rowLine(C.dataset('api-usage-details'), {
+    username: '=formula', api: 'GET /api/t', count: 2, ip: '203.0.113.2', locationLabel: 'Example',
+  }), "'=formula,GET /api/t,2,,,203.0.113.2,Example,,\r\n");
+  assert.equal(C.rowLine(C.dataset('api-usage'), { _id: 'GET /api/boards/:boardId/lists',
+    calls: 2, firstAt: new Date(0), at: new Date(1000), ip: '192.0.2.1' }),
+  'GET /api/boards/:boardId/lists,2,1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.000Z\r\n');
+  assert.equal(C.rowLine(C.dataset('speed-events'), {
+    _id: { kind: 'SlowRequest', category: 'slow-http', severity: 'low' }, groups: 1, events: 5,
+    detail: 'private detail',
+  }), 'SlowRequest,slow-http,low,1,5,,\r\n');
+  for (const stream of ['tests', 'cpu', 'ram', 'disk', 'database', 'integrity', 'mail']) {
+    const spec = C.dataset(`${stream}-events`);
+    assert.equal(spec.stream, stream);
+    assert.equal(spec.groupByKind, true);
+    assert.equal(C.headerLine(spec), 'kind,category,severity,groups,events,first at,last at\r\n');
+  }
   assert.equal(C.dataset('problems-users'), null);
+});
+
+test('File status audit CSV contains coverage and finding counts without paths', () => {
+  const report = { id: 'scan', state: 'partial', mode: 'all', filesystemScanned: false,
+    counts: { records: 0 }, totals: { 'missing-versions': 1 },
+    findings: [{ path: 'private path' }], roots: [{ path: 'private root' }] };
+  const rows = C.fileStatusCsvRows(report).map(row => C.rowLine(C.dataset('file-status-audit'), row));
+  assert.deepEqual(rows, [
+    'scan,,,all,partial,,no,scan,,\r\n',
+    'scan,,,all,partial,,no,coverage,records,0\r\n',
+    'scan,,,all,partial,,no,finding,missing-versions,1\r\n',
+  ]);
+  assert.deepEqual(C.fileStatusCsvRows(null), []);
+});
+
+test('Instrumentation CSV includes connection and operation counters', () => {
+  const spec = C.dataset('instrumentation');
+  const [connections, operation] = C.instrumentationCsvRows({
+    startedAt: 0, asOf: 1000, connections: { opened: 1, closed: 0, active: 1 },
+    operations: [{ kind: 'Method', name: 'example', calls: 1, completed: 0, errors: 0, lastAt: 0 }],
+  });
+  const times = '1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.000Z,';
+  assert.equal(C.rowLine(spec, connections), times + 'DDP,,,,,,,,1,0,1\r\n');
+  assert.equal(C.rowLine(spec, operation), times + 'Method,example,1,0,0,,,1970-01-01T00:00:00.000Z,,,\r\n');
 });
 
 test('board-roles: one row per ACTIVE member, with the role and the username', () => {
@@ -100,7 +188,7 @@ test('the pages offer the downloads, and the person sees their own login history
   assert.match(read('client/components/settings/peopleBody.js'), /name: 'people', labelKey: 'export-csv'/);
   const problems = read('client/components/settings/adminProblems.js');
   assert.match(problems, /name: 'boards', labelKey: 'export-csv'/);
-  assert.match(problems, /t\.stream === 'security' \? adminCsvLinks\(\[\{ name: 'security'/);
+  assert.match(problems, /t\.stream === 'security' \? adminCsvLinks\(\[\s*\{ name: 'security'[\s\S]*?name: 'security-events'/);
   assert.match(read('client/components/settings/adminAuditLog.js'), /const name = Template\.instance\(\)\.tab\.get\(\) === 'access' \? 'data-access' : 'audit';/);
   const offices = read('server/methods/loginOffices.js');
   const mine = offices.slice(offices.indexOf('async getMyLoginHistory()'));

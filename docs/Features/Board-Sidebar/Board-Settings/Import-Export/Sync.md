@@ -48,6 +48,347 @@ every 15 minutes, fetches each synced list's current items
 - an external item that disappeared is **archived**, never deleted - "old
   entries are at list history", per the request this implements.
 
+For Jira, select **Jira · History** to mirror the history of unrestricted
+issues. The card displays source events under **Jira · History**. WeKan's
+undo history continues to record changes made in WeKan. Jira Cloud history
+is paginated. Data Center Sync uses complete expanded changelogs, and an
+incomplete response leaves the last stored history in place. Jira import and
+JSON export include source history with **Comments** selected.
+
+For Jira, selecting **Labels** with write-back enabled sends additions and
+removals made after the first successful label pull. Sync sends individual
+changes and preserves other labels already in Jira. Disabling and
+re-enabling the field starts with a fresh pull.
+
+For Jira Service Management, select **Comments**, enable write-back, then
+enable **WeKan → Jira Service Management (Comments · Public)**. New
+top-level WeKan comments on eligible customer requests become public replies
+visible to the request participants. Comments written before activation stay
+in WeKan. If delivery is unconfirmed, check the Jira request before
+sending the comment again.
+
+For Jira, select **Jira · Show who voted what** to display mapped active board
+members under Voting on each synced card. Cloud matches visible Jira email
+addresses to verified WeKan addresses. Data Center can also match usernames.
+The Jira votes count has its own setting, and WeKan votes stay independent.
+A confirmed empty voter list clears the names. An unavailable or incomplete
+list leaves the previous names in place.
+
+For OpenProject, **Comments** also mirrors public journal changes. On the
+card, each journal groups its field changes under **OpenProject · Activity**.
+An OpenProject JSON export keeps those changes and the accompanying note
+in separate fields.
+
+For OpenProject, a board administrator can select **Custom Fields** to refresh
+the hierarchy choices of an existing board-local dropdown. Sync matches the
+field by name and type and requires at least one shared OpenProject choice
+reference. It appends available choices and refreshes source metadata while
+keeping WeKan option IDs and display labels. For matching fields, an explicit
+OpenProject selection replaces the card's selection, and an explicit clear
+removes it. If the source omits the field or a choice cannot be matched, Sync
+keeps the existing card value.
+
+For OpenProject, select **OpenProject budget name**, **OpenProject phase
+definition name**, **OpenProject workspace name**, **OpenProject work package
+type**, **OpenProject work package status** or **OpenProject work package
+priority** to mirror the title into a board
+text field with that name. Mirroring the status keeps the card in its WeKan
+list. The workspace name is the title on each
+work package's project link, which can differ between cards. Sync keeps the
+previous value if the source omits the title and clears it when the source
+explicitly removes the link. The preview reports a supplied link without a title
+as unmapped and counts an explicit clear as a conversion.
+
+With write-back enabled on an unfiltered OpenProject list, enter an allowed
+status name in the editable **OpenProject work package status** field.
+WeKan checks the work package's edit form for a unique allowed transition
+and updates the status using its current version. If the form does not allow
+the transition, Sync reports it and sends other valid edits. A status or
+saved-query filter limits this field to inbound Sync. The editable
+**OpenProject work package priority** field can write back a priority on
+an unfiltered list in the same way. JSON exports use the priority field
+when present and otherwise use an unambiguous priority label.
+
+For OpenProject, select **OpenProject manual scheduling** or **OpenProject
+allow non-working days** and enable write-back to send changes to the
+mapped checkboxes. OpenProject applies its scheduling rules and can reject
+changes that the work package does not allow.
+
+With write-back enabled, **OpenProject scheduled duration** sends whole-day
+values such as `P2D` from the mapped text field. The work package needs a
+start or due date and must allow editing its duration.
+
+For OpenProject, select **Time by day** and enable write-back, then enter the
+numeric OpenProject time-entry activity ID. New manual WeKan entries are
+posted under the configured OpenProject credential. Changing the activity
+starts a new window for eligible entries. Use **Edit** in the card's time
+log to change the date, hours, or note of a manual entry. Sync sends edits
+and removals for entries it created when the original OpenProject destination
+and last confirmed values still match. If OpenProject changed the entry,
+Sync reports the conflict and leaves it in place. If OpenProject does not confirm delivery, check the
+work package's time log before entering the time again.
+
+For Linear and Redmine, select **Dependencies** in the list's Sync settings
+to mirror issue links such as blocking and duplicates. Both issues need a
+synced card in that list. If a link disappears upstream, Sync removes it
+when Sync created it. Links added or restyled in WeKan are retained.
+
+For Asana, select **Subtasks** to load nested tasks and mirror their parent
+links between cards in the synced list. Parent links added in WeKan are
+preserved. If an Asana parent disappears while its child stays in the
+project, Sync first updates the child's parent links. The next run
+archives the missing parent if card archiving is enabled.
+
+For Todoist, select **Comments** to sync comments of active tasks and the
+project discussion. The discussion goes on its own project-named card in
+the list. Sync adds new comments and updates their text by comment ID. Comments
+written in WeKan and previously imported comments without a Sync ID are
+preserved.
+
+The **WeKan → Todoist** option writes changes to the selected title and
+description fields of an active task when the Todoist value still matches
+the last synced value. Edits on both sides appear as a Sync conflict.
+With **Comments** selected, new WeKan comments also go to the matching
+task or project. Todoist's command ID prevents duplicates if a reply is
+lost. An unconfirmed send older than 14 days is reported for review.
+The separate **WeKan → Todoist (Archive card, Restore)** option sends
+new local archive and restore actions. Run Sync with that option enabled
+before archiving a recurring task so WeKan records its current occurrence.
+Archiving then completes that occurrence. When Todoist reports the next
+occurrence, WeKan restores the card. If the scheduled occurrence changed
+upstream before the completion, the new occurrence stays open. Tasks
+with active subtasks must be completed in Todoist.
+
+For Google Tasks, **WeKan → Google Tasks** writes back selected title
+and description changes on active tasks. Use an OAuth token with the
+`https://www.googleapis.com/auth/tasks` scope. A card's description
+mirrors task notes and can include links that Google manages separately.
+Keep those source links in the description when editing the notes.
+Select **Due date** to synchronize the UTC calendar day. Google Tasks
+stores a date without a time of day. Select **Subtasks** to synchronize
+child tasks as cards with their own notes and dates. WeKan links each
+child to its synced parent and updates links when they change in Google
+Tasks. Disabling **Subtasks** preserves the child cards already synced.
+With write-back enabled, selected text and dates can be written back on
+child cards as on other cards. With **Subtasks** and write-back enabled,
+save the settings and run Sync once to record the parent. Later Sync runs
+can send a change to a single mapped parent in the same Google Tasks
+list or move the task to the top level. A concurrent Google Tasks parent
+change takes precedence for the remote task. Select **Sort** to apply the order from
+Google Tasks among siblings from the same source list and in the same
+WeKan swimlane. WeKan rearranges the synced cards in their existing
+positions and leaves unrelated cards' sort values alone. With write-back
+enabled, save settings and run Sync before reordering cards. WeKan can
+send a new order when all active siblings are mapped in the same
+swimlane and Google still matches the last agreed order. If Google
+has reordered those siblings, Sync applies the Google order.
+The separate archive and restore option completes tasks when a member
+archives the card and reopens a task that WeKan completed. An archive
+applied by List Sync stays local.
+
+For Microsoft To Do, **WeKan → Microsoft To Do** writes selected title
+and description changes with a delegated Graph token that has
+`Tasks.ReadWrite`. When you edit a description, WeKan sends its plain
+text as HTML, preserving line breaks. Keep the source links at the end
+of the description so WeKan can distinguish them from the task body.
+Save Sync settings with **Labels** and write-back enabled, then run Sync
+once to establish the comparison state. After that, adding or removing
+an Outlook category label updates the task's categories. Use **High importance**
+or **Low importance** for task importance and remove both for normal
+importance. A concurrent change to task importance in Microsoft To Do takes
+precedence. Categories already seen on tasks can be assigned with
+`Tasks.ReadWrite`. Add `MailboxSettings.Read` to discover other categories
+defined in Outlook.
+The separate archive and restore option completes non-recurring tasks
+when their cards are archived in WeKan. Restoring a card returns a task
+that WeKan completed to its previous status. Select **Due date** to
+synchronize the timestamp in UTC, including changes and removals.
+WeKan resolves IANA zones and the world-default CLDR mappings for
+Windows zones. An ambiguous or nonexistent local time needs an explicit
+UTC offset.
+
+Select **Microsoft To Do · Reminder** to synchronize reminder timestamps
+separately from due dates. Open **Date → Notifications** on the card to
+set or clear its timestamp. With write-back enabled, setting a timestamp
+enables the alert in Microsoft To Do and clearing the timestamp disables
+it there. A missing or unreadable Graph timestamp leaves the card unchanged.
+
+For Planka, **WeKan → Planka** sends selected title and description edits
+back to the matching card. **Due Date** synchronizes the timestamp in UTC
+in both directions when write-back is enabled. Select **Due complete** to
+synchronize the due date checkbox independently. Clearing the description or
+due date in WeKan clears the corresponding field in Planka. WeKan checks the card's list and edited fields before sending an
+update. Planka can still accept a write over a change made between that
+check and the write.
+Select **Spent time** to sync the stopped Planka stopwatch total.
+With write-back enabled, local spent time can update the stopwatch
+when the remote total still matches the last synced value and the
+local duration is representable in whole seconds. A running Planka
+stopwatch is skipped.
+Select **Labels** to mirror the labels assigned to a Planka card. If an
+assignment disappears in Planka, Sync removes its mirrored label from
+the card and preserves independently added WeKan labels. With **WeKan → Planka**
+enabled, adding or removing a card label also updates its assignment in
+Planka when exactly one label on each board has that name. The first
+sync after enabling this option records the starting assignments.
+
+For Jira, **WeKan → Jira** sends selected title and due date edits back
+to Jira Cloud or Data Center. Clear the date on the card to clear it in Jira.
+The card keeps its Jira issue key prefix. WeKan re-reads the fields before
+writing and skips the update if they changed. Jira's edit API can still
+accept an update over a concurrent change made between that read and the
+write.
+
+Selecting **Scrum estimate** with write-back sends local changes to the
+configured numeric Jira field. An empty card value clears the Jira field.
+The destination is checked again before the write, and estimates restricted
+to WeKan administrators cannot be sent.
+
+With write-back enabled, **Original estimate** and **Remaining estimate**
+send edits to the corresponding Jira time-tracking fields. Edits use whole
+minutes, including zero. The mapped WeKan number fields store hours.
+Jira must expose Time Tracking for editing on the issue. WeKan supports
+setting an estimate to zero. Clearing an estimate in WeKan has no supported
+write-back operation.
+
+Selecting **Description** sends supported Markdown back as ADF on
+Jira Cloud and as wiki markup on Data Center. The Data Center description
+field needs Jira’s wiki renderer to display formatting. WeKan supports
+paragraphs, headings, code blocks, nested lists, block quotes, horizontal rules and common inline formatting.
+Use `<u>text</u>` for inline underline in either format. On Data Center, use
+`<cite>title</cite>` for an inline citation. A fenced block with the info
+string `noformat` writes back as a literal `{noformat}` block. Explicit Markdown
+line breaks write back as Jira wiki forced line breaks. On Data Center,
+quotes can also contain headings, horizontal rules and basic tables.
+Both formats support basic tables with a header row and one paragraph per
+cell. Cloud preserves the start number of ordered lists, including zero.
+It also supports empty list items and items that start with a fenced code
+block or contain only a nested list. Sync reports a write-back error when
+conversion would lose formatting from an existing Jira description or a
+WeKan edit.
+
+For Jira Software and Business projects, select **Comments** to mirror
+unrestricted issue comments. Edits replace the corresponding card comment,
+and a successful refresh removes synced comments that are no longer visible.
+Comments added in WeKan stay on the card. For Jira Service Management,
+**Comments** mirrors public customer request comments through the request
+API. If the request API returns 404 for an issue, its previous comment
+copies stay in place and other issues continue syncing. Issues with an issue
+security level are excluded from comment sync.
+
+Preview marks cards whose selected Jira or OpenProject comments would
+change. Comment text and author names stay out of the preview.
+
+For Jira, select **Labels** to mirror issue labels onto WeKan cards. Sync
+creates missing board labels and only removes labels it applied. A label
+already on the card stays locally owned, even if Jira uses the same name.
+Preview marks cards whose labels would change without showing label names.
+
+For OpenProject, **WeKan → OpenProject** sends selected title, description,
+start and due date edits back to the work package. OpenProject checks the work package version
+before accepting an edit, and concurrent changes appear as Sync conflicts.
+
+For OpenProject, **Original time estimate** and **Remaining time estimate**
+mirror the work package's estimated and remaining work in hours. Each
+selected field needs exactly one numeric board field named
+`Estimated time (hours)` or `Remaining time (hours)`, respectively. An
+OpenProject import creates these fields when the source has estimate values.
+An explicit empty estimate clears the mapped value. Omitted estimates leave
+it in place, and simultaneous edits are reviewed as Sync conflicts. With
+write-back enabled, local edits to the selected estimates go back to
+OpenProject with the work package version. Enter values in hours using
+whole-second precision, or clear a field to clear it in OpenProject.
+Administrator-only board fields can be used for inbound estimates.
+
+For OpenProject, select **Scrum estimate** and choose a numeric board field
+visible to members, such as the imported `Story points` field. Sync reads
+points when the OpenProject project and work package type use Backlogs.
+An omitted value leaves the card's estimate in place. With write-back
+enabled, local whole-number point edits and clears are sent using the
+work package version. Concurrent changes appear as Sync conflicts.
+
+For OpenProject, select **Progress** to mirror percentage complete into the
+numeric board field `Progress (%)`. The field must be unique on the board
+and visible to board members. Sync keeps the current value when OpenProject
+omits progress and clears it when OpenProject sends an explicit null. With
+write-back enabled, Sync can also send a whole percentage from 0 to 100 if
+the work package schema marks that field writable. OpenProject applies its
+progress calculation rules.
+
+OpenProject's descendant totals also sync into board-visible number fields.
+Select **Total estimated time (hours)**, **Total remaining time (hours)** or
+**Total progress (%)** after creating or importing a single board field with
+the corresponding name. Each total includes the work package and its
+descendants. Changes flow from OpenProject to WeKan. Null clears the field
+and an omitted total leaves it intact.
+
+To mirror the schedule calculated from descendants, select **Derived start
+date** or **Derived due date**. Each requires a board-visible date field with
+the matching name. Sync applies these values to those fields. Null clears the
+date and an omitted value leaves it intact.
+
+For OpenProject, select **OpenProject manual scheduling** or **OpenProject
+allow non-working days** to mirror the corresponding work package flag. Each
+selection needs one board-visible checkbox field with that name. Sync
+preserves both checked and unchecked values, and leaves the field alone when
+OpenProject omits the flag. With write-back enabled, local checkbox edits
+can also flow to OpenProject.
+
+Select **OpenProject milestone** to mirror the work package type into the
+board-visible checkbox of that name. A milestone can be undated. If the
+response includes none of its date properties, Sync leaves the checkbox alone.
+
+For OpenProject, select **Time by day** to mirror completed time entries
+visible to the Sync credential for the selected work packages. The card’s
+Time section lists the date, hours, author and note. These read-only rows
+are separate from WeKan’s time entries and billing. A failed fetch keeps
+the previous rows. If a work package has more than 500 completed entries,
+Sync shows 500 by the latest work dates, with the total count. Members who
+can edit the card can select **View All** to browse older entries in pages
+of 50, or **Export CSV** to download the completed entries. Both fetch
+current work-package entries, up to the 20,000-entry source limit. Notes show
+up to 500 characters.
+The card displays the rows while the matching source and Time by day are
+enabled on its list. Preview marks cards whose time entries would change
+without showing author names or notes. The run report includes the number
+of cards whose time entries were updated.
+
+For OpenProject, select **Comments** to mirror public work package comments.
+Edits update the matching card comment. A successful activity fetch removes
+synced copies that are no longer public. If the fetch fails, WeKan keeps the
+last synced copies.
+Redmine also supports **Comments**. It mirrors public journal notes and
+removes synced copies that disappear from the public journal.
+
+For Jira, Linear and OpenProject, select **Due Date** to mirror the issue or work
+package's calendar date, including OpenProject milestone dates. WeKan stores
+these dates at midnight UTC. An explicitly cleared date clears the card's
+due date. An omitted date keeps the card's current value.
+For OpenProject, **Start Date** follows the same rules for the work package's
+scheduled start. Redmine supports both calendar date fields. ClickUp syncs
+both dates with the UTC time returned by its API. Asana syncs UTC times or
+stores date-only values at midnight UTC. Todoist mirrors deadlines as due
+dates. If a task has both a deadline and a scheduled date, the scheduled
+date is the start date. A floating time mirrors only its calendar date.
+
+For Jira and OpenProject, select **Dependencies** to mirror issue links
+and work package relations between cards in the synced list. When a source
+relation is removed, WeKan removes the dependency it added and keeps local
+dependencies.
+
+For Jira, OpenProject, ClickUp, Linear and Todoist, select **Subtasks** to mirror parent-child links within the
+synced list. An explicitly empty parent removes the link made by Sync. A
+parent field omitted from the response leaves the current link in place.
+Redmine also supports **Subtasks** and omits the parent field for issues
+without a parent, which clears the link made by Sync.
+
+For Trello, select **Start Date** or **Due Date** to sync dates and times
+in UTC. **WeKan → Trello** sends edits to selected titles, descriptions
+and dates, including date removals. Use a Trello API key and a token with read and write
+access. The separate archive and restore option updates the state of
+cards that members archive or restore in WeKan. Sync checks that each
+card still belongs to the selected list before writing.
+
 Scheduled runs use the account that last saved the Sync settings. The server
 stores that account ID only in the selected private credential version, alongside
 the token; clients cannot choose a different author. Saving settings again binds
@@ -303,6 +644,8 @@ unfinished. Instance administrators can also inspect reports across boards in
 with status filters, literal board/list ID search and ten-row server pagination.
 That view checks administrator permission before and after reading; it includes
 retained diagnostics for deleted lists and offers no replay or undo action.
+**Export CSV** downloads retained run IDs, timestamps, statuses and counters
+across boards, regardless of the current table filters.
 
 If a list's saved Sync operation can no longer be finished - for example the
 list was reconfigured or the user who started it lost write access - that list
@@ -617,10 +960,11 @@ What a source value means:
 
 Each source sprint or release is found on the list's board by its source id
 first (the record's `provenance` - the source system, the server URL and the
-id, as the Jira import also records it), then by name (case and surrounding
-spaces ignored), skipping a record another source id of the same server already
-claims and, for a sprint, one that is closed or cancelled. Records of any other
-board are never read or used. A record that is not found is created on the
+id, as the Jira import also records it). Matching by name ignores case and
+surrounding spaces and requires one source record and one eligible local
+record. A local record claimed by another source id of the same server is
+ineligible. Closed or cancelled sprints are also ineligible. Matching uses
+the list's board. A record that is not found is created on the
 board with the source's name, goal or description and dates (a GitLab
 iteration without a title is named by its dates), as a planned sprint, or as a
 planned or released release (Jira's `released`, a closed milestone). A date that
@@ -630,8 +974,19 @@ commitment snapshot in issue JSON, as the Jira import also reports. A created
 record has an id derived from the board and its source, so a retried or replayed
 run finds it instead of making another; it is recorded in Scrum History like a
 sprint or release made by hand. Existing records are not renamed or redated
-by Sync. Only records a planned card change names are created, and a preview
-creates nothing.
+by Sync. The default is to create records needed by card assignments. For an
+unfiltered Jira list, **Releases** also creates missing releases from the
+project version catalog, and **Sprint** creates missing future and active
+sprints from the project's Scrum boards as planned WeKan sprints. These
+records can be created even without issue assignments. An unfiltered
+OpenProject list also creates missing sprints defined by its project and
+releases for versions available to that project, including records with no
+work package assignments. An OpenProject link that gives only a title uses
+a unique match embedded on the work package first, then a unique match in
+the available catalog. A filtered list fetches the catalog when a named
+assignment needs it and creates only records attached to its cards.
+Unresolved links leave existing assignments in place. A preview reports
+resolved links, explicit clears and unresolved links without creating records.
 
 The card's planning is compared with the planning Sync last applied, stored in
 the card's source baseline (`syncLastSource.sprint`, an empty string for no

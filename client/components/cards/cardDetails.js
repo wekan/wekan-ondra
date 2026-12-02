@@ -11,6 +11,7 @@ import { FlowRouter } from 'meteor/ostrio:flow-router-extra';
 import { ReactiveVar } from 'meteor/reactive-var';
 import { resolveShowCardLabelText } from '/client/lib/minicardLabelText';
 const { isCardFieldHiddenOnBoard } = require('/models/lib/cardFieldVisibility');
+const { syncSourceKey } = require('/models/lib/listSyncSourceIdentity');
 import { cardBoardView } from '/client/components/cards/cardAddFields';
 import { hasUnreadComments } from '/models/lib/unreadComments';
 import {
@@ -737,6 +738,118 @@ Template.registerHelper('cardHasUnreadComments', function cardHasUnreadComments(
   const comments = ReactiveCache.getCardComments({ cardId: this._id }) || [];
   return comments.length > 0 && hasUnreadComments(comments, user.getCardLastViewedAt(this._id));
 });
+function visibleOpenProjectTimeEntries(card) {
+  if (card?.syncSourceType !== 'openproject' || !card.openProjectTimeEntries?.length) return [];
+  const list = typeof card.list === 'function' ? card.list() : null;
+  const source = list?.syncSource;
+  if (list?.archived || source?.type !== 'openproject' || source.enabled === false ||
+      !source.fields?.includes('timeEntries')) return [];
+  try {
+    return syncSourceKey(source) === card.syncSourceKey ? card.openProjectTimeEntries : [];
+  } catch {
+    // A legacy or incomplete configuration cannot identify these rows.
+    return [];
+  }
+}
+
+const OPENPROJECT_ENTRY_PAGE_SIZE = 50;
+
+Template.cardFieldSectionTime.onCreated(function () {
+  this.timeEntriesExport = new ReactiveVar(null);
+  this.timeEntriesBrowse = new ReactiveVar(null);
+  this.autorun(() => {
+    const card = Template.currentData();
+    const list = card?.list?.();
+    const key = card && Utils.canModifyCard(card) && visibleOpenProjectTimeEntries(card).length
+      ? JSON.stringify([card._id, card.syncSourceKey, list?.syncRevision]) : null;
+    if (this.timeEntriesBrowseKey === key) return;
+    this.timeEntriesBrowseKey = key;
+    this.timeEntriesBrowse.set(null);
+  });
+});
+Template.cardFieldSectionTime.helpers({
+  canExportOpenProjectTimeEntries() {
+    return this.openProjectTimeEntriesOmitted > 0 && !this.archived && Utils.canModifyCard(this);
+  },
+  timeEntriesExportBusy() {
+    return Template.instance().timeEntriesExport.get() === 'loading';
+  },
+  timeEntriesExportFailed() {
+    return Template.instance().timeEntriesExport.get() === 'error';
+  },
+  visibleOpenProjectTimeEntries() {
+    return visibleOpenProjectTimeEntries(this);
+  },
+  openProjectBrowsePage() {
+    const state = Template.instance().timeEntriesBrowse.get();
+    if (!state?.entries) return null;
+    const total = state.entries.length;
+    const end = Math.min(total, state.offset + OPENPROJECT_ENTRY_PAGE_SIZE);
+    return {
+      rows: state.entries.slice(state.offset, end),
+      start: total ? state.offset + 1 : 0, end, total,
+      previousDisabled: state.offset === 0, nextDisabled: end >= total,
+    };
+  },
+  openProjectBrowseLoading() {
+    return Template.instance().timeEntriesBrowse.get()?.loading;
+  },
+  openProjectBrowseError() {
+    return Template.instance().timeEntriesBrowse.get()?.error;
+  },
+  openProjectTimeEntryTotal() {
+    return this.openProjectTimeEntries.length + this.openProjectTimeEntriesOmitted;
+  },
+});
+
+Template.cardFieldSectionTime.events({
+  async 'click .js-browse-openproject-time-entries'(event, instance) {
+    event.preventDefault();
+    if (instance.timeEntriesBrowse.get()?.loading) return;
+    const pending = { loading: true };
+    instance.timeEntriesBrowse.set(pending);
+    try {
+      const entries = await Meteor.callAsync('browseOpenProjectCardTimeEntries', this._id);
+      if (instance.view.isDestroyed || instance.timeEntriesBrowse.get() !== pending) return;
+      instance.timeEntriesBrowse.set({ entries, offset: entries.length > 500 ? 500 : 0 });
+    } catch {
+      if (!instance.view.isDestroyed && instance.timeEntriesBrowse.get() === pending) {
+        instance.timeEntriesBrowse.set({ error: true });
+      }
+    }
+  },
+  'click .js-openproject-time-entries-close'(event, instance) {
+    instance.timeEntriesBrowse.set(null);
+  },
+  'click .js-openproject-time-entries-page'(event, instance) {
+    const state = instance.timeEntriesBrowse.get();
+    if (!state?.entries) return;
+    const delta = Number(event.currentTarget.dataset.direction) * OPENPROJECT_ENTRY_PAGE_SIZE;
+    const offset = state.offset + delta;
+    if (offset >= 0 && offset < state.entries.length) instance.timeEntriesBrowse.set({ ...state, offset });
+  },
+  async 'click .js-export-openproject-time-entries'(event, instance) {
+    event.preventDefault();
+    if (instance.timeEntriesExport.get() === 'loading') return;
+    instance.timeEntriesExport.set('loading');
+    try {
+      const csv = await Meteor.callAsync('exportOpenProjectCardTimeEntries', this._id);
+      if (instance.view.isDestroyed) return;
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'openproject-time-entries.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      instance.timeEntriesExport.set(null);
+    } catch {
+      if (!instance.view.isDestroyed) instance.timeEntriesExport.set('error');
+    }
+  },
+});
+
 Template.registerHelper('cardListTitle', function cardListTitle() {
   const list = typeof this.list === 'function' ? this.list() : null;
   return list && list.title;
@@ -945,7 +1058,7 @@ function cardSectionHasContent(card, board, id) {
         || (board.allowsSwimlaneNameOnCard && swimlane && swimlane.title)
         || (board.allowsCardButtonsOnCard !== false && cardHasButtons(card)));
     }
-    case 'time': return Boolean(board.allowsSpentTime || board.allowsFlowtime || board.allowsPomodoro);
+    case 'time': return Boolean(visibleOpenProjectTimeEntries(card).length || board.allowsSpentTime || board.allowsFlowtime || board.allowsPomodoro);
     case 'customFields': return may && board.allowsCustomFields !== false;
     case 'vote': return Boolean(board.allowsVote);
     case 'poker': return Boolean(board.allowsPoker);
@@ -1141,6 +1254,18 @@ function isCardSectionOpen(section) {
   // An unknown section is open: a new one must show up, not hide silently.
   return state === undefined ? true : state;
 }
+
+Template.jiraSourceHistory.helpers({
+  jiraHistoryHasValues(change) {
+    return ['fromString', 'from', 'toString', 'to'].some(key => change[key] !== undefined);
+  },
+  jiraHistoryFrom(change) {
+    return change.fromString ?? change.from ?? '—';
+  },
+  jiraHistoryTo(change) {
+    return change.toString ?? change.to ?? '—';
+  },
+});
 
 Template.registerHelper('isSectionOpen', isCardSectionOpen);
 
@@ -1976,6 +2101,25 @@ Template.cardSubtasksMenuPopup.events({
     Popup.open('boardSubtaskSettings')(event);
   },
 });
+Template.cardFieldSectionVote.helpers({
+  visibleJiraVoters() {
+    if (this.syncSourceType !== 'jira' || !this.jiraSyncedVoterIds?.length) return [];
+    const list = this.list?.();
+    const source = list?.syncSource;
+    if (list?.archived || source?.type !== 'jira' || source.enabled === false ||
+        !source.fields?.includes('jiraVoterIdentities')) return [];
+    try {
+      if (syncSourceKey(source) !== this.syncSourceKey) return [];
+    } catch {
+      return [];
+    }
+    const board = ReactiveCache.getBoard(this.boardId);
+    const active = new Set((board?.members || []).filter(member => member?.isActive === true).map(member => member.userId));
+    return this.jiraSyncedVoterIds.filter(id => active.has(id))
+      .map(id => ReactiveCache.getUser(id)).filter(Boolean);
+  },
+});
+
 Template.cardFieldSectionVote.events({
   'click .js-section-edit-voting': Popup.open('cardStartVoting'),
 });

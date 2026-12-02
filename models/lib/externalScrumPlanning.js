@@ -1,4 +1,6 @@
 'use strict';
+const { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectIdsByTitle, openProjectPlanningAssignmentId } = require('./openProjectVersions');
+const { cardReleaseIds, withCardReleaseIds, MAX_CARD_RELEASES } = require('./scrum');
 // Scrum planning data from importers other than Jira
 // (docs/Features/Board-Header/Board-Views/Scrum/Scrum-Design.md:
 // "External adapters must report unavailable historical data rather than
@@ -9,7 +11,7 @@
 //   * GitLab (Issues API v4): an issue's `iteration` becomes a sprint (start
 //     and due dates; state 1/"upcoming", 2/"current", 3/"closed") and its
 //     `milestone` a release (start and due dates; state "active"/"closed").
-//   * OpenProject (API v3): a work package's `version` link becomes a release
+//   * OpenProject (API v3): a work package's target versions become releases
 //     (startDate/endDate, status open/locked/closed), its `sprint` link a
 //     sprint (startDate/finishDate, status URN in_planning/active/completed),
 //     `position` the backlog rank and `storyPoints` the estimate. The full
@@ -149,7 +151,7 @@ function createPlanner(system) {
       events: [], cards: cardRows, lists: [], swimlanes: [] }, losses };
   }
 
-  return { sprints, releases, lost, dates, record, assign, ranks, finish };
+  return { sprints, releases, cards, lost, dates, record, assign, ranks, finish };
 }
 
 // --- GitLab -----------------------------------------------------------------
@@ -233,11 +235,6 @@ function gitlabScrumPlanning(issues) {
 
 // --- OpenProject ------------------------------------------------------------
 
-function hrefId(link) {
-  const href = link && typeof link === 'object' ? link.href : undefined;
-  const match = typeof href === 'string' && /\/(\d+)\/?$/.exec(href);
-  return match ? match[1] : undefined;
-}
 function embeddedList(owner, key) {
   const value = owner && owner._embedded && owner._embedded[key];
   if (Array.isArray(value)) return value;
@@ -258,65 +255,87 @@ function openProjectScrumPlanning(data, elements) {
   const items = Array.isArray(elements) ? elements : [];
   items.forEach(wp => {
     if (!wp || !wp._embedded) return;
-    keep('version', wp._embedded.version);
+    openProjectEmbeddedVersions(wp).forEach(resource => keep('version', resource));
     keep('sprint', wp._embedded.sprint);
   });
+  const idsByTitle = {
+    version: openProjectIdsByTitle(resources.version),
+    sprint: openProjectIdsByTitle(resources.sprint),
+  };
+  const recordPlanning = (kind, key, name, resource) => {
+    const label = `${kind} "${name}"`;
+    const path = `/${kind}s/${key}`;
+    const description = resource && resource.description;
+    const notes = text(description && typeof description === 'object' ? description.raw : description, 10000);
+    if (kind === 'version') {
+      return p.record(p.releases, 'release', key, 'version', () => {
+        if (!resource) {
+          p.lost(path, `${label}: only its title is in the export (embed the version for its dates and status); imported as planned`);
+          return { name, state: 'planned' };
+        }
+        let state = 'planned';
+        if (resource.status === 'closed') {
+          state = 'released';
+          p.lost(path, `closed ${label} is imported as released without a release date: OpenProject does not export when it was closed`);
+        } else if (!['open', 'locked'].includes(resource.status)) {
+          p.lost(path, `${label} has ${resource.status === undefined ? 'no status' : 'an unknown status'} and is imported as planned`);
+        }
+        return { name, notes, state, ...p.dates(path, label, resource.startDate, resource.endDate) };
+      });
+    }
+    return p.record(p.sprints, 'sprint', key, 'sprint', () => {
+      if (!resource) {
+        p.lost(path, `${label}: only its title is in the export (embed the sprint for its dates and status); imported as planned`);
+        return { name, state: 'planned' };
+      }
+      const statusLink = resource._links && resource._links.status;
+      const urn = statusLink && typeof statusLink.href === 'string' ? statusLink.href : '';
+      const state = OPENPROJECT_SPRINT_STATES[urn.replace(/^urn:openproject-org:api:v3:sprints:status:/, '')];
+      if (state === 'completed') {
+        p.lost(path, `completed ${label} is not imported: the export has no commitment or close snapshot`);
+        return null;
+      }
+      if (state === 'active') {
+        p.lost(path, `active ${label} is imported as planned: the export has no commitment snapshot; start it in WeKan to begin measuring`);
+      } else if (!state) {
+        p.lost(path, `${label} has ${urn ? 'an unknown status' : 'no status'} and is imported as planned`);
+      }
+      return { name, goal: notes, state: 'planned', ...p.dates(path, label, resource.startDate, resource.finishDate) };
+    });
+  };
   let estimate = false;
   items.forEach((wp, index) => {
     if (!wp || typeof wp !== 'object') return;
     const at = `/_embedded/elements/${index}`;
     const links = wp._links || {};
-    for (const kind of ['version', 'sprint']) {
-      const link = links[kind];
+    const versions = openProjectVersionLinks(wp) || [];
+    const versionPath = `${at}/_links/${Array.isArray(links.targetVersions) ? 'targetVersions' : 'version'}`;
+    const assignments = [...versions.map(link => ['version', link]), ['sprint', links.sprint]];
+    for (const [kind, link] of assignments) {
       if (!link || typeof link !== 'object' || (!link.href && !link.title)) continue;
-      const id = hrefId(link);
+      const id = openProjectPlanningAssignmentId(wp, link, kind, idsByTitle[kind]);
       const resource = id ? resources[kind].get(id) : undefined;
       const name = text((resource && resource.name) || link.title, 200);
       if (!name) {
-        p.lost(`${at}/_links/${kind}`, `a ${kind} that is neither embedded nor titled is not imported; the work package stays in the backlog`);
+        p.lost(kind === 'version' ? versionPath : `${at}/_links/sprint`,
+          `a ${kind} that is neither embedded nor titled is not imported; the work package stays in the backlog`);
         continue;
       }
       const key = id || `title:${name}`;
       const label = `${kind} "${name}"`;
-      const path = `/${kind}s/${key}`;
-      const description = resource && resource.description;
-      const notes = text(description && typeof description === 'object' ? description.raw : description, 10000);
       if (kind === 'version') {
-        const releaseId = p.record(p.releases, 'release', key, 'version', () => {
-          if (!resource) {
-            p.lost(path, `${label}: only its title is in the export (embed the version for its dates and status); imported as planned`);
-            return { name, state: 'planned' };
-          }
-          let state = 'planned';
-          if (resource.status === 'closed') {
-            state = 'released';
-            p.lost(path, `closed ${label} is imported as released without a release date: OpenProject does not export when it was closed`);
-          } else if (!['open', 'locked'].includes(resource.status)) {
-            p.lost(path, `${label} has ${resource.status === undefined ? 'no status' : 'an unknown status'} and is imported as planned`);
-          }
-          return { name, notes, state, ...p.dates(path, label, resource.startDate, resource.endDate) };
-        });
-        p.assign(index, 'releaseId', releaseId, `${at}/_links/version`, `version ${shown(name)}`);
+        const releaseId = recordPlanning(kind, key, name, resource);
+        const scrum = p.cards.get(index);
+        const assigned = cardReleaseIds(scrum);
+        if (!releaseId || assigned.includes(releaseId)) continue;
+        if (assigned.length >= MAX_CARD_RELEASES) {
+          p.lost(versionPath, `${label} exceeds the card's release limit`);
+          continue;
+        }
+        p.cards.set(index, assigned.length ? withCardReleaseIds(scrum, [...assigned, releaseId])
+          : { ...scrum, releaseId });
       } else {
-        const sprintId = p.record(p.sprints, 'sprint', key, 'sprint', () => {
-          if (!resource) {
-            p.lost(path, `${label}: only its title is in the export (embed the sprint for its dates and status); imported as planned`);
-            return { name, state: 'planned' };
-          }
-          const statusLink = resource._links && resource._links.status;
-          const urn = statusLink && typeof statusLink.href === 'string' ? statusLink.href : '';
-          const state = OPENPROJECT_SPRINT_STATES[urn.replace(/^urn:openproject-org:api:v3:sprints:status:/, '')];
-          if (state === 'completed') {
-            p.lost(path, `completed ${label} is not imported: the export has no commitment or close snapshot`);
-            return null;
-          }
-          if (state === 'active') {
-            p.lost(path, `active ${label} is imported as planned: the export has no commitment snapshot; start it in WeKan to begin measuring`);
-          } else if (!state) {
-            p.lost(path, `${label} has ${urn ? 'an unknown status' : 'no status'} and is imported as planned`);
-          }
-          return { name, goal: notes, state: 'planned', ...p.dates(path, label, resource.startDate, resource.finishDate) };
-        });
+        const sprintId = recordPlanning(kind, key, name, resource);
         p.assign(index, 'sprintId', sprintId, `${at}/_links/sprint`, `sprint ${shown(name)}`);
       }
     }
@@ -324,6 +343,12 @@ function openProjectScrumPlanning(data, elements) {
     if (typeof wp.position === 'number' && Number.isFinite(wp.position)) p.ranks.push({ index, rank: wp.position });
     if (typeof wp.storyPoints === 'number' && Number.isFinite(wp.storyPoints) && wp.storyPoints >= 0) estimate = true;
   });
+  for (const [kind, records] of Object.entries(resources)) {
+    for (const [key, resource] of records) {
+      const name = text(resource.name, 200);
+      if (name) recordPlanning(kind, key, name, resource);
+    }
+  }
   return p.finish({ estimate: estimate ? { field: STORY_POINTS_FIELD, unit: 'points' } : null });
 }
 
@@ -461,6 +486,59 @@ function linearScrumPlanning(rows) {
   return p.finish();
 }
 
+// The GraphQL API carries stable IDs, dates and lifecycle metadata.
+function linearApiScrumPlanning(issues) {
+  const p = createPlanner('linear');
+  issues.forEach(({ cycle, projectMilestone }, index) => {
+    if (cycle) {
+      const key = text(cycle.id, 100);
+      const name = text(cycle.name, 200) || (Number.isFinite(cycle.number) ? `Cycle ${cycle.number}` : '');
+      const path = `/issues/${index}/cycle`;
+      if (key && name) {
+        const label = `cycle ${shown(name)}`;
+        const sprintId = p.record(p.sprints, 'sprint', key, 'cycle', () => {
+          if (cycle.completedAt || cycle.isPast === true) {
+            p.lost(path, `${label} has ended and is omitted because Linear has no native commitment or close snapshot`);
+            return null;
+          }
+          if (cycle.isActive === true) {
+            p.lost(path, `active ${label} is imported as planned because Linear has no native commitment snapshot`);
+          } else if (cycle.isActive !== false || cycle.isPast !== false) {
+            p.lost(path, `${label} has no known lifecycle state and is imported as planned`);
+          }
+          return { name, goal: text(cycle.description, 10000), state: 'planned',
+            ...p.dates(path, label, cycle.startsAt, cycle.endsAt) };
+        });
+        p.assign(index, 'sprintId', sprintId, path, label);
+      } else {
+        p.lost(path, 'a Linear cycle without an ID or name cannot be imported as a sprint');
+      }
+    }
+    if (projectMilestone) {
+      const key = text(projectMilestone.id, 100);
+      const name = text(projectMilestone.name, 200);
+      const path = `/issues/${index}/projectMilestone`;
+      if (key && name) {
+        const label = `project milestone ${shown(name)}`;
+        const releaseId = p.record(p.releases, 'release', key, 'project milestone', () => {
+          const status = projectMilestone.status;
+          if (status === 'done') {
+            p.lost(path, `completed ${label} is imported as released without a release date`);
+          } else if (!['next', 'overdue', 'unstarted'].includes(status)) {
+            p.lost(path, `${label} has no known lifecycle state and is imported as planned`);
+          }
+          return { name, notes: text(projectMilestone.description, 10000),
+            state: status === 'done' ? 'released' : 'planned', ...p.dates(path, label, null, projectMilestone.targetDate) };
+        });
+        p.assign(index, 'releaseId', releaseId, path, label);
+      } else {
+        p.lost(path, 'a Linear project milestone without an ID or name cannot be imported as a release');
+      }
+    }
+  });
+  return p.finish();
+}
+
 // --- Taiga ------------------------------------------------------------------
 
 // A Taiga project dump (models/lib/taigaFormat.js): `milestones` are its
@@ -529,5 +607,5 @@ function trelloScrumLosses(board) {
 }
 
 module.exports = { taskCardId, sourceDate, gitlabScrumPlanning, openProjectScrumPlanning, asanaScrumPlanning,
-  pivotalScrumPlanning, linearScrumPlanning, taigaScrumPlanning,
+  pivotalScrumPlanning, linearScrumPlanning, linearApiScrumPlanning, taigaScrumPlanning,
   trelloScrumLosses, STORY_POINTS_FIELD, GITLAB_ITERATION_STATES };

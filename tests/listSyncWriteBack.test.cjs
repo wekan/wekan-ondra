@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   WRITE_BACK_SOURCES, MAX_WRITES_PER_RUN, gitlabDescriptionFooter, gitlabCardDescription, gitlabIssueDescription,
-  planGitlabWriteBack, gitlabRequest,
+  planGitlabWriteBack, gitlabRequest, planTaskTextWriteBack,
 } = require('../models/lib/listSyncWriteBack.js');
 
 const ROOT = path.join(__dirname, '..');
@@ -91,7 +91,7 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.deepEqual(gitlabRequest({ kind: 'reopen', iid: 7 }), ['PUT', 'issues/7', { state_event: 'reopen' }]);
   assert.deepEqual(gitlabRequest({ kind: 'comment', iid: 7, body: 'b' }), ['POST', 'issues/7/notes', { body: 'b' }]);
   assert.throws(() => gitlabRequest({ kind: 'delete', iid: 7 }));
-  assert.deepEqual(WRITE_BACK_SOURCES, ['gitlab']);
+  assert.deepEqual([...WRITE_BACK_SOURCES].sort(), ['gitlab', 'googletasks', 'jira', 'mstodo', 'openproject', 'planka', 'todoistapi', 'trellolist']);
   console.log('  ok - bounded runs, and only these four requests');
 
   // The wiring.
@@ -115,7 +115,7 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.match(executor, /createdAt: \{ \$gte: new Date\(source\.writeBackSince\) \}/);
   const methods = read('server/methods/listSync.js');
   assert.match(methods, /writeBack: Match\.Optional\(Boolean\)/);
-  assert.match(methods, /config\.writeBack === true && WRITE_BACK_SOURCES\.includes\(source\.type\)/, 'off unless chosen, GitLab only');
+  assert.match(methods, /config\.writeBack === true && WRITE_BACK_SOURCES\.includes\(source\.type\)/, 'off unless chosen for a supported source');
   assert.match(methods, /list\.syncSource\?\.writeBack === true && list\.syncSource\.writeBackSince && oldKey === sourceKey/);
   assert.match(read('models/lists.js'), /'syncSource\.writeBack': \{ type: Boolean, optional: true \}/);
   assert.match(read('models/cards.js'), /syncClosedByWeKan: \{ type: Boolean, optional: true \}/);
@@ -123,8 +123,8 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.match(read('models/cards.js'), /delete cardData\.syncClosedByWeKan;/);
   assert.match(read('server/lib/syncRuleCopyCardCommand.js'), /'syncClosedByWeKan'\]\) delete doc\[key\]/);
   const header = read('client/components/lists/listHeader.js');
-  assert.match(header, /\{ operation: 'writeBack', label: 'sync-write-back', checked: selected\.writeBack \}/);
-  assert.match(read('client/components/lists/listHeader.jade'), /if listSyncWriteBackError\s*\n\s*p\.list-sync-error \{\{_ 'sync-write-back-error'\}\}/);
+  assert.match(header, /\{\s*operation: 'writeBack', label: 'sync-write-back', checked: selected\.writeBack,/);
+  assert.match(read('client/components/lists/listHeader.jade'), /if listSyncWriteBackError[\s\S]*?\n\s*p\.list-sync-error \{\{_ 'sync-write-back-error'\}\}/);
   const en = JSON.parse(read('imports/i18n/data/en.i18n.json'));
   for (const key of ['sync-write-back', 'sync-write-back-error']) assert.equal(typeof en[key], 'string', key);
   assert.match(read('server/lib/tests/index.js'), /^import '\.\/listSyncWriteBack\.tests';$/m);
@@ -142,3 +142,46 @@ const BEFORE = '2026-10-14T09:00:00Z';
 
   console.log('\nlistSyncWriteBack: all tests passed');
 })().catch(error => { console.error(error); process.exit(1); });
+
+
+for (const field of ['scheduleManually', 'ignoreNonWorkingDays']) {
+  require('node:test').test(`OpenProject ${field} writes checkbox values from a matching source baseline`, () => {
+    const mapping = { unit: 'boolean', identity: 'manual-checkbox' };
+    const writes = (local, remote, baselineMapping = mapping.identity) => planTaskTextWriteBack({
+      fields: [field], timeMappings: { [field]: mapping },
+      tasks: [{ externalId: '41', [field]: remote }],
+      cards: [{ syncExternalId: '41', [field]: local,
+        syncLastSource: { [field]: true, [field + 'Mapping']: baselineMapping } }],
+    });
+    assert.deepEqual(writes(false, true).map(({ body }) => body), [{ [field]: false }]);
+    assert.deepEqual(writes(null, true), []);
+    assert.deepEqual(writes(false, undefined), []);
+    assert.deepEqual(writes(false, false), []);
+    assert.deepEqual(writes(false, true, 'old-checkbox'), []);
+  });
+}
+
+require('node:test').test('OpenProject plans duration edits against the mapped source baseline', () => {
+  const mapping = { unit: 'text', identity: 'duration-field' };
+  const writes = remote => planTaskTextWriteBack({
+    fields: ['duration'], timeMappings: { duration: mapping },
+    tasks: [{ externalId: '41', duration: remote }],
+    cards: [{ syncExternalId: '41', duration: 'P2D',
+      syncLastSource: { duration: 'P1D', durationMapping: mapping.identity } }],
+  });
+  assert.deepEqual(writes('P1D').map(({ body }) => body), [{ duration: 'P2D' }]);
+  assert.deepEqual(writes('P3D'), []);
+  assert.deepEqual(writes(undefined), []);
+});
+
+require('node:test').test('OpenProject progress treats zero as a changed value and keeps concurrent values', () => {
+  const mapping = { unit: 'percent', identity: 'progress-field' };
+  const writes = progress => planTaskTextWriteBack({
+    fields: ['progress'], timeMappings: { progress: mapping },
+    tasks: [{ externalId: '41', progress }],
+    cards: [{ syncExternalId: '41', progress: 0,
+      syncLastSource: { progress: 10, progressMapping: mapping.identity } }],
+  });
+  assert.deepEqual(writes(10).map(({ body }) => body), [{ progress: 0 }]);
+  assert.deepEqual(writes(20), []);
+});

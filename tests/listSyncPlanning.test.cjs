@@ -369,9 +369,9 @@ test('source coverage reports the planning attributes as synced once selected', 
 
 test('the settings, fetchers, schemas and both write paths are wired (source checks)', () => {
   const methods = read('server/methods/listSync.js');
-  assert.match(methods, /'remainingEstimate',\s*'sprint', 'releases'\)\]\)/);
+  assert.match(methods, /fields: Match\.Optional\(\[Match\.OneOf\(\.\.\.LIST_SYNC_FIELDS\)\]\)/);
   assert.match(methods, /if \(source\) syncPlanningFields\(config\);/);
-  assert.match(read('models/lists.js'), /'syncSource\.fields\.\$':[^\n]*'sprint', 'releases'/);
+  assert.match(read('models/lists.js'), /'syncSource\.fields\.\$':[^\n]*allowedValues: LIST_SYNC_FIELDS/);
   const cards = read('models/cards.js');
   for (const key of ["'syncLastSource.sprint'", "'syncLastSource.releases'", "'syncLastSource.releases.$'"]) assert.ok(cards.includes(key), key);
   const fetch = read('server/lib/listSyncFetch.js');
@@ -392,12 +392,63 @@ test('the settings, fetchers, schemas and both write paths are wired (source che
   assert.ok(!/Scrum(Sprints|Releases)\.find\(\{\s*\}/.test(server));
   assert.equal((server.match(/Scrum(?:Sprints|Releases)\.find\(\{ boardId \}/g) || []).length, 2);
   const ui = read('client/components/lists/listHeader.js');
-  assert.match(ui, /'remainingEstimate', 'sprint', 'releases'\]/);
-  assert.match(ui, /type === 'gitlab' \? \['title', 'description', 'estimate', 'sprint', 'releases'\]/);
-  // GitHub, Gitea and Forgejo offer releases; OpenProject and the API
-  // services (Sync sources since 2026-11-28) have no Sync planning, so they
-  // offer title and description only.
-  assert.match(ui, /\['github', 'gitea', 'forgejo'\]\.includes\(type\) \? \['title', 'description', 'releases'\]/);
+  assert.match(ui, /listSyncFields\(Template\.instance\(\)\.selectedSyncType\.get\(\)\)/);
+  const { listSyncFields } = require('../models/lib/apiSyncSources');
+  for (const type of ['jira', 'gitlab', 'openproject']) {
+    assert.ok(listSyncFields(type).includes('sprint'));
+    assert.ok(listSyncFields(type).includes('releases'));
+  }
+  for (const type of ['github', 'gitea', 'forgejo']) {
+    assert.ok(listSyncFields(type).includes('releases'));
+    assert.ok(!listSyncFields(type).includes('sprint'));
+  }
   assert.match(read('client/components/lists/listHeader.jade'), /if syncPlanningEnabled\n\s+p\.quiet\.js-list-sync-planning-hint/);
   assert.match(read('server/lib/tests/index.js'), /import '\.\/listSyncPlanning\.tests';/);
+});
+
+test('OpenProject Sync resolves title-only planning links when their record is unique', () => {
+  const elements = [{ id: 1, _links: { version: { title: 'Release' }, sprint: { title: 'Sprint' } } }];
+  const version = { id: 4, name: 'Release', status: 'open', endDate: '2028-03-01' };
+  const sprint = { id: 5, name: 'Sprint' };
+  const parse = (versions, work = elements) => P.sourcePlanning('openproject', {
+    _embedded: { elements: work }, openProjectPlanningCatalog: { versions, sprints: [sprint] },
+  }, ['sprint', 'releases']).get('1');
+  const matched = parse([version]);
+  assert.equal(matched.releases[0].recordId, '4');
+  assert.equal(matched.releases[0].plannedEnd.toISOString(), '2028-03-01T00:00:00.000Z');
+  assert.equal(matched.sprint.recordId, '5');
+  const scoped = { _embedded: { elements }, openProjectPlanningLookup: { versions: [version], sprints: [sprint] } };
+  assert.deepEqual(P.sourcePlanning('openproject', scoped, ['sprint', 'releases']).get('1'), matched);
+  assert.deepEqual(P.sourceProjectPlanning('openproject', scoped, ['sprint', 'releases']), []);
+  assert.equal(parse([version, { ...version, id: 6 }]).releases, undefined);
+  const sameTitle = { ...version, id: 6 };
+  const attached = [{ ...elements[0], _embedded: { version: sameTitle } }];
+  assert.equal(parse([version, sameTitle], attached).releases[0].recordId, '6');
+  const locallyAmbiguous = [{ ...elements[0], _embedded: { targetVersions: [version, sameTitle] } }];
+  assert.equal(parse([version], locallyAmbiguous).releases, undefined);
+  assert.equal(parse([version], [{ id: 1, _links: {
+    sprint: { href: '/api/v3/work_packages/5', title: 'Sprint' },
+    version: { href: '/api/v3/sprints/4', title: 'Release' },
+  } }]), undefined);
+  assert.equal(parse([], [{ ...elements[0], _embedded: { version } }]).releases[0].recordId, '4');
+  assert.deepEqual(parse([version], [{ id: 1, _links: { targetVersions: [], sprint: null } }]),
+    { releases: [], sprint: null });
+});
+
+
+test('planning records reuse a name only when both sides have one eligible match', () => {
+  const name = 'Shared release';
+  const record = { kind: 'release', recordId: '4', name, state: 'planned' };
+  const duplicate = { ...record, recordId: '5' };
+  const local = { _id: 'manual', boardId: 'board', name, state: 'planned' };
+  const resolve = (records, releases) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin: ORIGIN, records, existing: { releases },
+  });
+  assert.equal(resolve([record, record], [local]).resolved.get('release:4')._id, local._id);
+  const twoSources = resolve([record, duplicate], [local]);
+  assert.equal(twoSources.create.length, 2);
+  assert.notEqual(twoSources.resolved.get('release:4')._id, twoSources.resolved.get('release:5')._id);
+  assert.equal(resolve([record], [local, { ...local, _id: 'other' }]).create.length, 1);
+  const identified = { ...local, provenance: { system: 'openproject', projectId: ORIGIN, recordId: '4' } };
+  assert.equal(resolve([record, duplicate], [identified]).resolved.get('release:4')._id, local._id);
 });

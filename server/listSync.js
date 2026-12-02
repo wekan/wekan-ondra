@@ -25,15 +25,17 @@ const { assignedOnlyCardScope } = require('/models/lib/boardCardScope');
 const { withScheduledSyncActor } = require('/server/lib/scheduledSyncActor');
 import Lists from '/models/lists';
 import Cards from '/models/cards';
+import CardComments from '/models/cardComments';
 import Boards from '/models/boards';
 import CustomFields from '/models/customFields';
+import { matchingOpenProjectHierarchyFields, mergeOpenProjectHierarchyChoices, previewOpenProjectHierarchySelections, syncOpenProjectHierarchySelections } from '/server/lib/openProjectHierarchyChoices';
 const { syncEstimateMapping, addSyncEstimates, cardSyncEstimate } = require('/models/lib/listSyncEstimate');
-const { TIME_FIELDS, syncTimeMappings, timeMappingIdentities, addSyncTimeEstimates, cardSyncTimes, syncTimeBaseline, syncValueChanges } = require('/models/lib/listSyncTimeEstimates');
+const { MAPPED_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdentities, addSyncTimeEstimates, cardSyncTimes, syncTimeBaseline, syncValueChanges } = require('/models/lib/listSyncTimeEstimates');
 import ListSyncCredentials from '/models/listSyncCredentials';
-import { EXTERNAL_PARSERS, SYNC_CAPABLE_SOURCES } from '/models/lib/externalParsers';
+import { EXTERNAL_PARSERS, openProjectTimeEntriesByPackage, SYNC_CAPABLE_SOURCES } from '/models/lib/externalParsers';
 import { planListSyncReconcile, validateListSyncTasks } from '/models/lib/listSyncReconcile';
 import { validateImportSourceShape } from '/models/lib/importSourceShape';
-import { LIST_SYNC_FETCHERS, recordSyncUrlBlocked } from '/server/lib/listSyncFetch';
+import { LIST_SYNC_FETCHERS, recordSyncUrlBlocked, isJiraCloud } from '/server/lib/listSyncFetch';
 import { SyncedCron } from '/server/cron/syncedCron';
 import { withListSyncLease } from '/server/lib/listSyncLease';
 import { ensureIndex } from '/server/lib/mongoStartup';
@@ -42,16 +44,23 @@ import ListSyncRunReports from '/server/lib/listSyncRunReports';
 const { withSyncRunReport } = require('/server/lib/syncRunReport');
 const { planSyncTextMerge, syncTextSelector, selectSyncTextFields } = require('/models/lib/listSyncTextMerge');
 const { syncSourceKey, normalizeSyncSource } = require('/models/lib/listSyncSourceIdentity');
-const { syncPlanningFields, sourcePlanning, resolvePlanningRecords, planningRecords, localPlanning,
+const { syncPlanningFields, sourcePlanning, resolvePlanningRecords, planningRecords, sourceProjectPlanning, localPlanning,
   planCardPlanning } = require('/models/lib/listSyncPlanning');
 import { planningUnavailable, readBoardPlanningRecords, createPlanningRecords, recordPlanningHistory } from '/server/lib/listSyncPlanning';
 const { readSyncCredential, sweepSyncCredentials } = require('/server/lib/listSyncConfiguration');
 const { describeSyncConflict, planSyncConflictResolution } = require('/server/lib/listSyncConflict');
 const { readSyncTarget, replaceSyncTarget, describeCreationConflict } = require('/server/lib/listSyncTarget');
-const { syncCoverage, prepareSyncWrites, describeSyncPreview } = require('/server/lib/listSyncPreview');
+const { syncCoverage, prepareSyncWrites, describeSyncPreview, sameOpenProjectTimeEntries, previewIssueLabels, previewMirroredComments } = require('/server/lib/listSyncPreview');
+const { MIRRORED_COMMENT_IDS } = require('/models/lib/listSyncIssueDetails');
 const { describeSyncSourceCoverage } = require('/server/lib/listSyncSourceCoverage');
+const { LABEL_SYNC_SOURCES, COMMENT_SYNC_SOURCES, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, todoistDiscussionId, ISSUE_CALENDAR_DATE_SOURCES, CALENDAR_START_DATE_SOURCES, START_DATE_SYNC_SOURCES, CALENDAR_DUE_DATE_SOURCES, DUE_DATE_SYNC_SOURCES } = require('/models/lib/apiSyncSources');
+import { syncSubtasks } from '/server/lib/listSyncSubtasks';
+import { syncDependencies } from '/server/lib/listSyncDependencies';
+import { jiraSyncVoterMembers } from '/models/lib/jiraSyncVoterMembers';
 import { syncIssueDetails } from '/server/lib/listSyncIssueDetails';
-import { writeBackToGitlab } from '/server/lib/listSyncWriteBack';
+import { syncGoogleTaskOrder } from '/server/lib/listSyncGoogleTaskOrder';
+import { syncTodoistOccurrences } from '/server/lib/listSyncTodoistOccurrences';
+import { writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
 // Empty/whitespace source text is a real comparison baseline. Keep schema
 // validation and hooks, but do not clean these values into missing/trimmed data.
 const SYNC_TEXT_WRITE_OPTIONS = { removeEmptyStrings: false, trimStrings: false };
@@ -119,14 +128,37 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   let parsed, sourceKey, sourceCoverage, estimateMapping;
   // Planning (models/lib/listSyncPlanning.js): the selected fields, and the
   // issues' sprints and releases when the board can take them this run.
-  let planningFields = [], planningByIssue = new Map(), planningSkipped = null;
+  let planningFields = [], planningByIssue = new Map(), projectPlanning = [], planningSkipped = null;
   let timeMappings = {};
   const readTimeMappings = async () => syncTimeMappings(source,
-    source.fields?.some(field => Object.hasOwn(TIME_FIELDS, field))
-      ? await CustomFields.find({ boardIds: list.boardId, 'settings.jiraTimeField': { $in: ['original', 'remaining'] } }).fetchAsync() : [], estimateMapping);
+    source.fields?.some(field => MAPPED_FIELDS.includes(field))
+      ? await CustomFields.find({ boardIds: list.boardId, ...syncTimeFieldSelector(source.type) }).fetchAsync() : [], estimateMapping);
+  const assertTimeMappings = async () => {
+    if (!Object.keys(timeMappings).length) return;
+    const current = await readTimeMappings();
+    if (JSON.stringify(timeMappingIdentities(current)) !== JSON.stringify(timeMappingIdentities(timeMappings)) ||
+        Object.entries(timeMappings).some(([field, mapping]) => current[field]?.jiraReadOnly !== mapping.jiraReadOnly)) {
+      throw new Meteor.Error('sync-time-estimate-changed', 'Time estimate mapping changed. Save Sync settings again.');
+    }
+  };
+  const assertEstimateMapping = async () => {
+    if (estimateMapping) {
+      const current = syncEstimateMapping(source, await CustomFields.findOneAsync({
+        _id: estimateMapping.localFieldId, boardIds: list.boardId }));
+      if (current.identity !== estimateMapping.identity) throw new Meteor.Error('sync-estimate-changed',
+        'Estimate field mapping changed. Save Sync settings again.');
+    }
+  };
   const listSelector = { _id: list._id, boardId: list.boardId, syncSource: source,
     syncRevision: list.syncRevision === undefined ? { $exists: false } : list.syncRevision,
     syncCredentialIncarnation: list.syncCredentialIncarnation === undefined ? { $exists: false } : list.syncCredentialIncarnation };
+  let openProjectEntries;
+  let jiraVoterSnapshots;
+  let todoistOccurrenceTasks;
+  const omittedGoogleSubtasks = new Set();
+  const jiraLabelSnapshots = new Map();
+  const msTodoLabelSnapshots = new Map();
+  const plankaLabelSnapshots = new Map();
   try {
     sourceKey = syncSourceKey(source);
     if (!credential || credential.sourceKey !== sourceKey) {
@@ -142,12 +174,26 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     if (JSON.stringify(timeMappingIdentities(timeMappings)) !== JSON.stringify(source.timeMappingIdentities || {})) {
       throw new Error('Time estimate mapping changed. Save Sync settings again before syncing.');
     }
-    // #2698: WeKan's changes go to GitLab first, so this run's fetch reads
-    // GitLab as it is after them. A failure is shown on the list and the read
+    // #2698: Write local changes first, so this run fetches the updated
+    // source. A failure is shown on the list and the read
     // sync goes on; losing the reservation stops the run as everywhere.
     if (recordCoverage && !dryRun && !resolution && !conflictScope && source.writeBack === true) {
       try {
-        await writeBackToGitlab({ list, source, sourceKey, credential, assertCurrent, ...writeBackIo });
+        const options = { list, source, sourceKey, credential, assertCurrent, ...writeBackIo };
+        if (source.type === 'todoistapi') await writeBackToTodoist(options);
+        else if (source.type === 'googletasks') await writeBackToGoogleTasks(options);
+        else if (source.type === 'mstodo') await writeBackToMicrosoftToDo({ ...options, msTodoLabelSnapshots });
+        else if (source.type === 'trellolist') await writeBackToTrello(options);
+        else if (source.type === 'openproject') await writeBackToOpenProject({
+          ...options, estimateMapping, timeMappings,
+          assertCurrent: async () => { await options.assertCurrent(); await assertTimeMappings(); await assertEstimateMapping(); },
+        });
+        else if (source.type === 'jira') await writeBackToJira({
+          ...options, estimateMapping, timeMappings, jiraLabelSnapshots,
+          assertCurrent: async () => { await options.assertCurrent(); await assertTimeMappings(); await assertEstimateMapping(); },
+        });
+        else if (source.type === 'planka') await writeBackToPlanka({ ...options, plankaLabelSnapshots });
+        else await writeBackToGitlab(options);
         // Beside syncSource, not in it: this run's list writes match syncSource whole.
         if (list.syncWriteBackError) await Lists.updateAsync(listSelector, { $unset: { syncWriteBackError: '' } });
       } catch (writeError) {
@@ -159,17 +205,102 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     }
     const raw = await fetcher(estimateMapping ? { ...source, estimateFieldId: estimateMapping.estimateFieldId } : source, credential);
     validateImportSourceShape(source.type, raw);
+    if (source.type === 'jira' && source.fields?.includes('jiraVoterIdentities')) {
+      jiraVoterSnapshots = raw.jiraVoterSnapshots;
+    }
     planningFields = syncPlanningFields(source);
     if (planningFields.length) {
       planningSkipped = await planningUnavailable(await Boards.findOneAsync(list.boardId));
-      if (!planningSkipped) planningByIssue = sourcePlanning(source.type, raw, planningFields);
+      if (!planningSkipped) {
+        planningByIssue = sourcePlanning(source.type, raw, planningFields);
+        projectPlanning = sourceProjectPlanning(source.type, raw, planningFields);
+      }
     }
     const planningActive = planningFields.length > 0 && !planningSkipped;
     if (!planningActive) planningFields = [];
-    parsed = parser(raw);
+    parsed = source.type === 'todoistapi'
+      ? parser(raw, undefined, { forSync: true, includeEmptyDiscussion: source.writeBack === true })
+      : source.type === 'googletasks' ? parser(raw, {
+        syncSubtasks: source.fields?.includes('subtasks'), syncOrder: source.fields?.includes('taskOrder'),
+      }) : parser(raw);
+    if (source.type === 'googletasks' && !source.fields?.includes('subtasks')) {
+      const included = new Set(parsed.tasks.map(task => task.externalId));
+      for (const taskList of raw.lists) {
+        for (const task of taskList.tasks) {
+          if (task.parent && !task.deleted && !included.has(task.id)) omittedGoogleSubtasks.add(task.id);
+        }
+      }
+    }
+    if (source.type === 'openproject' && source.fields?.includes('timeEntries')) {
+      openProjectEntries = openProjectTimeEntriesByPackage(raw.timeEntries, parsed.tasks);
+    }
+    if (source.type === 'jira' && source.fields?.includes('dependencies')) {
+      const { addJiraSyncDependencies } = require('/models/lib/jiraIssueDependencies');
+      parsed.tasks = addJiraSyncDependencies(raw.issues, parsed.tasks);
+    }
+    if (source.type === 'todoistapi') {
+      if (source.writeBack && source.todoistStateSince) todoistOccurrenceTasks = raw.tasks;
+      const { addTodoistSyncDates } = require('/models/lib/listSyncIssueDueDates');
+      parsed.tasks = addTodoistSyncDates(raw, parsed.tasks, source.fields);
+    }
+    if (source.type === 'asana') {
+      const { addAsanaSyncDates } = require('/models/lib/listSyncIssueDueDates');
+      parsed.tasks = addAsanaSyncDates(raw, parsed.tasks, source.fields);
+    }
+    if (source.type === 'clickupapi') {
+      const { addClickUpSyncDates } = require('/models/lib/clickupApiFormat');
+      parsed.tasks = addClickUpSyncDates(raw, parsed.tasks, source.fields);
+    }
+    if (source.type === 'trellolist') {
+      const { addTrelloSyncDates } = require('/models/lib/trelloListApiFormat');
+      parsed.tasks = addTrelloSyncDates(raw, parsed.tasks, source.fields);
+    }
+    if (source.type === 'planka' && source.fields?.includes('dueDate')) {
+      const { addPlankaSyncDueDates } = require('/models/lib/plankaApiFormat');
+      parsed.tasks = addPlankaSyncDueDates(raw.planka, parsed.tasks);
+    }
+    if (source.type === 'planka' && source.fields?.includes('labels')) {
+      const { addPlankaSyncLabels } = require('/models/lib/plankaApiFormat');
+      parsed.tasks = addPlankaSyncLabels(raw.planka, parsed.tasks);
+    }
+    if (source.type === 'planka' && source.fields?.includes('spentTime')) {
+      const { addPlankaSyncSpentTime } = require('/models/lib/plankaApiFormat');
+      parsed.tasks = addPlankaSyncSpentTime(raw.planka, parsed.tasks);
+    }
+    if (source.type === 'planka' && source.fields?.includes('dueComplete')) {
+      const { addPlankaSyncDueComplete } = require('/models/lib/plankaApiFormat');
+      parsed.tasks = addPlankaSyncDueComplete(raw.planka, parsed.tasks);
+    }
+    if (ISSUE_CALENDAR_DATE_SOURCES.includes(source.type) && source.fields?.includes('dueDate')) {
+      const { addIssueDueDates } = require('/models/lib/listSyncIssueDueDates');
+      parsed.tasks = addIssueDueDates(source.type, raw, parsed.tasks);
+    }
+    if (CALENDAR_START_DATE_SOURCES.includes(source.type) && source.fields?.includes('startDate')) {
+      const { addIssueDueDates } = require('/models/lib/listSyncIssueDueDates');
+      parsed.tasks = addIssueDueDates(source.type, raw, parsed.tasks, 'startDate');
+    }
+    if (source.type === 'googletasks' && source.fields?.includes('dueDate')) {
+      const { dueDate } = require('/models/lib/googletasksApiFormat');
+      if (raw.lists.some(list => list.tasks.some(task => !task.deleted && dueDate(task.due) === undefined))) {
+        throw new Error('Google Tasks returned an invalid due date');
+      }
+      parsed.tasks = parsed.tasks.map(task => ({ ...task, dueDate: task.date_due?.slice(0, 10) || '' }));
+    }
+    if (source.type === 'mstodo') {
+      const { addMicrosoftTodoSyncDates, microsoftTodoSyncDates } = require('/models/lib/mstodoApiFormat');
+      addMicrosoftTodoSyncDates(raw, parsed.tasks, microsoftTodoSyncDates(source.fields));
+    }
     parsed.tasks = addSyncTimeEstimates(addSyncEstimates(parsed.tasks, raw, estimateMapping), raw, timeMappings);
     validateListSyncTasks(parsed?.tasks);
-    if (dryRun || recordCoverage) sourceCoverage = describeSyncSourceCoverage(source.type, raw, source.fields, estimateMapping, timeMappings);
+    if (dryRun || recordCoverage) {
+      const openProjectDetails = source.type === 'openproject' ? {
+        timeEntries: openProjectEntries,
+        hierarchyLinkKeys: parsed.openProjectHierarchyLinkKeys,
+        planningByIssue,
+        tasks: source.fields?.includes('comments') ? parsed.tasks : undefined,
+      } : undefined;
+      sourceCoverage = describeSyncSourceCoverage(source.type, raw, source.fields, estimateMapping, timeMappings, openProjectDetails);
+    }
     if (recordCoverage) await recordCoverage({ ...syncCoverage(parsed, source), source: sourceCoverage });
   } catch (e) {
     await assertCurrent();
@@ -205,18 +336,12 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   const assertLease = assertCurrent;
   assertCurrent = async () => {
     await assertLease();
-    if (Object.keys(timeMappings).length && JSON.stringify(timeMappingIdentities(await readTimeMappings())) !== JSON.stringify(timeMappingIdentities(timeMappings))) {
-      throw new Meteor.Error('sync-time-estimate-changed', 'Time estimate mapping changed. Save Sync settings again.');
-    }
-    if (estimateMapping) {
-      const current = syncEstimateMapping(source, await CustomFields.findOneAsync({
-        _id: estimateMapping.localFieldId, boardIds: list.boardId }));
-      if (current.identity !== estimateMapping.identity) throw new Meteor.Error('sync-estimate-changed',
-        'Estimate field mapping changed. Save Sync settings again.');
-    }
+    await assertTimeMappings();
+    await assertEstimateMapping();
   };
   await assertCurrent();
   const externalTasks = selectSyncTextFields(parsed.tasks, source.fields);
+  const selectedSourceLabels = LABEL_SYNC_SOURCES.includes(source.type) && source.fields?.includes('labels');
 
   // A response fetched for a previous configuration must not start a new
   // reconcile after a source switch or disconnect. Card writes below still
@@ -229,10 +354,13 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   conflictScope = assertConflictAccess ? await assertConflictAccess() : null;
   if (dryRun && conflictScope) return { error: 'Full-list write access is required to preview Sync.' };
 
+  const discussionId = source.type === 'todoistapi' ? todoistDiscussionId(source.projectKey) : null;
+  const discussionMissing = discussionId && !externalTasks.some(task => task.externalId === discussionId);
   const existingCards = (
     await Cards.find({ boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
       ...(conflictScope || {}) }).fetchAsync()
-  ).map(c => ({
+  ).filter(card => (!discussionMissing || card.syncExternalId !== discussionId) &&
+    !omittedGoogleSubtasks.has(card.syncExternalId)).map(c => ({
     _id: c._id,
     syncExternalId: c.syncExternalId,
     syncSourceType: c.syncSourceType,
@@ -243,14 +371,31 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
+    ...(source.type === 'planka' && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
+      dueAt: c.dueAt,
+      dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
+    } : {}),
+    ...(START_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('startDate') ? {
+      startAt: c.startAt,
+      startDate: c.startAt instanceof Date ? c.startAt.toISOString().slice(0, CALENDAR_START_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
+    } : {}),
+    ...(source.type === 'mstodo' && source.fields?.includes('reminderDate') ? {
+      reminderAt: c.reminderAt,
+      reminderDate: c.reminderAt instanceof Date ? c.reminderAt.toISOString() : '',
+    } : {}),
     ...(estimateMapping ? { estimate: cardSyncEstimate(c, estimateMapping) } : {}),
     // Compared and written only when the run maps planning.
     ...(planningFields.length ? { scrum: c.scrum, scrumRevision: c.scrumRevision } : {}),
+    ...(dryRun && openProjectEntries ? { openProjectTimeEntries: c.openProjectTimeEntries, openProjectTimeEntriesOmitted: c.openProjectTimeEntriesOmitted } : {}),
+    ...(dryRun && selectedSourceLabels ? { labelIds: c.labelIds, syncLabelIds: c.syncLabelIds } : {}),
     archived: c.archived,
+    deletedAt: c.deletedAt,
   }));
 
   const merge = planSyncTextMerge(externalTasks, existingCards, estimateMapping, timeMappings);
   const plan = merge.conflicts.length ? null : planListSyncReconcile({ externalTasks: merge.tasks, existingCards });
+  const syncSourceSubtasks = SUBTASK_SYNC_SOURCES.includes(source.type) && source.fields?.includes('subtasks');
   const archiveConflicts = [];
   const creationConflicts = [];
   const creationTargets = new Map();
@@ -260,10 +405,29 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     const byId = new Map(existingCards.map(card => [card._id, card]));
     // Inspect before any writes, including for assigned-only review. Do not
     // reveal subtask identifiers/content: only the visible parent is returned.
+    let deferArchives = false;
+    const incomingIds = syncSourceSubtasks ? new Set(parsed.tasks.map(task => String(task.externalId))) : null;
     for (const cardId of plan.toArchive) {
-      if (await Cards.findOneAsync({ parentId: cardId, archived: { $ne: true }, _id: { $nin: plan.toArchive } },
-        { fields: { _id: 1 } })) archiveConflicts.push({ cardId, externalId: String(byId.get(cardId).syncExternalId), field: 'archive' });
+      const selector = { parentId: cardId, archived: { $ne: true }, _id: { $nin: plan.toArchive } };
+      if (incomingIds && !conflictScope) {
+        const children = await Cards.find(selector, {
+          fields: { boardId: 1, listId: 1, syncSourceKey: 1, syncExternalId: 1, syncParentId: 1 },
+        }).fetchAsync();
+        if (!children.length) continue;
+        if (children.every(child => child.boardId === list.boardId && child.listId === list._id &&
+          child.syncSourceKey === sourceKey && child.syncParentId === cardId && incomingIds.has(child.syncExternalId))) {
+          // Let the subtask phase remove its old edge. The next run can
+          // safely archive that parent through the normal archive path.
+          deferArchives = true;
+          continue;
+        }
+      } else if (!await Cards.findOneAsync(selector, { fields: { _id: 1 } })) {
+        continue;
+      }
+      archiveConflicts.push({ cardId, externalId: String(byId.get(cardId).syncExternalId), field: 'archive' });
     }
+    // Keep the full missing subtree together if any archive must wait.
+    if (deferArchives) plan.toArchive = [];
     if (!conflictScope && !archiveConflicts.length) {
       for (const task of plan.toCreate) {
         const target = await readSyncTarget(ListSyncTargets, list._id, sourceKey, task.externalId);
@@ -278,15 +442,15 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   prepareSyncWrites(plan, merge.baselines);
   // Planning: each issue's sprint and releases in this board's records, the
   // missing records planned with ids derived from their source, and each
-  // card's planning merged against its baseline. Only the records a planned
-  // card change names are made, and only when the run writes.
+  // card's planning merged against its baseline. An explicitly selected project
+  // catalog can also supply records independently of card assignments.
   const creationPlanning = new Map();
   let planningCreate = [];
   if (plan && !conflicts.length && planningFields.length) {
     const { resolved, create } = resolvePlanningRecords({ boardId: list.boardId, system: source.type,
-      origin: normalizeSyncSource(source).url, records: planningRecords(planningByIssue),
+      origin: normalizeSyncSource(source).url, records: [...projectPlanning, ...planningRecords(planningByIssue)],
       existing: await readBoardPlanningRecords(list.boardId) });
-    const named = new Set();
+    const named = new Set(projectPlanning.map(record => resolved.get(`${record.kind}:${record.recordId}`)._id));
     const nameRecords = scrum => {
       if (scrum.sprintId) named.add(scrum.sprintId);
       for (const id of scrum.releaseIds || []) named.add(id);
@@ -315,12 +479,25 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     planningCreate = create.filter(row => named.has(row.document._id));
   }
   if (dryRun) {
+    const hierarchy = plan && source.type === 'openproject' && source.fields?.includes('openProjectHierarchy') &&
+      (await Boards.findOneAsync(list.boardId))?.hasAdmin(currentSyncActor())
+      ? await previewOpenProjectHierarchySelections(list.boardId, parsed.tasks, existingCards, plan) : undefined;
+    const issueLabels = selectedSourceLabels ? previewIssueLabels(parsed.tasks, source.type,
+      (await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }))?.labels) : undefined;
+    const mirroredComments = plan && source.fields?.includes('comments') && Object.hasOwn(MIRRORED_COMMENT_IDS, source.type)
+      ? previewMirroredComments(parsed.tasks, existingCards, await CardComments.find({
+        boardId: list.boardId, cardId: { $in: existingCards.map(card => card._id) },
+        $or: [{ syncCommentId: { $exists: true } }, { jiraSentCommentId: { $exists: true } }, { jiraCommentDeliveryId: { $exists: true } },
+          { openProjectSentCommentId: { $exists: true } }],
+      }, { fields: { cardId: 1, syncCommentId: 1, jiraSentCommentId: 1, jiraCommentDeliveryId: 1,
+        openProjectSentCommentId: 1, text: 1, openProjectActivityDetailLengths: 1, openProjectJournal: 1 } }).fetchAsync(), source.type)
+      : undefined;
     await assertCurrent();
     if (assertConflictAccess && await assertConflictAccess()) return { error: 'Your card access changed. Run preview again.' };
     if (!await Lists.findOneAsync(listSelector)) return { error: 'Sync settings changed. Run preview again.' };
     const cardsById = new Map(existingCards.map(card => [card._id, card]));
     const tasksById = new Map(externalTasks.map(task => [String(task.externalId), task]));
-    return { preview: describeSyncPreview({ plan, cards: existingCards,
+    return { preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, mirroredComments, hierarchy,
       coverage: { ...syncCoverage(parsed, source), source: sourceCoverage }, blocked: conflicts.length > 0 }),
       conflicts: conflicts.slice(0, 50).map(conflict => describeSyncConflict(conflict,
         cardsById.get(conflict.cardId), tasksById.get(conflict.externalId), list, sourceKey, existingCards)) };
@@ -382,13 +559,145 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   // "Comments, labels, state and files" (server/lib/listSyncIssueDetails.js),
   // after the run succeeded: its own step, so a failure in it is recorded and
   // retried next run, and never undoes the title / description sync.
-  const withIssueDetails = async (result) => {
-    if (!source.issueDetails) return result;
+  const withSourceDetails = async (result) => {
+    const dependencies = DEPENDENCY_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dependencies');
+    const subtasks = syncSourceSubtasks;
+    const steps = [];
+    if (source.type === 'openproject' && source.fields?.includes('openProjectHierarchy')) {
+      steps.push(['hierarchyFieldsRefreshed', async () => {
+        const assertHierarchyAccess = async () => {
+          await assertCurrent();
+          const currentBoard = await Boards.findOneAsync(list.boardId);
+          if (!runActor || !currentBoard?.hasAdmin(runActor)) throw new Meteor.Error('not-authorized');
+        };
+        await assertHierarchyAccess();
+        const refreshed = new Map();
+        const matches = await matchingOpenProjectHierarchyFields(list.boardId, parsed.tasks);
+        for (const { source: field, destination } of matches) {
+          const merged = await mergeOpenProjectHierarchyChoices(list.boardId, field, destination, assertHierarchyAccess);
+          if (merged?.settings?.dropdownItems?.every(option =>
+            option.openProjectHref?.startsWith('/api/v3/custom_field_items/'))) refreshed.set(field.name, merged);
+        }
+        result = { ...result, hierarchyCardsUpdated: await syncOpenProjectHierarchySelections({
+          list, sourceKey, tasks: parsed.tasks, definitions: refreshed, assertCurrent: assertHierarchyAccess,
+        }) };
+        return refreshed.size;
+      }, 'OpenProject hierarchy choices did not finish. Retry Sync.']);
+    }
+    if (openProjectEntries) {
+      steps.push(['timeEntriesUpdated', async () => {
+        let updated = 0;
+        const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, syncSourceType: 'openproject' };
+        const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...openProjectEntries.keys()] } }, {
+          fields: { syncExternalId: 1, openProjectTimeEntries: 1, openProjectTimeEntriesOmitted: 1 },
+        }).fetchAsync();
+        for (const card of cards) {
+          const entries = openProjectEntries.get(card.syncExternalId);
+          if (!entries || sameOpenProjectTimeEntries(card, entries)) continue;
+          await assertCurrent();
+          const modified = await Cards.updateAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId },
+            { $set: { openProjectTimeEntries: entries.entries, openProjectTimeEntriesOmitted: entries.omitted } }, SYNC_TEXT_WRITE_OPTIONS);
+          if (!modified) throw new Error('The synced card moved.');
+          updated++;
+        }
+        return updated;
+      }, 'OpenProject time entries did not finish; the next Sync tries again.']);
+    }
+    if (source.type === 'jira' && source.fields?.includes('jiraHistory')) {
+      steps.push(['jiraHistoryUpdated', async () => {
+        const histories = new Map(parsed.tasks.filter(task => Array.isArray(task.jiraHistory))
+          .map(task => [task.externalId, task.jiraHistory]));
+        if (!histories.size) return 0;
+        const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey,
+          syncSourceType: 'jira', archived: false, deletedAt: null };
+        const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...histories.keys()] } }, {
+          fields: { syncExternalId: 1, jiraIssueHistory: 1 },
+        }).fetchAsync();
+        const { isDeepStrictEqual } = require('node:util');
+        let updated = 0;
+        for (const card of cards) {
+          const history = histories.get(card.syncExternalId);
+          if (isDeepStrictEqual(history, card.jiraIssueHistory || [])) continue;
+          await assertCurrent();
+          const modified = await Cards.updateAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId },
+            history.length ? { $set: { jiraIssueHistory: history } } : { $unset: { jiraIssueHistory: '' } },
+            SYNC_TEXT_WRITE_OPTIONS);
+          if (!modified) throw new Error('The synced card moved.');
+          updated += 1;
+        }
+        return updated;
+      }, 'Jira history did not finish; the next Sync tries again.']);
+    }
+    if (jiraVoterSnapshots?.size) {
+      steps.push(['jiraVotersUpdated', async () => {
+        const members = (await Boards.findOneAsync(list.boardId))?.members || [];
+        const memberIds = members.filter(member => member?.isActive === true).map(member => member.userId);
+        const users = await Meteor.users.find({ _id: { $in: memberIds } }, {
+          fields: { username: 1, emails: 1 },
+        }).fetchAsync();
+        const cloud = isJiraCloud(source.url);
+        const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey,
+          syncSourceType: 'jira', archived: false, deletedAt: null };
+        const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...jiraVoterSnapshots.keys()] } }, {
+          fields: { syncExternalId: 1, jiraSyncedVoterIds: 1 },
+        }).fetchAsync();
+        let updated = 0;
+        for (const card of cards) {
+          const ids = jiraSyncVoterMembers(jiraVoterSnapshots.get(card.syncExternalId), members, users, cloud);
+          if (JSON.stringify(ids) === JSON.stringify(card.jiraSyncedVoterIds || [])) continue;
+          await assertCurrent();
+          const modified = await Cards.updateAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId },
+            ids.length ? { $set: { jiraSyncedVoterIds: ids } } : { $unset: { jiraSyncedVoterIds: '' } });
+          if (!modified) throw new Error('The synced card moved.');
+          updated += 1;
+        }
+        return updated;
+      }, 'Jira voters did not finish; the next Sync tries again.']);
+    }
+    if (todoistOccurrenceTasks) steps.push(['todoistOccurrencesUpdated',
+      ({ list, sourceKey, assertCurrent }) => syncTodoistOccurrences({
+        list, sourceKey, source, sourceTasks: todoistOccurrenceTasks, assertCurrent,
+      }), 'Todoist occurrences did not finish; the next Sync tries again.']);
+    if (dependencies) steps.push(['dependenciesUpdated', syncDependencies, 'Dependencies did not finish; the next Sync tries again.']);
+    if (subtasks) steps.push(['subtasksUpdated',
+      options => syncSubtasks({ ...options, googleTaskParentSince: source.googleTaskParentWriteBackSince }),
+      'Subtasks did not finish; review the card hierarchy before retrying Sync.']);
+    if (source.type === 'googletasks' && source.fields?.includes('taskOrder')) {
+      steps.push(['taskOrderUpdated',
+        options => syncGoogleTaskOrder({ ...options, since: source.googleTaskOrderWriteBackSince }),
+        'Task order did not finish; the next Sync tries again.']);
+    }
+    for (const [field, run, error] of steps) {
+      try {
+        const changed = await run({ list, sourceKey, tasks: parsed.tasks, assertCurrent, preserveMissing: source.type !== 'asana' });
+        result = { ...result, [field]: changed };
+      } catch (e) {
+        if (e instanceof Meteor.Error) throw e;
+        await assertCurrent();
+        const statusSelector = { ...listSelector, 'syncSource.lastSyncedAt': now };
+        delete statusSelector.syncSource;
+        await Lists.updateAsync(statusSelector, { $set: { 'syncSource.lastSyncError': error } });
+        return { ...result, error };
+      }
+    }
+    const selectedComments = COMMENT_SYNC_SOURCES.includes(source.type) && source.fields?.includes('comments');
+    const selectedLabels = selectedSourceLabels;
+    if (!source.issueDetails && !selectedComments && !selectedLabels) return result;
     try {
       await assertCurrent();
-      const details = await syncIssueDetails({ list, source, sourceKey, tasks: parsed.tasks, actorId: runActor });
+      const details = await syncIssueDetails({ list, source, sourceKey, tasks: parsed.tasks, actorId: runActor, assertCurrent, jiraLabelSnapshots, msTodoLabelSnapshots, plankaLabelSnapshots });
       return { ...result, details };
     } catch (e) {
+      if (selectedComments || selectedLabels) {
+        if (e instanceof Meteor.Error) throw e;
+        await assertCurrent();
+        const error = selectedLabels ? 'Source labels or comments did not finish; the next Sync tries again.'
+          : 'Task comments did not finish; the next Sync tries again.';
+        const statusSelector = { ...listSelector, 'syncSource.lastSyncedAt': now };
+        delete statusSelector.syncSource;
+        await Lists.updateAsync(statusSelector, { $set: { 'syncSource.lastSyncError': error } });
+        return { ...result, error };
+      }
       console.error('listSync: issue details stopped for list', list._id, String((e && (e.code || e.message)) || e).slice(0, 120));
       await Lists.updateAsync(listSelector, { $set: { 'syncSource.lastSyncError':
         'Comments, labels, state and files did not finish; the next Sync tries again.' } });
@@ -411,10 +720,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   const swimlaneId = plan.toCreate.length ? list.swimlaneId || (board && (await board.getDefaultSwimlineAsync())._id) || '' : '';
   const creationDocument = (task, cardId) => ({
     _id: cardId,
-    title: task.title || 'Imported item',
+    title: task.title || (task.externalId === discussionId ? parsed.board.name : 'Imported item'),
     description: task.description || '',
     ...(task.spentTime !== undefined ? { spentTime: task.spentTime } : {}),
-    ...syncValueChanges(Object.fromEntries(['estimate', ...Object.keys(TIME_FIELDS)].filter(field => task[field] !== undefined).map(field => [field, task[field]])), null, estimateMapping, timeMappings),
+    ...syncValueChanges(Object.fromEntries(['estimate', 'dueDate', 'startDate', 'reminderDate', 'dueComplete', ...MAPPED_FIELDS].filter(field => task[field] !== undefined).map(field => [field, task[field]])), null, estimateMapping, timeMappings),
     listId: list._id,
     swimlaneId,
     boardId: list.boardId,
@@ -425,6 +734,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     syncSourceKey: sourceKey,
     syncLastSource: {
       ...syncTimeBaseline(task, timeMappings),
+      ...(task.dueDate !== undefined ? { dueDate: task.dueDate } : {}),
+      ...(task.dueComplete !== undefined ? { dueComplete: task.dueComplete } : {}),
+      ...(task.startDate !== undefined ? { startDate: task.startDate } : {}),
+      ...(task.reminderDate !== undefined ? { reminderDate: task.reminderDate } : {}),
       ...(task.title !== undefined ? { title: task.title } : {}),
       ...(task.description !== undefined ? { description: task.description } : {}),
       ...(task.spentTime !== undefined ? { spentTime: task.spentTime } : {}),
@@ -472,7 +785,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     await Lists.updateAsync(listSelector, {
       $set: { 'syncSource.lastSyncedAt': now, 'syncSource.lastSyncError': '' },
     });
-    return withIssueDetails({ created: plan.toCreate.length, updated: plan.toUpdate.length, archived: plan.toArchive.length, durable: true,
+    return withSourceDetails({ created: plan.toCreate.length, updated: plan.toUpdate.length, archived: plan.toArchive.length, durable: true,
       ...(planningSkipped ? { planningSkipped } : {}) });
   }
 
@@ -527,7 +840,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     const previous = existingById.get(cardId);
     await assertCurrent();
     const changed = await fieldReadContext.exit(() => Cards.updateAsync(syncTextSelector(previous, list.boardId, list._id), {
-      $set: { archived: true, archivedAt: now },
+      $set: { archived: true, archivedAt: now,
+        ...(['todoistapi', 'googletasks', 'mstodo', 'trellolist'].includes(source.type) ? { syncArchivedFromSourceAt: now } : {}) },
     }));
     if (!changed) {
       const error = 'Sync card changed while archiving; retry sync.';
@@ -542,7 +856,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     $set: { 'syncSource.lastSyncedAt': now, 'syncSource.lastSyncError': '' },
   });
 
-  return withIssueDetails({
+  return withSourceDetails({
     created: plan.toCreate.length,
     updated: plan.toUpdate.length,
     archived: plan.toArchive.length,

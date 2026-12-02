@@ -33,6 +33,15 @@ test('labels: sync replaces only what it added; labels added in WeKan stay', () 
   assert.deepStrictEqual(same.set, {});
 });
 
+test('Jira keeps local ownership when the remote and local labels match', () => {
+  const labelIdByName = new Map([['shared', 'L-local'], ['remote', 'L-remote']]);
+  assert.deepEqual(d.planIssueLabels({ labelIds: ['L-local'] }, ['shared', 'remote'], labelIdByName, true), {
+    labelIds: ['L-local', 'L-remote'], syncLabelIds: ['L-remote'],
+  });
+  assert.deepEqual(d.planIssueLabels({ labelIds: ['L-local', 'L-remote'], syncLabelIds: ['L-remote'] },
+    [], labelIdByName, true), { labelIds: ['L-local'], syncLabelIds: [] });
+});
+
 test('state follows the tracker', () => {
   const plan = d.planIssueDetails({ card: { syncIssueState: 'open' }, task: { column_name: 'Closed' }, labelIdByName });
   assert.strictEqual(plan.set.syncIssueState, 'closed');
@@ -93,9 +102,11 @@ test('fetch: comments only when asked, Gitea without pull requests, rate limit w
 });
 
 test('apply: after a successful run only, never fatal, through hooked collections', () => {
-  assert.strictEqual((sync.match(/return withIssueDetails\(\{/g) || []).length, 2, 'both success paths');
-  assert.match(sync, /if \(!source\.issueDetails\) return result;/);
-  assert.doesNotMatch(apply, /\.direct\./, 'history and undo see every write');
+  assert.strictEqual((sync.match(/return withSourceDetails\(\{/g) || []).length, 2, 'both success paths');
+  assert.match(sync, /if \(!source\.issueDetails && !selectedComments && !selectedLabels\) return result;/);
+  assert.doesNotMatch(apply, /Cards\.direct\./, 'card changes still use the history hooks');
+  assert.match(apply, /if \(mirrorsComments\)[\s\S]*?CardComments\.direct\.updateAsync/);
+  assert.match(apply, /plan\.removeComments[\s\S]*?CardComments\.direct\.removeAsync/);
   assert.match(apply, /fetchImportedAttachment\(file\.url\)/);
   assert.match(apply, /Attachments\.writeAsync\(downloaded\.buffer, \{[\s\S]*?syncUrl: file\.url[\s\S]*?\}, true\)/);
 });
@@ -113,4 +124,28 @@ test('a synced issue is not closed from WeKan (the sync would see it gone)', () 
   assert.strictEqual(vcs.issueState({ syncIssueState: 'open' }, 'Closed'), 'open');
 });
 
+test('OpenProject repairs missing detail boundaries and clears them when the source removes details', () => {
+  const stored = { _id: 'note', syncCommentId: '4', text: 'Same note' };
+  const task = { comments: [{ externalId: 4, text: 'Same note', openProjectActivityDetails: ['change'] }] };
+  assert.deepStrictEqual(d.planIssueComments(task, [stored], 'openproject').updateComments,
+    [{ _id: 'note', text: 'Same note', openProjectActivityDetailLengths: [6] }]);
+  const updated = { ...stored, openProjectActivityDetailLengths: [6] };
+  assert.deepStrictEqual(d.planIssueComments(task, [updated], 'openproject').updateComments, []);
+  const plain = { comments: [{ externalId: 4, text: 'Same note' }] };
+  assert.deepStrictEqual(d.planIssueComments(plain, [updated], 'openproject').updateComments,
+    [{ _id: 'note', text: 'Same note', openProjectActivityDetailLengths: [] }]);
+});
+
 console.log(`# ${passed} passed`);
+
+test('OpenProject journal metadata backfills, updates and clears with the source note', () => {
+  const prior = { _id: 'note', syncCommentId: '4', text: 'Public note' };
+  const journal = { id: '4', comment: 'Public note', details: ['Changed status'] };
+  const task = { comments: [{ externalId: 4, text: prior.text, openProjectJournal: journal }] };
+  assert.deepStrictEqual(d.planIssueComments(task, [prior], 'openproject').updateComments,
+    [{ _id: 'note', text: prior.text, openProjectJournal: journal }]);
+  const stored = { ...prior, openProjectJournal: { details: journal.details, comment: journal.comment, id: journal.id } };
+  assert.deepStrictEqual(d.planIssueComments(task, [stored], 'openproject').updateComments, []);
+  assert.deepStrictEqual(d.planIssueComments({ comments: [{ externalId: 4, text: prior.text }] },
+    [stored], 'openproject').updateComments, [{ _id: 'note', text: prior.text, openProjectJournal: null }]);
+});

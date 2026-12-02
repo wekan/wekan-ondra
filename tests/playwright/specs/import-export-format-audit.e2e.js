@@ -189,7 +189,7 @@ test('zenkit: API entries import stages, checklists, fields and hierarchy', asyn
   } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
 });
 
-test('openproject: parent hierarchy and relations link the imported cards', async ({ loggedInPage: page }) => {
+test('openproject: parent hierarchy and relations link the imported cards', async ({ loggedInPage: page, user }) => {
   const wp = (id, subject, extra = {}) => ({ id, subject, _links: { status: { title: 'Open' }, ...extra.links }, ...extra.body });
   const doc = { _embedded: { elements: [
     wp(10, 'Epic parent', { body: { description: { raw: 'Parent notes' }, dueDate: '2026-10-10',
@@ -197,7 +197,7 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
         _links: { user: { title: 'op-user' } } }] } } }),
     wp(11, 'Child item', {
       links: { parent: { href: '/api/v3/work_packages/10' } },
-      body: { _embedded: { relations: { elements: [
+      body: { updatedAt: '2026-10-09T13:00:00Z', _embedded: { relations: { elements: [
         { type: 'blocks', _links: { from: { href: '/api/v3/work_packages/11' }, to: { href: '/api/v3/work_packages/12' } } },
       ] } } },
     }),
@@ -213,6 +213,7 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
     const card = title => db.findOne('cards', { boardId, title });
     const [parent, child, blocked] = ['Epic parent', 'Child item', 'Blocked item'].map(card);
     expect(child.parentId).toBe(parent._id);
+    expect(child.modifiedAt).toBe('2026-10-09T13:00:00.000Z');
     expect(blocked.parentId || '').toBe('');
     expect(parent.parentId || '').toBe('');
     expect(child.cardDependencies.map(d => [d.cardId, d.type])).toEqual([[blocked._id, 'blocks']]);
@@ -224,7 +225,8 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
     const anchor = page.locator('.js-pop-over a[href*="/export/openproject?"]');
     await expect(anchor).toBeVisible();
     const href = (await anchor.getAttribute('href')).split('?')[0];
-    const response = await page.request.get(`${href}?fields=description,dates,comments,people,subtasks`);
+    const requestExport = fields => page.request.get(`${href}?fields=${fields}&authToken=${encodeURIComponent(user.token)}`);
+    const response = await requestExport('description,dates,comments,people,subtasks');
     expect(response.status()).toBe(200);
     const { _embedded: { elements } } = await response.json();
     const exported = elements.find(item => item.subject === 'Epic parent');
@@ -237,7 +239,7 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
       _type: 'Activity::Comment', comment: { raw: 'Parent comment' }, _links: { user: { title: author.username } },
     });
     expect(exportedChild._links).toMatchObject({ status: { title: 'Open' }, parent: { href: `/api/v3/work_packages/${exported.id}` } });
-    const filtered = await page.request.get(`${href}?fields=description`);
+    const filtered = await requestExport('description');
     expect(filtered.status()).toBe(200);
     const selected = (await filtered.json())._embedded.elements;
     expect(selected.find(item => item.subject === 'Epic parent')._embedded).toBeUndefined();
@@ -1253,8 +1255,12 @@ test('Jira: the board menu exports issue fields and honors field selection', asy
   await page.locator('.js-pop-over .js-export-board').click();
   const anchor = page.locator('.js-pop-over a[href*="/export/jira?"]');
   await expect(anchor).toBeVisible();
-  const href = (await anchor.getAttribute('href')).split('?')[0];
-  const response = await page.request.get(`${href}?fields=description,dates,checklists`);
+  const downloaded = page.waitForEvent('download');
+  await anchor.click();
+  expect((await downloaded).suggestedFilename()).toMatch(/-jira\.json$/);
+  const href = new URL(await anchor.getAttribute('href'), page.url());
+  href.searchParams.set('fields', 'description,dates,checklists');
+  const response = await page.request.get(href.toString());
   expect(response.status()).toBe(200);
   const { issues } = await response.json();
   const { key, fields } = issues.find(issue => issue.fields.summary === 'Alpha Card');
@@ -1266,7 +1272,8 @@ test('Jira: the board menu exports issue fields and honors field selection', asy
   });
   expect(new Date(fields.duedate).toISOString().slice(0, 10)).toBe('2026-10-10');
   expect(fields.reporter).toBeUndefined();
-  const filtered = await page.request.get(`${href}?fields=description`);
+  href.searchParams.set('fields', 'description');
+  const filtered = await page.request.get(href.toString());
   expect(filtered.status()).toBe(200);
   const selected = (await filtered.json()).issues.find(issue => issue.key === key).fields;
   for (const name of ['timetracking', 'duedate', 'subtasks']) expect(selected).not.toHaveProperty(name);
@@ -1381,7 +1388,18 @@ test('Import many boards: several files and a .zip of them become one board each
   const titles = ['Many A', 'Many B', 'Many C'];
   try {
     await navigateInApp(page, '/import/markdown');
+    await page.evaluate(() => {
+      const readFile = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        if (this.name === 'unreadable.md') {
+          File.prototype.arrayBuffer = readFile;
+          return Promise.reject(new Error('File is no longer available'));
+        }
+        return readFile.call(this);
+      };
+    });
     await page.locator('.js-import-many-files').setInputFiles([
+      { name: 'unreadable.md', mimeType: 'text/markdown', buffer: Buffer.from('# Unreadable') },
       { name: 'a.md', mimeType: 'text/markdown', buffer: Buffer.from(`# ${titles[0]}\n\n## To Do\n\n- [ ] ${expected.title}\n`) },
       { name: 'more.zip', mimeType: 'application/zip', buffer: Buffer.from(zipSync({
         'b.md': strToU8(`# ${titles[1]}\n\n## To Do\n\n- [ ] One\n`),
@@ -1392,9 +1410,16 @@ test('Import many boards: several files and a .zip of them become one board each
     ]);
     await page.locator('.js-import-without-mapping').click();
     const results = page.locator('.js-import-many-results li');
-    await expect(results).toHaveCount(4, { timeout: 60_000 });
+    await expect(results).toHaveCount(5, { timeout: 60_000 });
     await expect(page.locator('.js-import-many-results li.is-imported')).toHaveCount(3);
-    await expect(page.locator('.js-import-many-results li.is-failed')).toContainText('broken.md');
+    const boardId = db.findOne('boards', { title: titles[0] })._id;
+    await expect(results.filter({ hasText: 'a.md' }).getByRole('link', { name: 'Open the board' }))
+      .toHaveAttribute('href', `/b/${boardId}/board`);
+    await expect(page.locator('.js-import-many-results li.is-failed a')).toHaveCount(0);
+    await expect(results.filter({ hasText: 'broken.md' })).toHaveClass(/is-failed/);
+    const unreadable = results.filter({ hasText: 'unreadable.md' });
+    await expect(unreadable).toHaveClass(/is-failed/);
+    await expect(unreadable).toContainText('File is no longer available');
     for (const title of titles) expect(db.find('boards', { title })).toHaveLength(1);
     expect(db.find('cards', { boardId: db.findOne('boards', { title: titles[0] })._id }).map(c => c.title)).toEqual([expected.title]);
     await page.locator('.js-import-many-all-boards').click();
@@ -1407,10 +1432,50 @@ test('Import many boards: several files and a .zip of them become one board each
 // "Export all boards" (server/routes/exportAllBoards.js): Excel is one
 // workbook with a sheet per board named after it; another format is a .zip
 // with a file per board; another user's token gets none of them.
+test('WeKan bulk ZIP imports each exported board, including Unicode filenames', async ({ boardPage: page, board, user }) => {
+  const { unzipSync } = require('../../../node_modules/fflate');
+  const unicodeTitle = `進行中-${db.uid('bulk')}`;
+  const unicodeFilename = `${unicodeTitle}.json`;
+  const extra = db.seedBoard({ ownerId: user.id, title: unicodeTitle });
+  const originalIds = [board.boardId, extra.boardId];
+  const titles = originalIds.map(_id => db.findOne('boards', { _id }).title);
+  const importedTitles = titles.map(title => `${title} [1]`);
+  const importedBoards = () => db.find('boards', { title: { $in: importedTitles }, 'members.userId': user.id });
+  try {
+    const response = await page.request.get('/api/export-all-boards/wekan', {
+      params: { authToken: user.token, boardIds: originalIds.join(',') },
+    });
+    expect(response.status()).toBe(200);
+    const archive = await response.body();
+    expect(Object.keys(unzipSync(new Uint8Array(archive)))).toContain(unicodeFilename);
+
+    await navigateInApp(page, '/import/wekan');
+    await page.locator('.js-import-many-files').setInputFiles({
+      name: 'wekan-boards-wekan.zip', mimeType: 'application/zip', buffer: archive,
+    });
+    await page.locator('.js-import-without-mapping').click();
+    const results = page.locator('.js-import-many-results li');
+    await expect(results).toHaveCount(2, { timeout: 60_000 });
+    await expect(results.filter({ hasText: unicodeFilename })).toHaveClass(/is-imported/);
+    await expect(page.locator('.js-import-many-results li.is-imported')).toHaveCount(2);
+    expect(importedBoards().map(imported => imported.title).sort()).toEqual([...importedTitles].sort());
+    const imported = importedBoards().find(candidate => candidate.title === importedTitles[0]);
+    expect(db.find('cards', { boardId: imported._id }).map(card => card.title)).toContain('Alpha Card');
+  } finally {
+    db.cleanup({ boardIds: [extra.boardId, ...importedBoards().map(imported => imported._id)] });
+  }
+});
+
 test('Export all boards: one workbook with a sheet per board, or a .zip with a file per board', async ({ boardPage: page, board, user, user2 }) => {
   const ExcelJS = require('../../../node_modules/@wekanteam/exceljs');
   const { unzipSync } = require('../../../node_modules/fflate');
   const extra = db.seedBoard({ ownerId: user.id, title: 'Second: board' });
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const fieldId = db.uid('excel-field');
+  const choice = { _id: db.uid('excel-choice'), name: 'Ready, pending review' };
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], name: 'Release-stage',
+    type: 'dropdownMultiSelect', settings: { dropdownItems: [choice] } });
+  db.updateOne('cards', { _id: card._id }, { $set: { customFields: [{ _id: fieldId, value: [choice._id] }] } });
   try {
     // The All Boards sidebar offers it, each format a download link.
     await navigateInApp(page, '/');
@@ -1419,6 +1484,8 @@ test('Export all boards: one workbook with a sheet per board, or a .zip with a f
     await settings.click();
     await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/excel"]')).toBeVisible();
     await expect(page.locator('a.export-all-boards-format[href$="/api/export-all-boards/wrike"], a.export-all-boards-format[href*="/api/export-all-boards/wrike?"]')).toBeVisible();
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/trello?"]')).toBeVisible();
+    await expect(page.locator('a.export-all-boards-format[href*="/api/export-all-boards/trellozip"]')).toHaveCount(0);
     const wrike = await page.request.get(`/api/export-all-boards/wrike?boardIds=${board.boardId}`);
     expect(wrike.status()).toBe(200);
     const [wrikeFile] = Object.values(unzipSync(new Uint8Array(await wrike.body())));
@@ -1434,6 +1501,19 @@ test('Export all boards: one workbook with a sheet per board, or a .zip with a f
     const sheets = workbook.worksheets.map(sheet => sheet.name);
     expect(sheets).toEqual(expect.arrayContaining([db.findOne('boards', { _id: board.boardId }).title.slice(0, 31), 'Second board']));
     expect(sheets).not.toContain('Activities');
+    const boardTitle = db.findOne('boards', { _id: board.boardId }).title.slice(0, 31);
+    const cells = workbook.getWorksheet(boardTitle).getSheetValues().flat();
+    expect(cells).toContainEqual(expect.stringContaining('Release-stage'));
+    expect(cells).toContain(JSON.stringify([choice.name]));
+    const filtered = await page.request.get('/api/export-all-boards/excel', {
+      params: { authToken: user.token, boardIds: board.boardId, fields: 'description' },
+    });
+    expect(filtered.status()).toBe(200);
+    const filteredBook = new ExcelJS.Workbook();
+    await filteredBook.xlsx.load(await filtered.body());
+    const filteredCells = filteredBook.getWorksheet(boardTitle).getSheetValues().flat();
+    expect(filteredCells).toContain('Alpha Card');
+    expect(filteredCells).not.toContainEqual(expect.stringContaining('Release-stage'));
     const zip = await page.request.get(`/api/export-all-boards/markdown?authToken=${encodeURIComponent(user.token)}&boardIds=${board.boardId},${extra.boardId}`);
     expect(zip.status()).toBe(200);
     const files = Object.keys(unzipSync(new Uint8Array(await zip.body())));
@@ -2497,6 +2577,34 @@ function vikunjaExportZip() {
   };
   return Buffer.from(zipSync({ 'data.json': strToU8(JSON.stringify([project])), 'filters.json': strToU8('[]'), VERSION: strToU8('v1.0.0') }));
 }
+
+test('Vikunja: a renamed bulk ZIP imports each board', async ({ boardPage: page, board, user }) => {
+  const title = `進行中-${db.uid('bulk')}`;
+  const extra = db.seedBoard({ ownerId: user.id, title, cardTitlesPerList: [['Alpha Card']] });
+  const originalIds = [board.boardId, extra.boardId];
+  const before = db.find('boards', { 'members.userId': user.id }).map(item => item._id);
+  const imports = () => db.find('boards', { 'members.userId': user.id, _id: { $nin: before } });
+  try {
+    const response = await page.request.get('/api/export-all-boards/vikunja', {
+      params: { authToken: user.token, boardIds: originalIds.join(',') },
+    });
+    expect(response.status()).toBe(200);
+    await navigateInApp(page, '/import/vikunja');
+    await page.locator('.js-import-many-files').setInputFiles({
+      name: 'Renamed backup.zip', mimeType: 'application/zip', buffer: await response.body(),
+    });
+    await page.locator('.js-import-without-mapping').click();
+    const results = page.locator('.js-import-many-results li.is-imported');
+    await expect(results).toHaveCount(2, { timeout: 60_000 });
+    await expect(results.filter({ hasText: `${title}.zip` })).toBeVisible();
+    expect(imports()).toHaveLength(2);
+    for (const imported of imports()) {
+      expect(db.find('cards', { boardId: imported._id }).map(card => card.title)).toContain('Alpha Card');
+    }
+  } finally {
+    db.cleanup({ boardIds: [extra.boardId, ...imports().map(imported => imported._id)] });
+  }
+});
 
 test('Vikunja: an export .zip imports through the page with its buckets, checklist, comment, fields and parent', async ({ loggedInPage: page }) => {
   let boardId;

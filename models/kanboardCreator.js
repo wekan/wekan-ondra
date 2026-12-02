@@ -13,6 +13,7 @@ import {
   planImportedLabels,
   planImportedLinks,
   planImportedTask,
+  importedDate,
 } from '/models/lib/importedTaskPlan';
 import { normalizeDependency } from '/models/metadata/dependencies';
 const { normalizeScrumTransfer } = require('./lib/scrumTransfer');
@@ -228,7 +229,7 @@ export class KanboardCreator {
     const board = await ReactiveCache.getBoard(boardId);
     const firstSwimlane = Object.values(this.swimlanes)[0];
     const tasks = this._tasks(data);
-    const fieldIds = await this.createCustomFields(tasks, boardId);
+    const fieldIds = await this.createCustomFields(tasks, boardId, data.openProjectChoiceCatalogs);
     const cardIds = this.cardIds;
     for (let index = 0; index < tasks.length; index += 1) {
       const task = tasks[index];
@@ -262,8 +263,15 @@ export class KanboardCreator {
       const values = importedCustomFieldValues(task, this.customFieldPlan)
         .map(({ name, value }) => ({ _id: fieldIds[name], value }));
       if (values.length) cardToCreate.customFields = values;
-      const cardId = await writeImportedEntity(Cards, cardToCreate);
+      const cardId = await writeImportedEntity(Cards, cardToCreate, { preserveModifiedAt: true });
       cardIds[index] = cardId;
+      if (Meteor.isServer && task.worklogs?.length) {
+        const TimeEntries = require('/models/timeEntries').default;
+        const { jiraTimeEntries } = require('/models/lib/jiraTimeEntries');
+        for (const entry of jiraTimeEntries(task.worklogs, this.members, cardToCreate.spentTime)) {
+          await TimeEntries.insertAsync({ ...entry, cardId, boardId });
+        }
+      }
       // Subtasks of many sources arrive as checklists.
       await insertImportedChecklists(plan.checklists, { boardId, cardId, now: this._now() });
       await insertImportedComments(plan.comments, { boardId, cardId, now: this._now(), importerId: this._user() });
@@ -316,14 +324,15 @@ export class KanboardCreator {
   }
 
   // One board custom field per source field name (see planImportedCustomFields).
-  async createCustomFields(tasks, boardId) {
-    const customFieldPlan = planImportedCustomFields(tasks);
+  async createCustomFields(tasks, boardId, openProjectChoiceCatalogs) {
+    const fieldSources = openProjectChoiceCatalogs ? [...tasks, { custom_fields: {}, openProjectChoiceCatalogs }] : tasks;
+    const customFieldPlan = planImportedCustomFields(fieldSources);
     this.customFieldPlan = customFieldPlan.fields;
     this.losses.push(...customFieldPlan.unsupported);
     const ids = this.customFieldIds;
     for (const field of this.customFieldPlan) {
       ids[field.name] = await writeImportedEntity(CustomFields, {
-        boardIds: [boardId], name: field.name, type: field.type, settings: {},
+        boardIds: [boardId], name: field.name, type: field.type, settings: field.settings || {},
         showOnCard: false, automaticallyOnCard: false, alwaysOnCard: false,
         showLabelOnMiniCard: false, createdAt: this._now(),
       });
@@ -337,12 +346,13 @@ export class KanboardCreator {
     const { parents, dependencies, unsupported } = planImportedLinks(tasks);
     this.losses.push(...unsupported);
     for (const { index, parent } of parents) {
-      await Cards.direct.updateAsync(cardIds[index], { $set: { parentId: cardIds[parent] } });
+      await Cards.direct.updateAsync(cardIds[index], { $set: { parentId: cardIds[parent] } },
+        { getAutoValues: !importedDate(tasks[index].date_modified) });
     }
     for (const { index, deps } of dependencies) {
       await Cards.direct.updateAsync(cardIds[index], { $set: {
         cardDependencies: deps.map(dep => normalizeDependency({ cardId: cardIds[dep.target], type: dep.type })),
-      } });
+      } }, { getAutoValues: !importedDate(tasks[index].date_modified) });
     }
   }
 

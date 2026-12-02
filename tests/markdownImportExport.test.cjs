@@ -130,6 +130,34 @@ async function main() {
     assert.deepStrictEqual(back.checklists[0].items, [{ title: 'Measure', done: true }, { title: 'Call', done: false }]);
   });
 
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  test('scoped Markdown imports use the shared card and checklist conversion', () => {
+    const result = scopedExternalDocument({ scopedTextFormat: 'markdown', text: '## Doing\n- [ ] Example\n  - [x] Check' });
+    assert.equal(result.externalSource, 'markdown');
+    assert.deepEqual(result.cards.map(card => card.title), ['Example']);
+    assert.deepEqual(result.checklistItems.map(item => [item.title, item.isFinished]), [['Check', true]]);
+    assert.throws(() => scopedExternalDocument({ scopedTextFormat: 'markdown', text: '# Empty' }), /contains no cards/);
+  });
+
+  test('scoped Org mode and todo.txt imports use their declared format', () => {
+    for (const [scopedTextFormat, text] of [['orgmode', '* Inbox\n** TODO Example'], ['todotxt', 'Example +Inbox']]) {
+      const result = scopedExternalDocument({ scopedTextFormat, text });
+      assert.equal(result.externalSource, scopedTextFormat);
+      assert.deepEqual(result.cards.map(card => card.title), ['Example']);
+    }
+    assert.throws(() => scopedExternalDocument({ scopedTextFormat: 'constructor', text: 'Example' }), /Unknown scoped import/);
+  });
+
+  test('scoped Markdown import recognizes Obsidian Kanban frontmatter', () => {
+    const result = scopedExternalDocument({ scopedTextFormat: 'markdown',
+      text: '\uFEFF---\nkanban-plugin: board\n---\n## Doing\n- [ ] Example 🛫 2028-03-02' });
+    assert.equal(result.externalSource, 'obsidian');
+    assert.equal(result.cards[0].title, 'Example');
+    assert.equal(new Date(result.cards[0].startAt).toISOString(), '2028-03-02T00:00:00.000Z');
+    const plain = scopedExternalDocument({ scopedTextFormat: 'markdown', text: '## Doing\n- [ ] kanban-plugin: board' });
+    assert.equal(plain.externalSource, 'markdown');
+  });
+
   console.log(`\nmarkdownImportExport: ${passed} tests passed`);
 }
 

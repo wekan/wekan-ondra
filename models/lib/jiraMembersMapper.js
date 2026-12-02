@@ -1,3 +1,5 @@
+import { jiraComponentPeople } from './jiraProjectComponents.js';
+
 // Extract the distinct people of a Jira export so the import "map members"
 // step can map each Jira user to a WeKan user. Shared: the page reads it from a
 // pasted document, the server (models/import.js) from an uploaded file.
@@ -14,7 +16,7 @@ function jiraUserKey(user) {
 
 export function jiraGetMembersToMap(data) {
   const issues = Array.isArray(data) ? data : (data && data.issues) || [];
-  const byId = {};
+  const byId = Object.create(null);
   const add = user => {
     const id = jiraUserKey(user);
     if (!id || byId[id]) return;
@@ -38,8 +40,14 @@ export function jiraGetMembersToMap(data) {
       : (issue && issue.watchers && Array.isArray(issue.watchers.watchers) ? issue.watchers.watchers
         : (fields.watches && Array.isArray(fields.watches.watchers) ? fields.watches.watchers : []));
     watchers.forEach(add);
+    if (Array.isArray(fields.votes?.voters)) fields.votes.voters.forEach(add);
     const worklogs = fields.worklog && Array.isArray(fields.worklog.worklogs) ? fields.worklog.worklogs : [];
     worklogs.forEach(worklog => add(worklog && worklog.author));
   });
+  if (Array.isArray(data?.jiraProjectComponents)) {
+    for (const component of data.jiraProjectComponents) {
+      for (const [, person] of jiraComponentPeople(component)) add(person);
+    }
+  }
   return Object.values(byId);
 }

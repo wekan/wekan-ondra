@@ -52,6 +52,28 @@ const API_IMPORT_SERVICES = [
   { key: 'todoistapi', name: 'Todoist', fields: [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
+  { key: 'openproject', name: 'OpenProject', batch: true, fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'redmineapi', name: 'Redmine', batch: true, fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'asana', name: 'Asana', batch: true, fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'clickupapi', name: 'ClickUp', batch: true, fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'linearapi', name: 'Linear', batch: true, fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'jira', name: 'Jira', batch: true, fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'username', label: 'api-import-username' },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
   // One list of a Trello board, for List Sync only (models/lib/apiSyncSources.js):
   // the Sync popup lists what there is with apiImportList; it is no import of
   // the import page - a whole board is imported by server/trelloApiImport.js.
@@ -63,6 +85,11 @@ const API_IMPORT_SERVICES = [
 
 const MAX_FIELD_LENGTH = 4096;
 const apiImportService = key => API_IMPORT_SERVICES.find(service => service.key === key) || null;
+
+// Listing can also serve List Sync. Only services with a board import may
+// fetch a document for the Add Board import page.
+const BOARD_API_IMPORT_SERVICES = API_IMPORT_SERVICES.filter(service => !service.syncOnly);
+const boardApiImportService = key => BOARD_API_IMPORT_SERVICES.find(service => service.key === key) || null;
 
 // The credentials a call may carry: the service's own fields, strings, each
 // required one present. Throws on anything else, so a method never forwards
@@ -92,4 +119,4 @@ function cleanApiImportCredentials(key, input) {
   return clean;
 }
 
-module.exports = { API_IMPORT_SERVICES, MAX_FIELD_LENGTH, apiImportService, cleanApiImportCredentials };
+module.exports = { API_IMPORT_SERVICES, BOARD_API_IMPORT_SERVICES, MAX_FIELD_LENGTH, apiImportService, boardApiImportService, cleanApiImportCredentials };

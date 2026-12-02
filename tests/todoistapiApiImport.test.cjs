@@ -28,12 +28,25 @@ test('Todoist reads project pages, sections and active tasks through the injecte
       case '/api/v1/tasks': return cursor
         ? { results: [{ id: 'T2', project_id: 'P1', parent_id: 'T1', content: 'Return bottles' }], next_cursor: null }
         : { results: [{ id: 'T1', project_id: 'P1', section_id: 'S1', content: 'Buy milk', description: 'Organic',
-          labels: ['shopping'], due: { date: '2026-12-01' } }], next_cursor: 'tasks2' };
+          note_count: 2, labels: ['shopping'], due: { date: '2026-12-01' } }], next_cursor: 'tasks2' };
+      case '/api/v1/tasks/completed/by_completion_date': return { items: [], next_cursor: null };
+      case '/api/v1/comments': {
+        if (parsed.searchParams.get('project_id')) {
+          assert.equal(parsed.searchParams.get('project_id'), 'P1');
+          assert.equal(parsed.searchParams.has('task_id'), false);
+          return { results: [{ id: cursor ? 'PNote2' : 'PNote1', content: cursor ? 'Next steps' : 'Project kickoff',
+            posted_at: '2026-11-30T10:00:00Z', posted_uid: 'U1' }], next_cursor: cursor ? null : 'project-comments' };
+        }
+        assert.equal(parsed.searchParams.get('task_id'), 'T1');
+        return { results: [{ id: cursor ? 'C2' : 'C1', item_id: 'T1', content: cursor ? 'Second note' : 'First note',
+          posted_at: '2026-11-30T10:00:00Z', posted_uid: 'U1' }], next_cursor: cursor ? null : 'more-comments' };
+      }
       default: throw new Error('Unexpected path');
     }
   };
   assert.deepEqual(await client.list(credentials, request), [project]);
-  const board = parseTodoistApi(await client.fetch(credentials, 'P1', request));
+  const board = parseTodoistApi(await client.fetchForSync(credentials, 'P1', request));
+  assert.ok(!calls.some(url => url.pathname.includes('/completed/')));
   assert.deepEqual(board.columns, [{ title: 'Inbox' }, { title: 'Inbox (2)' }]);
   assert.deepEqual(board.tasks.map(task => task.externalId), ['T1', 'T2']);
   assert.deepEqual(board.tasks[0], {
@@ -41,6 +54,42 @@ test('Todoist reads project pages, sections and active tasks through the injecte
     swimlane_name: 'Default', tags: ['shopping'], date_due: '2026-12-01T00:00:00.000Z',
   });
   assert.equal(board.tasks[1].parent_ref, 'T1');
+  assert.ok(!calls.some(url => url.pathname.endsWith('/comments')));
+  const document = await client.fetch(credentials, 'P1', request, ['comments']);
+  const withComments = parseTodoistApi(document, ['comments']);
+  assert.deepEqual(withComments.tasks[0].comments.map(comment => comment.text), ['First note', 'Second note']);
+  assert.equal(withComments.tasks[0].comments[0].date, '2026-11-30T10:00:00.000Z');
+  assert.equal(withComments.tasks[1].comments, undefined);
+  let syncProjectComments = false;
+  const sync = await client.fetchForSync(credentials, 'P1', (url, options) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/comments') && parsed.searchParams.has('project_id')) syncProjectComments = true;
+    assert.ok(!parsed.pathname.includes('/completed/'));
+    return request(url, options);
+  }, ['comments']);
+  assert.equal(syncProjectComments, true);
+  const discussion = parseTodoistApi(sync, undefined, { forSync: true }).tasks[2];
+  assert.equal(discussion.externalId, 'todoist-project:P1');
+  assert.deepEqual(discussion.comments.map(comment => comment.externalId), ['PNote1', 'PNote2']);
+  const empty = { ...sync, projectComments: [] };
+  assert.equal(parseTodoistApi(empty, undefined, { forSync: true }).tasks.length, 2);
+  assert.equal(parseTodoistApi(empty, undefined, { forSync: true, includeEmptyDiscussion: true }).tasks[2].externalId,
+    'todoist-project:P1');
+  assert.deepEqual(parseTodoistApi(sync).tasks[0].comments.map(comment => comment.externalId), ['C1', 'C2']);
+  const projectCard = withComments.tasks[2];
+  assert.equal(projectCard.title, project.name);
+  assert.deepEqual(projectCard.comments.map(comment => comment.text), ['Project kickoff', 'Next steps']);
+  assert.equal(projectCard.externalId, undefined);
+  assert.equal(parseTodoistApi(document, ['description']).tasks.length, 2);
+  const wrongProject = async (url, options) => {
+    const page = await request(url, options);
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/comments') && parsed.searchParams.has('project_id')) {
+      page.results[0].project_id = 'Other';
+    }
+    return page;
+  };
+  await assert.rejects(client.fetch(credentials, 'P1', wrongProject, ['comments']), /invalid item/);
   assert.ok(calls.some(url => url.searchParams.get('cursor') === 'p + 2'));
   for (const url of calls.filter(url => /\/(tasks|sections)$/.test(url.pathname))) {
     assert.equal(url.searchParams.get('project_id'), 'P1');
@@ -55,4 +104,177 @@ test('Todoist rejects invalid project IDs, malformed pages and repeated paginati
   await assert.rejects(client.list(credentials, async () => ({ results: [], next_cursor: 'same' })), /repeated a page cursor/);
   await assert.rejects(client.fetch(credentials, 'P1', async url => url.endsWith('/projects/P1')
     ? { id: 'P1' } : { results: [{ id: 'T1', project_id: 'P2' }], next_cursor: null }), /invalid item/);
+});
+
+test('Todoist imports all project completion windows and keeps active records ahead of old completions', async () => {
+  const { fetch } = await import('../models/lib/apiImport/todoistapi.js');
+  const { parseTodoistApi } = await import('../models/lib/todoistApiFormat.js');
+  const credentials = { token: 'fixture' };
+  const since = new Date(Date.now() - 110 * 24 * 60 * 60 * 1000).toISOString();
+  const windows = [];
+  const request = async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/projects/P1')) return { id: 'P1', created_at: since };
+    if (pathname.endsWith('/sections')) return { results: [], next_cursor: null };
+    if (pathname.endsWith('/tasks')) {
+      return { results: [{ id: 'T1', project_id: 'P1', content: 'Reopened' }], next_cursor: null };
+    }
+    assert.ok(pathname.endsWith('/completed/by_completion_date'));
+    assert.equal(searchParams.get('project_id'), 'P1');
+    const start = searchParams.get('since');
+    const end = searchParams.get('until');
+    const cursor = searchParams.get('cursor');
+    windows.push([start, end, cursor]);
+    assert.ok(Date.parse(end) - Date.parse(start) <= 84 * 24 * 60 * 60 * 1000);
+    const item = (id, timestamp) => ({ id, project_id: 'P1', content: id, completed_at: timestamp });
+    if (start === since) {
+      return { items: [item('T2', start), item('T3', start)], next_cursor: null };
+    }
+    return cursor
+      ? { items: [item('T2', new Date(Date.parse(start) + 1000).toISOString())], next_cursor: null }
+      : { items: [item('T1', start), item('T2', start)], next_cursor: 'second' };
+  };
+  const document = await fetch(credentials, 'P1', request, ['dates']);
+  const [recent, page2, older] = windows;
+  assert.deepEqual(page2, [recent[0], recent[1], 'second']);
+  assert.deepEqual(older, [since, recent[0], null]);
+  assert.equal(document.incompleteCompletionHistory, undefined);
+  const mapped = new Map(parseTodoistApi(document).tasks.map(task => [task.externalId, task]));
+  assert.equal(mapped.size, 3);
+  assert.equal(mapped.get('T1').archived, undefined);
+  assert.equal(mapped.get('T2').archived, true);
+  assert.equal(mapped.get('T2').date_end, new Date(Date.parse(recent[0]) + 1000).toISOString());
+  assert.equal(mapped.get('T3').date_end, since);
+  assert.equal(parseTodoistApi(document, ['description']).tasks.find(task => task.externalId === 'T2').date_end, undefined);
+  assert.match(parseTodoistApi({ ...document, incompleteCompletionHistory: true }).unsupported[0].reason, /84 days/);
+
+  await assert.rejects(fetch(credentials, 'P1', async url => {
+    const page = await request(url);
+    if (page.items?.length) page.items[0].completed_at = new URL(url).searchParams.get('until');
+    return page;
+  }, ['dates']), /invalid completion time/);
+});
+
+test('Todoist writes selected text only when the upstream baseline still matches', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/todoistapi.js');
+  const { planTodoistTextWriteBack } = require('../models/lib/listSyncWriteBack');
+  const task = { externalId: 'T1', title: 'Remote edit', description: 'Original description' };
+  const card = { _id: 'C1', syncExternalId: 'T1', title: 'Local edit', description: '',
+    syncLastSource: { title: 'Original title', description: 'Original description' } };
+  assert.deepEqual(planTodoistTextWriteBack({ tasks: [task], cards: [card], fields: ['description'] }), [
+    { card, body: { description: '' } },
+  ]);
+  assert.deepEqual(planTodoistTextWriteBack({ tasks: [task], cards: [card], fields: ['title'] }), []);
+  await updateTask({ token: 'fixture' }, 'T1', 'P1', async (url, options) => {
+    assert.equal(url, 'https://api.todoist.com/api/v1/tasks/T1');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    assert.deepEqual(options.body, { description: '' });
+    return { id: 'T1', project_id: 'P1', description: '' };
+  }, { description: '' });
+  await assert.rejects(updateTask({ token: 'fixture' }, '../T1', 'P1',
+    () => assert.fail('unexpected request'), { description: '' }), /Invalid Todoist task ID/);
+  await assert.rejects(updateTask({ token: 'fixture' }, 'T1', 'P1',
+    async () => ({ id: 'T1', project_id: 'other', description: '' }), { description: '' }), /updated task/);
+});
+
+test('Todoist Sync dates map deadlines and preserve floating calendar dates', () => {
+  const { addTodoistSyncDates } = require('../models/lib/listSyncIssueDueDates');
+  const tasks = [{ externalId: 'T1' }, { externalId: 'todoist-project:P1' }];
+  const fields = ['startDate', 'dueDate'];
+  const raw = { tasks: [{ id: 'T1', deadline: { date: '2028-03-04' }, due: { date: '2028-02-29T23:45:00.000000' } }] };
+  assert.deepEqual(addTodoistSyncDates(raw, tasks, fields), [
+    { ...tasks[0], startDate: '2028-02-29T00:00:00.000Z', dueDate: '2028-03-04T00:00:00.000Z' }, tasks[1],
+  ]);
+  delete raw.tasks[0].deadline;
+  assert.deepEqual(addTodoistSyncDates(raw, tasks, fields), tasks);
+  Object.assign(raw.tasks[0], { deadline: null, due: { date: '2028-02-30' } });
+  assert.throws(() => addTodoistSyncDates(raw, tasks, fields), /invalid scheduled date/);
+});
+
+test('recurring completion uses the same Todoist command UUID after a lost response', async () => {
+  const { completeRecurringOccurrence } = await import('../models/lib/apiImport/todoistapi.js');
+  const commandId = 'c5888360-96b1-46be-aaac-b49b1135feab';
+  const occurrence = '2026-12-01T10:00:00';
+  const task = { id: 'Task1', project_id: 'P1', checked: false, due: { datetime: occurrence, is_recurring: true } };
+  const commands = [];
+  let reserved = false;
+  const options = {
+    id: task.id, projectId: task.project_id, occurrence, commandId,
+    credentials: { token: 'fixture' },
+    assertCurrent: async () => { reserved = true; },
+    request: async (url, options) => {
+      if (options.method === 'GET') return task;
+      assert.equal(url, 'https://api.todoist.com/api/v1/sync');
+      assert.equal(reserved, true);
+      reserved = false;
+      commands.push(JSON.parse(options.body.get('commands')));
+      if (commands.length === 1) throw new Error('lost response');
+      return { sync_status: { [commandId]: 'ok' } };
+    },
+  };
+  await assert.rejects(completeRecurringOccurrence(options), /lost response/);
+  assert.equal(await completeRecurringOccurrence(options), true);
+  assert.deepEqual(commands, Array.from({ length: 2 }, () => [
+    { type: 'item_close', uuid: commandId, args: { id: task.id } },
+  ]));
+  task.due.datetime = '2026-12-02T10:00:00';
+  assert.equal(await completeRecurringOccurrence(options), false);
+  assert.equal(commands.length, 2);
+  task.project_id = 'other';
+  await assert.rejects(completeRecurringOccurrence(options), /selected task state/);
+});
+
+test('Todoist List Sync completes the recorded occurrence then restores the card for the next one', async () => {
+  const { recurringOccurrence, completeRecurringOccurrence } = await import('../models/lib/apiImport/todoistapi.js');
+  const { exactFieldSelector } = require('../models/lib/exactFieldSelector');
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const since = new Date('2026-11-30T00:00:00Z');
+  const card = { _id: 'card', syncExternalId: 'Task1', archived: false };
+  const task = { id: 'Task1', project_id: 'P1', checked: false, due: { is_recurring: true, date: '2026-12-01' } };
+  const raw = { tasks: [task] };
+  const commands = [];
+  const Cards = {
+    find: () => ({ fetchAsync: async () => [card] }),
+    findOneAsync: async () => card,
+    updateAsync: async (selector, modifier) => {
+      Object.assign(card, modifier.$set);
+      for (const key of Object.keys(modifier.$unset || {})) delete card[key];
+      return 1;
+    },
+  };
+  const request = async (url, options) => {
+    if (options.method === 'GET') return task;
+    const [command] = JSON.parse(options.body.get('commands'));
+    commands.push(command);
+    task.due.date = '2026-12-02';
+    return { sync_status: { [command.uuid]: 'ok' } };
+  };
+  const options = { list: { boardId: 'board', _id: 'list' }, sourceKey: 'key',
+    source: { type: 'todoistapi', projectKey: 'P1', writeBack: true, writeBackSince: since, todoistStateSince: since },
+    credential: { token: 'fixture' }, request, assertCurrent: async () => {} };
+  const read = path => fs.readFileSync(require.resolve(path), 'utf8');
+  const reader = vm.runInNewContext(`(async function syncTodoistOccurrences${read('../server/lib/listSyncTodoistOccurrences.js')
+    .split('export async function syncTodoistOccurrences')[1]})`,
+  { Cards, recurringOccurrence, exactFieldSelector });
+  const writer = vm.runInNewContext(`(async function writeBackToTodoist${read('../server/lib/listSyncWriteBack.js')
+    .split('export async function writeBackToTodoist')[1].split('export async function')[0]})`, {
+    Cards, recurringOccurrence, completeRecurringOccurrence, exactFieldSelector,
+    createHash: require('node:crypto').createHash, MAX_WRITES_PER_RUN: 50, isSandstormServer: () => false,
+    fetchTodoist: async () => raw, parseTodoistApi: () => ({ tasks: [{ externalId: task.id }] }),
+    planTodoistTextWriteBack: () => [], todoistDiscussionId: () => 'discussion',
+  });
+  await reader({ ...options, sourceTasks: raw.tasks });
+  assert.equal(card.syncTodoistOccurrence.date, '2026-12-01');
+  card.archived = true;
+  card.archivedAt = new Date('2026-12-01T10:00:00Z');
+  await writer(options);
+  await writer(options);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].type, 'item_close');
+  await reader({ ...options, sourceTasks: raw.tasks });
+  assert.equal(card.archived, false);
+  assert.equal(card.archivedAt, undefined);
+  assert.equal(card.syncTodoistOccurrence.date, '2026-12-02');
 });

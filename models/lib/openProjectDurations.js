@@ -1,0 +1,138 @@
+const OPENPROJECT_TIME_FIELDS = {
+  originalEstimate: { remote: 'estimatedTime', name: 'Estimated time (hours)' },
+  remainingEstimate: { remote: 'remainingTime', name: 'Remaining time (hours)' },
+};
+
+// ISO 8601 duration as hours; OpenProject uses PT..H..M and P..D for days.
+function isoDurationHours(value, precision = 100) {
+  if (typeof value !== 'string') return undefined;
+  const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value);
+  if (!m || value === 'P' || value === 'PT') return undefined;
+  const [, d = 0, h = 0, min = 0, sec = 0] = m;
+  return Math.round((Number(d) * 24 + Number(h) + Number(min) / 60 + Number(sec) / 3600) * precision) / precision;
+}
+
+function sameOpenProjectDuration(left, right) {
+  if (left === right) return true;
+  const integral = /^P(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/;
+  if (typeof left !== 'string' || typeof right !== 'string' || !integral.test(left) || !integral.test(right)) return false;
+  const hours = isoDurationHours(left, 3600);
+  return Number.isSafeInteger(hours) && hours <= 1e12 && hours % 24 === 0 && hours === isoDurationHours(right, 3600);
+}
+
+const OPENPROJECT_PROGRESS_FIELD = { remote: 'percentageDone', name: 'Progress (%)' };
+
+// Read-only OpenProject totals include the work package's descendants.
+const OPENPROJECT_ROLLUP_FIELDS = [
+  { remote: 'derivedEstimatedTime', name: 'Total estimated time (hours)', duration: true },
+  { remote: 'derivedRemainingTime', name: 'Total remaining time (hours)', duration: true },
+  { remote: 'derivedPercentageDone', name: 'Total progress (%)', duration: false },
+];
+
+const OPENPROJECT_ACTIVITY_HEADING = '**OpenProject activity**';
+
+function matchesOpenProjectJournalText(text, journal) {
+  if (!journal?.details?.length) return false;
+  const rendered = [journal.comment, [OPENPROJECT_ACTIVITY_HEADING, ...journal.details].join('\n\n')]
+    .filter(Boolean).join('\n\n');
+  return text === rendered || (!!journal.author && text === `${journal.author}: ${rendered}`);
+}
+
+function openProjectActivityDetailLengths(details) {
+  return Array.isArray(details) && details.every(detail => typeof detail === 'string' && detail.length > 0)
+    ? details.map(detail => detail.length) : [];
+}
+
+const OPENPROJECT_SCHEDULED_DURATION = 'OpenProject scheduled duration';
+
+function validOpenProjectScheduledDuration(value) {
+  return typeof value === 'string' && value.length <= 64 && !value.endsWith('T') &&
+    Number.isFinite(isoDurationHours(value, 3600));
+}
+
+const { isCalendarDate } = require('./listSyncIssueDueDates');
+
+function validOpenProjectTimestamp(value) {
+  return typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    isCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
+}
+
+const validLinkTitle = value => typeof value === 'string' && value.length <= 256 && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+
+const OPENPROJECT_TEXT_FIELDS = {
+  duration: { name: OPENPROJECT_SCHEDULED_DURATION, valid: validOpenProjectScheduledDuration },
+  createdAt: { name: 'OpenProject source creation time', valid: validOpenProjectTimestamp },
+  updatedAt: { name: 'OpenProject last updated', valid: validOpenProjectTimestamp },
+  budget: { name: 'OpenProject budget name', linked: true,
+    valid: validLinkTitle },
+  projectPhaseDefinition: { name: 'OpenProject phase definition name', linked: true, valid: validLinkTitle },
+  project: { name: 'OpenProject workspace name', linked: true, valid: validLinkTitle },
+  type: { name: 'OpenProject work package type', linked: true, valid: validLinkTitle },
+  status: { name: 'OpenProject work package status', linked: true, valid: validLinkTitle },
+  priority: { name: 'OpenProject work package priority', linked: true, valid: validLinkTitle },
+  displayId: { name: 'OpenProject work package identifier',
+    valid: value => typeof value === 'string' && value.length <= 128 && value.trim() === value &&
+      value.length > 0 && !/[\x00-\x1f\x7f]/.test(value) },
+};
+
+function openProjectTextValue(workPackage, field) {
+  if (!OPENPROJECT_TEXT_FIELDS[field].linked) return workPackage?.[field];
+  const link = workPackage?._links?.[field];
+  if (link === null || link?.href === null) return null;
+  if (typeof link?.title === 'string') return link.title;
+  // Older exports store the status directly as text.
+  if (field === 'status' && link === undefined && typeof workPackage?.status === 'string') return workPackage.status;
+  return undefined;
+}
+
+const OPENPROJECT_MILESTONE_FIELD = 'OpenProject milestone';
+
+const OPENPROJECT_BOOLEAN_FIELDS = {
+  scheduleManually: 'OpenProject manual scheduling',
+  ignoreNonWorkingDays: 'OpenProject allow non-working days',
+  readonly: 'OpenProject read-only status',
+  hasProjectAttributes: 'OpenProject project attributes available',
+};
+
+const OPENPROJECT_DERIVED_DATES = {
+  derivedStartDate: 'Derived start date',
+  derivedDueDate: 'Derived due date',
+};
+
+const OPENPROJECT_ROLLUP_NAMES = Object.fromEntries(OPENPROJECT_ROLLUP_FIELDS.map(field => [field.remote, field.name]));
+
+const OPENPROJECT_WORK_FIELDS = [
+  ...Object.values(OPENPROJECT_TIME_FIELDS).map(field => ({ ...field, duration: true })),
+  { ...OPENPROJECT_PROGRESS_FIELD, duration: false },
+  ...OPENPROJECT_ROLLUP_FIELDS,
+];
+
+function validOpenProjectWorkValue(value, duration) {
+  return Number.isFinite(value) && value >= 0 &&
+    (duration ? Number.isSafeInteger(Math.round(value * 3600)) : Number.isInteger(value) && value <= 100);
+}
+
+function importedOpenProjectJournal(comment, { includeAuthor = true } = {}) {
+  const out = {};
+  const journal = comment.openProjectJournal;
+  const details = journal?.details;
+  if (Array.isArray(details) && details.length &&
+      details.every(detail => typeof detail === 'string' && detail.trim())) {
+    out.openProjectJournal = {
+      details,
+      ...(typeof journal.id === 'string' && /^[1-9]\d{0,15}$/.test(journal.id) ? { id: journal.id } : {}),
+      ...(includeAuthor && typeof journal.author === 'string' ? { author: journal.author } : {}),
+      ...(typeof journal.comment === 'string' ? { comment: journal.comment } : {}),
+    };
+  }
+  const lengths = comment.openProjectActivityDetailLengths;
+  if (Array.isArray(lengths) && lengths.length &&
+      lengths.every(length => Number.isSafeInteger(length) && length > 0)) {
+    out.openProjectActivityDetailLengths = lengths;
+  }
+  return out;
+}
+
+module.exports = { importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_ROLLUP_FIELDS,
+  OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, validOpenProjectWorkValue };

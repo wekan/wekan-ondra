@@ -1,11 +1,7 @@
 'use strict';
 
-// List Sync from the services WeKan already imports from through their API
-// (models/lib/apiImportServices.js, the clients in models/lib/apiImport/):
-// a list kept in step with a Microsoft To Do list, a Google Tasks task list,
-// a KanbanFlow board, a Planka board or a Trello list. ONE WAY: the service's tasks come to
-// WeKan, nothing is written back - each client only reads.
-//
+// List Sync provider directions and project lookup. The API import catalog
+// supplies the names and lookup availability for services with an import client.
 // The list's Sync settings hold the same things as for every source: the
 // address (fixed for a hosted service, as GitHub's is), the "project" - here
 // the id of what was chosen from the service's own list (the Sync popup's
@@ -16,15 +12,48 @@
 //
 // Pure, no Meteor: tests/apiSyncSources.test.cjs.
 
-const API_SYNC_SOURCES = {
-  mstodo: { name: 'Microsoft To Do', url: 'https://graph.microsoft.com', sign: 'token' },
-  googletasks: { name: 'Google Tasks', url: 'https://tasks.googleapis.com', sign: 'token' },
-  todoistapi: { name: 'Todoist', url: 'https://api.todoist.com', sign: 'token' },
-  kanbanflow: { name: 'KanbanFlow', url: 'https://kanbanflow.com', sign: 'token' },
-  planka: { name: 'Planka', url: null, sign: 'password' },
+const { apiImportService } = require('./apiImportServices');
+
+const SYNC_PROVIDERS = {
+  jira: { writeBack: ['title', 'description', 'due-date', 'scrum-estimate'] },
+  github: { name: 'GitHub' },
+  gitlab: { name: 'GitLab', writeBack: [] },
+  gitea: { name: 'Gitea' },
+  forgejo: { name: 'Forgejo' },
+  openproject: { writeBack: ['title', 'description', 'card-start', 'due-date',
+    'sync-original-time', 'sync-remaining-time', 'scrum-estimate'] },
+  mstodo: { url: 'https://graph.microsoft.com', sign: 'token', writeBack: ['title', 'description', 'due-date', 'card-start'] },
+  googletasks: { url: 'https://tasks.googleapis.com', sign: 'token', writeBack: ['title', 'description', 'due-date'] },
+  todoistapi: { url: 'https://api.todoist.com', sign: 'token', writeBack: ['title', 'description', 'comments'] },
+  kanbanflow: { url: 'https://kanbanflow.com', sign: 'token' },
+  linearapi: { url: 'https://api.linear.app', sign: 'token' },
+  clickupapi: { url: 'https://api.clickup.com', sign: 'token' },
+  asana: { url: 'https://app.asana.com', sign: 'token' },
+  redmineapi: { url: null, sign: 'urltoken' },
+  planka: { url: null, sign: 'password', writeBack: ['title', 'description', 'due-date', 'due-complete'] },
   // The API key in the username field, the token as the credential.
-  trellolist: { name: 'Trello', url: 'https://api.trello.com', sign: 'keytoken' },
+  trellolist: { name: 'Trello', url: 'https://api.trello.com', sign: 'keytoken', writeBack: ['title', 'description'] },
 };
+
+function listSyncProvider(type) {
+  if (!Object.hasOwn(SYNC_PROVIDERS, type)) return null;
+  const provider = SYNC_PROVIDERS[type];
+  const service = apiImportService(type);
+  return { ...provider, name: provider.name || service.name, projectLookup: Boolean(service) };
+}
+
+const SYNC_CAPABLE_SOURCES = Object.keys(SYNC_PROVIDERS);
+const WRITE_BACK_SOURCES = SYNC_CAPABLE_SOURCES.filter(type => SYNC_PROVIDERS[type].writeBack !== undefined);
+const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => SYNC_PROVIDERS[type].sign).map(type => {
+  const { name, url, sign } = listSyncProvider(type);
+  return [type, { name, url, sign }];
+}));
+
+const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
+const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'googletasks'];
+const CALENDAR_START_DATE_SOURCES = ['openproject', 'redmineapi'];
+const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo'];
+const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi'];
 
 const API_SYNC_TYPES = Object.keys(API_SYNC_SOURCES);
 
@@ -44,6 +73,7 @@ function apiSyncCredentials(type, syncSource, credential) {
   const token = String((credential && credential.token) || '');
   if (!token) throw new Error('Save Sync settings with the service\'s sign-in before syncing.');
   if (API_SYNC_SOURCES[type].sign === 'token') return { token };
+  if (API_SYNC_SOURCES[type].sign === 'urltoken') return { url: syncSource?.url || '', token };
   const username = String((credential && credential.username) || '').trim();
   if (API_SYNC_SOURCES[type].sign === 'keytoken') {
     if (!username) throw new Error('Trello needs its API key in the Sync settings\' username field.');
@@ -63,6 +93,10 @@ function apiSyncItemCount(type, raw) {
   if (type === 'kanbanflow' || type === 'todoistapi') {
     return (Array.isArray(raw.tasks) ? raw.tasks.length : 0);
   }
+  if (type === 'clickupapi') return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
+  if (type === 'asana') return Array.isArray(raw.data) ? raw.data.length : 0;
+  if (type === 'linearapi') return Array.isArray(raw.issues) ? raw.issues.length : 0;
+  if (type === 'redmineapi') return Array.isArray(raw.issues) ? raw.issues.length : 0;
   if (type === 'trellolist') {
     return Array.isArray(raw.cards) ? raw.cards.length : 0;
   }
@@ -73,4 +107,47 @@ function apiSyncItemCount(type, raw) {
   return 0;
 }
 
-module.exports = { API_SYNC_SOURCES, API_SYNC_TYPES, isApiSyncSource, apiSyncFixedUrl, apiSyncCredentials, apiSyncItemCount };
+const DEPENDENCY_SYNC_SOURCES = ['linearapi', 'redmineapi', 'openproject', 'jira'];
+
+const LABEL_SYNC_SOURCES = ['jira', 'openproject', 'mstodo', 'planka'];
+const COMMENT_SYNC_SOURCES = ['todoistapi', 'openproject', 'redmineapi', 'jira'];
+const SUBTASK_SYNC_SOURCES = ['asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks'];
+
+const SOURCE_PLANNING = {
+  jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'], openproject: ['sprint', 'releases'],
+  github: ['releases'], gitea: ['releases'], forgejo: ['releases'],
+};
+
+const { OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS } = require('./openProjectDurations');
+
+function listSyncFields(type) {
+  if (!SYNC_CAPABLE_SOURCES.includes(type)) return [];
+  const planning = SOURCE_PLANNING[type] || [];
+  if (type === 'jira') return ['title', 'description', 'dueDate', 'spentTime', 'estimate',
+    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraVoterIdentities', 'jiraHistory', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
+  if (type === 'openproject') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', ...planning,
+    'dependencies', 'subtasks', 'comments', 'labels', 'timeEntries', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',
+    ...Object.keys(OPENPROJECT_ROLLUP_NAMES), ...Object.keys(OPENPROJECT_DERIVED_DATES), ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS), ...Object.keys(OPENPROJECT_TEXT_FIELDS), 'openProjectMilestone', 'estimate'];
+  return [
+    'title', 'description',
+    ...(type === 'gitlab' ? ['estimate'] : []),
+    ...planning,
+    ...(DEPENDENCY_SYNC_SOURCES.includes(type) ? ['dependencies'] : []),
+    ...(SUBTASK_SYNC_SOURCES.includes(type) ? ['subtasks'] : []),
+    ...(COMMENT_SYNC_SOURCES.includes(type) ? ['comments'] : []),
+    ...(LABEL_SYNC_SOURCES.includes(type) ? ['labels'] : []),
+    ...(type === 'trellolist' ? ['startDate', 'dueDate'] : [
+      ...(DUE_DATE_SYNC_SOURCES.includes(type) ? ['dueDate'] : []),
+      ...(START_DATE_SYNC_SOURCES.includes(type) ? ['startDate'] : []),
+    ]),
+    ...(type === 'planka' ? ['dueComplete', 'spentTime'] : []),
+    ...(type === 'mstodo' ? ['reminderDate'] : []),
+    ...(type === 'googletasks' ? ['taskOrder'] : []),
+  ];
+}
+
+const LIST_SYNC_FIELDS = [...new Set(SYNC_CAPABLE_SOURCES.flatMap(listSyncFields))];
+
+const todoistDiscussionId = projectId => `todoist-project:${projectId}`;
+
+module.exports = { listSyncProvider, SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, SOURCE_PLANNING, LIST_SYNC_FIELDS, listSyncFields, LABEL_SYNC_SOURCES, COMMENT_SYNC_SOURCES, ISSUE_CALENDAR_DATE_SOURCES, CALENDAR_START_DATE_SOURCES, START_DATE_SYNC_SOURCES, CALENDAR_DUE_DATE_SOURCES, DUE_DATE_SYNC_SOURCES, todoistDiscussionId, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, API_SYNC_SOURCES, API_SYNC_TYPES, isApiSyncSource, apiSyncFixedUrl, apiSyncCredentials, apiSyncItemCount };

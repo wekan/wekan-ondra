@@ -1,3 +1,5 @@
+import { importedAssigneeEffort } from '/models/lib/assigneeEffort';
+import { jiraComponentMetadata, mapJiraComponentPeople } from '/models/lib/jiraProjectComponents';
 import { storedNumber } from '/models/lib/spentTime';
 import { wekanCardFields } from '/models/lib/wekanCardFields';
 import { wekanRecordFields } from '/models/lib/wekanRecordFields';
@@ -373,10 +375,15 @@ export class WekanCreator {
 
     if (boardToImport.labels) {
       boardToImport.labels.forEach(label => {
+        const jiraComponent = {
+          ...jiraComponentMetadata(label.jiraComponent),
+          ...(this.membersMode === 'map' ? mapJiraComponentPeople(label.jiraComponent, this.members, 'wekan') : {}),
+        };
         const labelToCreate = {
           _id: Random.id(6),
           color: label.color,
           name: label.name,
+          ...(Object.keys(jiraComponent).length ? { jiraComponent } : {}),
         };
         // We need to remember them by Wekan ID, as this is the only ref we have
         // when importing cards.
@@ -458,6 +465,7 @@ export class WekanCreator {
         isOvertime: card.isOvertime || false,
         receivedAt: cardDates.receivedAt,
         startAt: cardDates.startAt,
+        reminderAt: cardDates.reminderAt,
         dueAt: cardDates.dueAt,
         endAt: cardDates.endAt,
         // A Number, never null: time is added with $inc, which a stored null
@@ -523,6 +531,8 @@ export class WekanCreator {
           cardToCreate.assignees = wekanAssignees;
         }
       }
+      const assigneeEffort = importedAssigneeEffort(card, this.members);
+      if (Object.keys(assigneeEffort).length) cardToCreate.assigneeEffort = assigneeEffort;
       // set color (only if it is a recognized card color, so an out-of-range
       // value from a foreign/old export cannot fail collection2 validation)
       if (card.color && CARD_COLORS.includes(card.color)) {

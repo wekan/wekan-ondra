@@ -22,6 +22,18 @@ async function test(name, fn) {
 (async () => {
   console.log('importPipeline:');
 
+  await test('API import source hints keep only the server and a valid project', async () => {
+    const { plannedBoardFields } = await import('../models/lib/importPipeline.js');
+    const { plannedApiImportSource } = require('../models/lib/listSyncSourceIdentity');
+    const hint = plannedApiImportSource('jira', 'https://jira.example.test/jira/', 'OPS');
+    assert.deepStrictEqual(hint, { type: 'jira', url: 'https://jira.example.test/jira', projectKey: 'OPS' });
+    assert.deepStrictEqual(plannedBoardFields({ importRun: { boardId: 'board', runId: 'run' }, importSyncSource: hint }),
+      { _id: 'board', importRunId: 'run', importSyncSource: hint });
+    assert.strictEqual(plannedApiImportSource('jira', 'https://user:secret@jira.example.test', 'OPS'), undefined);
+    assert.strictEqual(plannedApiImportSource('openproject', 'https://project.example.test?token=secret', '10'), undefined);
+    assert.strictEqual(plannedApiImportSource('openproject', 'https://project.example.test', '../10'), undefined);
+  });
+
   await test('writer inserts, touches and records the new id once', async () => {
     const calls = [];
     const collection = { direct: {
@@ -75,6 +87,19 @@ async function test(name, fn) {
     }
     assert.strictEqual(rawWrites, 0);
     await pipeline.writeImportedEntity({ direct: { insertAsync: async () => 'id' } }, { createdAt: new Date() });
+  });
+
+  await test('writer preserves a source modification timestamp when requested', async () => {
+    const modifiedAt = new Date('2020-02-03T04:05:06Z');
+    const writes = [];
+    const collection = {
+      direct: { insertAsync: async doc => { doc.modifiedAt = new Date(); return 'new-id'; } },
+      rawCollection: () => ({ updateOne: async (filter, update) => writes.push([filter, update]) }),
+    };
+    await pipeline.writeImportedEntity(collection, { modifiedAt });
+    assert.deepStrictEqual(writes, []);
+    await pipeline.writeImportedEntity(collection, { modifiedAt }, { preserveModifiedAt: true });
+    assert.deepStrictEqual(writes, [[{ _id: 'new-id' }, { $set: { modifiedAt } }]]);
   });
 
   await test('every creator inserts dated documents through the restoring writer', async () => {

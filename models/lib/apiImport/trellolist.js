@@ -39,9 +39,30 @@ export async function fetch(credentials, id, request) {
   if (!isId(id)) throw new Error('Choose a Trello list');
   const info = await request(`${API}/lists/${id}?fields=name,idBoard`, { method: 'GET', headers });
   // Every card of the list, archived ones too: an archived card is archived in WeKan.
-  const cards = await request(`${API}/lists/${id}/cards?filter=all&fields=id,name,desc,due,dueComplete,closed,labels,pos`,
+  const cards = await request(`${API}/lists/${id}/cards?filter=all&fields=id,name,desc,start,due,dueComplete,closed,labels,pos`,
     { method: 'GET', headers });
   if (!info || typeof info !== 'object' || !Array.isArray(cards)) throw new Error('Trello did not answer with the list\'s cards');
   if (cards.length > MAX_TRELLO_LIST_CARDS) throw new Error(`The Trello list has more than ${MAX_TRELLO_LIST_CARDS} cards`);
   return { trello: true, list: { id, name: String(info.name || 'Trello') }, cards };
+}
+
+export async function updateCard(credentials, listId, previous, request, body, beforeWrite) {
+  if (!isId(listId) || !isId(previous?.id)) throw new Error('Invalid Trello card or list ID');
+  const list = listId.toLowerCase();
+  const headers = headersFor(credentials);
+  const url = `${API}/cards/${previous.id}`;
+  const dates = ['start', 'due'].filter(field => Object.hasOwn(body, field));
+  const fields = ['id', 'idList', 'name', 'desc', 'closed', ...dates];
+  const current = await request(`${url}?fields=${fields.join(',')}`, { method: 'GET', headers });
+  if (current?.id !== previous.id || current.idList !== list ||
+      current.closed !== previous.closed || current.name !== previous.name || current.desc !== previous.desc || dates.some(field => current[field] !== previous[field])) {
+    throw new Error('Trello card changed while preparing write-back.');
+  }
+  await beforeWrite();
+  const updated = await request(url, { method: 'PUT', headers, body });
+  if (updated?.id !== previous.id || updated.idList !== list ||
+      Object.entries(body).some(([key, value]) => updated[key] !== value)) {
+    throw new Error('Trello did not confirm the card update');
+  }
+  return updated;
 }

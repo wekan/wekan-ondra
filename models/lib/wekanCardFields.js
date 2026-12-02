@@ -26,9 +26,8 @@ export const COPIED = [
   'billable',
 ];
 
-// Written by models/wekanCreator.js createSubtasks, by the new parents' ids
-// (models/lib/cardParents.js parentFields).
-export const WRITTEN_ELSEWHERE = ['parentId', 'parentIds'];
+// Written by the creator's parent mapping and date conversion.
+export const WRITTEN_ELSEWHERE = ['parentId', 'parentIds', 'reminderAt'];
 
 // The card fields a WeKan import does not write, and why.
 export const NOT_COPIED = {
@@ -37,10 +36,24 @@ export const NOT_COPIED = {
   deleteBatchId: 'trash state',
   syncSourceKey: 'external sync bookkeeping of the exporting WeKan',
   syncLabelIds: 'external sync bookkeeping',
+  plankaLabelBaseline: 'last confirmed Planka label mirror used for write-back',
+  msTodoLabelBaseline: 'last confirmed Microsoft To Do label mirror used for write-back',
+  jiraLabelBaseline: 'last confirmed Jira label mirror used for write-back',
   syncIssueState: 'external sync bookkeeping',
   syncLastSource: 'external sync bookkeeping',
+  syncTodoistOccurrence: 'last confirmed Todoist occurrence for write-back',
   syncClosedByWeKan: 'external sync bookkeeping',
   syncExternalId: 'external sync bookkeeping',
+  syncParentId: 'external sync bookkeeping',
+  googleTaskOrderBaseline: 'last confirmed Google Tasks order for write-back',
+  googleTaskParentBaseline: 'last confirmed Google Tasks parent for write-back',
+  syncDependencyKeys: 'external sync bookkeeping',
+  syncMsTodoPreviousStatus: 'external sync bookkeeping',
+  syncArchivedFromSourceAt: 'external sync bookkeeping',
+  jiraIssueHistory: 'read-only Jira source history created through Jira import',
+  jiraSyncedVoterIds: 'read-only board member IDs mapped from a Jira voter snapshot',
+  openProjectTimeEntries: 'read-only data fetched with the configured OpenProject credentials',
+  openProjectTimeEntriesOmitted: 'count for time entries fetched with the configured OpenProject credentials',
   syncSourceType: 'external sync bookkeeping',
   pomodoroStartAt: 'a running Pomodoro timer',
   pomodoroPhase: 'a running Pomodoro timer',

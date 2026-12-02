@@ -100,3 +100,252 @@ test('invalid Jira issue types and conflicting categories fail before board crea
     expect(db.find('boards', { title: source.board.name })).toHaveLength(0);
   }
 });
+
+test('Jira project release without issue assignments survives board import and JSON export', async ({ loggedInPage: page, request, user }) => {
+  const source = { board: { name: 'Jira project releases' },
+    jiraProjectVersions: [{ id: '42', name: 'Unassigned release', startDate: '2028-01-01',
+      releaseDate: '2028-02-01', description: 'Project release notes' }],
+    issues: [{ key: 'RELEASE-1', fields: { summary: 'Unassigned card', status: { name: 'Todo' } } }],
+  };
+  const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document,
+    { importFields: ['scrum'] }, 'jira'), source);
+  try {
+    expect(db.findOne('scrumReleases', { boardId })).toMatchObject({
+      name: 'Unassigned release', notes: 'Project release notes', provenance: { system: 'jira', recordId: '42' },
+    });
+    const url = `/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`;
+    const exported = await request.get(url);
+    expect(exported.status()).toBe(200);
+    const document = await exported.json();
+    expect(document.jiraProjectVersions).toEqual([{ ...source.jiraProjectVersions[0], released: false }]);
+    expect(document.issues[0].fields).not.toHaveProperty('fixVersions');
+    const withoutScrum = await request.get(`${url}&fields=dates`);
+    expect(withoutScrum.status()).toBe(200);
+    expect(await withoutScrum.json()).not.toHaveProperty('jiraProjectVersions');
+  } finally {
+    db.deleteMany('scrumReleases', { boardId });
+    db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('Jira unassigned component labels survive board import and JSON export', async ({ loggedInPage: page, request, user }) => {
+  const source = { board: { name: 'Jira components', labels: ['API', 'Unassigned component', 'API'] },
+    jiraProjectComponents: [
+      { id: '31', name: 'API', description: 'Public API', assigneeType: 'COMPONENT_LEAD',
+        realAssigneeType: 'UNASSIGNED', isAssigneeTypeValid: false, leadDisplayName: 'API Lead', assigneeDisplayName: 'Default Lead', lead: { accountId: 'jira-lead' },
+        assignee: { name: 'unmapped-jira-assignee' } },
+      { id: '32', name: 'Unassigned component', description: 'For future work' },
+    ],
+    issues: [{ key: 'COMP-1', fields: { summary: 'API issue', status: { name: 'Todo' }, components: [{ name: 'API' }] } }] };
+  const boardId = await page.evaluate(({ document, userId }) => Meteor.callAsync('importBoard', document,
+    { importFields: ['labels', 'people'], membersMode: 'map', membersMapping: { 'jira-lead': userId } }, 'jira'),
+  { document: source, userId: user.id });
+  let restoredId;
+  try {
+    const labels = db.findOne('boards', { _id: boardId }).labels;
+    expect(labels.map(label => label.name)).toEqual(['API', 'Unassigned component']);
+    const card = db.findOne('cards', { boardId });
+    expect(card.labelIds).toEqual([labels[0]._id]);
+    expect(card.assignees || []).toEqual([]);
+    expect(labels[0].jiraComponent).toEqual({ id: '31', description: 'Public API', assigneeType: 'COMPONENT_LEAD',
+      realAssigneeType: 'UNASSIGNED', isAssigneeTypeValid: false, leadDisplayName: 'API Lead', assigneeDisplayName: 'Default Lead', leadUserId: user.id });
+    await openBoard(page, boardId, db.findOne('boards', { _id: boardId }).slug);
+    await page.locator('.minicard-title').filter({ hasText: 'API issue' }).click();
+    await expect(page.locator('.card-details .card-label[title="API — Public API"]')).toBeVisible();
+    const url = `/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`;
+    const exported = await request.get(url);
+    expect(exported.status()).toBe(200);
+    const document = await exported.json();
+    expect(document.board.labels).toEqual(['API', 'Unassigned component']);
+    const [api, unassigned] = source.jiraProjectComponents;
+    const { lead, assignee, ...metadata } = api;
+    expect(document.jiraProjectComponents).toEqual([metadata, unassigned]);
+    const withoutLabels = await request.get(`${url}&fields=dates`);
+    expect(withoutLabels.status()).toBe(200);
+    const datesOnly = await withoutLabels.json();
+    expect(datesOnly.board).not.toHaveProperty('labels');
+    expect(datesOnly).not.toHaveProperty('jiraProjectComponents');
+    const nativeResponse = await request.get(`/api/boards/${boardId}/export?authToken=${encodeURIComponent(user.token)}`);
+    expect(nativeResponse.status()).toBe(200);
+    const nativeDocument = await nativeResponse.json();
+    nativeDocument.labels[0].jiraComponent.lead = { accountId: 'untrusted' };
+    restoredId = await page.evaluate(({ input, userId }) => Meteor.callAsync('importBoard', input,
+      { membersMode: 'map', membersMapping: { [userId]: userId } }, 'wekan'), { input: nativeDocument, userId: user.id });
+    const restored = db.findOne('boards', { _id: restoredId }).labels;
+    expect(restored.map(label => label.jiraComponent)).toEqual(labels.map(label => label.jiraComponent));
+    expect(db.findOne('cards', { boardId: restoredId }).labelIds).toEqual([restored[0]._id]);
+  } finally {
+    db.cleanup({ boardIds: [boardId, restoredId].filter(Boolean) });
+  }
+});
+
+test('Jira Scrum-only import reconstructs a sprint commitment after a card moved out', async ({ loggedInPage: page, request, user, board }) => {
+  const document = {
+    board: { name: 'Jira historical sprint' },
+    names: { customfield_11: 'Sprint', customfield_12: 'Story points' },
+    schema: { customfield_12: { type: 'number', custom: 'com.pyxis.greenhopper.jira:jsw-story-points' } },
+    jiraProjectSprints: [{ id: 45, name: 'Completed sprint', state: 'closed',
+      startDate: '2026-09-01T10:00:00Z', completeDate: '2026-09-10T11:00:00Z' }],
+    jiraProjectStatuses: [{ id: '18', category: 'done' }],
+    issues: [{ key: 'SPRINT-1', fields: { summary: 'Moved card', status: { name: 'Todo' }, customfield_11: [] },
+      changelog: { histories: [{ created: '2026-09-05T10:00:00Z', items: [{ field: 'sprint', from: '45' }] }] } },
+    { key: 'SPRINT-2', fields: { summary: 'Reopened card', created: '2026-09-02T10:00:00Z', customfield_12: 8, status: { id: '10', name: 'Todo' },
+      customfield_11: [{ id: 45, name: 'Completed sprint', state: 'closed' }] },
+      changelog: { histories: [{ created: '2026-09-11T10:00:00Z', items: [{ field: 'status', from: '18', fromString: 'Released' }, { field: 'Story points', fieldtype: 'custom', fromString: '3.5' }] }] } }],
+
+  };
+  const boardId = await page.evaluate(input => Meteor.callAsync('importBoard', input, { importFields: ['scrum'] }, 'jira'), document);
+  let restoredBoardId;
+  try {
+    const sprint = db.findOne('scrumSprints', { boardId });
+    expect(sprint).toMatchObject({
+      name: 'Completed sprint', startSnapshot: { partial: true, rowCount: 1 }, closeSnapshot: { partial: true, rowCount: 1 },
+    });
+    const close = db.findOne('scrumSnapshotRows', { sprintId: sprint._id, kind: 'close' });
+    expect(close.rows).toMatchObject([{ done: true, estimate: 3.5 }]);
+    const moved = db.findOne('cards', { boardId, title: '[SPRINT-1] Moved card' });
+    expect(moved).toMatchObject({ scrum: { pastSprintIds: [sprint._id] } });
+    expect(moved.scrum).not.toHaveProperty('sprintId');
+    const response = await request.get(`/api/boards/${boardId}/export/jira?cardId=${moved._id}&fields=scrum,custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    expect(exported.issues[0].wekanPastSprints).toMatchObject([{ id: '45', state: 'closed' }]);
+    expect(exported.issues[0].fields.customfield_90000).toBeUndefined();
+    restoredBoardId = await page.evaluate(input => Meteor.callAsync('importBoard', input, { importFields: ['scrum'] }, 'jira'), exported);
+    const restoredSprint = db.findOne('scrumSprints', { boardId: restoredBoardId });
+    const restoredCard = db.findOne('cards', { boardId: restoredBoardId });
+    expect(restoredCard.scrum.pastSprintIds).toEqual([restoredSprint._id]);
+    expect(restoredSprint.startSnapshot).toMatchObject({ partial: true, rowCount: 1 });
+    expect(db.findOne('scrumSnapshotRows', { sprintId: restoredSprint._id, kind: 'start' }).rows)
+      .toMatchObject([{ cardId: restoredCard._id, done: false }]);
+    expect(restoredSprint.closeSnapshot.rowCount).toBe(0);
+    const targetCard = db.findOne('cards', { boardId: board.boardId });
+    const targetList = db.findOne('lists', { _id: targetCard.listId });
+    expect(targetList.title).not.toBe('Todo');
+    const full = await request.get(`/api/boards/${boardId}/export/jira?fields=scrum,custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(full.status()).toBe(200);
+    const scoped = await page.evaluate(({ target, input }) => Meteor.callAsync('importScoped', target, input, ['scrum', 'custom-fields']),
+      { target: { boardId: board.boardId, cardId: targetCard._id }, input: await full.json() });
+    expect(scoped).toMatchObject({ cards: 2, scrumSprints: 1 });
+    const scopedSprint = db.findOne('scrumSprints', { boardId: board.boardId });
+    const numericField = db.findOne('customFields', { boardIds: board.boardId, name: 'Jira estimate (points)' });
+    expect(scopedSprint.closeSnapshot).toMatchObject({ estimateCustomFieldId: numericField._id, rowCount: 1, totalEstimate: 3.5 });
+    const scopedClose = db.findOne('scrumSnapshotRows', { sprintId: scopedSprint._id, kind: 'close' });
+    expect(scopedClose.rows).toMatchObject([{ listId: targetList._id, estimate: 3.5 }]);
+    expect(db.findOne('cards', { boardId })).not.toHaveProperty('jiraIssueHistory');
+  } finally {
+    const boardIds = [boardId, restoredBoardId, board.boardId].filter(Boolean);
+    db.deleteMany('scrumSnapshotRows', { boardId: { $in: boardIds } });
+    db.deleteMany('scrumSprints', { boardId: { $in: boardIds } });
+    db.cleanup({ boardIds });
+  }
+});
+
+test('Jira unassigned future and closed sprints survive board JSON round trip', async ({ loggedInPage: page, request, user }) => {
+  const source = { board: { name: 'Jira board sprints' },
+    jiraProjectSprints: [
+      { id: 41, name: 'Unassigned future sprint', goal: 'Plan the next release', state: 'future' },
+      { id: 42, name: 'Closed without imported history', state: 'closed', goal: 'Previous release',
+        startDate: '2026-09-01T10:00:00.000Z', endDate: '2026-09-10T10:00:00.000Z',
+        completeDate: '2026-09-10T11:00:00.000Z' },
+      { id: 43, name: 'Undated closed sprint', goal: 'Retain the goal', state: 'closed' },
+    ],
+    issues: [{ key: 'SPRINT-1', fields: { summary: 'Unassigned card', status: { name: 'Todo' } } }],
+  };
+  const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document,
+    { importFields: ['scrum'] }, 'jira'), source);
+  let reimportedId;
+  try {
+    expect(db.find('scrumSprints', { boardId })).toMatchObject([
+      { name: 'Unassigned future sprint', goal: 'Plan the next release', state: 'planned',
+        provenance: { system: 'jira', recordId: '41' } },
+      { name: 'Closed without imported history', state: 'closed',
+        startSnapshot: { partial: true, rowCount: 0 }, closeSnapshot: { partial: true, rowCount: 0 } },
+      { name: 'Undated closed sprint', state: 'closed', goal: 'Retain the goal' },
+    ]);
+    const report = await page.evaluate(id => Meteor.callAsync('importReportForBoard', id), boardId);
+    expect(JSON.stringify(report)).toContain('no imported issues establish its commitment or close');
+    expect(JSON.stringify(report)).toContain('is imported without snapshots');
+    const url = `/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`;
+    const exported = await request.get(url);
+    expect(exported.status()).toBe(200);
+    const document = await exported.json();
+    expect(document.jiraProjectSprints).toEqual([
+      { ...source.jiraProjectSprints[1], id: '42' },
+      { id: '41', name: 'Unassigned future sprint', goal: 'Plan the next release', state: 'future' },
+      { ...source.jiraProjectSprints[2], id: '43' },
+    ]);
+    reimportedId = await page.evaluate(input => Meteor.callAsync('importBoard', input,
+      { importFields: ['scrum'] }, 'jira'), document);
+    expect(db.findOne('scrumSprints', { boardId: reimportedId, state: 'planned' })).toMatchObject({ name: 'Unassigned future sprint' });
+    expect(db.findOne('scrumSprints', { boardId: reimportedId, name: 'Closed without imported history' })).toMatchObject({
+      name: 'Closed without imported history', startSnapshot: { partial: true, rowCount: 0 }, closeSnapshot: { partial: true, rowCount: 0 },
+    });
+    const undated = db.findOne('scrumSprints', { boardId: reimportedId, name: 'Undated closed sprint' });
+    expect(undated).toMatchObject({ state: 'closed', goal: 'Retain the goal' });
+    for (const field of ['startedAt', 'completedAt', 'startSnapshot', 'closeSnapshot']) {
+      expect(undated).not.toHaveProperty(field);
+    }
+    const withoutScrum = await request.get(`${url}&fields=dates`);
+    expect(withoutScrum.status()).toBe(200);
+    expect(await withoutScrum.json()).not.toHaveProperty('jiraProjectSprints');
+  } finally {
+    const boardIds = [boardId, reimportedId].filter(Boolean);
+    db.deleteMany('scrumSprints', { boardId: { $in: boardIds } });
+    db.cleanup({ boardIds });
+  }
+});
+
+
+test('scoped native import preserves metadata on new Jira component labels', async ({ loggedInPage: page, board, request, user }) => {
+  const target = { boardId: board.boardId, listId: db.findOne('lists', { boardId: board.boardId })._id };
+  const existing = { _id: 'existing-label', name: 'Existing component', color: 'black',
+    jiraComponent: { id: '12', description: 'Destination metadata' } };
+  db.updateOne('boards', { _id: board.boardId }, { $push: { labels: existing } });
+  const added = { _id: 'new-label', name: 'Imported component', color: 'black',
+    jiraComponent: { id: '13', description: 'Imported metadata', isAssigneeTypeValid: false, lead: { accountId: 'private' } } };
+  const document = { _format: 'wekan-board-1.0.0', cards: [{ _id: 'source-card', title: 'Scoped Jira labels',
+    labelIds: [existing._id, added._id] }], labels: [
+    { ...existing, jiraComponent: { id: '99', description: 'Must not replace destination metadata' } }, added,
+  ] };
+  expect(await page.evaluate(({ target, document }) => Meteor.callAsync('importScoped', target, document, ['labels']),
+    { target, document })).toMatchObject({ cards: 1 });
+  const labels = db.findOne('boards', { _id: board.boardId }).labels;
+  expect(labels.find(label => label._id === existing._id)).toMatchObject(existing);
+  const imported = labels.find(label => label.name === added.name);
+  expect(imported.jiraComponent).toEqual({ id: '13', description: 'Imported metadata', isAssigneeTypeValid: false });
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Scoped Jira labels' });
+  expect(card.labelIds).toEqual([existing._id, imported._id]);
+
+  db.updateOne('boards', { _id: board.boardId }, { $push: { labels: {
+    _id: 'unrelated-label', name: 'Unrelated component', color: 'black', jiraComponent: { id: '98' },
+  } } });
+  const result = await request.get(`/api/boards/${board.boardId}/export/jira?cardId=${card._id}&authToken=${encodeURIComponent(user.token)}`);
+  expect(result.status()).toBe(200);
+  const jira = await result.json();
+  expect(jira.jiraProjectComponents).toEqual([
+    { name: existing.name, ...existing.jiraComponent }, { name: added.name, ...imported.jiraComponent },
+  ]);
+  expect(jira.board).not.toHaveProperty('labels');
+  const withoutLabels = await request.get(`/api/boards/${board.boardId}/export/jira?cardId=${card._id}&authToken=${encodeURIComponent(user.token)}&fields=dates`);
+  expect(withoutLabels.status()).toBe(200);
+  expect(await withoutLabels.json()).not.toHaveProperty('jiraProjectComponents');
+
+  db.updateOne('boards', { _id: board.boardId }, { $pull: { labels: { _id: imported._id } } });
+  jira.issues[0].fields.summary = 'Restored scoped Jira labels';
+  jira.jiraProjectComponents[1].lead = { accountId: 'scoped-lead', displayName: 'Scoped Lead' };
+  jira.jiraProjectComponents[1].assignee = { accountId: 'inactive-assignee' };
+  const importWithPeople = (options, fields = ['labels', 'people']) =>
+    page.evaluate(({ target, jira, fields, options }) => Meteor.callAsync('importScoped', target, jira, fields, null, options),
+      { target, jira, fields, options });
+  expect(await importWithPeople({ preview: true }, ['people'])).toEqual([]);
+  expect(await importWithPeople({ preview: true })).toContainEqual({ key: 'scoped-lead', name: 'Scoped Lead' });
+  expect(await importWithPeople({ mapping: [
+    { source: 'scoped-lead', userId: user.id },
+    { source: 'inactive-assignee', userId: 'not-a-board-member' },
+  ] })).toMatchObject({ cards: 1 });
+  const restored = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === added.name);
+  expect(restored.jiraComponent).toEqual({ ...imported.jiraComponent, leadDisplayName: 'Scoped Lead', leadUserId: user.id });
+  expect(db.findOne('cards', { boardId: board.boardId, title: `[${jira.issues[0].key}] Restored scoped Jira labels` }).labelIds)
+    .toContain(restored._id);
+});

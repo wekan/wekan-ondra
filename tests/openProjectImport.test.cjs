@@ -43,6 +43,11 @@ async function main() {
   assert.deepEqual(task.custom_fields, {
     'Audit text field': 'Audit value', 'Audit list field': 'Option B',
     'Estimated time (hours)': 3, 'Progress (%)': 40,
+    'OpenProject source creation time': '2026-08-01T10:00:00Z',
+    'OpenProject workspace name': 'Audit project',
+    'OpenProject work package type': 'Task',
+    'OpenProject work package status': 'Audit list',
+    'OpenProject work package priority': 'High',
   });
   assert.deepEqual(task.comments, [{ text: expected.comment, author: 'op-user', date: '2026-09-30T12:34:56Z' }]);
   // Watchers are no longer a parser loss: they become card watchers when
@@ -63,13 +68,19 @@ async function main() {
   assert.equal(plan.card.spentTime, 1.5);
   assert.deepEqual(plan.comments.map(c => c.text), [`op-user: ${expected.comment}`]);
 
-  // Custom fields are typed from their values.
+  // Custom fields use source types where available and infer the rest from values.
   const { fields } = planImportedCustomFields(parsed.tasks);
   assert.deepEqual(fields, [
-    { name: 'Audit text field', type: 'text' }, { name: 'Audit list field', type: 'text' },
+    { name: 'Audit text field', type: 'text', settings: { openProjectScalarType: 'String' } },
+    { name: 'Audit list field', type: 'dropdown', settings: { dropdownItems: [{ _id: '1', name: 'Option B', openProjectHref: '/api/v3/custom_options/9' }] } },
     { name: 'Estimated time (hours)', type: 'number' }, { name: 'Progress (%)', type: 'number' },
+    { name: 'OpenProject source creation time', type: 'text' },
+    { name: 'OpenProject workspace name', type: 'text' },
+    { name: 'OpenProject work package type', type: 'text' },
+    { name: 'OpenProject work package status', type: 'text' },
+    { name: 'OpenProject work package priority', type: 'text' },
   ]);
-  assert.deepEqual(importedCustomFieldValues(task, fields).map(v => v.value), ['Audit value', 'Option B', 3, 40]);
+  assert.deepEqual(importedCustomFieldValues(task, fields).map(v => v.value), ['Audit value', '1', 3, 40, '2026-08-01T10:00:00Z', 'Audit project', 'Task', 'Audit list', 'High']);
   const mixed = planImportedCustomFields([
     { custom_fields: { Points: 3, Done: true, Mixed: 1, Tags: ['a', 'b'], Empty: '', Obj: { name: 'X' } } },
     { custom_fields: { Points: 5, Done: false, Mixed: 'x' } },
@@ -120,12 +131,40 @@ async function main() {
 
   // The creator applies the planned fields and links.
   const creator = fs.readFileSync(path.join(__dirname, '../models/kanboardCreator.js'), 'utf8');
-  assert.match(creator, /planImportedCustomFields\(tasks\)/);
+  assert.match(creator, /planImportedCustomFields\(fieldSources\)/);
   assert.match(creator, /importedCustomFieldValues\(task, this\.customFieldPlan\)/);
   assert.match(creator, /await this\.createLinks\(tasks, cardIds\)/);
   assert.match(creator, /\$set: \{ parentId: cardIds\[parent\] \}/);
   assert.match(creator, /normalizeDependency\(\{ cardId: cardIds\[dep\.target\], type: dep\.type \}\)/);
 
+  const journalTask = parseOpenProject([{ id: 20, subject: 'Journal', _embedded: { activities: [
+    { id: 1, details: [{ raw: 'Status changed' }], createdAt: '2028-02-29T12:00:00Z',
+      _links: { user: { title: 'Mina' } } },
+    { id: 2, comment: { raw: 'Public note' }, details: [{ raw: 'Priority changed' }] },
+    { id: 3, internal: true, comment: { raw: 'Private note' }, details: [{ raw: 'Private change' }] },
+    { id: 4, details: [{ html: '<p>No raw data</p>' }] },
+  ] } }]).tasks[0];
+  assert.deepEqual(journalTask.comments, [
+    { externalId: 1, author: 'Mina', date: '2028-02-29T12:00:00Z', openProjectActivityDetails: ['Status changed'], openProjectJournal: { id: '1', author: 'Mina', details: ['Status changed'] }, text: '**OpenProject activity**\n\nStatus changed' },
+    { externalId: 2, author: undefined, date: undefined, openProjectActivityDetails: ['Priority changed'], openProjectJournal: { id: '2', comment: 'Public note', details: ['Priority changed'] }, text: 'Public note\n\n**OpenProject activity**\n\nPriority changed' },
+  ]);
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const rendered = formatters.openproject({ items: [{ cardId: 'journal', title: 'Journal', comments: [
+    { text: 'Comment\n\n**OpenProject activity**\n\nFirst\n\nSecond\n\nParagraph', openProjectActivityDetailLengths: [5, 17] },
+    { text: 'Edited comment', openProjectActivityDetailLengths: [5] },
+  ] }] })._embedded.elements[0]._embedded.activities;
+  assert.deepEqual(rendered[0].details, [{ format: 'custom', raw: 'First' }, { format: 'custom', raw: 'Second\n\nParagraph' }]);
+  assert.equal(rendered[0].comment.raw, 'Comment');
+  assert.equal(rendered[1].details, undefined);
+  assert.equal(rendered[1].comment.raw, 'Edited comment');
+  const structured = formatters.openproject({ items: [{ cardId: 'journal', title: 'Journal', comments: [
+    { ...journalTask.comments[0], includeJournalAuthor: false },
+    journalTask.comments[1],
+  ] }] })._embedded.elements[0]._embedded.activities;
+  assert.equal(structured[0].id, 1);
+  assert.equal(structured[0]._links.user.title, undefined);
+  assert.deepEqual(structured[0].details, [{ format: 'custom', raw: 'Status changed' }]);
+  assert.equal(structured[1].comment.raw, 'Public note');
   console.log('  ok - OpenProject fields, comments, custom fields, hierarchy and relations import');
 
   // Remaining time in; spent time out and back.
@@ -143,6 +182,36 @@ async function main() {
     assert.equal(parseOpenProject(out).tasks[0].spent_hours, 1.5);
     console.log('  ok - OpenProject remaining time imports, spent time exports and comes back');
   }
+  {
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const source = { id: 1, subject: 'Rollup', duration: 'P2D', estimatedTime: 'PT1H1S', remainingTime: 'PT0S', percentageDone: 25,
+      derivedEstimatedTime: 'PT2H1S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100,
+      derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02', scheduleManually: false, ignoreNonWorkingDays: true, readonly: false };
+    const { custom_fields: customFields, custom_field_types: customFieldTypes } = parseOpenProject([source]).tasks[0];
+    assert.equal(customFields['Estimated time (hours)'], 3601 / 3600);
+    assert.equal(customFields['Total remaining time (hours)'], 0);
+    const document = formatters.openproject({ items: [{ cardId: 'card', title: source.subject, customFields, customFieldTypes }] });
+    const [row] = document._embedded.elements;
+    assert.equal(customFields['OpenProject scheduled duration'], 'P2D');
+    assert.equal(row.duration, 'P2D');
+    assert.equal(row.estimatedTime, 'PT3601S');
+    assert.equal(row.remainingTime, 'PT0S');
+    assert.equal(row.percentageDone, 25);
+    assert.equal(row.derivedEstimatedTime, 'PT7201S');
+    assert.equal(row.derivedRemainingTime, 'PT0S');
+    assert.equal(row.derivedPercentageDone, 100);
+    assert.equal(row.scheduleManually, false);
+    assert.equal(row.ignoreNonWorkingDays, true);
+    assert.equal(row.readonly, false);
+    assert.equal(row.derivedStartDate, '2028-02-29');
+    assert.equal(row.derivedDueDate, '2028-03-02');
+    assert.deepEqual(customFieldTypes, { 'Derived start date': 'date', 'Derived due date': 'date' });
+    assert.deepEqual(parseOpenProject(document).tasks[0].custom_fields, customFields);
+    assert.deepEqual(parseOpenProject([{ ...source, duration: 'P2DT', estimatedTime: null, remainingTime: null, percentageDone: 101, derivedEstimatedTime: 'invalid',
+      derivedRemainingTime: null, derivedPercentageDone: 101, derivedStartDate: '2028-02-30', derivedDueDate: null, scheduleManually: 'false', ignoreNonWorkingDays: null, readonly: null }]).tasks[0].custom_fields, {});
+    console.log('  ok - OpenProject descendant totals round-trip separately from own work');
+  }
+
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,14 +1,29 @@
+import { importedOpenProjectJournal } from '/models/lib/openProjectDurations';
+import { mergeOpenProjectHierarchyChoices } from '/server/lib/openProjectHierarchyChoices';
+import { createHash } from 'node:crypto';
+import { writeImportedEntity } from '/models/lib/importPipeline';
 import { ReactiveCache } from '/imports/reactiveCache';
 import Boards from '/models/boards';
 import Swimlanes from '/models/swimlanes';
 import Lists from '/models/lists';
 import Cards from '/models/cards';
-import CardComments from '/models/cardComments';
 import Checklists from '/models/checklists';
 import ChecklistItems from '/models/checklistItems';
 import CustomFields from '/models/customFields';
+import TimeEntries from '/models/timeEntries';
 import { sortsAfter } from '/models/lib/insertPosition';
+import { importedBlockedFlow, importedDate, planImportedLinks, threadImportedComments } from '/models/lib/importedTaskPlan';
+import { insertImportedComments, recordImportLosses } from '/models/lib/importedCardChildren';
+import { linkImportedImages } from '/models/lib/jiraWikiMarkup';
+import { CARD_COLORS, LABEL_COLORS } from '/models/metadata/colors';
+import { isHexColor } from '/models/lib/contrastColor';
+import { normalizeDependency } from '/models/metadata/dependencies';
 import { CARD_EXPORT_FIELD_KEYS } from '/models/lib/exportFields';
+import { RECURRENCES } from '/models/lib/recurrenceMap';
+const { jiraTimeEntries } = require('/models/lib/jiraTimeEntries');
+const { sumHours } = require('/models/lib/timeEntries');
+const { openProjectChoicePath } = require('/models/lib/openProjectVersions');
+const { isCalendarDate } = require('/models/lib/listSyncIssueDueDates');
 const { importPlacementError } = require('/models/lib/importPlacement');
 
 // Import a WeKan export INTO an existing board, beside the thing whose menu it
@@ -40,6 +55,10 @@ class ScopedImporter {
     this._target = target || {};
     this._doc = doc || {};
     this._userId = options.userId;
+    this._externalSource = options.externalSource || null;
+    this._attachmentAuth = options.attachmentAuth || null;
+    this._mappedUserId = options.mappedUserId;
+    this._peopleMapping = new Map((options.peopleMapping || []).map(row => [row.source, row.userId]));
     this._fields = options.fields && options.fields.length > 0
       ? new Set(options.fields)
       : null;
@@ -59,12 +78,18 @@ class ScopedImporter {
     this._cardSwimlaneId = {};
     this._listIdMap = {};
     this._swimlaneIdMap = {};
+    this._customFieldOptionsSkipped = 0;
     this._counts = {
       swimlanes: 0, lists: 0, cards: 0, checklists: 0, comments: 0, attachments: 0,
     };
   }
 
   hasField(key) { return this._fields === null || this._fields.has(key); }
+
+  _externalScrumFields(record) {
+    if (!this._externalSource || !Object.keys(record.scrum || {}).length) return {};
+    return { scrum: record.scrum, scrumRevision: 1 };
+  }
 
   _now() { return new Date(); }
 
@@ -85,7 +110,86 @@ class ScopedImporter {
     else if (this._target.swimlaneId) await this._importSwimlanes(board);
     else await this._importSwimlanes(board);
 
+    if (this._externalSource && this._doc.scrumTransfer) await this._importExternalPlanning(board);
+    else if (this._externalSource && this._doc.scrumPlanningLossCount) this._counts.scrumSkipped = this._doc.scrumPlanningLossCount;
+    if (this._externalSource) await this._reportExternalLosses(board);
     return this._counts;
+  }
+
+  async _reportExternalLosses(board) {
+    const warnings = this._doc.importWarnings;
+    const unsupported = [...this._doc.importUnsupported];
+    if (this._counts.attachmentsSkipped) unsupported.push({
+      path: '/attachments', reason: `${this._counts.attachmentsSkipped} file(s) could not be imported.`,
+    });
+    if (this._customFieldOptionsSkipped) unsupported.push({
+      path: '/customFields', reason: `The destination board lacked ${this._customFieldOptionsSkipped} of the selected dropdown options.`,
+    });
+    if (this._counts.scrumSkipped) unsupported.push({
+      path: '/scrum', reason: `${this._counts.scrumSkipped} planning warning(s) or skipped item(s).`,
+    });
+    const count = warnings.length + unsupported.length;
+    if (!count) return;
+    this._counts.warnings = count;
+    await recordImportLosses({
+      source: this._externalSource, warnings, unsupported, boardId: board._id,
+      boardTitle: board.title, userId: this._userId,
+    });
+  }
+
+  async _importExternalPlanning(board) {
+    const { scrumTransfer, scrumCardRefs, scrumPlanningLossCount } = this._doc;
+    if (!board.hasAdmin(this._userId)) {
+      this._counts.scrumSkipped = 1;
+      return;
+    }
+    const newCardId = sourceId => this._cardIdMap[scrumCardRefs ? scrumCardRefs.get(sourceId) : sourceId];
+    const sourceLists = this._rows('lists');
+    const listsByTitle = new Map(sourceLists.map(list => [list.title, this._listIdMap[list._id]]));
+    const sourceTitleById = new Map(sourceLists.map(list => [list._id, list.title]));
+    const sourceTitleByCard = new Map(this._rows('cards').map(card => [
+      this._cardIdMap[card._id], sourceTitleById.get(card.listId),
+    ]));
+    const historicalLists = new Map();
+    const mapSnapshot = snapshot => {
+      const cards = snapshot.cards.flatMap(row => {
+        const cardId = newCardId(row.cardId);
+        if (!cardId) return [];
+        // Jira snapshots carry historical status names. Use an exact inserted
+        // list when available, otherwise let the merge resolve a unique title.
+        const mapped = listsByTitle.get(row.listId);
+        if (mapped) return [{ ...row, cardId, listId: mapped }];
+        // A card-scoped Jira import has no imported lists. Its own source
+        // status maps to the placement list, while other historical statuses
+        // still need an exact title match on the destination board.
+        if (this._externalSource === 'jira' && sourceTitleByCard.get(cardId) === row.listId && this._cardListId[cardId]) {
+          return [{ ...row, cardId, listId: this._cardListId[cardId] }];
+        }
+        if (!historicalLists.has(row.listId)) historicalLists.set(row.listId, `status-${historicalLists.size + 1}`);
+        return [{ ...row, cardId, listId: historicalLists.get(row.listId) }];
+      });
+      return { ...snapshot, cards, partial: Boolean(snapshot.partial || cards.length !== snapshot.cards.length),
+        missingEstimates: cards.filter(row => row.estimate === null).length,
+        totalEstimate: cards.reduce((sum, row) => sum + (row.estimate ?? 0), 0) };
+    };
+    const sprints = scrumTransfer.sprints.map(sprint => ({
+      ...sprint,
+      ...(sprint.startSnapshot ? { startSnapshot: mapSnapshot(sprint.startSnapshot) } : {}),
+      ...(sprint.closeSnapshot ? { closeSnapshot: mapSnapshot(sprint.closeSnapshot) } : {}),
+    }));
+    const cards = scrumTransfer.cards.flatMap(row => {
+      const id = newCardId(row._id);
+      return id ? [{ ...row, _id: id }] : [];
+    });
+    const { mergeScrumImport } = require('/server/scrum');
+    const result = await mergeScrumImport(this._userId, board._id, {
+      scrumTransfer: { ...scrumTransfer, sprints, cards },
+      lists: [...historicalLists].map(([title, _id]) => ({ _id, title })),
+      customFields: this._rows('customFields'),
+    }, { preserveModifiedAt: true });
+    this._counts.scrumSprints = result.sprints.created.length + result.sprints.matched.length;
+    this._counts.scrumReleases = result.releases.created.length + result.releases.matched.length;
+    this._counts.scrumSkipped = scrumPlanningLossCount + result.losses.length;
   }
 
   // ImportPlacementBleed: the list, swimlane and card the import is placed
@@ -193,6 +297,9 @@ class ScopedImporter {
         ...(list.color ? { color: list.color } : {}),
         ...(typeof list.width === 'number' ? { width: list.width } : {}),
         ...(typeof list.collapsed === 'boolean' ? { collapsed: list.collapsed } : {}),
+        ...(this._externalSource === 'kanboard' && list.wipLimit
+          ? { wipLimit: { value: list.wipLimit, enabled: true, soft: false } } : {}),
+        ...this._externalScrumFields(list),
       });
       this._listIdMap[list._id] = newId;
       this._counts.lists += 1;
@@ -205,7 +312,12 @@ class ScopedImporter {
   // ── cards ─────────────────────────────────────────────────────────────────
   async _importCards(board) {
     const cards = this._rows('cards');
-    if (!cards.length) return;
+    if (!cards.length) {
+      if (this._externalSource === 'openproject' && board.hasAdmin(this._userId)) {
+        await this._customFieldMap(board, cards);
+      }
+      return;
+    }
 
     // Where a card lands when the document does not say, or says something this
     // board does not have: the list and swimlane the menu was opened in.
@@ -245,7 +357,9 @@ class ScopedImporter {
     await require('/server/lib/listPermissionGate').assertListsWritable(this._userId, board,
       cards.map(card => this._listIdMap[card.listId] || fallbackListId));
 
-    const customFieldMap = await this._customFieldMap(board);
+    const customFieldMap = await this._customFieldMap(board, cards);
+    const importedCardIds = [];
+    const labelBySource = await this._labelMap(board, cards);
 
     for (const [index, card] of cards.entries()) {
       const listId = this._listIdMap[card.listId] || fallbackListId;
@@ -253,7 +367,7 @@ class ScopedImporter {
       if (!listId || !swimlaneId) continue;
 
       const toCreate = {
-        archived: false,
+        archived: Boolean(this._externalSource && card.archived === true),
         boardId: board._id,
         listId,
         swimlaneId,
@@ -262,10 +376,18 @@ class ScopedImporter {
         createdAt: this._now(),
         dateLastActivity: this._now(),
         userId: this._userId,
-        labelIds: [],
+        labelIds: Array.isArray(card.labelIds)
+          ? [...new Set(card.labelIds.map(id => labelBySource.get(id)).filter(Boolean))] : [],
         members: [],
         assignees: [],
+        ...this._externalScrumFields(card),
+        ...(this._externalSource === 'jira' && this.hasField('comments') && card.jiraIssueHistory?.length
+          ? { jiraIssueHistory: card.jiraIssueHistory } : {}),
       };
+      if (toCreate.archived) toCreate.archivedAt = this._now();
+      const blockedFlow = importedBlockedFlow(card.flow?.blocked, card.flow?.blockedReason);
+      if (blockedFlow) toCreate.flow = blockedFlow;
+      if (this._externalSource && CARD_COLORS.includes(card.color)) toCreate.color = card.color;
       if (this.hasField('description') && card.description) {
         toCreate.description = card.description;
       }
@@ -275,14 +397,30 @@ class ScopedImporter {
         if (card.requestedBy) toCreate.requestedBy = card.requestedBy;
         if (card.assignedBy) toCreate.assignedBy = card.assignedBy;
         const boardMemberIds = new Set((board.members || []).map(member => member.userId));
+        if (this._externalSource) {
+          const canMap = id => (id === this._userId || board.hasAdmin(this._userId)) && board.isActiveMember(id);
+          toCreate.members = (card.members || []).filter(canMap);
+          toCreate.watchers = (card.watchers || []).filter(canMap);
+        }
         toCreate.requesters = (card.requesters || []).filter(userId => boardMemberIds.has(userId));
         toCreate.assigners = (card.assigners || []).filter(userId => boardMemberIds.has(userId));
       }
+      const sourceCreatedAt = this.hasField('dates') ? importedDate(card.createdAt) : null;
+      const sourceModifiedAt = this.hasField('dates') ? importedDate(card.modifiedAt) : null;
       if (this.hasField('dates')) {
+        toCreate.createdAt = sourceCreatedAt || toCreate.createdAt;
+        if (sourceModifiedAt) toCreate.modifiedAt = sourceModifiedAt;
         for (const key of ['receivedAt', 'startAt', 'dueAt', 'endAt']) {
           if (card[key]) toCreate[key] = new Date(card[key]);
         }
+        const reminderAt = importedDate(card.reminderAt);
+        if (reminderAt) toCreate.reminderAt = reminderAt;
         if (typeof card.spentTime === 'number') toCreate.spentTime = card.spentTime;
+        if (this._externalSource && card.dueComplete && toCreate.dueAt) toCreate.dueComplete = true;
+        if (RECURRENCES.includes(card.recurrenceInterval)) {
+          toCreate.recurrenceInterval = card.recurrenceInterval;
+          toCreate.lastRecurrenceAt = this._now();
+        }
         if (typeof card.isOvertime === 'boolean') toCreate.isOvertime = card.isOvertime;
       }
       if (this.hasField('voting') && isPlainObject(card.vote)) toCreate.vote = card.vote;
@@ -290,23 +428,117 @@ class ScopedImporter {
       if (this.hasField('custom-fields') && Array.isArray(card.customFields)) {
         const mapped = card.customFields
           .map(field => {
-            const newId = customFieldMap[field && field._id];
-            return newId ? { _id: newId, value: field.value } : null;
+            const match = customFieldMap.get(field?._id);
+            if (!match) return null;
+            const { source, destination } = match;
+            const value = this._mappedCustomFieldValue(source, destination, field.value);
+            if (this._externalSource && destination.type === 'dropdown' && field.value && value === undefined) {
+              this._customFieldOptionsSkipped++;
+            }
+            if (this._externalSource && destination.type === 'dropdownMultiSelect' && Array.isArray(field.value) &&
+                Array.isArray(value) && value.length < field.value.length) {
+              this._customFieldOptionsSkipped += field.value.length - value.length;
+            }
+            return value === undefined ? null : { _id: destination._id, value };
           })
           .filter(Boolean);
         if (mapped.length) toCreate.customFields = mapped;
       }
 
-      const newCardId = await Cards.direct.insertAsync(toCreate);
+      const entries = this._worklogEntries(board, card, toCreate.spentTime);
+      if (entries.length) toCreate.spentTime = Math.max(toCreate.spentTime || 0, sumHours(entries));
+      const newCardId = sourceCreatedAt || sourceModifiedAt
+        ? await writeImportedEntity(Cards, toCreate, { preserveModifiedAt: true })
+        : await Cards.direct.insertAsync(toCreate);
+      for (const entry of entries) {
+        await TimeEntries.insertAsync({ ...entry, boardId: board._id, cardId: newCardId });
+      }
+      importedCardIds[index] = newCardId;
       this._cardIdMap[card._id] = newCardId;
       this._cardListId[newCardId] = listId;
       this._cardSwimlaneId[newCardId] = swimlaneId;
       this._counts.cards += 1;
     }
 
+    await this._importCardLinks(cards, importedCardIds);
     await this._importChecklists();
     await this._importComments();
     await this._importAttachments();
+  }
+
+  async _labelMap(board, cards) {
+    const map = new Map();
+    if (!this.hasField('labels')) return map;
+    const usedIds = new Set(cards.flatMap(card => Array.isArray(card.labelIds) ? card.labelIds : []));
+    const source = this._rows('labels').filter(label => usedIds.has(label?._id) &&
+      typeof label.name === 'string' && label.name.trim());
+    if (!source.length) return map;
+    const find = (labels, label) => labels.find(candidate => typeof candidate?.name === 'string' &&
+      candidate.name.trim() === label.name.trim() && (!label.color || candidate.color === label.color));
+    const attempted = new Set();
+    for (const label of source) {
+      if (find(board.labels || [], label)) continue;
+      const name = label.name.trim();
+      const color = LABEL_COLORS.includes(label.color) || isHexColor(label.color) ? label.color : 'black';
+      const key = JSON.stringify([name, color]);
+      if (attempted.has(key)) continue;
+      attempted.add(key);
+      await board.addLabel(name, color, undefined, {
+        jiraComponent: label.jiraComponent,
+        jiraComponentUserIds: this._externalSource === 'jira' ? label.jiraComponentUserIds : undefined,
+      });
+    }
+    const labels = attempted.size ? (await Boards.findOneAsync(board._id))?.labels || [] : board.labels || [];
+    for (const label of source) {
+      const color = LABEL_COLORS.includes(label.color) || isHexColor(label.color) ? label.color : undefined;
+      const match = find(labels, { ...label, color });
+      if (match) map.set(label._id, match._id);
+    }
+    return map;
+  }
+
+  _worklogEntries(board, card, spentTime) {
+    if (!this.hasField('dates') || !Array.isArray(card.worklogs)) return [];
+    const people = this.hasField('people');
+    const notes = this.hasField('comments');
+    const members = Object.create(null);
+    const logs = card.worklogs.filter(Boolean).map(log => {
+      const authorName = log.authorName || log.author;
+      const author = people && this._externalSource && typeof log.author === 'string' ? log.author.trim() : '';
+      if (author) {
+        const id = this._mappedUserId || this._peopleMapping.get(author);
+        if (id && (id === this._userId || board.hasAdmin(this._userId)) && board.isActiveMember(id)) members[author] = id;
+      }
+      return {
+        seconds: log.seconds,
+        day: isCalendarDate(log.day) ? log.day : null,
+        ...(author ? { author } : {}),
+        ...(people && typeof authorName === 'string' ? { authorName } : {}),
+        ...(notes && typeof log.note === 'string' ? { note: log.note } : {}),
+      };
+    });
+    return jiraTimeEntries(logs, members, spentTime).filter(entry => entry.hours <= 10000);
+  }
+
+  async _importCardLinks(cards, importedCardIds) {
+    const subtasks = this.hasField('subtasks');
+    const dependencies = this.hasField('dependencies');
+    if (!subtasks && !dependencies) return;
+    const links = planImportedLinks(cards.map((card, index) => importedCardIds[index] ? {
+      ref: card._id,
+      parent_ref: subtasks ? card.parentId : undefined,
+      dependencies: dependencies && Array.isArray(card.cardDependencies)
+        ? card.cardDependencies.map(dep => ({ ref: dep?.cardId, type: dep?.type })) : [],
+    } : null));
+    for (const { index, parent } of links.parents) {
+      await Cards.direct.updateAsync({ _id: importedCardIds[index], boardId: this._target.boardId },
+        { $set: { parentId: importedCardIds[parent] } }, { getAutoValues: false });
+    }
+    for (const { index, deps } of links.dependencies) {
+      const edges = deps.map(dep => normalizeDependency({ cardId: importedCardIds[dep.target], type: dep.type }));
+      await Cards.direct.updateAsync({ _id: importedCardIds[index], boardId: this._target.boardId },
+        { $set: { cardDependencies: edges } }, { getAutoValues: false });
+    }
   }
 
   // The FILES, from the same document. A WeKan export carries each attachment's
@@ -325,6 +557,7 @@ class ScopedImporter {
 
     // Default export, like models/wekanCreator.js imports it.
     const Attachments = require('/models/attachments').default;
+    const jiraImages = this._externalSource === 'jira' && this.hasField('description') ? new Map() : null;
     for (const attachment of rows) {
       const cardId = this._cardIdMap[attachment.cardId];
       if (!cardId) continue;
@@ -358,7 +591,17 @@ class ScopedImporter {
         }
 
         let buffer = null;
-        if (attachment.file) {
+        let type = attachment.type;
+        if (this._externalSource) {
+          const { downloadImportAttachment } = require('/models/lib/importAttachmentDownload');
+          const result = await downloadImportAttachment(this._externalSource, attachment, this._attachmentAuth);
+          if (result.lost || !result.buffer?.length) {
+            this._counts.attachmentsSkipped = (this._counts.attachmentsSkipped || 0) + 1;
+            continue;
+          }
+          buffer = result.buffer;
+          type = result.type || type;
+        } else if (attachment.file) {
           buffer = Buffer.from(attachment.file, 'base64');
         } else if (attachment.url) {
           // FollowBleed (GHSA-j9p2-jm73-p549): a validated public URL can 302
@@ -371,11 +614,11 @@ class ScopedImporter {
         }
         if (!buffer || !buffer.length) continue;
 
-        await Attachments.writeAsync(
+        const written = await Attachments.writeAsync(
           buffer,
           {
             fileName: attachment.name || 'attachment',
-            type: attachment.type || 'application/octet-stream',
+            type: type || 'application/octet-stream',
             userId: this._userId,
             meta: {
               boardId: this._target.boardId,
@@ -390,29 +633,107 @@ class ScopedImporter {
           true,
         );
         this._counts.attachments += 1;
+        if (jiraImages && written?._id && attachment.name) {
+          const { generateUniversalAttachmentUrl } = require('/models/lib/universalUrlGenerator');
+          if (!jiraImages.has(cardId)) jiraImages.set(cardId, Object.create(null));
+          const urls = jiraImages.get(cardId);
+          if (!Object.hasOwn(urls, attachment.name)) urls[attachment.name] = generateUniversalAttachmentUrl(written._id);
+        }
       } catch (error) {
         // One unreadable attachment is not a reason to lose the rest.
-        console.warn('scoped import: could not import attachment',
-          attachment.name, error && error.message);
+        if (!this._externalSource) {
+          console.warn('scoped import: could not import attachment',
+            attachment.name, error && error.message);
+        } else {
+          this._counts.attachmentsSkipped = (this._counts.attachmentsSkipped || 0) + 1;
+        }
+      }
+    }
+    if (jiraImages?.size) {
+      for (const card of this._rows('cards')) {
+        const cardId = this._cardIdMap[card._id];
+        const urls = jiraImages.get(cardId);
+        if (!urls) continue;
+        const description = linkImportedImages(card.description, urls);
+        if (description === card.description) continue;
+        await Cards.direct.updateAsync({ _id: cardId, boardId: this._target.boardId, description: card.description },
+          { $set: { description } }, { getAutoValues: false });
       }
     }
   }
 
-  // A custom field is a BOARD's, so an imported card's values only survive when
-  // this board has a field of the same name. Matching by name rather than by id
-  // is what makes an export from another board import at all.
-  async _customFieldMap(board) {
-    if (!this.hasField('custom-fields')) return {};
+  // Reuse the target board's definitions by name and type. External formats
+  // can also define a new ordinary field without inheriting board permissions.
+  async _customFieldMap(board, cards) {
+    const map = new Map();
+    if (!this.hasField('custom-fields')) return map;
     const incoming = this._rows('customFields');
-    if (!incoming.length) return {};
+    if (!incoming.length) return map;
     const existing = await ReactiveCache.getCustomFields({ boardIds: board._id });
-    const byName = new Map((existing || []).map(field => [String(field.name || ''), field._id]));
-    const map = {};
-    for (const field of incoming) {
-      const match = byName.get(String(field.name || ''));
-      if (match) map[field._id] = match;
+    const isAdmin = board.hasAdmin(this._userId);
+    const usedIds = new Set(cards.flatMap(card => Array.isArray(card.customFields)
+      ? card.customFields.map(field => field?._id) : []));
+    for (const source of incoming) {
+      if (typeof source?.name !== 'string') continue;
+      const options = source.settings?.dropdownItems;
+      const hierarchyCatalog = this._externalSource === 'openproject' && isAdmin && options?.length > 0 &&
+        options.every(option => option?.openProjectHref?.startsWith('/api/v3/custom_field_items/'));
+      const jiraEstimate = this._externalSource === 'jira' && isAdmin &&
+        source._id === this._doc.scrumTransfer?.settings?.estimateCustomFieldId;
+      if (!usedIds.has(source._id) && !hierarchyCatalog && !jiraEstimate) continue;
+      let destination = existing.find(field => field.name === source.name &&
+        (!source.type || field.type === source.type) && (isAdmin || !(field.adminOnly || field.readOnly)));
+      if (!destination && this._externalSource && !existing.some(field => field.name === source.name)) {
+        destination = await this._createExternalField(board._id, source);
+        if (destination) existing.push(destination);
+      } else if (destination && hierarchyCatalog) {
+        destination = await mergeOpenProjectHierarchyChoices(board._id, source, destination);
+      }
+      if (destination) map.set(source._id, { source, destination });
     }
     return map;
+  }
+
+  async _createExternalField(boardId, source) {
+    // Two scoped imports of the same field use the same ID. A duplicate
+    // insert means another import won, so read the field it created.
+    const id = createHash('sha256').update(JSON.stringify([boardId, source.name])).digest('hex');
+    try {
+      await writeImportedEntity(CustomFields, {
+        _id: id, boardIds: [boardId], name: source.name, type: source.type,
+        settings: source.settings || {}, showOnCard: false, automaticallyOnCard: false,
+        alwaysOnCard: false, showLabelOnMiniCard: false, createdAt: this._now(),
+      });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+    }
+    return CustomFields.findOneAsync({
+      _id: id, boardIds: boardId, name: source.name, type: source.type,
+      adminOnly: { $ne: true }, readOnly: { $ne: true },
+    });
+  }
+
+  _mappedCustomFieldValue(source, destination, value) {
+    if (destination.type !== 'dropdown' && destination.type !== 'dropdownMultiSelect') return value;
+    const options = Array.isArray(destination.settings?.dropdownItems) ? destination.settings.dropdownItems : [];
+    const sourceOptions = Array.isArray(source.settings?.dropdownItems) ? source.settings.dropdownItems : [];
+    const optionId = id => {
+      const sourceOption = sourceOptions.find(option => option?._id === id);
+      if (!sourceOption) return options.find(option => option._id === id)?._id;
+      const href = openProjectChoicePath(sourceOption.openProjectHref);
+      const matchingNames = options.filter(option => option.name === sourceOption.name);
+      if (href) {
+        const matchingLinks = options.filter(option => option.openProjectHref === href);
+        if (matchingLinks.length === 1) return matchingLinks[0]._id;
+        const matchingLabel = matchingLinks.find(option => option.name === sourceOption.name);
+        if (matchingLabel) return matchingLabel._id;
+      }
+      const [match] = matchingNames;
+      if (!href && matchingNames.every(option => !option.openProjectHref)) return match?._id;
+      if (matchingNames.length === 1 && (!href || !match.openProjectHref)) return match._id;
+    };
+    if (destination.type === 'dropdown') return optionId(value);
+    return Array.isArray(value) ? value.map(optionId).filter(Boolean) : undefined;
   }
 
   async _importChecklists() {
@@ -440,34 +761,44 @@ class ScopedImporter {
       const checklistId = checklistIdMap[item.checklistId];
       const cardId = this._cardIdMap[item.cardId];
       if (!checklistId || !cardId) continue;
+      const dueAt = this.hasField('dates') ? importedDate(item.dueAt) : null;
       await ChecklistItems.direct.insertAsync({
+        boardId: this._target.boardId,
         cardId,
         checklistId,
         title: item.title || '',
         isFinished: Boolean(item.isFinished),
         sort: typeof item.sort === 'number' ? item.sort : 0,
         createdAt: this._now(),
+        ...(dueAt ? { dueAt } : {}),
       });
     }
   }
 
   async _importComments() {
     if (!this.hasField('comments')) return;
+    const byCard = new Map();
     for (const comment of this._rows('comments')) {
       const cardId = this._cardIdMap[comment.cardId];
       if (!cardId) continue;
-      await CardComments.direct.insertAsync({
+      if (!byCard.has(cardId)) byCard.set(cardId, []);
+      byCard.get(cardId).push({
+        text: comment.text || '',
+        createdAt: importedDate(comment.createdAt),
+        ref: this._externalSource ? comment.ref : comment._id,
+        replyTo: this._externalSource ? comment.replyTo : comment.parentId,
+        ...importedOpenProjectJournal(comment, { includeAuthor: this.hasField('people') }),
+      });
+    }
+    for (const [cardId, comments] of byCard) {
+      await insertImportedComments(threadImportedComments(comments), {
         boardId: this._target.boardId,
         cardId,
-        text: comment.text || '',
-        // The importing user, not the original author: the original may not
-        // exist on this server, and a comment attributed to nobody is worse
-        // than one attributed to whoever brought it in.
-        userId: this._userId,
-        createdAt: this._now(),
-        modifiedAt: this._now(),
+        now: this._now(),
+        // The importing user, not the original author, owns the comment.
+        importerId: this._userId,
       });
-      this._counts.comments += 1;
+      this._counts.comments += comments.length;
     }
   }
 }

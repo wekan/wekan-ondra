@@ -31,9 +31,15 @@
     "4221c252d2f11ad658d60d2a0ab6147feb3d984e62e204a64c9ce8562e2410b0"
   ],
   "allowUrlPatternsByFile": {
+    "models/lib/windowsTimeZones.js": [
+      "https://raw\\.githubusercontent\\.com/unicode-org/cldr/release-48/common/supplemental/windowsZones\\.xml"
+    ],
     "models/lib/apiImport/todoistapi.js": [
       "https://api\\.todoist\\.com/api/v1",
       "https://developer\\.todoist\\.com/api/v1/"
+    ],
+    "models/lib/apiSyncSources.js": [
+      "https://api\\.todoist\\.com"
     ],
     "models/lib/paymentCodes.js": [
       "https://paypal\\.me/?.*"
@@ -210,7 +216,19 @@
     "models/lib/apiImport/trellolist.js": [
       "https://api\\.trello\\.com(/.*)?"
     ],
+    "models/lib/apiImport/asana.js": [
+      "https://app\\.asana\\.com/api/1\\.0"
+    ],
+    "models/lib/apiImport/clickupapi.js": [
+      "https://api\\.clickup\\.com/api/v2"
+    ],
+    "models/lib/apiImport/linearapi.js": [
+      "https://api\\.linear\\.app/graphql"
+    ],
     "models/lib/apiSyncSources.js": [
+      "https://api\\.linear\\.app",
+      "https://api\\.clickup\\.com",
+      "https://app\\.asana\\.com",
       "https://api\\.todoist\\.com",
       "https://api\\.trello\\.com(/.*)?",
       "https://graph\\.microsoft\\.com(/.*)?",
@@ -221,6 +239,7 @@
       "https://kanbanflow\\.com/.*"
     ],
     "models/lib/importAttachmentAuth.js": [
+      "https://uploads\\.linear\\.app",
       "https://app\\.asana\\.com(/.*)?",
       "https://files\\.slack\\.com(/.*)?"
     ],

@@ -77,6 +77,99 @@ function parseExportFields(value, allowed) {
 // WHICH cards an export is about: the whole board, or one swimlane, list, card
 // or checklist. Four ids, read the same way by every export route (JSON, .zip,
 // PDF, Excel) so a menu that sends `listId` means the same thing to all of them.
+// External JSON formats offered by the card, list and swimlane file menus.
+function scopedGitlabIssues(document) {
+  const issues = document.scopedJsonRows ?? document.issues;
+  return Array.isArray(issues) && issues.length > 0 && issues.every(issue =>
+    typeof issue?.title === 'string' && (Number.isSafeInteger(issue.iid) ||
+      (Number.isSafeInteger(issue.id) && !Object.hasOwn(issue, 'number') && !Object.hasOwn(issue, 'body'))) &&
+    ['opened', 'closed'].includes(issue.state)) ? issues : null;
+}
+
+function scopedGithubIssues(document) {
+  const issues = document.scopedJsonRows ?? document.issues;
+  return Array.isArray(issues) && issues.length > 0 && issues.every(issue =>
+    typeof issue?.title === 'string' && !Number.isSafeInteger(issue.iid) && ['open', 'closed'].includes(issue.state) &&
+    (Number.isSafeInteger(issue.number) || (Object.hasOwn(issue, 'body') && Array.isArray(issue.labels)))) ? issues : null;
+}
+
+// The menu uses this order for downloads. Import matchers are present only for
+// formats the same menu can read. The forge formats share GitHub's matcher.
+const EXTERNAL_JSON_FILE_FORMATS = [
+  { key: 'trello', label: 'Trello', boardOnly: true },
+  { key: 'github', label: 'GitHub', importLabel: 'GitHub / Gitea / Forgejo', matches: document => Boolean(scopedGithubIssues(document)) },
+  { key: 'gitlab', label: 'GitLab', matches: document => Boolean(scopedGitlabIssues(document)) },
+  { key: 'gitea', label: 'Gitea' },
+  { key: 'forgejo', label: 'Forgejo' },
+  { key: 'jira', label: 'Jira', matches: document => Object.hasOwn(document, 'issues') },
+  { key: 'openproject', label: 'OpenProject', matches: document =>
+    Object.hasOwn(document._embedded || {}, 'elements') || Object.hasOwn(document, 'elements') },
+  { key: 'deck', label: 'Nextcloud Deck', matches: document =>
+    Object.hasOwn(document.board || {}, 'stacks') || Object.hasOwn(document, 'stacks') },
+  { key: 'kanboard', label: 'Kanboard', matches: document =>
+    Array.isArray(document.tasks) && (Array.isArray(document.columns) || Array.isArray(document.swimlanes)) },
+  { key: 'taiga', label: 'Taiga', matches: document => Array.isArray(document.user_stories) },
+  { key: 'asana', label: 'Asana', matches: document => Array.isArray(document.data) && document.data.length > 0 &&
+    document.data.every(task => typeof task?.gid === 'string' && typeof task.name === 'string') },
+  { key: 'zenkit', label: 'Zenkit', matches: document => Array.isArray(document.stages) && Array.isArray(document.items) &&
+    document.items.every(item => item && (typeof item.title === 'string' || typeof item.name === 'string')) },
+  { key: 'taskwarrior', label: 'Taskwarrior', matches: document => Array.isArray(document.scopedJsonRows) &&
+    document.scopedJsonRows.length > 0 && document.scopedJsonRows.every(task =>
+      typeof task?.uuid === 'string' && typeof task.status === 'string' && typeof task.description === 'string') },
+];
+const SCOPED_EXTERNAL_JSON_FORMATS = EXTERNAL_JSON_FILE_FORMATS.filter(format => format.matches);
+const SCOPED_FILE_FORMATS = {
+  json: { label: 'JSON', path: 'export', mimeType: 'application/json',
+    providers: ['WeKan', ...SCOPED_EXTERNAL_JSON_FORMATS.map(({ label, importLabel }) => importLabel || label)],
+    externalExports: EXTERNAL_JSON_FILE_FORMATS.filter(format => !format.boardOnly).map(format => format.key) },
+  zip: { label: 'ZIP', path: 'exportZip', mimeType: 'application/zip',
+    providers: ['WeKan'], importTransport: 'archive' },
+  md: { label: 'Markdown', mimeType: 'text/markdown', providers: ['Markdown Kanban', 'Obsidian Kanban'],
+    scopedTextFormat: 'markdown', externalExports: ['markdown', 'obsidian'] },
+  org: { label: 'Org mode', mimeType: 'text/x-org', providers: ['Org mode'],
+    scopedTextFormat: 'orgmode', externalExports: ['orgmode'] },
+  txt: { label: 'todo.txt', mimeType: 'text/plain', providers: ['todo.txt'],
+    scopedTextFormat: 'todotxt', externalExports: ['todotxt'] },
+  opml: { label: 'OPML', mimeType: 'text/x-opml', providers: ['OPML'],
+    scopedTextFormat: 'opml', externalExports: ['opml'] },
+  leo: { label: 'Leo', mimeType: 'application/xml', providers: ['Leo'],
+    scopedTextFormat: 'leo', externalExports: ['leo'] },
+  csv: { label: 'CSV', mimeType: 'text/csv', providers: ['WeKan'], scopedTextFormat: 'csv',
+    externalExports: ['csv', 'scsv', 'todoist', 'meistertask', 'linear', 'ticktick', 'clickup', 'pivotal',
+      'redmine', 'quire', 'notion', 'mslists', 'azuredevops'] },
+  tsv: { label: 'TSV', mimeType: 'text/tab-separated-values', providers: ['WeKan'],
+    scopedTextFormat: 'csv', externalExports: ['tsv'] },
+  xlsx: { label: 'Excel', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    providers: ['WeKan'], importTransport: 'excel', externalExports: ['planner', 'monday', 'businessmap', 'teamwork', 'wrike'] },
+  mbox: { externalExports: ['mbox'] },
+  enex: { externalExports: ['enex'] },
+};
+
+const SCOPED_EXTERNAL_EXPORT_EXTENSIONS = Object.fromEntries(Object.entries(SCOPED_FILE_FORMATS)
+  .flatMap(([extension, { externalExports = [] }]) => externalExports.map(key => [key, extension])));
+const SCOPED_EXTERNAL_EXPORT_FORMATS = Object.keys(SCOPED_EXTERNAL_EXPORT_EXTENSIONS);
+
+function scopedImportFileFormat(name) {
+  const extension = String(name || '').toLowerCase().split('.').at(-1);
+  return Object.hasOwn(SCOPED_FILE_FORMATS, extension) ? SCOPED_FILE_FORMATS[extension] : undefined;
+}
+
+// File extensions for the external board downloads and bulk archive entries.
+const EXPORT_FILE_EXTENSIONS = {
+  wekan: 'json', trellozip: 'zip', focalboard: 'jsonl', nullboard: 'nbx',
+  superproductivity: 'json', vikunja: 'zip', fizzy: 'zip', mattermost: 'jsonl', rocketchat: 'zip',
+  wordpress: 'xml', wordpressjson: 'json', ghost: 'json', blogger: 'xml', markdownsite: 'zip', htmlsite: 'zip',
+  sandstormprioritize: 'zip', sandstormyatl: 'zip', sandstormmutodo: 'zip', sandstormsandchat: 'zip', sandstormethercalc: 'zip', sandstormradicalecalendar: 'zip', sandstormradicalecontacts: 'zip', sandstormdavros: 'zip', sandstormhackercms: 'zip',
+  msproject: 'xml', outlook: 'zip', onenote: 'zip', teams: 'json',
+};
+const exportFileExtension = format =>
+  SCOPED_EXTERNAL_EXPORT_EXTENSIONS[format] || EXPORT_FILE_EXTENSIONS[format] || 'json';
+
+// Bulk exports use a workbook or a ZIP with one file per board.
+const massExportFilename = format => format === 'excel' ? 'wekan-boards.xlsx' : `wekan-boards-${format}.zip`;
+
+// These formats need the single-board streaming download route.
+const SINGLE_BOARD_STREAMING_FORMATS = ['trellozip'];
 const EXPORT_SCOPE_KEYS = ['swimlaneId', 'listId', 'cardId', 'checklistId'];
 
 // A Mongo id is [A-Za-z0-9] and short; anything else is not one, and a query
@@ -90,6 +183,16 @@ function parseExportScope(query) {
     if (isId(value)) scope[key] = value;
   }
   return scope;
+}
+
+// A scope sent for an external format must be supported. Rejecting invalid
+// scopes prevents a scoped request from falling back to a full-board export.
+function externalExportScope(format, query = {}) {
+  const requested = EXPORT_SCOPE_KEYS.filter(key => Object.hasOwn(query, key));
+  if (!requested.length) return {};
+  if (!SCOPED_EXTERNAL_EXPORT_FORMATS.includes(format) || requested.includes('checklistId')) return null;
+  const scope = parseExportScope(query);
+  return requested.every(key => Object.hasOwn(scope, key)) ? scope : null;
 }
 
 // WHICH SELECTION KEY EACH CSV COLUMN BELONGS TO.
@@ -141,6 +244,17 @@ export {
   CSV_COLUMN_PARTS,
   csvColumnMask,
   applyMask,
+  SCOPED_EXTERNAL_EXPORT_FORMATS,
+  EXTERNAL_JSON_FILE_FORMATS,
+  SCOPED_EXTERNAL_JSON_FORMATS,
+  SCOPED_FILE_FORMATS,
+  scopedImportFileFormat,
+  scopedGithubIssues,
+  scopedGitlabIssues,
+  SINGLE_BOARD_STREAMING_FORMATS,
+  externalExportScope,
+  exportFileExtension,
+  massExportFilename,
   EXPORT_SCOPE_KEYS,
   parseExportScope,
   CARD_EXPORT_FIELDS,

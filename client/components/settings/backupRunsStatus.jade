@@ -74,7 +74,9 @@ template(name="backupRunsStatus")
     else
       p.form-text.text-muted {{_ 'list-sync-last-synced-never'}}
     if settingsLink
+      each backupCsvLinks
+        a.admin-report-action.js-backup-runs-csv(href=url) {{_ labelKey}}
       p
-        a.js-open-backup-settings(href=backupSettingsPath)
+        a.admin-report-action.js-open-backup-settings(href=backupSettingsPath)
           i.fa.fa-cog
           |  {{_ 'backup-schedule'}}

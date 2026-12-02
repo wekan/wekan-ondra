@@ -174,6 +174,40 @@ async function main() {
     assert.match(reasons, /due date "soon" is not a date/);
   });
 
+  await test('Sync normalizes due timestamps and distinguishes missing from cleared dates', async () => {
+    const { addPlankaSyncDueDates } = await import('../models/lib/plankaApiFormat.js');
+    const board = { included: { cards: [
+      { id: 'dated', dueDate: '2028-02-29T09:45:00+02:00' },
+      { id: 'cleared', dueDate: null },
+      { id: 'partial' },
+    ] } };
+    const tasks = board.included.cards.map(card => ({ externalId: card.id }));
+    assert.deepEqual(addPlankaSyncDueDates(board, tasks), [
+      { externalId: 'dated', dueDate: '2028-02-29T07:45:00.000Z' },
+      { externalId: 'cleared', dueDate: '' },
+      { externalId: 'partial' },
+    ]);
+    board.included.cards[0].dueDate = '2028-02-29';
+    assert.throws(() => addPlankaSyncDueDates(board, tasks), /invalid due date/i);
+  });
+
+  await test('Sync reads completion from v1 and v2 cards and ignores omitted flags', async () => {
+    const { addPlankaSyncDueComplete, plankaDueCompleteField } = await import('../models/lib/plankaApiFormat.js');
+    const board = { included: { cards: [
+      { id: 'v1', isDueDateCompleted: true },
+      { id: 'v2', isDueCompleted: false },
+      { id: 'partial' },
+    ] } };
+    const tasks = board.included.cards.map(card => ({ externalId: card.id }));
+    assert.deepEqual(addPlankaSyncDueComplete(board, tasks), [
+      { externalId: 'v1', dueComplete: true },
+      { externalId: 'v2', dueComplete: false },
+      { externalId: 'partial' },
+    ]);
+    assert.equal(plankaDueCompleteField(board.included.cards[0]), 'isDueDateCompleted');
+    assert.equal(plankaDueCompleteField(board.included.cards[1]), 'isDueCompleted');
+  });
+
   await test('every mapped label color is a WeKan color name or a hex', async () => {
     for (const name of ['muddy-grey', 'berry-red', 'pink-tulip', 'pirate-gold', 'turquoise-sea']) {
       const color = plankaLabelColor(name);
@@ -284,3 +318,135 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exit(1); });
+
+require('node:test').test('Planka sync uses exact stopped seconds and leaves running or missing stopwatches alone', async () => {
+  const { addPlankaSyncSpentTime, plankaStopwatchForHours } = await import('../models/lib/plankaApiFormat.js');
+  const board = { included: { cards: [
+    { id: 'stopped', stopwatch: { startedAt: null, total: 3601 } },
+    { id: 'running', stopwatch: { startedAt: '2026-12-01T10:00:00Z', total: 3600 } },
+    { id: 'disabled', stopwatch: null }, { id: 'missing' },
+  ] } };
+  const [stopped, running, disabled, missing] = addPlankaSyncSpentTime(board, board.included.cards.map(({ id }) => ({ externalId: id })));
+  assert.equal(stopped.spentTime, 3601 / 3600);
+  assert.equal(disabled.spentTime, 0);
+  assert.equal(running.spentTime, undefined);
+  assert.equal(missing.spentTime, undefined);
+  assert.deepEqual(plankaStopwatchForHours(1.5), { startedAt: null, total: 5400 });
+  assert.equal(plankaStopwatchForHours(1.0001), undefined);
+  const { planTaskTextWriteBack } = require('../models/lib/listSyncWriteBack');
+  const card = { syncExternalId: 'stopped', spentTime: 1.5, syncLastSource: { spentTime: 3601 / 3600 } };
+  assert.deepEqual(planTaskTextWriteBack({ tasks: [stopped], cards: [card], fields: ['spentTime'] })[0].body,
+    { spentTime: 1.5 });
+  assert.deepEqual(planTaskTextWriteBack({ tasks: [{ ...stopped, spentTime: 2 }], cards: [card], fields: ['spentTime'] }), []);
+});
+
+require('node:test').test('Planka sends stopped stopwatch changes and skips a stopwatch started since the board read', async () => {
+  const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+  const stored = { id: 'card', boardId: 'board', listId: 'list', stopwatch: { startedAt: null, total: 3600 } };
+  const writes = [];
+  let startedAt = null;
+  const credentials = { url: 'https://planka.example.com', username: 'test', password: 'fixture' };
+  const request = async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/api/access-tokens') return { item: 'session' };
+    if (pathname === '/api/access-tokens/me') return {};
+    if (pathname === '/api/boards/board') return { item: { id: 'board' }, included: { cards: [stored] } };
+    assert.equal(pathname, '/api/cards/card');
+    if (options.method === 'GET') return { item: { ...stored, stopwatch: { ...stored.stopwatch, startedAt } } };
+    writes.push(options.body);
+    return { item: { ...stored, stopwatch: { ...options.body.stopwatch } } };
+  };
+  const body = { stopwatch: { startedAt: null, total: 5400 } };
+  const plan = async () => [{ id: 'card', body, stillCurrent: async () => true }];
+  await writeCardChanges(credentials, 'board', request, plan);
+  assert.deepEqual(writes, [body]);
+  startedAt = '2026-12-01T10:00:00Z';
+  await writeCardChanges(credentials, 'board', request, plan);
+  assert.deepEqual(writes, [body]);
+});
+
+require('node:test').test('Planka sync removes only its own labels and ignores incomplete label snapshots', async () => {
+  const { addPlankaSyncLabels, parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+  const { selectedIssueLabelNames, planIssueLabels } = require('../models/lib/listSyncIssueDetails');
+  const planka = {
+    item: { id: 'board' },
+    included: { lists: [{ id: 'list', name: 'Work' }], cards: [{ id: 'card', listId: 'list', name: 'Card' }],
+      labels: [{ id: 'label', name: 'New' }], cardLabels: [{ cardId: 'card', labelId: 'label' }] },
+  };
+  const names = () => selectedIssueLabelNames(addPlankaSyncLabels(planka, parsePlankaApi({ planka }).tasks)[0], 'planka');
+  const card = { labelIds: ['local', 'old'], syncLabelIds: ['old'] };
+  const ids = new Map([['New', 'new']]);
+  assert.deepEqual(names(), ['New']);
+  assert.deepEqual(planIssueLabels(card, names(), ids, true), { labelIds: ['local', 'new'], syncLabelIds: ['new'] });
+  planka.included.cardLabels = [];
+  assert.deepEqual(planIssueLabels(card, names(), ids, true), { labelIds: ['local'], syncLabelIds: [] });
+  planka.included.cardLabels = [{ cardId: 'card', labelId: 'unknown' }];
+  assert.equal(names(), undefined);
+  delete planka.included.cardLabels;
+  assert.equal(names(), undefined);
+});
+
+require('node:test').test('Planka updates only changed card-label associations and supports the legacy routes', async () => {
+  const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+  const card = { id: 'card', boardId: 'board', listId: 'list' };
+  const board = { item: { id: 'board' }, included: { cards: [card] } };
+  const writes = [];
+  let legacy = false;
+  const request = async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/api/access-tokens') return { item: 'session' };
+    if (pathname === '/api/access-tokens/me') return {};
+    if (pathname === '/api/boards/board') return board;
+    if (pathname === '/api/cards/card') return { item: card, included: {
+      cardLabels: [{ cardId: 'card', labelId: 'old' }, { cardId: 'card', labelId: 'unchanged' }],
+    } };
+    writes.push([options.method, pathname, options.body]);
+    if (legacy && pathname.includes('card-labels')) throw Object.assign(new Error('missing route'), { status: 404 });
+    return { item: { cardId: 'card', labelId: options.body?.labelId || 'old' } };
+  };
+  const credentials = { url: 'https://planka.example.com', username: 'test', password: 'fixture' };
+  const plan = async () => [{ id: 'card', stillCurrent: async () => true, labelChanges: [
+    { action: 'add', labelId: 'unchanged' }, { action: 'add', labelId: 'new' }, { action: 'remove', labelId: 'old' },
+  ] }];
+  await writeCardChanges(credentials, 'board', request, plan);
+  assert.deepEqual(writes.splice(0), [
+    ['POST', '/api/cards/card/card-labels', { labelId: 'new' }],
+    ['DELETE', '/api/cards/card/card-labels/labelId:old', undefined],
+  ]);
+  legacy = true;
+  await writeCardChanges(credentials, 'board', request, plan);
+  assert.deepEqual(writes.filter(([, path]) => !path.includes('card-labels')), [
+    ['POST', '/api/cards/card/labels', { labelId: 'new' }],
+    ['DELETE', '/api/cards/card/labels/old', undefined],
+  ]);
+});
+
+require('node:test').test('Planka label planning keeps independent assignments and skips renamed or ambiguous labels', () => {
+  const { planPlankaLabelChanges } = require('../models/lib/plankaLabelWriteBack');
+  const card = { labelIds: ['added', 'local'], plankaLabelBaseline: {
+    localIds: ['old', 'local'], remote: [{ id: 'remote-old', localId: 'old', name: 'Old' }],
+  } };
+  const labels = [{ _id: 'added', name: 'New' }, { _id: 'old', name: 'Old' }, { _id: 'local', name: 'Local' }];
+  const catalog = [{ id: 'remote-new', name: 'New' }, { id: 'remote-old', name: 'Old' }, { id: 'untouched', name: 'Someone else' }];
+  const attached = catalog.slice(1);
+  assert.deepEqual(planPlankaLabelChanges(card, labels, catalog, attached), [
+    { action: 'add', labelId: 'remote-new', localId: 'added', name: 'New' },
+    { action: 'remove', labelId: 'remote-old', localId: 'old', name: 'Old' },
+  ]);
+  assert.deepEqual(planPlankaLabelChanges(card, labels, [
+    ...catalog.map(label => label.id === 'remote-old' ? { ...label, name: 'Renamed' } : label),
+    { id: 'duplicate', name: 'New' },
+  ], attached), []);
+});
+
+require('node:test').test('Planka acknowledges a local addition already present on the remote card', () => {
+  const { planPlankaLabelChanges } = require('../models/lib/plankaLabelWriteBack');
+  const card = { labelIds: ['local'], plankaLabelBaseline: { localIds: [], remote: [] } };
+  const labels = [{ _id: 'local', name: 'Ready' }];
+  const catalog = [{ id: 'remote', name: 'Ready' }, { id: 'unrelated', name: 'Other' }];
+  assert.deepEqual(planPlankaLabelChanges(card, labels, catalog, catalog), [
+    { action: 'add', labelId: 'remote', localId: 'local', name: 'Ready' },
+  ]);
+  card.plankaLabelBaseline.localIds.push('local');
+  assert.deepEqual(planPlankaLabelChanges(card, labels, catalog, catalog), []);
+});

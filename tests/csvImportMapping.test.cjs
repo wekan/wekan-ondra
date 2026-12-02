@@ -41,6 +41,22 @@ async function main() {
   const fi = translations.fi;
   const fieldOf = key => (m.CSV_IMPORT_FIELDS.find(f => f.exportKeys.includes(key)) || {}).field;
 
+  await test('CSV custom-field headers round-trip hyphenated names and slash-containing options', () => {
+    const header = ['Title',
+      m.csvCustomFieldHeader({ name: 'Release-stage', type: 'text' }),
+      m.csvCustomFieldHeader({ name: 'Status', type: 'dropdown', settings: { dropdownItems: [{ name: 'Ready/Review' }] } }),
+      m.csvCustomFieldHeader({ name: 'Estimate', type: 'number' })];
+    assert.equal(header[3], 'CustomField-Estimate-number');
+    const csv = require('papaparse');
+    const text = csv.unparse([header, ['Card', 'Beta', 'Ready/Review', '5']]);
+    const rows = csv.parse(text, { delimiter: m.csvSeparatorOf(text) }).data;
+    assert.deepEqual(m.customFieldsOf(rows[0], m.guessCsvMapping(rows[0])), [
+      { name: 'Release-stage', type: 'text', position: 1 },
+      { name: 'Status', type: 'dropdown', position: 2, options: ['Ready/Review'] },
+      { name: 'Estimate', type: 'number', position: 3 },
+    ]);
+  });
+
   await test('a confirmed mapping is used instead of the header names', () => {
     const rows = [
       ['Name', 'Column', 'Notes', 'Who'],
@@ -155,6 +171,12 @@ async function main() {
     assert.equal(m.csvSeparatorOf('Title\tList\nA, b\tDoing'), '\t');
     assert.equal(m.csvSeparatorOf('Title;List\nA;B'), ';');
     assert.equal(m.csvSeparatorOf('Title,List'), ',');
+    assert.equal(m.csvSeparatorOf('\uFEFF\r\n \t\r\nTitle;List\r\nA;B'), ';');
+    assert.equal(m.csvSeparatorOf('\nTitle\tList\nA\tB'), '\t');
+    assert.equal(m.csvSeparatorOf('\tTitle\nA\tB'), '\t');
+    assert.equal(m.csvSeparatorOf('"Title, notes, details";List\nA;B'), ';');
+    assert.equal(m.csvSeparatorOf('"Title\twith ""quotes""",List\nA,B'), ',');
+    assert.equal(m.csvSeparatorOf('"Title\nwith notes, details"\tList\nA\tB'), '\t');
     const rows = documentForFile('csv', 'board.tsv', Buffer.from('Title\tDescription\nBuy milk, eggs\tA, B, C\n'));
     assert.deepEqual(rows, [['Title', 'Description'], ['Buy milk, eggs', 'A, B, C']]);
     // Negative: nothing turns tabs into commas before parsing any more.
@@ -163,7 +185,30 @@ async function main() {
       assert.doesNotMatch(read(file), /replace\(\/\(?\\t\)?\/g, ','\)/, file);
     }
     assert.doesNotMatch(read('api.py'), /text\.replace\('\\t', ','\)/);
-    assert.match(read('client/components/import/csvMapping.js'), /Papa\.parse\(input, \{ delimiter: csvSeparatorOf\(input\)/);
+    assert.deepEqual(m.parseCsvImportText('\uFEFFTitle\tList\n"A, B"\tDoing\n\n'), [['Title', 'List'], ['A, B', 'Doing']]);
+  });
+
+  await test('scoped CSV maps localized headers and keeps references inside the file', () => {
+    const translations = { fi: { title: 'Otsikko', description: 'Kuvaus' } };
+    const { tasks } = m.parseScopedCsv('Otsikko;Kuvaus;Parent card\nParent;One;\nChild;Two;Parent', translations);
+    assert.deepEqual(tasks.map(task => [task.title, task.description, task.parent_ref]),
+      [['Parent', 'One', undefined], ['Child', 'Two', tasks[0].ref]]);
+    assert.throws(() => m.parseScopedCsv('Description\nNo title'), /requires a title column/);
+  });
+
+  await test('scoped Excel resolves parent references within each worksheet', () => {
+    const workbook = m.excelSheetsToBoards([
+      { name: 'First', rows: [['Title', 'Parent card'], ['Parent'], ['First child', 'Parent']] },
+      { name: 'Second', rows: [['Title', 'Parent card'], ['Parent'], ['Second child', 'Parent']] },
+      { name: 'Notes', rows: [['Notes only']] },
+    ]);
+    const { tasks, warnings } = m.parseScopedExcel(workbook);
+    assert.deepEqual(tasks.map(task => [task.title, task.ref, task.parent_ref]), [
+      ['Parent', '0:1', undefined], ['First child', '0:2', '0:1'],
+      ['Parent', '1:1', undefined], ['Second child', '1:2', '1:1'],
+    ]);
+    assert.deepEqual(warnings, ['Skipped worksheet: Notes']);
+    assert.equal(m.parseScopedExcel(m.excelSheetsToBoards([{ name: 'No title', rows: [['Notes'], ['Text']] }])).tasks.length, 0);
   });
 
   // The streaming table ExporterExcel writes, with Finnish headers: the

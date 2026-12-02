@@ -1,3 +1,4 @@
+import { parseModifiedSince } from '/server/lib/restBoardCardChanges';
 import { commentCardMatchesBoard, recordCommentBoundaryDenial } from '/models/lib/commentCardBoundary';
 import { assignedOnlyAllowsCard } from '/models/lib/boardCardScope';
 import { Meteor } from 'meteor/meteor';
@@ -11,7 +12,7 @@ import {
 } from '/server/lib/apiResponseHelpers';
 import { ReactiveCache } from '/imports/reactiveCache';
 import Activities from '/models/activities';
-import CardComments, { assertCanMutateComment } from '/models/cardComments';
+import CardComments, { assertCanMutateComment, resolveParentId } from '/models/cardComments';
 import { ensureIndex } from '/server/lib/mongoStartup';
 import { tripCanary } from '/server/lib/canary';
 import { allowIsBoardMemberCommentOnly } from '/server/lib/utils';
@@ -96,6 +97,43 @@ CardComments.before.remove(async (userId, doc) => {
   }
 });
 
+function restComment(doc) {
+  return {
+    _id: doc._id,
+    comment: doc.text,
+    authorId: doc.userId,
+    createdAt: doc.createdAt ?? null,
+    modifiedAt: doc.modifiedAt ?? null,
+    parentId: doc.parentId ?? '',
+  };
+}
+
+WebApp.handlers.get('/api/boards/:boardId/comments', async function(req, res) {
+  try {
+    const { boardId } = req.params;
+    await Authentication.checkBoardAccess(req.userId, boardId);
+    const requested = req.query.since;
+    const since = requested === undefined ? undefined : parseModifiedSince(requested);
+    if (since === null) {
+      return sendJsonResult(res, { code: 400, data: { error: 'since must be an ISO timestamp with a time zone' } });
+    }
+    const cards = await ReactiveCache.getCards({ boardId, deletedAt: null }, { fields: { _id: 1 } });
+    if (!cards.length) return sendJsonResult(res, { code: 200, data: [] });
+    const selector = { cardId: { $in: cards.map(card => card._id) } };
+    if (since) selector.$or = ['createdAt', 'modifiedAt'].map(field => ({ [field]: { $gte: since } }));
+    const comments = await ReactiveCache.getCardComments(selector, { sort: { modifiedAt: 1, _id: 1 } });
+    return sendJsonResult(res, {
+      code: 200,
+      data: comments.map(doc => ({ ...restComment(doc), cardId: doc.cardId })),
+    });
+  } catch (error) {
+    return sendJsonResult(res, {
+      code: httpStatusForError(error),
+      data: { error: extractErrorMessage(error) },
+    });
+  }
+});
+
 WebApp.handlers.get('/api/boards/:boardId/cards/:cardId/comments', async function(req, res) {
   try {
     const paramBoardId = req.params.boardId;
@@ -118,11 +156,7 @@ WebApp.handlers.get('/api/boards/:boardId/cards/:cardId/comments', async functio
       code: 200,
       data: (await ReactiveCache.getCardComments({
         cardId: paramCardId,
-      })).map(doc => ({
-        _id: doc._id,
-        comment: doc.text,
-        authorId: doc.userId,
-      })),
+      })).map(restComment),
     });
   } catch (error) {
     sendJsonResult(res, {
@@ -203,11 +237,36 @@ WebApp.handlers.post('/api/boards/:boardId/cards/:cardId/comments', async functi
       return;
     }
 
+    const requestedParentId = req.body.parentId;
+    if (requestedParentId !== undefined && typeof requestedParentId !== 'string') {
+      sendJsonResult(res, { code: 400, data: { error: 'parentId must be a string' } });
+      return;
+    }
+    let parentId = '';
+    if (requestedParentId) {
+      const parent = await ReactiveCache.getCardComment({
+        _id: requestedParentId,
+        cardId: paramCardId,
+      });
+      if (parent) {
+        parentId = resolveParentId(requestedParentId, () => parent);
+      }
+      const root = parent?.parentId && await ReactiveCache.getCardComment({
+        _id: parentId,
+        cardId: paramCardId,
+      });
+      if (!parent || (parent.parentId && (!root || root.parentId))) {
+        sendJsonResult(res, { code: 404, data: { error: 'Parent comment not found' } });
+        return;
+      }
+    }
+
     const id = await CardComments.direct.insertAsync({
       userId: req.userId,
       text: validation.comment,
       cardId: paramCardId,
       boardId: paramBoardId,
+      ...(parentId ? { parentId } : {}),
     });
 
     sendJsonResult(res, {

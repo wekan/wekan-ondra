@@ -14,6 +14,38 @@ const CardPage = require('../pages/CardPage');
 
 const person = name => ({ name, key: `JIRAUSER${name.length}0`, displayName: `${name[0].toUpperCase()}${name.slice(1)} Example`, emailAddress: `${name}@jira.invalid` });
 
+test('Jira Cloud imports additional list paragraphs and code inside one list item', async ({ loggedInPage: page }) => {
+  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const link = { type: 'link', attrs: { href: 'https://example.test/guide', title: 'Review "today" & deploy' } };
+  const source = { issues: [{ key: 'CLOUD-1', fields: { summary: 'List notes', description: {
+    type: 'doc', version: 1, content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [
+      paragraph('Build'), paragraph('Check the logs.'),
+      { type: 'paragraph', content: [
+        { type: 'text', text: 'Open', marks: [link, { type: 'strong' }] },
+        { type: 'text', text: ' the runbook', marks: [link] },
+      ] },
+      { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const ready = true;' }] },
+    ] }] }],
+  } } }] };
+  const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document, { membersMode: 'me' }, 'jira'), source);
+  expect(boardId).toBeTruthy();
+  try {
+    const board = db.findOne('boards', { _id: boardId });
+    const card = db.findOne('cards', { boardId });
+    await navigateInApp(page, `/b/${boardId}/${board.slug}/${card._id}`);
+    const cp = new CardPage(page);
+    await cp.waitForOpen();
+    const item = cp.root.locator('li').filter({ has: page.locator('pre code', { hasText: 'const ready = true;' }) });
+    await expect(item).toContainText('Build');
+    await expect(item).toContainText('Check the logs.');
+    const runbook = item.getByRole('link', { name: 'Open the runbook' });
+    await expect(runbook).toHaveAttribute('title', 'Review "today" & deploy');
+    await expect(runbook.locator('strong')).toHaveText('Open');
+  } finally {
+    db.cleanup({ boardIds: [boardId] });
+  }
+});
+
 test('a Jira Server export: wiki markup becomes formatted text and every person is offered for mapping', async ({ loggedInPage: page }) => {
   const name = `Jira Server ${db.uniqueSuffix()}`;
   const source = { startAt: 0, maxResults: 50, total: 2, board: { name }, issues: [
@@ -80,7 +112,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
       summary: 'Patch the gateway', status: { name: 'Open' },
       description: 'h3. Why',
       versions: [{ name: '2.0' }],
-      votes: { votes: 3, hasVoted: false },
+      votes: { votes: 3, hasVoted: false, voters: [person('voter')] },
       worklog: { startAt: 0, maxResults: 20, total: 2, worklogs: [
         { author: person('anna'), timeSpentSeconds: 5400, started: '2026-11-20T09:00:00.000+0000', comment: 'Built *it*' },
         { author: person('zoe'), timeSpentSeconds: 1800, started: '2026-11-21T09:00:00.000+0000' },
@@ -88,6 +120,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     },
   }] };
   const boards = [];
+  const placeholders = [];
   try {
     await navigateInApp(page, '/import/jira');
     await page.locator('#import-textarea').fill(JSON.stringify(source));
@@ -104,6 +137,9 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     expect(labels).toContain('affects:2.0');
     const votes = db.findOne('customFields', { boardIds: boardId, name: 'Jira votes' });
     expect(card.customFields).toContainEqual({ _id: votes._id, value: 3 });
+    placeholders.push(...(card.vote?.positive || []));
+    expect(card.vote).toMatchObject({ question: 'Jira votes', public: true, positive: [expect.any(String)] });
+    expect(new Date(card.vote.end).getTime()).toBeLessThan(Date.now());
     // The worklog: one time entry each, with its day, hours and comment; its
     // author is the user the person became, or their name begins the note.
     const entries = db.find('timeEntries', { cardId: card._id }).sort((a, b) => String(a.date).localeCompare(String(b.date)));
@@ -125,15 +161,60 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     expect(response.status()).toBe(200);
     const exported = await response.json();
     expect(exported.wekanTextFormat).toBe('markdown');
+    expect(exported.issues[0].fields.votes).toEqual({ votes: 3, voters: [{ name: expect.stringMatching(/^voter/i) }] });
+    db.updateOne('cards', { _id: card._id }, { $set: { 'vote.public': false } });
+    const privateExport = await request.get(`/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`);
+    expect(privateExport.status()).toBe(200);
+    expect((await privateExport.json()).issues[0].fields.votes).toEqual({ votes: 3 });
     const copy = await page.evaluate(input => Meteor.callAsync('importBoard', input, {}, 'jira'), exported);
     boards.push(copy);
     const back = db.find('cards', { boardId: copy }).find(c => c.title.includes('Patch the gateway'));
+    placeholders.push(...(back.vote?.positive || []));
     expect(back.description).toBe('# Heading\n- item');
   } finally {
+    if (placeholders.length) db.deleteMany('users', { _id: { $in: placeholders }, authenticationMethod: 'imported' });
     for (const id of boards) {
       db.deleteMany('timeEntries', { boardId: id });
       db.deleteMany('customFields', { boardIds: id });
       db.cleanup({ boardIds: [id] });
     }
+  }
+});
+
+test('Jira Cloud and Data Center underline renders on imported cards', async ({ loggedInPage: page }) => {
+  const source = { issues: [
+    { key: 'DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat}\n  *literal log*\n{noformat}' } },
+    { key: 'CLOUD-1', fields: { summary: 'Cloud underline', description: { type: 'doc', version: 1,
+      content: [{ type: 'paragraph', content: [
+        { type: 'text', text: 'Read ' },
+        { type: 'text', text: 'the report', marks: [{ type: 'underline' }] },
+        { type: 'text', text: '.' },
+      ] }],
+    } } },
+  ] };
+  const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document, { membersMode: 'me' }, 'jira'), source);
+  expect(boardId).toBeTruthy();
+  try {
+    const board = db.findOne('boards', { _id: boardId });
+    const cards = db.find('cards', { boardId });
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      const text = card.title.includes('DC-1') ? 'the incident' : 'the report';
+      const citation = card.title.includes('DC-1') ? ' See <cite>Project handbook</cite>.' : '';
+      expect(card.description).toContain(`Read <u>${text}</u>.${citation}`);
+      if (citation) expect(card.description).toContain('```noformat\n  *literal log*');
+      await navigateInApp(page, `/b/${boardId}/${board.slug}/${card._id}`);
+      const cp = new CardPage(page);
+      await cp.waitForOpen();
+      await expect(cp.root.locator('u', { hasText: text })).toBeVisible();
+      if (citation) {
+        await expect(cp.root.locator('cite', { hasText: 'Project handbook' })).toBeVisible();
+        const paragraph = cp.root.locator('p', { hasText: 'Continue here.' });
+        await expect(paragraph.locator('br')).toHaveCount(1);
+        await expect(cp.root.locator('pre code', { hasText: '*literal log*' })).toBeVisible();
+      }
+    }
+  } finally {
+    db.cleanup({ boardIds: [boardId] });
   }
 });

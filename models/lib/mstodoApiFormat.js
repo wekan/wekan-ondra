@@ -1,3 +1,5 @@
+import { windowsTimeZones } from './windowsTimeZones.js';
+
 // Microsoft To Do, as models/lib/apiImport/mstodo.js fetches it from
 // Microsoft Graph, read into WeKan's normalized board. Plain JavaScript
 // without Meteor, so tests/mstodoApiImport.test.cjs runs it in Node.
@@ -16,8 +18,8 @@
 // categories as labels, high importance as a red "High importance" label, a
 // status other than notStarted/completed as a label, and a completed task as
 // an archived card ended when it was completed. A daily, weekly or monthly
-// repeat makes the card repeat (models/lib/recurrenceMap.js); reminders,
-// other repeats and attachments have no WeKan place and are reported.
+// repeat makes the card repeat. Active reminders preserve their own timestamp.
+// Other repeats and attachments are reported.
 
 import { recurrenceFromMsTodo } from './recurrenceMap.js';
 
@@ -72,16 +74,54 @@ export function mstodoBodyText(body) {
     .trim();
 }
 
-// A Graph dateTimeTimeZone ({ dateTime: '2026-10-14T00:00:00.0000000',
-// timeZone: 'UTC' }) or an ISO string, as an ISO string; null for none,
-// undefined when it is not a date. Graph answers in UTC unless asked
-// otherwise; a dateTime without an offset is read as UTC.
+const zoneFormats = new Map();
+function zoneFormat(timeZone) {
+  if (zoneFormats.has(timeZone)) return zoneFormats.get(timeZone);
+  const format = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' });
+  if (zoneFormats.size < 256) zoneFormats.set(timeZone, format);
+  return format;
+}
+
+// Resolve an unqualified wall-clock time using all offsets around the day.
+// A skipped spring-forward time has no match, while a fall-back time has two.
+function zonedDate(raw, timeZone) {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(?:\.(\d+))?)?$/.exec(raw);
+  if (!match) return undefined;
+  const wall = `${match[1]}:${match[2] || '00'}.${(match[3] || '').padEnd(3, '0').slice(0, 3)}Z`;
+  const local = new Date(wall);
+  if (!Number.isFinite(local.getTime()) || local.toISOString() !== wall) return undefined;
+  const assumed = local.getTime();
+  const day = 86400000;
+  try {
+    const format = zoneFormat(timeZone);
+    const offset = instant => {
+      const name = format.formatToParts(instant).find(part => part.type === 'timeZoneName')?.value;
+      if (name === 'GMT') return 0;
+      const value = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(name);
+      if (!value) return NaN;
+      return (value[1] === '+' ? 1 : -1) * (+value[2] * 3600 + +value[3] * 60 + +(value[4] || 0)) * 1000;
+    };
+    const offsets = new Set([assumed - 2 * day, assumed, assumed + 2 * day].map(offset));
+    const candidates = [...offsets].map(value => assumed - value)
+      .filter(instant => Number.isFinite(instant) && instant + offset(instant) === assumed);
+    return candidates.length === 1 ? new Date(candidates[0]).toISOString() : undefined;
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
+}
+
+// A Graph dateTimeTimeZone or ISO string, as UTC; null for none and
+// undefined for an invalid or ambiguous source value.
 export function mstodoDate(value) {
   if (value === undefined || value === null || value === '') return null;
-  let raw = value;
-  if (isObject(value)) raw = value.dateTime;
+  let raw = isObject(value) ? value.dateTime : value;
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
   raw = raw.trim();
+  const zone = isObject(value) && text(value.timeZone).trim();
+  if (zone && !/^(?:UTC|Etc\/UTC|GMT)$/i.test(zone) && !/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)) {
+    return zonedDate(raw, windowsTimeZones.get(zone.toLowerCase()) || zone);
+  }
   if (/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)) raw += 'Z';
   const date = new Date(raw);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
@@ -92,6 +132,41 @@ function readInput(input) {
     try { return JSON.parse(input); } catch (error) { throw new Error('Microsoft To Do data is not valid JSON'); }
   }
   return input;
+}
+
+// A missing flag is an incomplete projection, while false explicitly clears
+// the reminder even if Graph still returns a previously scheduled time.
+export function mstodoReminderDate(task) {
+  if (task.isReminderOn === false) return '';
+  if (task.isReminderOn === true) return mstodoDate(task.reminderDateTime) || undefined;
+  return undefined;
+}
+
+export function microsoftTodoSyncDates(fields) {
+  return [
+    { field: 'dueDate', remote: 'dueDateTime', source: 'date_due', local: 'dueAt' },
+    { field: 'startDate', remote: 'startDateTime', source: 'date_started', local: 'startAt' },
+    { field: 'reminderDate', remote: 'reminderDateTime', source: 'date_reminder', local: 'reminderAt' },
+  ].filter(({ field }) => fields?.includes(field));
+}
+
+export function addMicrosoftTodoSyncDates(raw, tasks, dates) {
+  for (const { field, remote, source } of dates) {
+    if (field === 'reminderDate') {
+      const byId = new Map(raw.lists.flatMap(list => list.tasks.map(task => [task?.id, task])));
+      for (const task of tasks) {
+        const original = byId.get(task.externalId);
+        if (!original) continue;
+        const date = mstodoReminderDate(original);
+        if (date !== undefined) task[field] = date;
+      }
+      continue;
+    }
+    if (raw.lists.some(list => list.tasks.some(task => mstodoDate(task[remote]) === undefined))) {
+      throw new Error(`Microsoft To Do returned an invalid or ambiguous ${field === 'startDate' ? 'start' : 'due'} date.`);
+    }
+    for (const task of tasks) task[field] = task[source] || '';
+  }
 }
 
 export function parseMicrosoftTodoApi(input) {
@@ -129,6 +204,13 @@ export function parseMicrosoftTodoApi(input) {
   };
 }
 
+export function mstodoLinkedResources(item) {
+  const links = (Array.isArray(item.linkedResources) ? item.linkedResources : [])
+    .filter(link => isObject(link) && /^https?:\/\//i.test(text(link.webUrl)))
+    .map(link => `- ${text(link.displayName).trim() || text(link.applicationName).trim() || 'Link'}: ${text(link.webUrl)}`);
+  return links.length ? `Linked:\n${links.join('\n')}` : '';
+}
+
 function parseTask(item, at, column, unsupported) {
   const title = text(item.title).trim();
   const task = { title, description: mstodoBodyText(item.body), column_name: column, swimlane_name: DEFAULT_SWIMLANE, tags: [] };
@@ -144,14 +226,20 @@ function parseTask(item, at, column, unsupported) {
   date('startDateTime', 'date_started');
   date('createdDateTime', 'date_creation');
 
-  const links = (Array.isArray(item.linkedResources) ? item.linkedResources : [])
-    .filter(link => isObject(link) && /^https?:\/\//i.test(text(link.webUrl)))
-    .map(link => `- ${text(link.displayName).trim() || text(link.applicationName).trim() || 'Link'}: ${text(link.webUrl)}`);
-  if (links.length) task.description = [task.description, `Linked:\n${links.join('\n')}`].filter(Boolean).join('\n\n');
+  const links = mstodoLinkedResources(item);
+  if (links) task.description = [task.description, links].filter(Boolean).join('\n\n');
 
   for (const category of Array.isArray(item.categories) ? item.categories : []) {
     const name = text(category).trim();
     if (name && !task.tags.some(tag => tag.name === name)) task.tags.push({ name });
+  }
+  if (Array.isArray(item.categories) && item.categories.every(category => typeof category === 'string') &&
+      ['high', 'normal', 'low'].includes(item.importance)) {
+    task.microsoftTodoLabelState = { categories: [...item.categories], importance: item.importance };
+    const names = task.tags.map(tag => tag.name);
+    if (item.importance === 'high') names.push(HIGH_IMPORTANCE.name);
+    if (item.importance === 'low') names.push('Low importance');
+    task.microsoftTodoLabels = [...new Set(names)];
   }
   if (item.importance === 'high') task.tags.push({ ...HIGH_IMPORTANCE });
   if (STATUS_TAGS[item.status]) task.tags.push({ ...STATUS_TAGS[item.status] });
@@ -168,8 +256,9 @@ function parseTask(item, at, column, unsupported) {
 
   if (item.isReminderOn === true) {
     const when = mstodoDate(item.reminderDateTime);
-    unsupported.push({ path: `${at}/reminderDateTime`,
-      reason: `Microsoft To Do reminder of "${title}"${when ? ` at ${when}` : ''} is not imported; WeKan has no reminders` });
+    if (when) task.date_reminder = when;
+    else unsupported.push({ path: `${at}/reminderDateTime`,
+      reason: `Microsoft To Do reminder of "${title}" has no valid date` });
   }
   const recurrence = isObject(item.recurrence) ? recurrenceFromMsTodo(item.recurrence) : null;
   if (recurrence && item.status !== 'completed') task.recurrence = recurrence;

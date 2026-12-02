@@ -45,6 +45,23 @@ function test(name, fn) { fn(); passed += 1; console.log('  ok -', name); }
 
 console.log('boardExportScope:');
 
+test('scoped file formats share extensions, import handling and export scope', () => {
+  const { SCOPED_FILE_FORMATS, externalExportScope, exportFileExtension, scopedImportFileFormat } = require('../models/lib/exportFields');
+  assert.equal(scopedImportFileFormat('Board.XLSX').importTransport, 'excel');
+  assert.equal(scopedImportFileFormat('Board.ZIP').importTransport, 'archive');
+  assert.equal(scopedImportFileFormat('Board.TSV').scopedTextFormat, 'csv');
+  assert.equal(scopedImportFileFormat('Board.mbox').providers, undefined);
+  assert.equal(scopedImportFileFormat('Board.constructor'), undefined);
+  for (const [extension, { externalExports = [] }] of Object.entries(SCOPED_FILE_FORMATS)) {
+    for (const key of externalExports) {
+      assert.equal(exportFileExtension(key), extension);
+      assert.deepEqual(externalExportScope(key, { cardId: 'card-1' }), { cardId: 'card-1' });
+      assert.equal(externalExportScope(key, { checklistId: 'checklist-1' }), null);
+    }
+  }
+  assert.equal(externalExportScope('trello', { cardId: 'card-1' }), null);
+});
+
 // ── one layout ──────────────────────────────────────────────────────────────
 
 test('the board PDF draws each card with the card export block', () => {
@@ -237,8 +254,10 @@ test('PDF and Excel use one localized, scope-aware download-name helper', () => 
     'Excel numbers the same scope');
   assert.ok(/card\.cardNumber \|\| 1/.test(pdf) && /card\.cardNumber \|\| 1/.test(excelCard),
     'a card is named Card-number in both formats');
-  assert.ok(/a\(href="\{\{url\}\}" download\)/.test(scopeJade),
+  assert.ok(/a\(href="\{\{url\}\}" download="\{\{downloadName\}\}"\)/.test(scopeJade),
     'the browser accepts the localized server filename instead of overriding it');
+  assert.match(scopeJs, /downloadName: \/\^export\\\/\[a-z\]\+\$\/\.test\(entry\.path \|\| ''\) && entry\.path !== 'export\/csv'\n\s+\? [^\n]+ : '',/,
+    'scoped PDF and Excel paths leave the filename to the server');
   assert.strictEqual(exportNameHelpers.exportFilename(
     'swimlane', key => ({ swimlane: 'Swimlane' })[key], 1, 'pdf'), 'Swimlane-1.pdf');
   assert.strictEqual(exportNameHelpers.exportFilename(
@@ -291,7 +310,7 @@ test('a board too big for the card layout can still be exported', () => {
   // and that is a checkbox rather than a silent fallback.
   assert.ok(/if \(fields && !fields\.includes\('card-details'\)\) \{/.test(excelRoute),
     'the route picks the streaming exporter when card details are not wanted');
-  assert.ok(/new ExporterExcel\(boardId, language, scope\)/.test(excelRoute),
+  assert.ok(/new ExporterExcel\(boardId, language, scope, fields\)/.test(excelRoute),
     'and that exporter is still the streaming one');
   assert.ok(/card-details/.test(scopeJade), 'the popup offers the choice');
   assert.ok(/WHY THIS IS A SEPARATE EXPORTER/.test(excelBoard),
@@ -452,7 +471,7 @@ test('every downloadable format carries the selection, and the server reads it',
   // (server/lib/renderExternalExport.js), which hands it to the collector.
   // The selection is parsed once and given to both the streamed path (.mbox,
   // .enex, a page at a time) and the shared renderer.
-  assert.ok(/const fields = parseExportFields\(req\.query && req\.query\.fields, BOARD_EXPORT_FIELD_KEYS\);[\s\S]{0,300}streamExternalExport\(res, boardId, format, fields\)[\s\S]{0,300}renderExternalExport\(boardId, format, fields\)/
+  assert.ok(/const fields = parseExportFields\(req\.query && req\.query\.fields, BOARD_EXPORT_FIELD_KEYS\);[\s\S]{0,1050}streamExternalExport\(res, boardId, format, fields, cardSelector\)[\s\S]{0,300}renderExternalExport\(boardId, format, fields, cardSelector\)/
     .test(read('models/export.js')),
     'and the external-tool exports (Trello, Jira, GitHub, Markdown, ...) must read it too');
 });

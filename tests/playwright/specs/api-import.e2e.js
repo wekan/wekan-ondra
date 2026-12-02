@@ -4,9 +4,11 @@
 // returns imports as a board through the page, and the server methods refuse
 // what they should. The services themselves are not reached from here: the
 // live tests (releases/live-tests/<key>-import.mjs) do that with real accounts.
+const http = require('node:http');
+const { listenReachable } = require('../helpers/reachable-server.cjs');
 const { test, expect } = require('../fixtures');
 const db = require('../helpers/db');
-const { navigateInApp } = require('../helpers/auth');
+const { navigateInApp, loginWithToken, openBoard } = require('../helpers/auth');
 const { waitForImportedBoard } = require('../helpers/import');
 
 const FIELDS = {
@@ -17,16 +19,68 @@ const FIELDS = {
   googletasks: ['token'],
   googlekeep: ['token'],
   todoistapi: ['token'],
+  openproject: ['url', 'token'],
+  redmineapi: ['url', 'token'],
+  asana: ['token'],
+  clickupapi: ['token'],
+  linearapi: ['token'],
+  jira: ['url', 'username', 'token'],
 };
 
 // What each fetch returns, small.
 const FETCHED = {
-  todoistapi: { project: { id: 'P1', name: 'Errands' }, sections: [{ id: 'S1', name: 'Shopping' }], tasks: [
+  linearapi: { team: { name: 'Pumps' }, issues: [
+    { id: 'pump', title: 'Check pump', state: { name: 'Inspection' }, estimate: 0, priorityLabel: 'Urgent',
+      cycle: { id: 'cycle-12', number: 12, startsAt: '2026-12-01T12:00:00Z', endsAt: '2026-12-15T12:00:00Z',
+        isActive: false, isPast: false },
+      projectMilestone: { id: 'pilot', name: 'Pilot', status: 'next', targetDate: '2026-12-18' },
+      relations: [
+      { id: 'block', type: 'blocks', issue: { id: 'pump' }, relatedIssue: { id: 'seal' } },
+    ], attachments: [
+      { id: 'pr', url: 'https://other.example/pull/42' },
+      { id: 'file', url: 'https://uploads.linear.app/team/file/report.txt', title: 'Report.txt' },
+    ], comments: [
+      { id: 'reply', parentId: 'root', body: 'Thanks', createdAt: '2026-11-01T13:00:00Z' },
+      { id: 'root', body: 'Ready', createdAt: '2026-11-01T12:00:00Z' },
+    ] },
+    { id: 'seal', title: 'Inspect seal', state: { name: 'Inspection' } },
+    { id: 'valve', parent: { id: 'pump' }, title: 'Open valve', state: { name: 'Inspection' } },
+  ] },
+  clickupapi: { list: { name: 'Pumps' }, tasks: [
+    { id: 'pump', name: 'Check pump', status: { status: 'Inspection' }, attachments: [{ title: 'Missing file' }], comments: [
+      { id: '51', comment_text: 'Pump inspected', date: '1790856000000' },
+      { id: '52', parent: '51', comment_text: 'Thanks', date: '1790859600000' },
+    ], custom_fields: [
+      { name: 'Verified', type: 'checkbox', value: false },
+      { name: 'Priority', type: 'drop_down', value: 'high', type_config: { options: [{ id: 'high', name: 'High' }] } },
+    ] },
+    { id: 'valve', name: 'Open valve', parent: 'pump', status: { status: 'Inspection' } },
+  ] },
+  asana: { project: { name: 'Pump station' }, data: [
+    { gid: '21', name: 'Check pump', memberships: [{ section: { name: 'Inspection' } }],
+      stories: [
+        { resource_subtype: 'comment_added', comment_gid: '31', anchor_gid: '21', text: 'Ready' },
+        { resource_subtype: 'comment_added', comment_gid: '32', anchor_gid: '31', text: 'Thanks' },
+      ] },
+    { gid: '22', name: 'Open valve', parent: { gid: '21' } },
+    { gid: '23', name: 'Inspect seal', parent: { gid: '22' } },
+  ] },
+  redmineapi: { project: { id: 4, name: 'Pumps' }, issues: [
+    { id: 12, subject: 'Inspect pump', status: { name: 'Open' } },
+    { id: 13, subject: 'Replace valve', status: { name: 'Resolved' }, parent: { id: 12 } },
+  ] },
+  todoistapi: { project: { id: 'P1', name: 'Errands' },
+    projectComments: [{ id: 'N1', content: 'Project kickoff', posted_at: '2026-11-30T10:00:00Z' }],
+    sections: [{ id: 'S1', name: 'Shopping' }], tasks: [
     { id: 'T1', content: 'Buy milk', section_id: 'S1' },
     { id: 'T2', content: 'Return bottles', section_id: 'S1', parent_id: 'T1' },
+    { id: 'T3', content: 'Sent receipt', section_id: 'S1', checked: true, completed_at: '2026-11-28T12:00:00Z' },
   ] },
   mstodo: { mstodo: true, lists: [{ id: 'l1', displayName: 'Errands', tasks: [
     { id: 't1', title: 'Buy milk', status: 'notStarted', importance: 'high', body: { content: 'Two litres', contentType: 'text' },
+      isReminderOn: true, reminderDateTime: { dateTime: '2026-10-04T08:30:00', timeZone: 'UTC' },
+      dueDateTime: { dateTime: '2026-10-05T00:00:00', timeZone: 'UTC' },
+      recurrence: { pattern: { type: 'daily', interval: 1 }, range: { type: 'noEnd' } },
       checklistItems: [{ displayName: 'Check the fridge', isChecked: true }] },
     { id: 't2', title: 'Return books', status: 'completed', completedDateTime: { dateTime: '2026-10-01T10:00:00.0000000', timeZone: 'UTC' } },
   ] }] },
@@ -57,6 +111,112 @@ test('the import page offers the fetch form for every API service, secrets as pa
   await expect(page.locator('.api-import-fetch')).toHaveCount(0);
 });
 
+for (const [service, type, projectKey, field] of [
+  ['Linear', 'linearapi', '12ab0000-1234-1234-1234-123456789abc', 'dependencies'],
+  ['Asana', 'asana', '20', 'subtasks'],
+  ['ClickUp', 'clickupapi', '20', 'subtasks'],
+  ['Todoist', 'todoistapi', 'P1', 'comments'],
+  ['Google Tasks', 'googletasks', 'L1', 'dueDate'],
+  ['Planka', 'planka', 'P1', 'spentTime'],
+  ['Microsoft To Do', 'mstodo', 'L1', 'startDate'],
+  ['Trello', 'trellolist', '111111111111111111111111', 'dueDate'],
+]) {
+  test(`${service} List Sync offers the saved ${field} field`, async ({ page, user, board }) => {
+    const list = db.find('lists', { boardId: board.boardId })[0];
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await page.evaluate(({ listId, type, projectKey, field }) => Meteor.callAsync('setListSyncSource', listId, {
+      type, projectKey, token: 'fixture', fields: ['title', field, ...(type === 'linearapi' ? ['subtasks', 'dueDate'] : []), ...(type === 'todoistapi' ? ['subtasks', 'startDate', 'dueDate'] : []), ...(type === 'trellolist' ? ['startDate'] : []), ...(type === 'mstodo' ? ['labels', 'reminderDate'] : []), ...(type === 'googletasks' ? ['subtasks', 'taskOrder'] : []), ...(type === 'planka' ? ['labels'] : []), ...(['asana', 'clickupapi'].includes(type) ? ['startDate', 'dueDate'] : [])],
+      ...(type === 'planka' ? { url: 'https://planka.example.com', username: 'fixture', writeBack: true } : {}),
+      ...(type === 'todoistapi' ? { writeBack: true, writeBackState: true } : {}),
+      ...(type === 'googletasks' ? { writeBack: true, writeBackState: true } : {}),
+      ...(type === 'mstodo' ? { writeBack: true, writeBackState: true } : {}),
+      ...(type === 'trellolist' ? { username: 'fixture-key', writeBack: true, writeBackState: true } : {}),
+    }), { listId: list._id, type, projectKey, field });
+    try {
+      const saved = db.findOne('lists', { _id: list._id });
+      expect(saved.syncSource.fields).toEqual(['title', field, ...(type === 'linearapi' ? ['subtasks', 'dueDate'] : []), ...(type === 'todoistapi' ? ['subtasks', 'startDate', 'dueDate'] : []), ...(type === 'trellolist' ? ['startDate'] : []), ...(type === 'mstodo' ? ['labels', 'reminderDate'] : []), ...(type === 'googletasks' ? ['subtasks', 'taskOrder'] : []), ...(type === 'planka' ? ['labels'] : []), ...(['asana', 'clickupapi'].includes(type) ? ['startDate', 'dueDate'] : [])]);
+      if (type === 'todoistapi' || type === 'googletasks') expect(saved.syncSource.writeBack).toBe(true);
+      if (type === 'todoistapi') expect(saved.syncSource.todoistStateSince).toBeTruthy();
+      if (type === 'planka') expect(saved.syncSource.plankaLabelWriteBackSince).toBeTruthy();
+      if (type === 'googletasks') {
+        expect(saved.syncSource.googleTaskParentWriteBackSince).toBeTruthy();
+        expect(saved.syncSource.googleTaskOrderWriteBackSince).toBeTruthy();
+      }
+      if (type === 'mstodo') {
+        expect(saved.syncSource.writeBack).toBe(true);
+        expect(saved.syncSource.msTodoLabelWriteBackSince).toBeTruthy();
+      }
+      await page.evaluate(current => {
+        Popup.close();
+        Popup.open('listSync', { dataContext: current })({ currentTarget: document.body,
+          target: document.body, preventDefault() {}, stopPropagation() {} });
+      }, saved);
+      await expect(page.locator(`.js-toggle-sync-field[data-field="${field}"] .materialCheckBox`))
+        .toHaveClass(/is-checked/);
+      if (['asana', 'clickupapi'].includes(type)) {
+        for (const date of ['startDate', 'dueDate']) {
+          await expect(page.locator(`[data-field="${date}"] .materialCheckBox`)).toHaveClass(/is-checked/);
+        }
+      }
+      if (type === 'todoistapi') {
+        for (const selected of ['subtasks', 'startDate', 'dueDate']) {
+          await expect(page.locator(`[data-field="${selected}"] .materialCheckBox`)).toHaveClass(/is-checked/);
+        }
+      }
+      if (type === 'planka') {
+        await expect(page.locator('[data-field="labels"] .materialCheckBox')).toHaveClass(/is-checked/);
+      }
+      if (type === 'linearapi') {
+        for (const selected of ['subtasks', 'dueDate']) {
+          await expect(page.locator(`[data-field="${selected}"] .materialCheckBox`)).toHaveClass(/is-checked/);
+        }
+      }
+      if (type === 'trellolist') {
+        await expect(page.locator('[data-field="startDate"] .materialCheckBox')).toHaveClass(/is-checked/);
+        const state = page.locator('[data-operation="writeBackState"]');
+        await expect(state).toContainText('WeKan → Trello');
+        await expect(state.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+      }
+      if (type === 'googletasks') {
+        await expect(page.locator('[data-field="subtasks"] .materialCheckBox')).toHaveClass(/is-checked/);
+        await expect(page.locator('[data-field="taskOrder"] .materialCheckBox')).toHaveClass(/is-checked/);
+      }
+      if (type === 'mstodo') {
+        const reminder = page.locator('[data-field="reminderDate"]');
+        await expect(reminder).toContainText('Reminder');
+        await expect(reminder.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+        const labels = page.locator('[data-field="labels"]');
+        await expect(labels).toContainText('Labels');
+        await expect(labels.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+        await expect(page.locator('[data-field="startDate"] .materialCheckBox')).toHaveClass(/is-checked/);
+        const writeBack = page.locator('[data-operation="writeBack"]');
+        await expect(writeBack).toContainText('WeKan → Microsoft To Do');
+        await expect(writeBack.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+        const state = page.locator('[data-operation="writeBackState"]');
+        await expect(state).toContainText('WeKan → Microsoft To Do');
+        await expect(state.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+      }
+      if (type === 'googletasks') {
+        const writeBack = page.locator('.js-toggle-sync-operation[data-operation="writeBack"]');
+        await expect(writeBack).toContainText('WeKan → Google Tasks');
+        await expect(writeBack.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+        const state = page.locator('[data-operation="writeBackState"]');
+        await expect(state).toContainText('WeKan → Google Tasks');
+        await expect(state.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+      }
+      if (type === 'todoistapi') {
+        const writeBack = page.locator('.js-toggle-sync-operation[data-operation="writeBack"]');
+        await expect(writeBack).toContainText('WeKan → Todoist');
+        await expect(writeBack.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+        await expect(page.locator('[data-operation="writeBackState"] .materialCheckBox')).toHaveClass(/is-checked/);
+      }
+    } finally {
+      db.deleteMany('listSyncCredentials', { listId: list._id });
+    }
+  });
+}
+
 for (const [key, fetched] of Object.entries(FETCHED)) {
   test(`what a ${key} fetch returns imports as a board through the page`, async ({ loggedInPage: page }) => {
     let boardId;
@@ -72,14 +232,78 @@ for (const [key, fetched] of Object.entries(FETCHED)) {
         expect(titles).toEqual(['Buy milk', 'Return books']);
         expect(cards.find(card => card.title === 'Return books').archived).toBe(true);
         const milk = cards.find(card => card.title === 'Buy milk');
+        expect(new Date(milk.reminderAt).toISOString()).toBe('2026-10-04T08:30:00.000Z');
+        expect(new Date(milk.dueAt).toISOString()).toBe('2026-10-05T00:00:00.000Z');
         expect(db.find('checklists', { cardId: milk._id }).map(c => c.title)).toEqual(['Steps']);
         expect(db.findOne('lists', { _id: milk.listId }).title).toBe('Errands');
       } else if (key === 'googletasks') {
         expect(titles).toEqual(['Plant tulips']);
         const subtasks = db.find('checklists', { cardId: cards[0]._id });
         expect(subtasks.map(c => c.title)).toEqual(['Subtasks']);
+      } else if (key === 'linearapi') {
+        expect(titles).toEqual(['Check pump', 'Inspect seal', 'Open valve']);
+        const pump = cards.find(card => card.title === 'Check pump');
+        expect(cards.find(card => card.title === 'Open valve').parentId).toBe(pump._id);
+        const seal = cards.find(card => card.title === 'Inspect seal');
+        expect(pump.cardDependencies.map(({ cardId, type }) => [cardId, type])).toEqual([[seal._id, 'blocks']]);
+        const sprint = db.findOne('scrumSprints', { boardId });
+        const release = db.findOne('scrumReleases', { boardId });
+        expect(sprint).toMatchObject({ name: 'Cycle 12', state: 'planned', provenance: { recordId: 'cycle-12' } });
+        expect(release).toMatchObject({ name: 'Pilot', state: 'planned', provenance: { recordId: 'pilot' } });
+        expect(new Date(release.plannedEnd).toISOString().slice(0, 10)).toBe('2026-12-18');
+        expect(pump.scrum).toMatchObject({ sprintId: sprint._id, releaseId: release._id });
+        const estimate = db.findOne('customFields', { boardIds: boardId, name: 'Estimate' });
+        expect(estimate.type).toBe('number');
+        expect(pump.customFields).toContainEqual({ _id: estimate._id, value: 0 });
+        expect(db.findOne('lists', { _id: pump.listId }).title).toBe('Inspection');
+        expect(pump.description).toContain('https://other.example/pull/42');
+        const report = await page.evaluate(id => Meteor.callAsync('importReportForBoard', id), boardId);
+        expect(JSON.stringify(report)).toContain('give a Linear API key');
+        const comments = db.find('card_comments', { cardId: pump._id });
+        const parent = comments.find(comment => comment.text === 'Ready');
+        expect(comments.find(comment => comment.text === 'Thanks')).toMatchObject({ parentId: parent._id });
+      } else if (key === 'clickupapi') {
+        expect(titles).toEqual(['Check pump', 'Open valve']);
+        const pump = cards.find(card => card.title === 'Check pump');
+        expect(cards.find(card => card.title === 'Open valve').parentId).toBe(pump._id);
+        expect(db.findOne('lists', { _id: pump.listId }).title).toBe('Inspection');
+        const comments = db.find('card_comments', { cardId: pump._id });
+        const parent = comments.find(comment => comment.text === 'Pump inspected');
+        expect(comments.find(comment => comment.text === 'Thanks')).toMatchObject({ parentId: parent._id });
+        const verified = db.findOne('customFields', { boardIds: boardId, name: 'Verified' });
+        const priority = db.findOne('customFields', { boardIds: boardId, name: 'Priority' });
+        expect(verified.type).toBe('checkbox');
+        expect(priority.type).toBe('dropdown');
+        const report = await page.evaluate(id => Meteor.callAsync('importReportForBoard', id), boardId);
+        expect(JSON.stringify(report)).toContain('ClickUp attachment has no usable download address');
+        expect(pump.customFields).toEqual(expect.arrayContaining([
+          { _id: verified._id, value: false }, { _id: priority._id, value: priority.settings.dropdownItems[0]._id },
+        ]));
+      } else if (key === 'asana') {
+        expect(titles).toEqual(['Check pump', 'Inspect seal', 'Open valve']);
+        const pump = cards.find(card => card.title === 'Check pump');
+        const valve = cards.find(card => card.title === 'Open valve');
+        expect(valve.parentId).toBe(pump._id);
+        expect(cards.find(card => card.title === 'Inspect seal').parentId).toBe(valve._id);
+        const comments = db.find('card_comments', { cardId: pump._id });
+        const parent = comments.find(comment => comment.text === 'Ready');
+        expect(comments.find(comment => comment.text === 'Thanks')).toMatchObject({ parentId: parent._id });
+        expect(db.findOne('lists', { _id: pump.listId }).title).toBe('Inspection');
+      } else if (key === 'redmineapi') {
+        expect(titles).toEqual(['Inspect pump', 'Replace valve']);
+        const parent = cards.find(card => card.title === 'Inspect pump');
+        const child = cards.find(card => card.title === 'Replace valve');
+        expect(child.parentId).toBe(parent._id);
+        expect(db.findOne('lists', { _id: child.listId }).title).toBe('Resolved');
       } else if (key === 'todoistapi') {
-        expect(titles).toEqual(['Buy milk', 'Return bottles']);
+        expect(titles).toEqual(['Buy milk', 'Errands', 'Return bottles', 'Sent receipt']);
+        const completed = cards.find(card => card.title === 'Sent receipt');
+        expect(completed.archived).toBe(true);
+        expect(new Date(completed.endAt).toISOString()).toBe('2026-11-28T12:00:00.000Z');
+        const discussion = cards.find(card => card.title === 'Errands');
+        expect(db.find('card_comments', { cardId: discussion._id }).map(comment => comment.text))
+          .toEqual(['Project kickoff']);
+        expect(db.findOne('lists', { _id: discussion.listId }).title).toBe('Inbox');
         const milk = cards.find(card => card.title === 'Buy milk');
         expect(db.findOne('lists', { _id: milk.listId }).title).toBe('Shopping');
         expect(cards.find(card => card.title === 'Return bottles').parentId).toBe(milk._id);
@@ -87,7 +311,15 @@ for (const [key, fetched] of Object.entries(FETCHED)) {
         expect(titles).toEqual(['Ideas', 'Shopping']);
         expect(db.find('checklists', { cardId: cards.find(card => card.title === 'Shopping')._id })).toHaveLength(1);
       }
-    } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+    } finally {
+      if (boardId) {
+        if (key === 'linearapi') {
+          db.deleteMany('scrumSprints', { boardId });
+          db.deleteMany('scrumReleases', { boardId });
+        }
+        db.cleanup({ boardIds: [boardId] });
+      }
+    }
   });
 }
 
@@ -103,10 +335,317 @@ test('the fetch methods refuse a stranger, an unknown service, bad credentials a
     await attempt('apiImportList', 'mstodo', { token: 'x', url: 'https://example.org' });
     await attempt('apiImportList', 'planka', { url: 'file:///etc/passwd', username: 'u', password: 'p' });
     // The SSRF guard: the server never reaches its own network for a member.
-    await attempt('apiImportList', 'planka', { url: 'http://127.0.0.1:3000', username: 'u', password: 'p' });
+    await attempt('apiImportList', 'planka', { url: 'http://127.0.0.2:3000', username: 'u', password: 'p' });
     await attempt('apiImportFetch', 'mstodo', { token: 'x' }, '');
     return out;
   });
   expect(results).toEqual(['api-import-unknown-service', 'api-import-credentials', 'api-import-credentials',
     'api-import-credentials', 'api-import-failed', 'api-import-failed']);
+});
+
+test('Jira and OpenProject batch selection reports each project and keeps failed projects available', async ({ loggedInPage: page }) => {
+  for (const service of ['jira', 'openproject']) {
+    await navigateInApp(page, `/import/${service}`);
+    await page.evaluate(() => {
+      const meteor = window.Meteor;
+      if (window.__projectImportCalls) return;
+      window.__projectImportCalls = [];
+      const originalCall = meteor.call;
+      meteor.call = function (name, ...args) {
+        if (name === 'apiImportList') return args.at(-1)(null, [
+          { id: 'A', name: 'First project' }, { id: 'B', name: 'Second project' },
+        ]);
+        return originalCall.call(this, name, ...args);
+      };
+      const originalApply = meteor.applyAsync;
+      meteor.applyAsync = function (name, ...args) {
+        if (name !== 'apiImportProjects') return originalApply.call(this, name, ...args);
+        window.__projectImportCalls.push(args);
+        return Promise.resolve([{ id: 'A', ok: true }, { id: 'B', ok: false, error: 'api-import-failed' }]);
+      };
+    });
+    await page.locator('#api-import-url').fill('https://example.test');
+    await page.locator('#api-import-token').fill('test-token');
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-select-all').click();
+    const remember = page.locator('.js-api-import-remember-sync');
+    await expect(remember).not.toBeChecked();
+    if (service === 'jira') await remember.check();
+    await page.locator('.js-api-import-projects').click();
+    const results = page.locator('.js-import-many-results');
+    await expect(results.locator('.is-imported')).toContainText('First project');
+    await expect(results.locator('.is-failed')).toContainText('Second project');
+    await expect(page.locator('.js-api-import-item option')).toHaveText(['Second project']);
+    await expect(page.locator('#api-import-token')).toHaveValue('');
+    const [args, options] = await page.evaluate(() => window.__projectImportCalls.at(-1));
+    expect(args[0]).toBe(service);
+    expect(args[2]).toEqual(['A', 'B']);
+    expect(args[5]).toBe(service === 'jira');
+    expect(options.noRetry).toBe(true);
+  }
+});
+
+test('Redmine imports a selected project and syncs the same source into a list', async ({ boardPage: page, board }) => {
+  const localCommentId = db.uid('local-note');
+  const listId = board.listIds[0];
+  const project = { id: 4, name: 'Redmine Pump Station' };
+  const token = 'redmine-test-key';
+  const relation = { id: 8, issue_id: 12, issue_to_id: 13, relation_type: 'blocks' };
+  let subject = 'Check pump';
+  let relations = [relation];
+  let includeRelations;
+  let parent = { id: 12 };
+  let start = '2028-02-29';
+  let due = '2028-03-15';
+  let note = 'Pump inspected';
+  let privateNote = false;
+  const server = http.createServer((req, res) => {
+    if (req.headers['x-redmine-api-key'] !== token) {
+      res.writeHead(401).end();
+      return;
+    }
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    if (pathname === '/issues.json') includeRelations = searchParams.get('include')?.split(',').includes('relations') ?? false;
+    const relationFields = includeRelations ? { relations } : {};
+    const documents = {
+      '/projects.json': { offset: 0, total_count: 1, projects: [project] },
+      '/projects/4.json': { project },
+      '/issues/12.json': { issue: { id: 12, project, journals: [
+        { id: 29, notes: note, private_notes: privateNote, created_on: '2026-10-01T12:00:00Z',
+          details: [{ property: 'attr', name: 'subject', old_value: 'Inspect pump', new_value: 'Check pump' }] },
+        { notes: 'Private note', private_notes: true },
+      ] } },
+      '/issues/13.json': { issue: { id: 13, project, journals: [] } },
+      '/issues.json': { offset: 0, total_count: 2, issues: [
+        { id: 12, project: { id: 4 }, subject, start_date: start, due_date: due, ...relationFields,
+          attachments: [{ filename: 'outside.txt', content_url: 'https://other.example/outside.txt' }] },
+        { id: 13, project: { id: 4 }, subject: 'Open valve', parent, ...relationFields },
+      ] },
+    };
+    res.writeHead(documents[pathname] ? 200 : 404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(documents[pathname] || {}));
+  });
+  const url = await listenReachable(server);
+  const call = (name, ...args) => page.evaluate(async ({ name, args }) => {
+    try { return await Meteor.callAsync(name, ...args); }
+    catch (error) { throw new Error(error.reason || error.message); }
+  }, { name, args });
+  let importedBoardId;
+  try {
+    expect(await call('apiImportList', 'redmineapi', { url, token })).toEqual([{ id: '4', name: project.name }]);
+    const imported = await call('apiImportProjects', 'redmineapi', { url, token }, ['4'], ['description', 'dependencies', 'comments', 'attachments'], 'me');
+    expect(imported).toEqual([{ id: '4', ok: true, boardId: expect.any(String) }]);
+    importedBoardId = imported[0].boardId;
+    expect(db.findOne('boards', { _id: importedBoardId })?.title).toBe(project.name);
+    const pump = db.findOne('cards', { boardId: importedBoardId, title: subject });
+    const valve = db.findOne('cards', { boardId: importedBoardId, title: 'Open valve' });
+    expect(pump.cardDependencies.map(({ cardId, type }) => [cardId, type])).toEqual([[valve._id, 'blocks']]);
+    expect(valve.cardDependencies || []).toEqual([]);
+    expect(db.find('card_comments', { boardId: importedBoardId }).map(comment => comment.text)).toEqual(['Pump inspected\n\nRedmine journal\n\n    "attr" "subject": "Inspect pump" → "Check pump"']);
+    const report = await call('importReportForBoard', importedBoardId);
+    expect(JSON.stringify(report)).toContain('not on the configured Redmine origin');
+    await call('setListSyncSource', listId, { type: 'redmineapi', url, token, projectKey: '4', fields: ['title', 'startDate', 'dueDate'] });
+    await page.evaluate(current => {
+      Popup.close();
+      Popup.open('listSync', { dataContext: current })({ currentTarget: document.body,
+        target: document.body, preventDefault() {}, stopPropagation() {} });
+    }, db.findOne('lists', { _id: listId }));
+    for (const field of ['startDate', 'dueDate']) {
+      await expect(page.locator(`[data-field="${field}"] .materialCheckBox`)).toHaveClass(/is-checked/);
+    }
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 2 });
+    expect(includeRelations).toBe(false);
+    const original = db.findOne('cards', { listId, syncExternalId: '12' });
+    const target = db.findOne('cards', { listId, syncExternalId: '13' });
+    expect(original.cardDependencies || []).toEqual([]);
+    expect(target.parentIds || []).toEqual([]);
+    expect(new Date(original.startAt).toISOString()).toBe('2028-02-29T00:00:00.000Z');
+    expect(new Date(original.dueAt).toISOString()).toBe('2028-03-15T00:00:00.000Z');
+    await call('setListSyncSource', listId, { type: 'redmineapi', url, projectKey: '4', fields: ['title', 'dependencies', 'subtasks', 'comments', 'startDate', 'dueDate'] });
+    expect(await call('syncListNow', listId)).toMatchObject({ dependenciesUpdated: 1, subtasksUpdated: 1, details: { comments: 1 } });
+    const syncedCard = () => db.findOne('cards', { _id: original._id });
+    expect(new Date(syncedCard().startAt).toISOString()).toBe('2028-02-29T00:00:00.000Z');
+    expect(new Date(syncedCard().dueAt).toISOString()).toBe('2028-03-15T00:00:00.000Z');
+    const sourceComments = () => db.find('card_comments', { cardId: original._id });
+    expect(sourceComments()).toHaveLength(1);
+    const syncedComment = sourceComments()[0];
+    expect(syncedComment).toMatchObject({ text: 'Pump inspected', syncCommentId: 'redmine:29' });
+    db.insertOne('card_comments', { _id: localCommentId, cardId: original._id, boardId: board.boardId, text: 'Local note' });
+    note = 'Updated upstream';
+    expect(await call('syncListNow', listId)).toMatchObject({ details: { comments: 1 } });
+    expect(db.findOne('card_comments', { _id: syncedComment._id }).text).toBe(note);
+    privateNote = true;
+    expect(await call('syncListNow', listId)).toMatchObject({ details: { comments: 1 } });
+    expect(sourceComments().map(comment => comment.text)).toEqual(['Local note']);
+    expect(db.findOne('cards', { _id: target._id }).parentIds).toEqual([original._id]);
+    expect(includeRelations).toBe(true);
+    expect(db.findOne('cards', { _id: original._id }).cardDependencies)
+      .toMatchObject([{ cardId: target._id, type: 'blocks' }]);
+    const local = { cardId: target._id, type: 'related-to', icon: 'star', color: '#123456' };
+    db.updateOne('cards', { _id: original._id }, { $push: { cardDependencies: local } });
+    relations = [];
+    parent = undefined;
+    start = null;
+    due = undefined;
+    subject = 'Replace pump';
+    expect(await call('syncListNow', listId)).toMatchObject({ updated: 1, dependenciesUpdated: 1, subtasksUpdated: 1 });
+    expect(db.findOne('cards', { _id: target._id }).parentIds).toEqual([]);
+    expect(syncedCard().startAt ?? null).toBeNull();
+    expect(new Date(syncedCard().dueAt).toISOString()).toBe('2028-03-15T00:00:00.000Z');
+    expect(db.findOne('cards', { _id: original._id })).toMatchObject({ title: subject, cardDependencies: [local] });
+  } finally {
+    db.deleteOne('card_comments', { _id: localCommentId });
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+    db.deleteMany('listSyncCredentials', { listId });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+for (const [service, title] of [
+  ['jira', '[API-2] API child'], ['redmineapi', 'Replace valve'],
+  ['linearapi', 'Inspect seal'], ['clickupapi', 'Open valve'],
+  ['mstodo', 'Buy milk'], ['googletasks', 'Buy bulbs'], ['todoistapi', 'Return bottles'], ['googlekeep', 'Ideas'],
+  ['planka', 'Planka card'], ['kanbanflow', 'KanbanFlow card'], ['basecamp', 'Basecamp task'],
+  ['onenote', 'Subpage'], ['teams', 'Teams chat'],
+]) test(`scoped API import places ${service} cards beside the selected card`, async ({ boardPage: page, board }) => {
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await page.evaluate(({ card, fetched }) => {
+    const originalCall = Meteor.call;
+    const originalCallAsync = Meteor.callAsync;
+    window.scopedApiRequests = [];
+    Meteor.call = function (name, ...args) {
+      if (name === 'apiImportList') return args.at(-1)(null, [{ id: 'my-project', name: 'My project' }]);
+      return originalCall.call(this, name, ...args);
+    };
+    Meteor.callAsync = function (name, ...args) {
+      if (name === 'apiImportFetch') {
+        window.scopedApiRequests.push(args);
+        if (fetched[args[0]]) return Promise.resolve(fetched[args[0]]);
+        return Promise.resolve({ issues: [
+          { key: 'API-1', fields: { summary: 'API parent' } },
+          { key: 'API-2', fields: { summary: 'API child', parent: { key: 'API-1' } } },
+        ] });
+      }
+      return originalCallAsync.call(this, name, ...args);
+    };
+    Popup.open('importCard', { dataContext: card })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, { card: target, fetched: {
+    redmineapi: FETCHED.redmineapi,
+    onenote: { onenote: true, notebooks: [{ id: 'nb', displayName: 'Notebook', sections: [
+      { id: 's1', displayName: 'Section', pages: [
+        { id: 'p1', title: 'Notebook page', level: 0, order: 0, content: '<p>Parent note</p>' },
+        { id: 'p2', title: 'Subpage', level: 1, order: 1, content: '<p>This is the subpage</p>' },
+      ] },
+    ] }] },
+    teams: { teams: true, chats: [{ id: 'c1', topic: 'Teams chat', chatType: 'group', kind: 'chat', messages: [
+      { id: 'm1', messageType: 'message', createdDateTime: '2026-11-20T10:00:00Z',
+        from: { user: { id: 'u1', displayName: 'Team member' } }, body: { contentType: 'text', content: 'Ready to review' } },
+    ] }] },
+    planka: { planka: { item: { id: 'B', name: 'Board' }, included: {
+      lists: [{ id: 'L', name: 'Doing', type: 'active' }],
+      cards: [{ id: 'C', listId: 'L', name: 'Planka card' }],
+    } } },
+    kanbanflow: { board: { _id: 'B', name: 'Board', columns: [{ uniqueId: 'L', name: 'Doing' }] },
+      tasks: [{ _id: 'C', columnId: 'L', name: 'KanbanFlow card' }] },
+    basecamp: { basecamp: true, project: { id: 1, name: 'Project' }, todolists: [
+      { id: 2, title: 'Doing', todos: [{ id: 3, title: 'Basecamp task' }] },
+    ] },
+    mstodo: FETCHED.mstodo,
+    googletasks: FETCHED.googletasks,
+    todoistapi: FETCHED.todoistapi,
+    googlekeep: FETCHED.googlekeep,
+    linearapi: { ...FETCHED.linearapi, issues: FETCHED.linearapi.issues.map(issue => ({ ...issue, attachments: [] })) },
+    clickupapi: { ...FETCHED.clickupapi, tasks: FETCHED.clickupapi.tasks.map(task => ({ ...task, attachments: [] })) },
+  } });
+
+  const provider = page.locator('.js-scoped-import-api-service');
+  await provider.selectOption('asana');
+  await page.locator('#api-import-token').fill('first-token');
+  await provider.selectOption(service);
+  const secret = page.locator('.js-api-import-field[type="password"]');
+  await expect(secret).toHaveValue('');
+  const credentials = service === 'planka'
+    ? { url: 'https://example.test', username: 'test-user', password: 'test-token' }
+    : service === 'basecamp' ? { account: '123', token: 'test-token' }
+      : { ...(['jira', 'redmineapi'].includes(service) ? { url: 'https://example.test' } : {}), token: 'test-token' };
+  for (const [field, value] of Object.entries(credentials)) await page.locator(`#api-import-${field}`).fill(value);
+  await page.locator('.js-api-import-list').click();
+  await page.locator('.js-api-import-item').selectOption('my-project');
+  await expect(page.locator('.js-api-import-projects')).toHaveCount(0);
+  await expect(page.locator('.js-api-import-remember-sync')).toHaveCount(0);
+  await page.locator('.js-api-import-fetch').click();
+  await expect(secret).toHaveValue('');
+  await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title }))
+    .toMatchObject({ listId: target.listId, swimlaneId: target.swimlaneId });
+  const imported = db.findOne('cards', { boardId: board.boardId, title });
+  const parentTitle = { jira: '[API-1] API parent', googletasks: 'Plant tulips', todoistapi: 'Buy milk', onenote: 'Notebook page' }[service];
+  if (parentTitle) {
+    const parent = db.findOne('cards', { boardId: board.boardId, title: parentTitle });
+    expect(imported.parentId).toBe(parent._id);
+  }
+  if (service === 'mstodo') {
+    expect(new Date(imported.reminderAt).toISOString()).toBe('2026-10-04T08:30:00.000Z');
+    expect(imported.recurrenceInterval).toBe('daily');
+    expect(Date.now() - new Date(imported.lastRecurrenceAt).getTime()).toBeLessThan(60000);
+  }
+  if (service === 'onenote') expect(imported.description).toBe('This is the subpage');
+  if (service === 'teams') {
+    await expect.poll(() => db.findOne('card_comments', { cardId: imported._id })?.text).toContain('Ready to review');
+  }
+  expect(await page.evaluate(() => window.scopedApiRequests)).toEqual([
+    [service, credentials, 'my-project', expect.any(Array)],
+  ]);
+});
+
+test('OpenProject API export sends only the selected WeKan card to the chosen project', async ({ boardPage: page, board }) => {
+  const calls = [];
+  const server = http.createServer((request, response) => {
+    if (request.method === 'GET') {
+      calls.push({ method: 'GET', path: new URL(request.url, 'http://localhost').pathname });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        total: 2, _embedded: { elements: [{ id: 6, name: 'Other project' }, { id: 7, name: 'Target project' }] },
+      }));
+      return;
+    }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      calls.push({ path: request.url, method: request.method, body: JSON.parse(body) });
+      response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'WorkPackage', id: 21, _links: { project: { href: '/api/v3/projects/7' } },
+      }));
+    });
+  });
+  const url = await listenReachable(server);
+  try {
+    const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+    db.updateOne('cards', { _id: card._id }, { $set: { description: 'Details to omit', startAt: new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
+    await page.evaluate(card => {
+      Popup.open('exportCard', { dataContext: card })({
+        currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+      });
+    }, card);
+    const description = page.locator('.js-export-field-toggle[data-field="description"]');
+    if (await description.getAttribute('aria-checked') === 'true') await description.click();
+    await page.getByText('OpenProject API', { exact: true }).click();
+    const form = page.locator('.js-openproject-export-form');
+    await form.locator('[name="url"]').fill(url);
+    await form.locator('[name="token"]').fill('test-token');
+    await form.locator('[value="list"]').click();
+    await form.locator('[name="project"]').selectOption({ label: 'Target project' });
+    await expect.poll(() => calls).toEqual([{ method: 'GET', path: '/api/v3/projects' }]);
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('[name="token"]')).toHaveValue('');
+    await expect(form.getByRole('status')).toContainText('Completed 1');
+    await expect(form.locator('li')).toHaveText('21');
+    expect(calls).toEqual([
+      { method: 'GET', path: '/api/v3/projects' },
+      { path: '/api/v3/projects/7/work_packages', method: 'POST', body: { subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09' } },
+    ]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

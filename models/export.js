@@ -3,6 +3,7 @@ import { Exporter } from './exporter';
 import { EXTERNAL_EXPORT_FORMATS } from './lib/externalExporters';
 import {
   BOARD_EXPORT_FIELD_KEYS,
+  externalExportScope,
   parseExportFields,
   parseExportScope,
 } from './lib/exportFields';
@@ -367,11 +368,18 @@ if (Meteor.isServer) {
     const respond = async () => {
       await require('/server/lib/adminOnlyCustomFields').assertFieldExport(boardId, user?._id);
       const fields = parseExportFields(req.query && req.query.fields, BOARD_EXPORT_FIELD_KEYS);
+      const scope = externalExportScope(format, req.query);
+      if (!scope) {
+        sendJsonResult(res, { code: 400, data: { error: 'Invalid export scope' } });
+        return;
+      }
+      const exporter = new Exporter(boardId, undefined, { scope });
+      const cardSelector = exporter.hasScope() ? await exporter._scopedCardSelector(boardId) : undefined;
       // A format of independent parts is written a page of cards at a time.
-      if (await require('/server/lib/renderExternalExport').streamExternalExport(res, boardId, format, fields)) return;
+      if (await require('/server/lib/renderExternalExport').streamExternalExport(res, boardId, format, fields, cardSelector)) return;
       // The bytes for this format (server/lib/renderExternalExport.js), shared
       // with "Export all boards" (server/lib/exportAllBoards.js).
-      const rendered = await require('/server/lib/renderExternalExport').renderExternalExport(boardId, format, fields);
+      const rendered = await require('/server/lib/renderExternalExport').renderExternalExport(boardId, format, fields, cardSelector);
       if (rendered.json !== undefined) {
         sendJsonResult(res, { code: 200, data: rendered.json });
         return;
@@ -577,8 +585,15 @@ if (Meteor.isServer) {
       return;
     }
 
-    // The same column selection applies to public and private boards.
+    const scope = externalExportScope('csv', req.query);
+    if (!scope) {
+      sendJsonResult(res, { code: 400, data: { error: 'Invalid export scope' } });
+      return;
+    }
+
+    // The same column selection and scope apply to public and private boards.
     const exportOptions = {
+      scope,
       fields: parseExportFields(req.query && req.query.fields, BOARD_EXPORT_FIELD_KEYS),
     };
 

@@ -51,6 +51,89 @@ function isoDate(value) {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
+export function addPlankaSyncDueDates(board, tasks) {
+  const dates = new Map();
+  for (const card of board.included.cards) {
+    if (card?.dueDate === undefined) continue;
+    const value = card.dueDate;
+    const date = isoDate(value);
+    if (date === undefined || (value !== null && (typeof value !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)))) {
+      throw new Error('Planka returned an invalid due date');
+    }
+    dates.set(id(card.id), date ?? '');
+  }
+  return tasks.map(task => dates.has(task.externalId) ? { ...task, dueDate: dates.get(task.externalId) } : task);
+}
+
+export function plankaDueCompleteField(card) {
+  if (!card) return;
+  if (Object.hasOwn(card, 'isDueCompleted')) return 'isDueCompleted';
+  if (Object.hasOwn(card, 'isDueDateCompleted')) return 'isDueDateCompleted';
+}
+
+export function addPlankaSyncDueComplete(board, tasks) {
+  const cards = new Map(board.included.cards.map(card => [id(card.id), card]));
+  return tasks.map(task => {
+    const card = cards.get(task.externalId);
+    const field = card && plankaDueCompleteField(card);
+    const value = field && card[field];
+    return typeof value === 'boolean' || value === null ? { ...task, dueComplete: value === true } : task;
+  });
+}
+
+export function plankaSyncLabelState(board) {
+  const { labels, cardLabels, cards } = board.included;
+  if (!Array.isArray(labels) || !Array.isArray(cardLabels) || !Array.isArray(cards)) return;
+  const byId = new Map(labels.map(label => [id(label?.id), text(label?.name).trim() || text(label?.color).trim()]));
+  const cardIds = new Set(cards.map(card => id(card?.id)));
+  if (byId.has('') || byId.size !== labels.length || [...byId.values()].some(name => !name) ||
+      cardIds.has('') || cardIds.size !== cards.length ||
+      cardLabels.some(link => !byId.has(id(link?.labelId)) || !cardIds.has(id(link?.cardId)))) return;
+  const catalog = [...byId].map(([id, name]) => ({ id, name }));
+  const attached = new Map([...cardIds].map(cardId => [cardId, []]));
+  for (const link of cardLabels) {
+    const labelId = id(link.labelId);
+    attached.get(id(link.cardId)).push({ id: labelId, name: byId.get(labelId) });
+  }
+  return { catalog, attached };
+}
+
+export function addPlankaSyncLabels(board, tasks) {
+  const state = plankaSyncLabelState(board);
+  if (!state) return tasks;
+  return tasks.map(task => ({
+    ...task, plankaLabelState: state.attached.get(task.externalId),
+    plankaLabels: task.tags.map(tag => tag.name),
+  }));
+}
+
+// A running stopwatch or an unrecognized response cannot serve as a
+// comparison baseline for a local spent-time edit.
+export function plankaStoppedSeconds(stopwatch) {
+  if (stopwatch === null) return 0;
+  if (!isObject(stopwatch) || stopwatch.startedAt !== null ||
+      !Number.isSafeInteger(stopwatch.total) || stopwatch.total < 0) return undefined;
+  return stopwatch.total;
+}
+
+export function addPlankaSyncSpentTime(board, tasks) {
+  const values = new Map(board.included.cards.map(card => [id(card.id), plankaStoppedSeconds(card.stopwatch)]));
+  return tasks.map(task => {
+    const seconds = values.get(task.externalId);
+    return seconds === undefined ? task : { ...task, spentTime: seconds / 3600 };
+  });
+}
+
+export function plankaStopwatchForHours(local) {
+  if (!Number.isFinite(local) || local < 0) return undefined;
+  const total = Math.round(local * 3600);
+  // Preserve the local value when this provider cannot represent it exactly
+  // enough to reconcile the acknowledgement as the same edit.
+  if (!Number.isSafeInteger(total) || total / 3600 !== local) return undefined;
+  return { startedAt: null, total };
+}
+
 function readInput(input) {
   if (typeof input === 'string') {
     try { return JSON.parse(input); } catch (error) { throw new Error('Planka data is not valid JSON'); }

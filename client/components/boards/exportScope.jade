@@ -44,8 +44,9 @@ template(name="exportScopeSelect")
   applies to and whether it is a link or an action, and this lays them out.
 template(name="exportScopeBody")
   .export-board-panes
-    .export-board-pane.export-board-pane-select
-      +exportScopeSelect
+    unless importedPeople.length
+      .export-board-pane.export-board-pane-select
+        +exportScopeSelect
     .export-board-pane.export-board-pane-formats
       if isImportMode
         //- #1173: the same popup, the other direction. The checkboxes in the
@@ -58,12 +59,51 @@ template(name="exportScopeBody")
           it another way.
         if canImport
           p.quiet {{_ 'import-here-instruction'}}
+          label
+            | {{scopedJsonFormatNames}} — {{_ 'import-members-mode-heading'}}
+            select.js-scoped-import-people-mode
+              option(value="") —
+              option(value="me") {{_ 'import-members-mode-me'}}
+              if canMapImportedPeople
+                option(value="review") {{_ 'import-members-mode-map'}}
+          details
+            summary {{_ 'import-attachment-auth'}}
+            p.quiet {{_ 'import-attachment-auth-hint'}}
+            label
+              | {{_ 'import-attachment-auth-url'}}
+              input.js-scoped-import-url(type="url")
+            label
+              | {{_ 'api-import-username'}}
+              input.js-scoped-import-username(type="text")
+            label
+              | {{_ 'import-attachment-auth-token'}}
+              input.js-scoped-import-token(type="password" autocomplete="off")
           ul.pop-over-list
             li
               label.js-import-file-label
                 i.fa.fa-download
-                | {{_ 'import'}} / JSON, .zip
-                input.js-import-file(type="file" accept=".json,application/json,.zip,application/zip" hidden)
+                | {{_ 'import'}} / {{scopedImportFileLabels}}
+                input.js-import-file(type="file" accept=scopedImportFileAccept disabled=importBusy hidden)
+          if scopedApiServices.length
+            label
+              | {{_ 'api-import-choose'}}
+              select.js-scoped-import-api-service(disabled=importBusy)
+                option(value="") —
+                each scopedApiServices
+                  option(value=key) {{name}}
+            each scopedApiImportSelection
+              +apiImportFetch
+          if importedPeople.length
+            form.js-scoped-import-people
+              each importedPeople
+                label
+                  | {{name}}
+                  select(data-source="{{key}}")
+                    option(value="") —
+                    each importMemberChoices
+                      option(value="{{userId}}") {{name}}
+              button.primary(type="submit") {{_ 'import'}}
+              button.js-cancel-scoped-import-people(type="button") {{_ 'cancel'}}
           if importBusy
             p.quiet {{_ 'importing'}}
           if importError
@@ -71,6 +111,41 @@ template(name="exportScopeBody")
           if importDone
             p.quiet {{_ 'import-done'}} {{importDone}}
       else
+        if canExportToOpenProject
+          details
+            summary OpenProject API
+            form.js-openproject-export-form
+              label
+                | {{_ 'api-import-url'}}
+                input.js-openproject-export-credential(type="url" name="url" required disabled=openProjectExportBusy)
+              label
+                | {{_ 'api-import-token'}}
+                input.js-openproject-export-credential(type="password" name="token" autocomplete="off" required disabled=openProjectExportBusy)
+              button(type="submit" value="list" disabled=openProjectExportBusy) {{_ 'search'}}
+              if openProjectExportProjects.length
+                label
+                  | {{_ 'list-sync-project-key'}}
+                  select(name="project" disabled=openProjectExportBusy)
+                    each openProjectExportProjects
+                      option(value=id) {{name}}
+                button.primary(type="submit" value="export" disabled=openProjectExportBusy) {{_ 'export'}}
+              if openProjectExportBusy
+                p(role="status") {{_ 'loading'}}
+              if openProjectExportMessage
+                p(role="status") {{_ openProjectExportMessage}}
+              with openProjectExportResult
+                p(role="status") {{_ 'completed'}} {{created.length}}
+                ul
+                  each created
+                    li {{id}}
+                if stoppedAt
+                  p(role="status")
+                    if openProjectExportUnknown
+                      | {{_ 'flow-unknown'}} ({{stoppedAt}})
+                    else
+                      | {{_ 'error'}} {{status}} ({{stoppedAt}})
+                  if remaining
+                    p {{_ 'pending'}} {{remaining}}
         each formatGroups
           if heading
             hr
@@ -83,8 +158,8 @@ template(name="exportScopeBody")
                     i.fa(class="{{icon}}")
                     | {{label}}
                 else
-                  //- The server supplies the localized, scope-aware filename.
-                  a(href="{{url}}" download)
+                  //- Server download names take precedence where supplied.
+                  a(href="{{url}}" download="{{downloadName}}")
                     i.fa(class="{{icon}}")
                     | {{label}}
 

@@ -1,3 +1,4 @@
+import { LIST_SYNC_FIELDS } from '/models/lib/apiSyncSources';
 import { Meteor } from 'meteor/meteor';
 import { Random } from 'meteor/random';
 import { Mongo } from 'meteor/mongo';
@@ -376,6 +377,8 @@ Lists.attachSchema(
       type: String,
       optional: true,
     },
+    'syncSource.statusId': { type: String, optional: true },
+    'syncSource.filterId': { type: String, optional: true },
     'syncSource.timeMappingIdentities': { type: Object, optional: true, blackbox: true },
     'syncSource.estimateCustomFieldId': { type: String, optional: true },
     'syncSource.estimateMappingIdentity': { type: String, optional: true },
@@ -389,9 +392,21 @@ Lists.attachSchema(
     // #2698: WeKan's changes written back to GitLab, and since when
     // (server/lib/listSyncWriteBack.js); nothing older than that is written.
     'syncSource.writeBack': { type: Boolean, optional: true },
+    'syncSource.openProjectTimeActivityId': { type: SimpleSchema.Integer, optional: true, min: 1 },
+    'syncSource.openProjectTimeSince': { type: Date, optional: true },
+    'syncSource.jiraServicePublicCommentsSince': { type: Date, optional: true },
+    'syncSource.plankaLabelWriteBackSince': { type: Date, optional: true },
+    'syncSource.msTodoLabelWriteBackSince': { type: Date, optional: true },
+    'syncSource.jiraLabelWriteBackSince': { type: Date, optional: true },
     'syncSource.writeBackSince': { type: Date, optional: true },
+    'syncSource.trelloStateSince': { type: Date, optional: true },
+    'syncSource.mstodoStateSince': { type: Date, optional: true },
+    'syncSource.googleTaskOrderWriteBackSince': { type: Date, optional: true },
+    'syncSource.googleTaskParentWriteBackSince': { type: Date, optional: true },
+    'syncSource.googleTasksStateSince': { type: Date, optional: true },
+    'syncSource.todoistStateSince': { type: Date, optional: true },
     // `sprint` and `releases`: the card's Scrum planning (models/lib/listSyncPlanning.js).
-    'syncSource.fields.$': { type: String, allowedValues: ['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'sprint', 'releases'] },
+    'syncSource.fields.$': { type: String, allowedValues: LIST_SYNC_FIELDS },
     'syncSource.enabled': {
       type: Boolean,
       optional: true,

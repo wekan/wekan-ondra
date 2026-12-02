@@ -21,6 +21,7 @@
 
 const assert = require('assert');
 const {
+  dropdownPickerItems,
   buildCustomFieldsWD,
   resolveTrueValue,
 } = await import('../models/lib/customFieldsWD.js');
@@ -283,6 +284,36 @@ test('#4166: the single-select dropdown type is untouched by the multi-select ad
   assert.strictEqual(resolveTrueValue(dropdownDef, 'item2'), 'Backend');
   assert.strictEqual(typeof resolveTrueValue(dropdownDef, 'item2'), 'string');
   assert.ok(!Array.isArray(resolveTrueValue(dropdownDef, 'item2')));
+});
+
+test('OpenProject same-label choices are numbered in the picker only', () => {
+  const options = [
+    { _id: 'a', name: 'Sam', openProjectHref: '/api/v3/users/9' },
+    { _id: 'b', name: 'Sam', openProjectHref: '/api/v3/users/3' },
+    { _id: 'c', name: 'Other' },
+  ];
+  assert.deepStrictEqual(dropdownPickerItems(options).map(({ _id, name }) => [_id, name]), [
+    ['a', 'Sam (#1)'], ['b', 'Sam (#2)'], ['c', 'Other'],
+  ]);
+  assert.strictEqual(options[0].name, 'Sam');
+  assert.deepStrictEqual(dropdownPickerItems([{ name: 'Manual' }, { name: 'Manual' }]),
+    [{ name: 'Manual' }, { name: 'Manual' }]);
+});
+
+test('OpenProject hierarchy pickers put descendants below their parents', () => {
+  const parent = '/api/v3/custom_field_items/1';
+  const child = '/api/v3/custom_field_items/2';
+  const options = [
+    { _id: 'child', name: 'Motor', openProjectHref: child, openProjectParentHref: parent },
+    { _id: 'parent', name: 'Drive train', openProjectHref: parent },
+    { _id: 'orphan', name: 'Housing', openProjectParentHref: '/api/v3/custom_field_items/99' },
+  ];
+  assert.deepStrictEqual(dropdownPickerItems(options).map(({ _id, name }) => [_id, name]), [
+    ['parent', 'Drive train'], ['child', '\u00a0\u00a0↳ Motor'], ['orphan', 'Housing'],
+  ]);
+  assert.strictEqual(options[0].name, 'Motor');
+  options[1].openProjectParentHref = child;
+  assert.deepStrictEqual(dropdownPickerItems(options).map(({ _id }) => _id), ['orphan', 'child', 'parent']);
 });
 
 console.log(`\n${passed} passed`);

@@ -251,7 +251,13 @@ What the current code does (`parseOpenProject` in
   list.
 - Type, category, priority (`priority:<name>`) and version (`version:<name>`)
   become labels.
-- The work package's `duration` is not read.
+- The work package's `duration` becomes the **OpenProject scheduled duration**
+  text field. JSON export preserves its ISO 8601 units, and List Sync can
+  mirror the value into a text field with that name.
+- **OpenProject last updated** holds the source work package's `updatedAt`
+  separately from the card's WeKan modification time. Import and export carry
+  it with **Dates** selected. List Sync can mirror it into a text field with
+  that name.
 
 ### What is kept
 

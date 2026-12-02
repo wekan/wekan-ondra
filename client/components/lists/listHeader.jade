@@ -476,6 +476,18 @@ template(name="listSyncPopup")
       label {{_ 'list-sync-project-key'}}
       p
         input.list-sync-project-key.js-list-sync-project-key(type="text" value="{{currentSyncProjectKey}}" placeholder="{{_ 'list-sync-project-key-placeholder'}}")
+      if supportsSyncStatus
+        label(for="list-sync-status-id") {{_ 'status'}} #
+        p
+          input.js-list-sync-status-id(id="list-sync-status-id" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" value="{{currentSyncStatusId}}" placeholder="{{_ 'predicate-all'}}")
+      if supportsSyncFilter
+        label(for="list-sync-filter-id") {{_ 'filter'}} #
+        p
+          input.js-list-sync-filter-id(id="list-sync-filter-id" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" value="{{currentSyncFilterId}}")
+      if showOpenProjectTimeActivity
+        label(for="openproject-time-activity-id") {{_ 'time-entries'}} · {{_ 'activity'}} #
+        p
+          input.js-openproject-time-activity-id(id="openproject-time-activity-id" type="text" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" value="{{currentOpenProjectTimeActivityId}}")
       //- A service WeKan imports from through its API: what there is to sync,
         listed with the sign-in typed below (apiImportList), so its id need
         not be looked up by hand.
@@ -512,7 +524,7 @@ template(name="listSyncPopup")
         p
           a.flex.js-toggle-sync-field(data-field=field)
             .materialCheckBox(class="{{#if checked}}is-checked{{/if}}")
-            span {{_ label}}
+            span {{label}}
       if syncTimeEnabled
         p.quiet {{_ 'sync-time-estimate-hint'}}
       if syncPlanningEnabled
@@ -521,7 +533,10 @@ template(name="listSyncPopup")
         p
           a.flex.js-toggle-sync-operation(data-operation=operation)
             .materialCheckBox(class="{{#if checked}}is-checked{{/if}}")
-            span {{_ label}}
+            if text
+              span {{text}}
+            else
+              span {{_ label}}
       if syncEstimateEnabled
         if syncEstimateGitlab
           label {{_ 'sync-estimate-source'}}
@@ -534,6 +549,12 @@ template(name="listSyncPopup")
             each syncEstimateFields
               option(value=_id selected=selected) {{name}}
           p.quiet {{_ 'sync-estimate-field-gitlab-hint'}}
+        else if syncEstimateOpenProject
+          label {{_ 'sync-estimate-field-gitlab'}}
+          select.js-list-sync-estimate-field
+            option(value="") {{_ 'sync-estimate-field-gitlab'}}
+            each syncEstimateFields
+              option(value=_id selected=selected) {{name}}
         else
           label {{_ 'sync-estimate-field'}}
           select.js-list-sync-estimate-field
@@ -556,7 +577,16 @@ template(name="listSyncPopup")
       if listSyncLastError
         p.list-sync-error {{_ 'list-sync-last-error'}}: {{ listSyncLastError }}
       if listSyncWriteBackError
-        p.list-sync-error {{_ 'sync-write-back-error'}}: {{ listSyncWriteBackError }}
+        if isCurrentSyncType 'todoistapi'
+          p.list-sync-error Todoist: {{ listSyncWriteBackError }}
+        else if isCurrentSyncType 'googletasks'
+          p.list-sync-error Google Tasks: {{ listSyncWriteBackError }}
+        else if isCurrentSyncType 'mstodo'
+          p.list-sync-error Microsoft To Do: {{ listSyncWriteBackError }}
+        else if isCurrentSyncType 'trellolist'
+          p.list-sync-error Trello: {{ listSyncWriteBackError }}
+        else
+          p.list-sync-error {{_ 'sync-write-back-error'}}: {{ listSyncWriteBackError }}
       p
         button.js-list-sync-save.primary(type="submit") {{_ 'save'}}
         button.js-list-sync-preview(type="button" disabled=syncBusy) {{_ 'sync-preview-button'}}
@@ -577,6 +607,8 @@ template(name="listSyncPopup")
                 p {{_ 'sync-preview-create'}}: {{created}}
                 p {{_ 'sync-preview-update'}}: {{updated}}
                 p {{_ 'sync-preview-archive'}}: {{archived}}
+              if hasTimeEntryCount
+                p.sync-time-entries-updated {{_ 'sync-preview-update'}} — {{_ 'time-entries'}} ({{timeEntriesUpdated}})
               each sourceRows
                 p {{path}}: {{count}} — {{_ reasonLabel}}
               if coverage.source.truncated
@@ -595,6 +627,8 @@ template(name="listSyncPopup")
             p {{_ 'sync-preview-create'}}: {{created}}
             p {{_ 'sync-preview-update'}}: {{updated}}
             p {{_ 'sync-preview-archive'}}: {{archived}}
+            if hierarchyCatalogsUpdated
+              p.sync-hierarchy-catalogs-updated {{_ 'sync-preview-update'}} — {{_ 'custom-fields'}} ({{hierarchyCatalogsUpdated}})
             each syncPreviewItems
               p
                 strong {{_ actionLabel}}: {{externalId}} — {{title}}
@@ -624,7 +658,7 @@ template(name="listSyncPopup")
         p.quiet {{_ 'sync-conflict-hint'}}
         each syncConflicts
           .list-sync-conflict
-            strong {{externalId}} — {{_ label}}
+            strong {{externalId}} — {{label}}
             if creation
               p {{_ 'event-source'}}
             else

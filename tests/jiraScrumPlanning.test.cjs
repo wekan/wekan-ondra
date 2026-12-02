@@ -118,6 +118,8 @@ test('a closed sprint: committed at its start, done at its close, from the chang
       history('2026-09-08T10:00:00.000Z', [{ field: 'Sprint', from: '20', to: '' }])] } },
     // The issue that keeps In Progress a list on the board.
     issue('A-4', doing, []),
+    { key: 'A-5', fields: { created: '2026-09-10T00:00:00Z', status: doing, customfield_1: [sprint] } },
+    { key: 'A-6', fields: { created: '2026-09-15T00:00:00Z', status: doing, customfield_1: [sprint] } },
   ] });
   const closed = plan.transfer.sprints.find(s => s._id === 'jira-sprint-20');
   assert.equal(closed.state, 'closed');
@@ -126,19 +128,25 @@ test('a closed sprint: committed at its start, done at its close, from the chang
   const rows = snap => Object.fromEntries(snap.cards.map(c => [c.cardId, [c.listId, c.done]]));
   assert.deepEqual(rows(closed.startSnapshot), { 'A-1': ['In Progress', false], 'A-3': ['In Progress', false], 'A-4': ['In Progress', false] },
     'committed at the start: A-2 came later');
-  assert.deepEqual(rows(closed.closeSnapshot), { 'A-1': ['Done', true], 'A-2': ['In Progress', false], 'A-4': ['In Progress', false] },
+  assert.deepEqual(rows(closed.closeSnapshot), { 'A-1': ['Done', true], 'A-2': ['In Progress', false], 'A-4': ['In Progress', false], 'A-5': ['In Progress', false] },
     'at the close: A-3 was taken out, A-2 was not done yet');
+  assert.deepEqual(plan.transfer.cards.find(card => card._id === 'A-3').scrum.pastSprintIds, [closed._id]);
   assert.equal(closed.startSnapshot.partial, true, 'rebuilt, and says so');
   assert.doesNotThrow(() => normalizeScrumTransfer(plan.transfer), 'a valid native transfer');
 });
 
-test('negative: a closed sprint without dates stays out; without history the issues as they are now', () => {
+test('closed sprints without dates retain metadata and card references', () => {
   const noDates = P.jiraScrumPlanning({ names: { customfield_1: 'Sprint' }, issues: [{ key: 'B-1', fields: {
     customfield_1: [{ id: 30, name: 'Undated', state: 'closed' }] } }] });
-  assert.equal((noDates.transfer?.sprints || []).some(s => s._id === 'jira-sprint-30'), false);
-  // ...and no card names it: a reference to a sprint that is not imported.
-  assert.ok(!(noDates.transfer?.cards || []).some(c => (c.scrum.pastSprintIds || []).includes('jira-sprint-30')));
-  assert.ok(noDates.losses.some(l => /closed sprint "Undated" is not imported: Jira gives no start and completion date/.test(l.reason)));
+  const undated = noDates.transfer.sprints[0];
+  assert.equal(undated.state, 'closed');
+  assert.equal(undated.startedAt, undefined);
+  assert.equal(undated.closeSnapshot, undefined);
+  assert.deepEqual(noDates.transfer.cards[0].scrum.pastSprintIds, ['jira-sprint-30']);
+  assert.ok(noDates.losses.some(loss => loss.reason.includes('is imported without snapshots')));
+  assert.doesNotThrow(() => normalizeScrumTransfer(noDates.transfer));
+  assert.throws(() => normalizeScrumTransfer({ ...noDates.transfer,
+    sprints: [{ ...undated, provenance: { system: 'openproject', recordId: '30' } }] }), /start snapshot/);
   // No change history: committed = naming it now; done = resolved by the close.
   const sprint = { id: 31, name: 'Plain', state: 'closed', startDate: '2026-09-01T00:00:00Z', completeDate: '2026-09-10T00:00:00Z' };
   const plain = P.jiraScrumPlanning({ names: { customfield_1: 'Sprint' }, issues: [
@@ -148,4 +156,97 @@ test('negative: a closed sprint without dates stays out; without history the iss
   const rec = plain.transfer.sprints.find(s => s._id === 'jira-sprint-31');
   assert.deepEqual(rec.closeSnapshot.cards.map(c => [c.cardId, c.done]), [['C-1', true], ['C-2', false]]);
   assert.deepEqual(rec.startSnapshot.cards.map(c => c.cardId), ['C-1', 'C-2']);
+});
+
+test('Jira board JSON preserves assigned and unassigned sprint definitions', async () => {
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const assigned = { id: '41', name: 'Assigned sprint', state: 'future', goal: 'Deliver' };
+  const unassigned = { id: '42', name: 'Unassigned sprint', state: 'future' };
+  const document = formatters.jira({ board: { title: 'Board' }, jiraProjectSprints: [assigned, unassigned],
+    jiraEstimateMapping: { estimateFieldId: 'customfield_90000', estimateUnit: 'points' },
+    items: [{ cardId: '1', title: 'Story', jiraSprint: assigned, customFields: { Sprint: 'An unrelated field' } }] });
+  assert.equal(document.schema.customfield_90000.type, 'number');
+  const { transfer } = P.jiraScrumPlanning(document);
+  assert.deepEqual(transfer.sprints.map(sprint => sprint.name), ['Assigned sprint', 'Unassigned sprint']);
+  assert.deepEqual(transfer.cards[0].scrum, { sprintId: 'jira-sprint-41' });
+  assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('closed Jira project sprints retain dates even without issue history', () => {
+  const { transfer, losses } = P.jiraScrumPlanning({
+    issues: [{ key: 'TEST-1', fields: { summary: 'Unassigned' } }],
+    jiraProjectSprints: [
+      { id: 42, name: 'Previous release', state: 'closed', startDate: '2026-09-01T10:00:00.000Z',
+        endDate: '2026-09-10T10:00:00.000Z', completeDate: '2026-09-10T11:00:00.000Z' },
+      { id: 43, name: 'Undated', state: 'closed' },
+    ],
+  });
+  assert.equal(transfer.sprints.length, 2);
+  const sprint = transfer.sprints[0];
+  assert.equal(sprint.state, 'closed');
+  assert.equal(sprint.completedAt.toISOString(), '2026-09-10T11:00:00.000Z');
+  for (const snapshot of [sprint.startSnapshot, sprint.closeSnapshot]) {
+    assert.equal(snapshot.partial, true);
+    assert.deepEqual(snapshot.cards, []);
+  }
+  assert.ok(losses.some(loss => loss.reason.includes('no imported issues establish its commitment or close')));
+  assert.ok(losses.some(loss => loss.reason.includes('Undated')));
+  assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('Jira export preserves past sprint links without inferring snapshot membership', async () => {
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const sprint = { id: '45', name: 'Previous', state: 'closed',
+    startDate: '2026-09-01T10:00:00Z', completeDate: '2026-09-10T11:00:00Z' };
+  const doc = formatters.jira({ board: { title: 'Board' }, items: [
+    { cardId: '1', title: 'Moved card', jiraPastSprints: [sprint, { id: '46', name: 'Future', state: 'future' }] },
+  ] });
+  const { transfer } = P.jiraScrumPlanning(doc);
+  assert.deepEqual(transfer.cards[0].scrum, { pastSprintIds: ['jira-sprint-45'] });
+  assert.equal(transfer.sprints.length, 1);
+  assert.deepEqual(transfer.sprints[0].startSnapshot.cards, []);
+  assert.deepEqual(transfer.sprints[0].closeSnapshot.cards, []);
+  assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('Jira JSON preserves scoped sprint rows and recalculates snapshot totals', async () => {
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const sprint = { id: '45', name: 'Previous', state: 'closed',
+    startDate: '2026-09-01T10:00:00.000Z', completeDate: '2026-09-10T11:00:00.000Z' };
+  const makeSnapshot = at => ({ at, unit: 'points', estimateSource: 'poker',
+    completionPolicy: 'dueComplete', cards: [
+      { cardId: 'visible', listId: 'todo', estimate: 5, done: true, archived: false },
+      { cardId: 'outside', listId: 'todo', estimate: 3, done: false, archived: false },
+    ], missingEstimates: 0, totalEstimate: 8 });
+  const doc = formatters.jira({ board: { title: 'Board' }, lists: [{ _id: 'todo', title: 'Todo' }],
+    jiraSprintSnapshots: [{ id: '45', startSnapshot: makeSnapshot(sprint.startDate), closeSnapshot: makeSnapshot(sprint.completeDate) }],
+    items: [{ cardId: 'visible', title: 'Card', listTitle: 'Todo', jiraPastSprints: [sprint] }],
+  });
+  const { transfer, losses } = P.jiraScrumPlanning(doc);
+  assert.deepEqual(transfer.sprints[0].closeSnapshot.cards, [
+    { cardId: 'WEKAN-1', listId: 'Todo', estimate: 5, done: true, archived: false },
+  ]);
+  assert.equal(transfer.sprints[0].closeSnapshot.totalEstimate, 5);
+  assert.equal(transfer.sprints[0].closeSnapshot.partial, true);
+  assert.equal(losses.length, 0);
+  assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('scoped Jira planning keeps numeric snapshot field references when custom fields are selected', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const sprint = { id: '45', name: 'Previous', state: 'closed',
+    startDate: '2026-09-01T10:00:00.000Z', completeDate: '2026-09-10T11:00:00.000Z' };
+  const doc = { issues: [{ key: 'TEST-1', fields: { summary: 'Story', status: { name: 'Todo' }, customfield_12: 8 } }],
+    names: { customfield_12: 'Story points' }, schema: { customfield_12: { type: 'number' } },
+    wekanScrumMapping: { estimateFieldId: 'customfield_12', estimateUnit: 'points' }, jiraProjectSprints: [sprint] };
+  const snapshot = at => ({ at, unit: 'points', estimateSource: 'customField', estimateCustomFieldId: 'jira-estimate',
+    completionPolicy: 'dueComplete', cards: [{ cardId: 'TEST-1', listId: 'Todo', estimate: 3.5, done: true, archived: false }],
+    missingEstimates: 0, totalEstimate: 3.5 });
+  doc.wekanSprintSnapshots = [{ id: '45', startSnapshot: snapshot(sprint.startDate), closeSnapshot: snapshot(sprint.completeDate) }];
+  const scoped = scopedExternalDocument(doc);
+  assert.deepEqual(scoped.cards[0].customFields, [{ _id: 'jira-estimate', value: 8 }]);
+  assert.equal(scoped.scrumTransfer.sprints[0].closeSnapshot.totalEstimate, 3.5);
+  assert.equal(scoped.customFields[0].settings.jiraEstimateFieldId, 'customfield_12');
+  const excluded = scopedExternalDocument(doc, { includeCustomFields: false });
+  assert.equal(excluded.scrumTransfer.sprints[0].closeSnapshot.estimateCustomFieldId, null);
 });

@@ -1,0 +1,134 @@
+const API = 'https://app.asana.com/api/1.0';
+const MAX_PAGES = 200;
+const MAX_PROJECT_TASKS = 20000;
+const gid = value => typeof value === 'string' && /^\d{1,32}$/.test(value);
+
+function read({ token }, request, path, params = {}) {
+  return request(`${API}/${path}?${new URLSearchParams(params)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+async function pages(credentials, request, path, query = {}) {
+  const rows = [];
+  const ids = new Set();
+  const cursors = new Set();
+  let offset;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const result = await read(credentials, request, path, { ...query, limit: 100, ...(offset ? { offset } : {}) });
+    if (!Array.isArray(result?.data) || !Object.hasOwn(result, 'next_page')) {
+      throw new Error('Invalid Asana collection');
+    }
+    for (const row of result.data) {
+      if (!gid(row?.gid) || ids.has(row.gid)) throw new Error('Invalid or repeated Asana record ID');
+      ids.add(row.gid);
+      rows.push(row);
+    }
+    if (result.next_page === null) return rows;
+    offset = result.next_page?.offset;
+    if (typeof offset !== 'string' || !offset || offset.length > 4096 || cursors.has(offset)) {
+      throw new Error('Asana pagination did not finish');
+    }
+    cursors.add(offset);
+  }
+  throw new Error('Asana pagination limit exceeded');
+}
+
+export async function list(credentials, request) {
+  const workspaces = await pages(credentials, request, 'workspaces');
+  const projects = new Map();
+  for (const workspace of workspaces) {
+    for (const project of await pages(credentials, request, 'projects', { workspace: workspace.gid, archived: 'false' })) {
+      projects.set(project.gid, { id: project.gid, name: project.name });
+    }
+  }
+  return [...projects.values()];
+}
+
+async function readSubtasks(credentials, request, tasks, optFields) {
+  const byId = new Map(tasks.map(task => [task.gid, task]));
+  for (const parent of tasks) {
+    if (parent.num_subtasks === 0) continue;
+    const children = await pages(credentials, request, `tasks/${parent.gid}/subtasks`, { opt_fields: optFields });
+    for (const child of children) {
+      const existing = byId.get(child.gid);
+      if (child.gid === parent.gid ||
+          [existing?.parent?.gid, child.parent?.gid].some(id => id && id !== parent.gid)) {
+        throw new Error('Asana returned an inconsistent subtask hierarchy');
+      }
+      if (existing) {
+        existing.parent = { gid: parent.gid };
+        continue;
+      }
+      if (tasks.length >= MAX_PROJECT_TASKS) throw new Error('Asana project task limit exceeded');
+      child.parent = { gid: parent.gid };
+      byId.set(child.gid, child);
+      tasks.push(child);
+    }
+  }
+  // Each task has at most one parent. Traverse each chain only once, and
+  // stop at a parent outside this project, which is not part of this import.
+  const checked = new Set();
+  for (const task of tasks) {
+    const chain = new Set();
+    let current = task;
+    while (current && !checked.has(current.gid)) {
+      if (chain.has(current.gid)) throw new Error('Asana returned a cyclic subtask hierarchy');
+      chain.add(current.gid);
+      current = byId.get(current.parent?.gid);
+    }
+    for (const id of chain) checked.add(id);
+  }
+}
+
+async function readTaskDetails(credentials, request, tasks, include) {
+  const concurrency = 6;
+  for (let offset = 0; offset < tasks.length; offset += concurrency) {
+    await Promise.all(tasks.slice(offset, offset + concurrency).map(async task => {
+      if (include('comments')) {
+        task.stories = await pages(credentials, request, `tasks/${task.gid}/stories`, {
+          resource_subtype: 'comment_added',
+          opt_fields: 'resource_subtype,text,created_by.name,created_at,likes.user.name,num_likes,comment_gid,anchor_gid',
+        });
+      }
+      if (include('attachments')) {
+        task.attachments = await pages(credentials, request, 'attachments', {
+          parent: task.gid, opt_fields: 'name,host',
+        });
+      }
+    }));
+  }
+}
+
+export async function fetch(credentials, id, request, fields) {
+  if (!gid(id)) throw new Error('Invalid Asana project ID');
+  const project = (await read(credentials, request, `projects/${id}`, { opt_fields: 'name' }))?.data;
+  if (project?.gid !== id || typeof project.name !== 'string') throw new Error('Asana did not return the selected project');
+  const selected = new Set(fields);
+  const include = part => selected.size === 0 || selected.has(part);
+  const optFields = ['name', 'completed', 'memberships.project.gid', 'memberships.section.name',
+    ...(include('description') ? ['notes', 'permalink_url'] : []),
+    ...(include('people') ? ['assignee.name', 'followers.name'] : []),
+    ...(include('dates') ? ['due_at', 'due_on', 'start_at', 'start_on', 'created_at', 'completed_at', 'actual_time_minutes'] : []),
+    ...(include('labels') ? ['tags.name'] : []),
+    ...(include('subtasks') ? ['parent.gid', 'num_subtasks'] : []),
+    ...(include('dependencies') ? ['dependencies.gid'] : []),
+    ...(include('custom-fields') ? ['custom_fields.name', 'custom_fields.display_value'] : []),
+    ...(include('scrum') ? ['resource_subtype'] : []),
+  ].join(',');
+  const tasks = await pages(credentials, request, `projects/${id}/tasks`, { opt_fields: optFields });
+  if (include('subtasks')) await readSubtasks(credentials, request, tasks, optFields);
+  for (const task of tasks) {
+    if (typeof task.name !== 'string' || !task.name.trim()) throw new Error('Asana returned an unnamed task');
+    task.memberships = (Array.isArray(task.memberships) ? task.memberships : [])
+      .filter(membership => membership?.project?.gid === id);
+  }
+  if (include('comments') || include('attachments')) await readTaskDetails(credentials, request, tasks, include);
+  return { project, data: tasks };
+}
+
+export function fetchForSync(credentials, id, request, fields) {
+  const selected = ['description', 'dates'];
+  if (fields?.includes('subtasks')) selected.push('subtasks');
+  return fetch(credentials, id, request, selected);
+}

@@ -20,6 +20,8 @@ import TimeEntries from '/models/timeEntries';
 import { canEditCardOrLinkedCard } from '/server/lib/linkedCardPermission';
 import { canUserSeeBoard } from '/server/lib/visibleBoardIds';
 const { normalizeTimeEntry, reconcile, sumHours } = require('/models/lib/timeEntries');
+const { exactFieldSelector } = require('/models/lib/exactFieldSelector');
+const { openProjectTimeEntryBaseline } = require('/models/lib/openProjectTimeEntryWriteBack');
 const { isAssignedOnlyMember } = require('/models/lib/boardCardScope');
 
 function denied() {
@@ -62,7 +64,7 @@ async function boardAdmin(userId, boardId) {
 // Bring the entries of a card in step with its spentTime.
 export async function reconcileCardEntries(card, previous, userId) {
   if (!card || !card._id) return [];
-  const entries = await TimeEntries.find({ cardId: card._id }, { fields: { hours: 1, source: 1 } }).fetchAsync();
+  const entries = await TimeEntries.find({ cardId: card._id, openProjectTimeRemovedAt: { $exists: false } }, { fields: { hours: 1, source: 1 } }).fetchAsync();
   const add = reconcile(previous, card.spentTime, entries, today());
   for (const entry of add) {
     const doc = { cardId: card._id, boardId: card.boardId, hours: entry.hours, source: entry.source };
@@ -114,6 +116,41 @@ Meteor.methods({
     return id;
   },
 
+  async timeEntryEdit(entryId, values) {
+    check(entryId, String);
+    check(values, Object);
+    const userId = this.userId;
+    if (!userId) denied();
+    const entry = await TimeEntries.findOneAsync(entryId);
+    if (!entry || entry.openProjectTimeRemovedAt) return false;
+    const card = await realCard(entry.cardId);
+    if (!card || !(await canEditCardOrLinkedCard(userId, card))) denied();
+    if (entry.userId !== userId && !(await boardAdmin(userId, entry.boardId))) denied();
+    if (entry.source !== 'manual' || entry.invoiceId || entry.approval === 'approved' || entry.openProjectSendStartedAt) {
+      invalid(new Error('This time entry cannot be edited.'));
+    }
+    let value;
+    try { value = normalizeTimeEntry(values); } catch (e) { invalid(e); }
+    const { date, hours, note } = value;
+    const changed = await TimeEntries.updateAsync({
+      _id: entryId, cardId: card._id, boardId: card.boardId, source: 'manual',
+      invoiceId: { $exists: false }, approval: { $ne: 'approved' },
+      openProjectTimeRemovedAt: { $exists: false }, openProjectSendStartedAt: { $exists: false },
+      ...exactFieldSelector(entry, ['date', 'hours', 'note', 'openProjectSentTimeEntryId', 'openProjectTimeBaseline']),
+    }, {
+      $set: { date, hours, ...(note ? { note } : {}),
+        ...(entry.openProjectSentTimeEntryId && entry.openProjectTimeSourceKey ? { openProjectTimeEditPending: true } : {}),
+        // Older deliveries used the original row itself as the baseline.
+        ...(entry.openProjectSentTimeEntryId && !entry.openProjectTimeBaseline
+          ? { openProjectTimeBaseline: openProjectTimeEntryBaseline(entry) } : {}),
+      },
+      ...(!note ? { $unset: { note: '' } } : {}),
+    });
+    if (!changed) return false;
+    if (hours !== entry.hours) await Cards.updateAsync(card._id, { $inc: { spentTime: hours - entry.hours } });
+    return true;
+  },
+
   // Remove an entry: one's own, or any as the board's admin. Not one on an invoice.
   async timeEntryRemove(entryId) {
     check(entryId, String);
@@ -127,7 +164,16 @@ Meteor.methods({
     if (entry.invoiceId) invalid(new Error('This time is on an invoice'));
     // Approved time is what the board will bill: it stays as it was approved.
     if (entry.approval === 'approved') invalid(new Error('This time is approved'));
-    await TimeEntries.removeAsync(entryId);
+    const removable = { _id: entryId, cardId: card._id, boardId: card.boardId, hours: entry.hours,
+      invoiceId: { $exists: false }, approval: { $ne: 'approved' }, openProjectTimeRemovedAt: { $exists: false } };
+    // A row whose delivery may have started must retain its remote identity.
+    // The local removal and the delivery claim both update the same record.
+    const removed = await TimeEntries.removeAsync({
+      ...removable, openProjectSendStartedAt: { $exists: false }, openProjectSentTimeEntryId: { $exists: false },
+    }) || await TimeEntries.updateAsync({
+      ...removable, $or: [{ openProjectSendStartedAt: { $exists: true } }, { openProjectSentTimeEntryId: { $exists: true } }],
+    }, { $set: { openProjectTimeRemovedAt: new Date() } });
+    if (!removed) return false;
     await Cards.updateAsync(card._id, { $inc: { spentTime: -entry.hours } });
     return true;
   },
@@ -139,7 +185,7 @@ Meteor.methods({
     if (!userId) denied();
     const card = await realCard(cardId);
     if (!(await mayRead(userId, card))) denied();
-    const entries = await TimeEntries.find({ cardId: card._id }, { sort: { date: -1, createdAt: -1 }, limit: 500 }).fetchAsync();
+    const entries = await TimeEntries.find({ cardId: card._id, openProjectTimeRemovedAt: { $exists: false } }, { sort: { date: -1, createdAt: -1 }, limit: 500 }).fetchAsync();
     const ids = [...new Set(entries.map(e => e.userId).filter(Boolean))];
     const users = await Meteor.users.find({ _id: { $in: ids } }, { fields: { username: 1, 'profile.fullname': 1 } }).fetchAsync();
     const name = new Map(users.map(u => [u._id, (u.profile && u.profile.fullname) || u.username || u._id]));
@@ -149,6 +195,8 @@ Meteor.methods({
         _id: e._id, date: e.date || null, hours: e.hours, note: e.note || '', source: e.source,
         userId: e.userId || null, name: e.userId ? name.get(e.userId) || '' : '',
         invoiced: !!e.invoiceId, mine: e.userId === userId,
+        editable: e.userId === userId && e.source === 'manual' && !e.invoiceId &&
+          e.approval !== 'approved' && !e.openProjectSendStartedAt,
         // A board admin's decision, when the board approves time (server/billing.js).
         approval: e.approval || null, approvalNote: e.approval === 'rejected' ? e.approvalNote || '' : '',
       })),

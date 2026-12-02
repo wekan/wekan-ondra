@@ -15,16 +15,16 @@ const { API_IMPORT_SERVICES, MAX_FIELD_LENGTH, apiImportService, cleanApiImportC
 
 const ROOT = path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const KEYS = ['planka', 'mstodo', 'onenote', 'teams', 'kanbanflow', 'basecamp', 'googletasks', 'googlekeep', 'todoistapi'];
+const KEYS = ['planka', 'mstodo', 'onenote', 'teams', 'kanbanflow', 'basecamp', 'googletasks', 'googlekeep', 'todoistapi', 'openproject', 'redmineapi', 'asana', 'clickupapi', 'linearapi', 'jira'];
 const PARSERS = { planka: 'parsePlankaApi', mstodo: 'parseMicrosoftTodoApi', onenote: 'parseOnenoteApi', teams: 'parseTeamsExport', kanbanflow: 'parseKanbanflowApi',
-  basecamp: 'parseBasecampApi', googletasks: 'parseGoogleTasksApi', googlekeep: 'parseGoogleKeepApi', todoistapi: 'parseTodoistApi' };
+  basecamp: 'parseBasecampApi', googletasks: 'parseGoogleTasksApi', googlekeep: 'parseGoogleKeepApi', todoistapi: 'parseTodoistApi', openproject: 'parseOpenProject', jira: 'parseJira', redmineapi: 'parseRedmineApi', asana: 'parseAsana', clickupapi: 'parseClickUpApi', linearapi: 'parseLinearApi' };
 
 (async () => {
   // The import page's services; trellolist is for List Sync only
   // (tests/apiSyncSources.test.cjs), refused by apiImportFetch.
   assert.deepEqual(API_IMPORT_SERVICES.filter(s => !s.syncOnly).map(s => s.key), KEYS);
   assert.deepEqual(API_IMPORT_SERVICES.filter(s => s.syncOnly).map(s => s.key), ['trellolist']);
-  assert.match(read('server/apiImport.js'), /if \(apiImportService\(service\)\.syncOnly\) throw new Meteor\.Error\('api-import-unknown-service'\);/);
+  assert.match(read('server/apiImport.js'), /if \(!boardApiImportService\(service\)\) throw new Meteor\.Error\('api-import-unknown-service'\);/);
   // The credentials a call may carry.
   assert.deepEqual(cleanApiImportCredentials('planka', { url: ' https://planka.example.org/ ', username: ' me ', password: ' p w ' }),
     { url: 'https://planka.example.org', username: 'me', password: ' p w ' }, 'a secret is kept exactly, the rest trimmed');
@@ -73,23 +73,25 @@ const PARSERS = { planka: 'parsePlankaApi', mstodo: 'parseMicrosoftTodoApi', one
   console.log('  ok - the server methods: gated, rate limited, through the SSRF guard');
 
   // The wiring of every service.
-  const sources = read('models/lib/importSources.js');
+  const { importSource, isApiImport } = await import('../models/lib/importSources.js');
   const shape = read('models/lib/importSourceShape.js');
   const parsers = read('models/lib/externalParsers.js');
   const importJs = read('models/import.js');
   const en = JSON.parse(read('imports/i18n/data/en.i18n.json'));
+  assert.equal(isApiImport('trellolist'), false, 'Trello list lookup is for Sync only');
+  assert.equal(isApiImport('redmine'), false, 'the CSV source has its own key');
   for (const key of KEYS) {
-    // OneNote and Teams also read a file of their own (files, zipSend), still a JSON source.
-    assert.match(sources, new RegExp(`\\{ key: '${key}', name: '[^']+', \\.\\.\\.JSON_SOURCE(, [^}]*)?, api: true \\}`), key);
+    assert.ok(importSource(key), `${key} is available from Add Board`);
+    assert.equal(isApiImport(key), true, key);
     assert.match(shape, new RegExp(`case '${key}'`), key);
     assert.match(parsers, new RegExp(`  ${key}: ${PARSERS[key]},`), key);
-    assert.match(importJs, new RegExp(`      case '${key}':`), key);
+    if (!['openproject', 'asana'].includes(key)) assert.match(importJs, new RegExp(`      case '${key}':`), key);
     assert.ok(fs.existsSync(path.join(ROOT, `models/lib/apiImport/${key}.js`)), `${key} client`);
     assert.ok(fs.existsSync(path.join(ROOT, `tests/${key}ApiImport.test.cjs`)), `${key} test`);
-    if (key === 'todoistapi') {
+    if (['todoistapi', 'redmineapi', 'clickupapi', 'linearapi'].includes(key)) {
       const { instructionKey } = await import('../models/lib/importSources.js');
       assert.equal(instructionKey(key), 'api-import-desc');
-    } else {
+    } else if (!['openproject', 'jira', 'asana'].includes(key)) {
       assert.ok(fs.existsSync(path.join(ROOT, `releases/live-tests/${key}-import.mjs`)), `${key} live test`);
       assert.equal(typeof en[`import-board-instruction-${key}`], 'string', `${key} instruction`);
     }
@@ -120,3 +122,54 @@ const PARSERS = { planka: 'parsePlankaApi', mstodo: 'parseMicrosoftTodoApi', one
 
   console.log('\napiImport: all tests passed');
 })().catch(error => { console.error(error); process.exit(1); });
+
+require('node:test').test('scoped API import uses the selected provider and rejects mismatched documents', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const payloads = {
+    redmineapi: { project: { name: 'Project' }, issues: [{ id: 1, subject: 'Issue' }] },
+    linearapi: { team: { name: 'Team' }, issues: [{ id: '1', title: 'Issue' }] },
+    clickupapi: { list: { name: 'List' }, tasks: [{ id: '1', name: 'Issue' }] },
+    planka: { planka: { item: { id: 'B', name: 'Board' }, included: { lists: [{ id: 'L', name: 'Doing' }],
+      cards: [{ id: 'C', listId: 'L', name: 'Issue' }] } } },
+    kanbanflow: { board: { columns: [{ uniqueId: 'L', name: 'Doing' }] }, tasks: [{ _id: 'C', columnId: 'L', name: 'Issue' }] },
+    basecamp: { basecamp: true, project: { name: 'Project' }, todolists: [{ title: 'Doing', todos: [{ id: 3, title: 'Issue' }] }] },
+    onenote: { onenote: true, notebooks: [{ displayName: 'Notebook', sections: [
+      { displayName: 'Section', pages: [{ id: 'p1', title: 'Issue', content: '<p>Note</p>' }] },
+    ] }] },
+    teams: { teams: true, chats: [{ id: 'c1', topic: 'Issue', messages: [] }] },
+  };
+  const convert = (scopedApiSource, scopedApiDocument) => scopedExternalDocument({ scopedApiSource, scopedApiDocument });
+  for (const [service, payload] of Object.entries(payloads)) {
+    const result = convert(service, payload);
+    assert.equal(result.externalSource, service);
+    assert.equal(result.cards[0].title, 'Issue');
+  }
+  assert.throws(() => convert('redmineapi', payloads.linearapi), /Invalid redmineapi import document shape/);
+  assert.throws(() => convert('redmineapi', { ...payloads.redmineapi, issues: [] }), /API import contains no cards/);
+  assert.throws(() => convert('trellolist', { trello: true, cards: [] }), /Unsupported scoped API import/);
+});
+
+require('node:test').test('scoped Microsoft To Do keeps reminders and Todoist accepts a complete export without warnings', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const reminder = scopedExternalDocument({ scopedApiSource: 'mstodo', scopedApiDocument: { mstodo: true, lists: [
+    { id: 'list', displayName: 'Tasks', tasks: [{ id: 'a', title: 'Remind me', isReminderOn: true,
+      reminderDateTime: { dateTime: '2026-10-04T08:30:00', timeZone: 'UTC' },
+      recurrence: { pattern: { type: 'daily', interval: 1 } } }] },
+  ] } });
+  assert.equal(reminder.cards[0].reminderAt.toISOString(), '2026-10-04T08:30:00.000Z');
+  assert.equal(reminder.cards[0].recurrenceInterval, 'daily');
+  const todoist = scopedExternalDocument({ scopedApiSource: 'todoistapi', scopedApiDocument: {
+    project: { name: 'Project' }, sections: [], tasks: [
+      { id: 'a', content: 'Parent' }, { id: 'b', content: 'Child', parent_id: 'a' },
+    ],
+  } });
+  assert.equal(todoist.cards[1].parentId, todoist.cards[0]._id);
+  assert.deepEqual(todoist.importWarnings, []);
+  assert.deepEqual(todoist.importUnsupported, []);
+  const google = scopedExternalDocument({ scopedApiSource: 'googletasks', scopedApiDocument: {
+    googletasks: true, lists: [{ id: 'list', title: 'Tasks', tasks: [
+      { id: 'a', title: 'Parent' }, { id: 'b', title: 'Child', parent: 'a' },
+    ] }],
+  } });
+  assert.equal(google.cards[1].parentId, google.cards[0]._id);
+});

@@ -19,6 +19,10 @@ const apiSync = require('../models/lib/apiSyncSources.js');
 const documents = {
   mstodo: { mstodo: true, lists: [{ id: 'L1', displayName: 'Errands', tasks: [{ id: 'T1', title: 'Buy milk' }, { id: 'T2', title: 'Post a letter' }] }] },
   googletasks: { googletasks: true, lists: [{ id: 'L1', title: 'Errands', tasks: [{ id: 'G1', title: 'Buy milk' }, { id: 'G2', title: 'Post a letter' }] }] },
+  linearapi: { team: { name: 'Errands' }, issues: [{ id: '21', title: 'Buy milk' }, { id: '22', title: 'Post a letter' }] },
+  clickupapi: { list: { name: 'Errands' }, tasks: [{ id: '21', name: 'Buy milk' }, { id: '22', name: 'Post a letter' }] },
+  asana: { project: { name: 'Errands' }, data: [{ gid: '21', name: 'Buy milk' }, { gid: '22', name: 'Post a letter' }] },
+  redmineapi: { project: { id: 1, name: 'Errands' }, issues: [{ id: 1, subject: 'Buy milk' }, { id: 2, subject: 'Post a letter' }] },
   todoistapi: { project: { id: 'P1', name: 'Errands' }, sections: [],
     tasks: [{ id: 'D1', content: 'Buy milk' }, { id: 'D2', content: 'Post a letter' }] },
   kanbanflow: { board: { _id: 'B1', name: 'Board', columns: [{ uniqueId: 'C1', name: 'To do' }] },
@@ -133,4 +137,64 @@ test('the coverage report counts the items and the Sync popup offers the service
   const jade = fs.readFileSync(path.join(root, 'client/components/lists/listHeader.jade'), 'utf8');
   assert.match(jade, /if isApiSyncType\n\s+p\n\s+button\.js-list-sync-find/);
   assert.match(jade, /unless syncFixedUrl\n\s+label \{\{_ 'list-sync-url'\}\}/);
+});
+
+test('Trello write-back verifies the selected list before updating a card', async () => {
+  const { updateCard } = await import('../models/lib/apiImport/trellolist.js');
+  const credentials = { key: 'fixture-key', token: 'fixture-token' };
+  const listId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const card = { id: 'bbbbbbbbbbbbbbbbbbbbbbbb', idList: listId, name: 'Pump', desc: 'Old text', closed: false };
+  const requests = [];
+  const request = async (url, options) => {
+    assert.ok(!url.includes(credentials.key) && !url.includes(credentials.token));
+    requests.push(options.method);
+    return { ...card, ...options.body };
+  };
+  const updated = await updateCard(credentials, listId.toUpperCase(), card, request, { desc: '' },
+    async () => { requests.push('fence'); });
+  assert.equal(updated.desc, '');
+  assert.deepEqual(requests, ['GET', 'fence', 'PUT']);
+  await assert.rejects(updateCard(credentials, listId, card, async () => ({ ...card, idList: 'cccccccccccccccccccccccc' }),
+    { closed: true }, async () => assert.fail('the write fence ran for a moved card')), /card changed/);
+});
+
+test('Trello Sync timestamps retain the time and distinguish missing and cleared values', async () => {
+  const { addTrelloSyncDates } = await import('../models/lib/trelloListApiFormat.js');
+  const tasks = [{ externalId: 'a' }];
+  const fields = ['startDate', 'dueDate'];
+  const cards = [{ id: 'a', start: null, due: '2028-03-01T14:25:00Z' }];
+  assert.deepEqual(addTrelloSyncDates({ cards }, tasks, fields),
+    [{ externalId: 'a', startDate: '', dueDate: '2028-03-01T14:25:00.000Z' }]);
+  delete cards[0].start;
+  cards[0].due = '2028-02-30T14:25:00.000Z';
+  assert.deepEqual(addTrelloSyncDates({ cards }, tasks, ['startDate']), tasks);
+  assert.throws(() => addTrelloSyncDates({ cards }, tasks, fields), /invalid due date/);
+});
+
+test('list Sync uses the same supported fields in its picker, save method and schema', async () => {
+  const { SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, LIST_SYNC_FIELDS, listSyncFields } = await load('models/lib/apiSyncSources.js');
+  assert.deepEqual(listSyncFields('onenote'), []);
+  assert.ok(listSyncFields('jira').includes('labels'));
+  assert.ok(listSyncFields('openproject').includes('labels'));
+  assert.ok(listSyncFields('openproject').includes('budget'));
+  assert.ok(listSyncFields('openproject').includes('derivedDueDate'));
+  assert.deepEqual(listSyncFields('trellolist'), ['title', 'description', 'startDate', 'dueDate']);
+  assert.deepEqual(listSyncFields('planka'), ['title', 'description', 'labels', 'dueDate', 'dueComplete', 'spentTime']);
+  assert.ok(WRITE_BACK_SOURCES.every(type => SYNC_CAPABLE_SOURCES.includes(type)));
+  assert.deepEqual(LIST_SYNC_FIELDS, [...new Set(SYNC_CAPABLE_SOURCES.flatMap(listSyncFields))]);
+});
+
+test('Sync provider capabilities reuse API import lookup and keep directions consistent', () => {
+  const { apiImportService } = require('../models/lib/apiImportServices');
+  for (const type of apiSync.SYNC_CAPABLE_SOURCES) {
+    const provider = apiSync.listSyncProvider(type);
+    const service = apiImportService(type);
+    assert.equal(provider.projectLookup, Boolean(service));
+    assert.equal(Boolean(provider.writeBack), apiSync.WRITE_BACK_SOURCES.includes(type));
+    if (service && type !== 'trellolist') assert.equal(provider.name, service.name);
+  }
+  assert.equal(apiSync.listSyncProvider('github').writeBack, undefined);
+  assert.deepEqual(apiSync.listSyncProvider('gitlab').writeBack, []);
+  assert.equal(apiSync.listSyncProvider('googlekeep'), null);
+  assert.equal(apiSync.listSyncProvider('constructor'), null);
 });

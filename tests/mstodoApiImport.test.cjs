@@ -202,7 +202,11 @@ async function main() {
     assert.equal(deferred.date_due, undefined);
 
     const reasons = board.unsupported.map(u => `${u.path}: ${u.reason}`).join('\n');
-    assert.match(reasons, /\/lists\/0\/tasks\/0\/reminderDateTime: .*reminder .*2026-10-20T07:00:00\.000Z/);
+    assert.doesNotMatch(reasons, /tasks\/0\/reminder/);
+    assert.equal(first.date_reminder, '2026-10-20T07:00:00.000Z');
+    assert.equal(done.date_reminder, undefined);
+    const { planImportedTask } = await import('../models/lib/importedTaskPlan.js');
+    assert.equal(planImportedTask(first).card.reminderAt.toISOString(), first.date_reminder);
     // A weekly repeat makes the card repeat now (models/lib/recurrenceMap.js), so it is not reported.
     assert.doesNotMatch(reasons, /\/lists\/0\/tasks\/0\/recurrence: /);
     assert.equal(first.recurrence, 'weekly');
@@ -211,6 +215,23 @@ async function main() {
     assert.match(reasons, /\/lists\/1\/tasks\/2: .*not an object/);
     assert.match(reasons, /\/lists\/2\/displayName: .*"Home \(2\)"/);
     assert.doesNotMatch(reasons, /tasks\/1\/reminder/, 'a reminder that is off is not reported');
+  });
+
+  await test('parse: reminders require an active flag and an unambiguous date', async () => {
+    const { parseMicrosoftTodoApi } = await import('../models/lib/mstodoApiFormat.js');
+    const raw = { mstodo: true, lists: [{ id: 'list', tasks: [
+      graphTask({ isReminderOn: true, reminderDateTime: null }),
+      graphTask({ isReminderOn: false }),
+      graphTask({ isReminderOn: true, reminderDateTime: { dateTime: '2026-10-20T08:30:00', timeZone: 'Pacific Standard Time' } }),
+    ] }] };
+    const { tasks, unsupported } = parseMicrosoftTodoApi(raw);
+    assert.deepEqual(tasks.map(task => task.date_reminder), [undefined, undefined, '2026-10-20T15:30:00.000Z']);
+    const { importedCardDates } = await import('../models/lib/importedCardDates.js');
+    assert.equal(importedCardDates({ reminderAt: tasks[2].date_reminder }).reminderAt.toISOString(),
+      '2026-10-20T15:30:00.000Z');
+    assert.equal(importedCardDates({ reminderAt: 'garbage' }).reminderAt, null);
+    assert.deepEqual(unsupported.filter(row => row.path.endsWith('/reminderDateTime')).map(row => row.path),
+      ['/lists/0/tasks/0/reminderDateTime']);
   });
 
   await test('parse: one list names the board; JSON text is read', async () => {
@@ -229,6 +250,17 @@ async function main() {
     assert.equal(mstodoDate({ dateTime: '2026-01-02T03:04:05.0000000', timeZone: 'UTC' }), '2026-01-02T03:04:05.000Z');
     assert.equal(mstodoDate('2026-01-02T03:04:05+02:00'), '2026-01-02T01:04:05.000Z');
     assert.equal(mstodoDate(null), null);
+    assert.equal(mstodoDate({ dateTime: '2026-01-02T03:04:05-08:00', timeZone: 'Pacific Standard Time' }),
+      '2026-01-02T11:04:05.000Z');
+    assert.equal(mstodoDate({ dateTime: '2026-01-02T03:04:05', timeZone: 'Pacific Standard Time' }),
+      '2026-01-02T11:04:05.000Z');
+    assert.equal(mstodoDate({ dateTime: '2026-07-02T03:04:05', timeZone: 'Pacific Standard Time' }),
+      '2026-07-02T10:04:05.000Z');
+    assert.equal(mstodoDate({ dateTime: '2026-01-02T03:04:05', timeZone: 'Asia/Kathmandu' }),
+      '2026-01-01T21:19:05.000Z');
+    assert.equal(mstodoDate({ dateTime: '2026-11-01T01:30:00', timeZone: 'Pacific Standard Time' }), undefined);
+    assert.equal(mstodoDate({ dateTime: '2026-03-08T02:30:00', timeZone: 'Pacific Standard Time' }), undefined);
+    assert.equal(mstodoDate({ dateTime: '2026-07-02T03:04:05', timeZone: 'Unknown Time' }), undefined);
     assert.equal(mstodoDate({ dateTime: 'x' }), undefined);
     assert.equal(mstodoDate({}), undefined);
   });
@@ -260,6 +292,151 @@ async function main() {
     assert.match(doc, /Tasks\.Read/);
     assert.match(doc, /POST \/api\/boards\/import\/mstodo/);
     assert.match(read('releases/live-tests/mstodo-import.mjs'), /WEKAN_LIVE_MSTODO_TOKEN/);
+  });
+
+  await test('Microsoft To Do List Sync only maps selected start dates and rejects invalid timestamps', async () => {
+    const { addMicrosoftTodoSyncDates, microsoftTodoSyncDates, parseMicrosoftTodoApi } =
+      await import('../models/lib/mstodoApiFormat.js');
+    const { listSyncFields } = require('../models/lib/apiSyncSources');
+    assert.ok(listSyncFields('mstodo').includes('startDate'));
+    const raw = { mstodo: true, lists: [{ id: 'list-1', tasks: [
+      graphTask({ id: 'one', startDateTime: { dateTime: '2026-10-15T16:30:00', timeZone: 'Pacific Standard Time' } }),
+      graphTask({ id: 'two', startDateTime: null }),
+    ] }] };
+    const tasks = parseMicrosoftTodoApi(raw).tasks;
+    const dates = microsoftTodoSyncDates(['startDate']);
+    addMicrosoftTodoSyncDates(raw, tasks, dates);
+    assert.deepEqual(tasks.map(task => task.startDate), ['2026-10-15T23:30:00.000Z', '']);
+    assert.ok(tasks.every(task => !Object.hasOwn(task, 'dueDate')));
+    raw.lists[0].tasks[1].startDateTime = { dateTime: 'unreadable', timeZone: 'UTC' };
+    assert.throws(() => addMicrosoftTodoSyncDates(raw, tasks, dates), /invalid or ambiguous start date/);
+  });
+
+  await test('Microsoft To Do writes back changed start dates and records confirmed clears', async () => {
+    const format = await import('../models/lib/mstodoApiFormat.js');
+    const { planTaskTextWriteBack } = require('../models/lib/listSyncWriteBack');
+    const { exactFieldSelector } = require('../models/lib/exactFieldSelector');
+    const code = read('server/lib/listSyncWriteBack.js').split('export async function writeBackToMicrosoftToDo')[1]
+      .split('export async function writeBackToTrello')[0];
+    const old = '2026-10-15T00:00:00.000Z';
+    const newDate = '2026-10-16T19:30:00.000Z';
+    const raw = { mstodo: true, lists: [{ id: 'list-1', tasks: [
+      graphTask({ id: 'set' }), graphTask({ id: 'clear' }),
+    ] }] };
+    const cards = ['set', 'clear'].map(id => ({
+      _id: id, syncExternalId: id, title: 'Write the report', archived: false,
+      startAt: id === 'set' ? new Date(newDate) : null, syncLastSource: { startDate: old },
+    }));
+    const patches = [];
+    const baselines = [];
+    const writer = require('node:vm').runInNewContext(`(async function writeBackToMicrosoftToDo${code})`, {
+      ...format, planTaskTextWriteBack, exactFieldSelector, isSandstormServer: () => false,
+      fetchMicrosoftToDo: async () => raw,
+      patchMicrosoftTask: async (credential, listId, task, request, payload) => {
+        patches.push(JSON.parse(JSON.stringify(payload)));
+        return { ...task, ...payload };
+      },
+      Cards: {
+        find: () => ({ fetchAsync: async () => cards }),
+        findOneAsync: async () => true,
+        updateAsync: async (selector, update) => { baselines.push(update.$set.syncLastSource.startDate); },
+      },
+    });
+    await writer({ list: { boardId: 'board', _id: 'list' }, sourceKey: 'key',
+      source: { type: 'mstodo', writeBack: true, writeBackSince: new Date(), fields: ['startDate'] },
+      request: () => {}, assertCurrent: async () => {} });
+    assert.deepEqual(patches, [
+      { startDateTime: { dateTime: newDate.slice(0, -1), timeZone: 'UTC' } }, { startDateTime: null },
+    ]);
+    assert.deepEqual(baselines, [newDate, '']);
+  });
+
+  await test('Microsoft To Do writes back changed reminders and records confirmed disables', async () => {
+    const format = await import('../models/lib/mstodoApiFormat.js');
+    const { planTaskTextWriteBack } = require('../models/lib/listSyncWriteBack');
+    const { exactFieldSelector } = require('../models/lib/exactFieldSelector');
+    const code = read('server/lib/listSyncWriteBack.js').split('export async function writeBackToMicrosoftToDo')[1]
+      .split('export async function writeBackToTrello')[0];
+    const old = '2026-10-15T00:00:00.000Z';
+    const newDate = '2026-10-16T19:30:00.000Z';
+    const raw = { mstodo: true, lists: [{ id: 'list-1', tasks: [
+      graphTask({ id: 'set', isReminderOn: false }), graphTask({ id: 'clear', isReminderOn: true, reminderDateTime: { dateTime: old, timeZone: 'UTC' } }),
+    ] }] };
+    const cards = ['set', 'clear'].map(id => ({
+      _id: id, syncExternalId: id, title: 'Write the report', archived: false,
+      reminderAt: id === 'set' ? new Date(newDate) : null, syncLastSource: { reminderDate: id === 'set' ? '' : old },
+    }));
+    const patches = [];
+    const baselines = [];
+    const writer = require('node:vm').runInNewContext(`(async function writeBackToMicrosoftToDo${code})`, {
+      ...format, planTaskTextWriteBack, exactFieldSelector, isSandstormServer: () => false,
+      fetchMicrosoftToDo: async () => raw,
+      patchMicrosoftTask: async (credential, listId, task, request, payload) => {
+        patches.push(JSON.parse(JSON.stringify(payload)));
+        return { ...task, ...payload };
+      },
+      Cards: {
+        find: () => ({ fetchAsync: async () => cards }),
+        findOneAsync: async () => true,
+        updateAsync: async (selector, update) => { baselines.push(update.$set.syncLastSource.reminderDate); },
+      },
+    });
+    await writer({ list: { boardId: 'board', _id: 'list' }, sourceKey: 'key',
+      source: { type: 'mstodo', writeBack: true, writeBackSince: new Date(), fields: ['reminderDate'] },
+      request: () => {}, assertCurrent: async () => {} });
+    assert.deepEqual(patches, [
+      { isReminderOn: true, reminderDateTime: { dateTime: newDate.slice(0, -1), timeZone: 'UTC' } }, { isReminderOn: false },
+    ]);
+    assert.deepEqual(baselines, [newDate, '']);
+  });
+
+  await test('reminder Sync distinguishes explicit disable from missing and invalid reminders', async () => {
+    const { parseMicrosoftTodoApi, microsoftTodoSyncDates, addMicrosoftTodoSyncDates } = await import('../models/lib/mstodoApiFormat.js');
+    const raw = { mstodo: true, lists: [{ id: 'list', tasks: [
+      graphTask({ id: 'disabled', isReminderOn: false }),
+      graphTask({ id: 'missing', isReminderOn: undefined }),
+      graphTask({ id: 'invalid', isReminderOn: true, reminderDateTime: null }),
+      graphTask({ id: 'active' }),
+    ] }] };
+    const { tasks } = parseMicrosoftTodoApi(raw);
+    addMicrosoftTodoSyncDates(raw, tasks, microsoftTodoSyncDates(['reminderDate']));
+    assert.deepEqual(tasks.map(task => task.reminderDate), ['', undefined, undefined, '2026-10-20T07:00:00.000Z']);
+    const { planListSyncReconcile } = await import('../models/lib/listSyncReconcile.js');
+    const { planSyncTextMerge } = require('../models/lib/listSyncTextMerge');
+    const active = tasks.find(task => task.externalId === 'active');
+    const legacy = { _id: 'legacy', syncExternalId: 'active', reminderDate: '' };
+    const merged = planSyncTextMerge([{ externalId: 'active', reminderDate: active.reminderDate }], [legacy]);
+    assert.deepEqual(merged.conflicts, []);
+    assert.deepEqual(merged.baselines.get('legacy'), { reminderDate: active.reminderDate });
+    assert.equal(planSyncTextMerge([{ externalId: 'active', reminderDate: active.reminderDate }],
+      [{ ...legacy, reminderDate: '2026-10-19T07:00:00.000Z' }]).conflicts[0].field, 'reminderDate');
+    const cards = tasks.map(task => ({ _id: task.externalId, syncExternalId: task.externalId,
+      reminderDate: '2026-10-19T07:00:00.000Z', title: task.title, description: task.description, column_name: task.column_name }));
+    assert.deepEqual(planListSyncReconcile({ externalTasks: tasks, existingCards: cards }).toUpdate,
+      [{ cardId: 'disabled', changes: { reminderDate: '' } },
+        { cardId: 'active', changes: { reminderDate: '2026-10-20T07:00:00.000Z' } }]);
+  });
+
+  await test('Microsoft To Do category and importance sync preserves independent labels', async () => {
+    const { parseMicrosoftTodoApi } = await import('../models/lib/mstodoApiFormat.js');
+    const { listSyncFields } = require('../models/lib/apiSyncSources');
+    const { selectedIssueLabelNames, planIssueLabels } = require('../models/lib/listSyncIssueDetails');
+    assert.ok(listSyncFields('mstodo').includes('labels'));
+    const raw = { mstodo: true, lists: [{ id: 'list-1', tasks: [
+      graphTask({ id: 'one', categories: [' Work ', 'Work'], importance: 'high' }),
+      graphTask({ id: 'two', categories: [], importance: 'low' }),
+      graphTask({ id: 'three', categories: [], importance: 'normal' }),
+      graphTask({ id: 'partial', categories: undefined }),
+    ] }] };
+    const tasks = parseMicrosoftTodoApi(raw).tasks;
+    const names = tasks.map(task => selectedIssueLabelNames(task, 'mstodo'));
+    assert.deepEqual(names, [['Work', 'High importance'], ['Low importance'], [], undefined]);
+    const labels = new Map([['Work', 'work'], ['High importance', 'high'], ['Low importance', 'low']]);
+    const card = { labelIds: ['local', 'work', 'high'], syncLabelIds: ['work', 'high'] };
+    assert.deepEqual(planIssueLabels(card, names[1], labels, true), {
+      labelIds: ['local', 'low'], syncLabelIds: ['low'],
+    });
+    assert.deepEqual(planIssueLabels(card, names[2], labels, true), { labelIds: ['local'], syncLabelIds: [] });
   });
 
   console.log(`\nmstodoApiImport: ${passed} checks passed`);

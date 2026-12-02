@@ -1,5 +1,7 @@
+import { csvCustomFieldHeader, csvCustomFieldUsesJsonValues } from '/models/lib/csvImportMapping';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { liveAttachments } from '/models/lib/attachmentSoftDelete';
+const { isOpenProjectPrincipalPath } = require('./lib/openProjectVersions');
 const Papa = require('papaparse');
 const { buildCsvCardRow } = require('./lib/exporterCsvRow');
 const { csvColumnMask, applyMask } = require('./lib/exportFields');
@@ -16,6 +18,16 @@ const {
 import { TAPi18n } from '/imports/i18n';
 import { FlowRouter } from 'meteor/ostrio:flow-router-extra';
 import { add, format, now } from '/imports/lib/dateUtils';
+
+function stripOpenProjectUserReferences(field) {
+  if (!Array.isArray(field.settings?.dropdownItems)) return field;
+  const dropdownItems = field.settings.dropdownItems.map(item => {
+    if (!isOpenProjectPrincipalPath(item?.openProjectHref)) return item;
+    const { openProjectHref, ...option } = item;
+    return option;
+  });
+  return { ...field, settings: { ...field.settings, dropdownItems } };
+}
 
 //const stringify = require('csv-stringify');
 
@@ -169,10 +181,9 @@ export class Exporter {
           } catch (e) { /* logging must never break the guard */ }
         }
       }
-    } else {
-      if (this._scope.swimlaneId) selector.swimlaneId = this._scope.swimlaneId;
-      if (this._scope.listId) selector.listId = this._scope.listId;
     }
+    if (this._scope.swimlaneId) selector.swimlaneId = this._scope.swimlaneId;
+    if (this._scope.listId) selector.listId = this._scope.listId;
     return this._liveCards(selector, boardId);
   }
 
@@ -456,6 +467,7 @@ export class Exporter {
       const map = buildUserAnonymizationMap(result.users, word);
       result.users.forEach(u => anonymizeUserDoc(u, map));
       anonymizeBoardTextInPlace(result, map.byUsername);
+      result.customFields = result.customFields.map(stripOpenProjectUserReferences);
     }
     return require('/server/lib/secureTransfer').secureTransfer(result, {
       direction: 'export', source: 'export:wekan-json',
@@ -682,7 +694,9 @@ export class Exporter {
     });
     await streamArray('customFields', customFieldsRaw,
       this.hasField('custom-fields') ? { boardIds: boardId } : { _id: '__none__' },
-      { projection: { boardIds: 0 } });
+      { projection: { boardIds: 0 } }, d => {
+        if (security.anonymizeExportUsers) Object.assign(d, stripOpenProjectUserReferences(d));
+      });
 
     // Cards (non-linked, like build()) — collect ids + userIds as we go, and
     // (when anonymizing) rewrite @mentions + requestedBy/assignedBy in each card.
@@ -837,24 +851,9 @@ export class Exporter {
       customFieldMap[customField._id] = {
         position: i,
         type: customField.type,
+        jsonValues: csvCustomFieldUsesJsonValues(customField),
       };
-      if (customField.type === 'dropdown' || customField.type === 'dropdownMultiSelect') {
-        let options = '';
-        customField.settings.dropdownItems.forEach((item) => {
-          options = options === '' ? item.name : `${`${options}/${item.name}`}`;
-        });
-        columnHeaders.push(
-          `CustomField-${customField.name}-${customField.type}-${options}`,
-        );
-      } else if (customField.type === 'currency') {
-        columnHeaders.push(
-          `CustomField-${customField.name}-${customField.type}-${customField.settings.currencyCode}`,
-        );
-      } else {
-        columnHeaders.push(
-          `CustomField-${customField.name}-${customField.type}`,
-        );
-      }
+      columnHeaders.push(csvCustomFieldHeader(customField));
       i++;
     });
     //cardRows.push([[columnHeaders]]);
@@ -886,7 +885,7 @@ export class Exporter {
     // neither the export switch nor the anonymization that build() applies.
     await assertExportEnabled('export:csv');
     const cardsRaw = require('/models/cards').default.rawCollection();
-    const cardSelector = { boardId: this._boardId, linkedId: { $in: ['', null] } };
+    const cardSelector = await this._scopedCardSelector(this._boardId);
 
     const board = await ReactiveCache.getBoard(this._boardId);
     const lookup = {
@@ -918,16 +917,8 @@ export class Exporter {
     const columnHeaders = columnKeys.map(k => TAPi18n.__(k, '', userLanguage));
     const customFieldMap = {};
     lookup.customFields.forEach((cf, i) => {
-      customFieldMap[cf._id] = { position: i, type: cf.type };
-      if (cf.type === 'dropdown' || cf.type === 'dropdownMultiSelect') {
-        let options = '';
-        cf.settings.dropdownItems.forEach(item => { options = options === '' ? item.name : `${options}/${item.name}`; });
-        columnHeaders.push(`CustomField-${cf.name}-${cf.type}-${options}`);
-      } else if (cf.type === 'currency') {
-        columnHeaders.push(`CustomField-${cf.name}-${cf.type}-${cf.settings.currencyCode}`);
-      } else {
-        columnHeaders.push(`CustomField-${cf.name}-${cf.type}`);
-      }
+      customFieldMap[cf._id] = { position: i, type: cf.type, jsonValues: csvCustomFieldUsesJsonValues(cf) };
+      columnHeaders.push(csvCustomFieldHeader(cf));
     });
     const columnMask = csvColumnMask(columnKeys, lookup.customFields.length,
       this._fields ? [...this._fields] : null);

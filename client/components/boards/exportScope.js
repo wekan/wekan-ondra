@@ -1,3 +1,7 @@
+import { BOARD_API_IMPORT_SERVICES } from '/models/lib/apiImportServices';
+import { documentForFile } from '/models/lib/importManyFiles';
+import { cleanPart } from '/models/lib/exportFilename';
+import { EXTERNAL_JSON_FILE_FORMATS, SCOPED_EXTERNAL_EXPORT_FORMATS, SCOPED_EXTERNAL_JSON_FORMATS, SCOPED_FILE_FORMATS, SINGLE_BOARD_STREAMING_FORMATS, externalExportScope, exportFileExtension, scopedImportFileFormat } from '/models/lib/exportFields';
 // ITS OWN TEMPLATE FIRST. This module is imported by sidebar.js, by
 // cardDetails.js and by the import page, and any of them can be evaluated
 // before client/features/boards.js gets to the .jade - at which point
@@ -12,6 +16,7 @@
 // import costs nothing.
 import './exportScope.jade';
 import { ReactiveDict } from 'meteor/reactive-dict';
+import { ReactiveVar } from 'meteor/reactive-var';
 import { Template } from 'meteor/templating';
 import { FlowRouter } from 'meteor/ostrio:flow-router-extra';
 import { Meteor } from 'meteor/meteor';
@@ -52,8 +57,7 @@ function selectedFields() {
 
 // The scope a popup was opened with: {} for a board, {swimlaneId} or {listId}
 // for the other two.
-function currentScope() {
-  const data = Template.currentData() || {};
+function currentScope(data = Template.currentData() || {}) {
   const scope = {};
   if (data.swimlaneId) scope.swimlaneId = data.swimlaneId;
   if (data.listId) scope.listId = data.listId;
@@ -84,6 +88,8 @@ function exportUrl(path, extra = {}) {
   const boardId = Session.get('currentBoard');
   const data = Template.currentData() || {};
   const route = routeFor(path);
+  const format = path.split('/').at(-1);
+  const externalCardScope = data.cardId && SCOPED_EXTERNAL_EXPORT_FORMATS.includes(format) ? { cardId: data.cardId } : {};
   const params = { boardId };
   if (route.includes(':listId')) params.listId = data.listId;
   if (route.includes(':cardId')) params.cardId = data.cardId;
@@ -91,6 +97,7 @@ function exportUrl(path, extra = {}) {
     authToken: Accounts._storedLoginToken(),
     fields: selectedFields().join(','),
     ...currentScope(),
+    ...externalCardScope,
     ...exportLocaleParams(),
     ...extra,
   });
@@ -104,29 +111,24 @@ importState.set('busy', false);
 importState.set('error', '');
 importState.set('done', '');
 
-// A WeKan export is either the document itself or a .zip with the document
-// inside it. Reading the .zip in the BROWSER is what keeps the server out of it:
-// the method takes the same object either way, so there is one import path and
-// not two.
-async function readExportFile(file) {
-  const name = String(file.name || '').toLowerCase();
-  if (!name.endsWith('.zip')) {
-    // A .json already carries its attachments as base64 under `file`, which is
-    // what the importer reads.
-    return JSON.parse(await file.text());
-  }
+function isArchiveImport(file) {
+  return scopedImportFileFormat(file.name)?.importTransport === 'archive';
+}
 
-  // ZIP imports are dispatched to the streaming server route before this
-  // helper is called. Refuse a future accidental browser-side unpack instead
-  // of pulling a second ZIP implementation into every board chunk.
-  throw new Error('import-zip-must-stream-to-server');
+async function readExportFile(file) {
+  if (isArchiveImport(file)) throw new Error('import-zip-must-stream-to-server');
+  const { importTransport, scopedTextFormat } = scopedImportFileFormat(file.name) || {};
+  if (importTransport === 'excel') return documentForFile('excel', file.name, new Uint8Array(await file.arrayBuffer()));
+  const text = await file.text();
+  const document = scopedTextFormat ? { scopedTextFormat, text } : JSON.parse(text);
+  return Array.isArray(document) ? { scopedJsonRows: document } : document;
 }
 
 // A .json is small enough to travel as a document: it is parsed here and sent
 // over DDP, which is the path the per-menu import has always used.
-function importJsonDocument(doc, target) {
+function importJsonDocument(doc, target, attachmentAuth, peopleOptions, fields) {
   return new Promise((resolve, reject) => {
-    Meteor.call('importScoped', target, doc, selectedFields(),
+    Meteor.call('importScoped', target, doc, fields, attachmentAuth, peopleOptions,
       (err, res) => (err ? reject(err) : resolve(res)));
   });
 }
@@ -144,7 +146,7 @@ async function uploadZipImport(file, target) {
   }
   const response = await fetch(`/api/import/zip?${params.toString()}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/zip' },
+    headers: { 'Content-Type': SCOPED_FILE_FORMATS.zip.mimeType },
     body: file,
   });
   const answer = await response.json().catch(() => ({}));
@@ -163,8 +165,9 @@ async function uploadZipImport(file, target) {
 // the other. One table, rendered by one template, is the answer to both.
 //
 // `scopes: ['board']` marks a format that only makes sense for a whole board -
-// the HTML archive, the dependency graph, the CSV columns, and the exports
-// written for another tool. Everything else is offered wherever the popup is,
+// the HTML archive, the dependency graph, and the exports
+// written for another tool unless it has a scoped export. Everything else is
+// offered wherever the popup is,
 // because `exportUrl` already carries the scope: a swimlane, a list and a card
 // each differ from a board by a query parameter, not by a route.
 //
@@ -206,24 +209,23 @@ const EXPORT_FORMAT_GROUPS = [
   {
     key: 'csv',
     heading: 'CSV',
-    scopes: BOARD_ONLY,
     entries: [
       { key: 'csv', icon: 'fa-upload', label: '(,)', path: 'export/csv', ext: 'csv', query: { delimiter: ',' } },
       { key: 'scsv', icon: 'fa-upload', label: '(;)', path: 'export/csv', ext: 'csv', query: { delimiter: ';' } },
-      { key: 'tsv', icon: 'fa-upload', label: 'TSV', path: 'export/csv', ext: 'tsv', query: { delimiter: '\t' } },
+      { key: 'tsv', icon: 'fa-upload', label: 'TSV', path: 'export/csv', ext: 'csv', query: { delimiter: '\t' } },
     ],
   },
   {
     key: 'json',
     heading: 'JSON',
     entries: [
-      { key: 'json', icon: 'fa-file-code-o', label: 'JSON', path: 'export', ext: 'json' },
+      { key: 'json', icon: 'fa-file-code-o', label: SCOPED_FILE_FORMATS.json.label, path: SCOPED_FILE_FORMATS.json.path, ext: 'json' },
       {
         key: 'json-no-attachments',
         icon: 'fa-file-code-o',
         labelKey: 'export-board-without-attachments',
         labelPrefix: 'JSON',
-        path: 'export',
+        path: SCOPED_FILE_FORMATS.json.path,
         ext: 'json',
         query: { attachments: 'false' },
       },
@@ -234,7 +236,7 @@ const EXPORT_FORMAT_GROUPS = [
         icon: 'fa-file-code-o',
         labelKey: 'export-board-without-archive',
         labelPrefix: 'JSON',
-        path: 'export',
+        path: SCOPED_FILE_FORMATS.json.path,
         ext: 'json',
         query: { archived: 'false' },
       },
@@ -243,7 +245,7 @@ const EXPORT_FORMAT_GROUPS = [
         icon: 'fa-file-archive-o',
         labelKey: 'attachments',
         labelPrefix: '.zip',
-        path: 'exportZip',
+        path: SCOPED_FILE_FORMATS.zip.path,
         ext: 'zip',
       },
       // Straight into Trello through its API (server/trelloApiExport.js), not
@@ -252,13 +254,12 @@ const EXPORT_FORMAT_GROUPS = [
       // Trello's board.json with the cards' attachments as files, the .zip
       // the Trello import reads (server/lib/renderExternalExport.js streamTrelloZip).
       { key: 'trellozip', icon: 'fa-file-archive-o', labelKey: 'attachments', labelPrefix: 'Trello .zip', path: 'export/trellozip', ext: 'zip', scopes: BOARD_ONLY },
-      { key: 'kanboard', icon: 'fa-upload', label: 'Kanboard', path: 'export/kanboard', ext: 'json', scopes: BOARD_ONLY },
-      { key: 'markdown', icon: 'fa-file-text-o', label: 'Markdown', path: 'export/markdown', ext: 'md', scopes: BOARD_ONLY },
-      { key: 'leo', icon: 'fa-sitemap', label: 'Leo', path: 'export/leo', ext: 'leo', scopes: BOARD_ONLY },
-      { key: 'opml', icon: 'fa-indent', label: 'OPML', path: 'export/opml', ext: 'opml', scopes: BOARD_ONLY },
-      { key: 'orgmode', icon: 'fa-list-alt', label: 'Org mode', path: 'export/orgmode', ext: 'org', scopes: BOARD_ONLY },
-      { key: 'mbox', icon: 'fa-envelope-o', label: 'Mail (mbox)', path: 'export/mbox', ext: 'mbox', scopes: BOARD_ONLY },
-      { key: 'enex', icon: 'fa-sticky-note', label: 'Evernote (.enex)', path: 'export/enex', ext: 'enex', scopes: BOARD_ONLY },
+      { key: 'markdown', icon: 'fa-file-text-o', label: 'Markdown', path: 'export/markdown', ext: 'md' },
+      { key: 'leo', icon: 'fa-sitemap', label: 'Leo', path: 'export/leo', ext: 'leo' },
+      { key: 'opml', icon: 'fa-indent', label: 'OPML', path: 'export/opml', ext: 'opml' },
+      { key: 'orgmode', icon: 'fa-list-alt', label: 'Org mode', path: 'export/orgmode', ext: 'org' },
+      { key: 'mbox', icon: 'fa-envelope-o', label: 'Mail (mbox)', path: 'export/mbox', ext: 'mbox' },
+      { key: 'enex', icon: 'fa-sticky-note', label: 'Evernote (.enex)', path: 'export/enex', ext: 'enex' },
       { key: 'mattermost', icon: 'fa-comments', label: 'Mattermost', path: 'export/mattermost', ext: 'jsonl', scopes: BOARD_ONLY },
       { key: 'rocketchat', icon: 'fa-comments', label: 'Rocket.Chat', path: 'export/rocketchat', ext: 'zip', scopes: BOARD_ONLY },
       // Websites (docs/Features/Board-Sidebar/Board-Settings/Import-Export/Website/README.md).
@@ -268,13 +269,12 @@ const EXPORT_FORMAT_GROUPS = [
       { key: 'blogger', icon: 'fa-rss', label: 'Blogger (.xml)', path: 'export/blogger', ext: 'xml', scopes: BOARD_ONLY },
       { key: 'markdownsite', icon: 'fa-file-code-o', label: 'Hugo, Jekyll, Eleventy, Astro (.zip)', path: 'export/markdownsite', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'htmlsite', icon: 'fa-globe', label: 'HTML website (.zip)', path: 'export/htmlsite', ext: 'zip', scopes: BOARD_ONLY },
-      { key: 'todotxt', icon: 'fa-list-ul', label: 'todo.txt', path: 'export/todotxt', ext: 'txt', scopes: BOARD_ONLY },
-      { key: 'taskwarrior', icon: 'fa-terminal', label: 'Taskwarrior', path: 'export/taskwarrior', ext: 'json', scopes: BOARD_ONLY },
+      { key: 'todotxt', icon: 'fa-list-ul', label: 'todo.txt', path: 'export/todotxt', ext: 'txt' },
       { key: 'focalboard', icon: 'fa-th-large', label: 'Focalboard', path: 'export/focalboard', ext: 'jsonl', scopes: BOARD_ONLY },
-      { key: 'todoist', icon: 'fa-check-square-o', label: 'Todoist', path: 'export/todoist', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'planner', icon: 'fa-th-list', label: 'Microsoft Planner', path: 'export/planner', ext: 'xlsx', scopes: BOARD_ONLY },
-      { key: 'azuredevops', icon: 'fa-th-list', label: 'Azure DevOps Boards', path: 'export/azuredevops', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'mslists', icon: 'fa-list', label: 'Microsoft Lists', path: 'export/mslists', ext: 'csv', scopes: BOARD_ONLY },
+      { key: 'todoist', icon: 'fa-check-square-o', label: 'Todoist', path: 'export/todoist', ext: 'csv' },
+      { key: 'planner', icon: 'fa-th-list', label: 'Microsoft Planner', path: 'export/planner', ext: 'xlsx' },
+      { key: 'azuredevops', icon: 'fa-th-list', label: 'Azure DevOps Boards', path: 'export/azuredevops', ext: 'csv' },
+      { key: 'mslists', icon: 'fa-list', label: 'Microsoft Lists', path: 'export/mslists', ext: 'csv' },
       { key: 'msproject', icon: 'fa-tasks', label: 'Microsoft Project (XML)', path: 'export/msproject', ext: 'xml', scopes: BOARD_ONLY },
       { key: 'outlook', icon: 'fa-envelope-o', label: 'Microsoft Outlook (.eml)', path: 'export/outlook', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'teams', icon: 'fa-comments', label: 'Microsoft Teams', path: 'export/teams', ext: 'json', scopes: BOARD_ONLY },
@@ -289,38 +289,29 @@ const EXPORT_FORMAT_GROUPS = [
       { key: 'sandstormradicalecontacts', icon: 'fa-archive', label: 'Sandstorm Radicale address book', path: 'export/sandstormradicalecontacts', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'sandstormdavros', icon: 'fa-archive', label: 'Sandstorm Davros', path: 'export/sandstormdavros', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'sandstormhackercms', icon: 'fa-archive', label: 'Sandstorm Hacker CMS', path: 'export/sandstormhackercms', ext: 'zip', scopes: BOARD_ONLY },
-      { key: 'meistertask', icon: 'fa-tasks', label: 'MeisterTask', path: 'export/meistertask', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'obsidian', icon: 'fa-diamond', label: 'Obsidian Kanban', path: 'export/obsidian', ext: 'md', scopes: BOARD_ONLY },
-      { key: 'linear', icon: 'fa-bars', label: 'Linear', path: 'export/linear', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'ticktick', icon: 'fa-check-circle-o', label: 'TickTick', path: 'export/ticktick', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'clickup', icon: 'fa-check-square', label: 'ClickUp', path: 'export/clickup', ext: 'csv', scopes: BOARD_ONLY },
+      { key: 'meistertask', icon: 'fa-tasks', label: 'MeisterTask', path: 'export/meistertask', ext: 'csv' },
+      { key: 'obsidian', icon: 'fa-diamond', label: 'Obsidian Kanban', path: 'export/obsidian', ext: 'md' },
+      { key: 'linear', icon: 'fa-bars', label: 'Linear', path: 'export/linear', ext: 'csv' },
+      { key: 'ticktick', icon: 'fa-check-circle-o', label: 'TickTick', path: 'export/ticktick', ext: 'csv' },
+      { key: 'clickup', icon: 'fa-check-square', label: 'ClickUp', path: 'export/clickup', ext: 'csv' },
       { key: 'nullboard', icon: 'fa-sticky-note-o', label: 'Nullboard', path: 'export/nullboard', ext: 'nbx', scopes: BOARD_ONLY },
       { key: 'kanri', icon: 'fa-columns', label: 'Kanri', path: 'export/kanri', ext: 'json', scopes: BOARD_ONLY },
-      { key: 'pivotal', icon: 'fa-flag', label: 'Pivotal Tracker', path: 'export/pivotal', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'redmine', icon: 'fa-bug', label: 'Redmine', path: 'export/redmine', ext: 'csv', scopes: BOARD_ONLY },
+      { key: 'pivotal', icon: 'fa-flag', label: 'Pivotal Tracker', path: 'export/pivotal', ext: 'csv' },
+      { key: 'redmine', icon: 'fa-bug', label: 'Redmine', path: 'export/redmine', ext: 'csv' },
       { key: 'tasksorg', icon: 'fa-check-circle-o', label: 'Tasks.org', path: 'export/tasksorg', ext: 'json', scopes: BOARD_ONLY },
-      { key: 'monday', icon: 'fa-table', label: 'monday.com', path: 'export/monday', ext: 'xlsx', scopes: BOARD_ONLY },
+      { key: 'monday', icon: 'fa-table', label: 'monday.com', path: 'export/monday', ext: 'xlsx' },
       { key: 'superproductivity', icon: 'fa-check-circle-o', label: 'Super Productivity', path: 'export/superproductivity', ext: 'json', scopes: BOARD_ONLY },
       { key: 'vikunja', icon: 'fa-file-archive-o', label: 'Vikunja', path: 'export/vikunja', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'fizzy', icon: 'fa-file-archive-o', label: 'Fizzy', path: 'export/fizzy', ext: 'zip', scopes: BOARD_ONLY },
-      { key: 'wrike', icon: 'fa-table', label: 'Wrike', path: 'export/wrike', ext: 'xlsx', scopes: BOARD_ONLY },
+      { key: 'wrike', icon: 'fa-table', label: 'Wrike', path: 'export/wrike', ext: 'xlsx' },
       { key: 'wrikeworkflow', icon: 'fa-sitemap', label: 'Wrike workflow', path: 'export/wrikeworkflow', ext: 'json', scopes: BOARD_ONLY },
-      { key: 'teamwork', icon: 'fa-table', label: 'Teamwork.com', path: 'export/teamwork', ext: 'xlsx', scopes: BOARD_ONLY },
-      { key: 'businessmap', icon: 'fa-table', label: 'Businessmap (Kanbanize)', path: 'export/businessmap', ext: 'xlsx', scopes: BOARD_ONLY },
-      { key: 'quire', icon: 'fa-sitemap', label: 'Quire', path: 'export/quire', ext: 'csv', scopes: BOARD_ONLY },
-      { key: 'notion', icon: 'fa-table', label: 'Notion', path: 'export/notion', ext: 'csv', scopes: BOARD_ONLY },
-      ...[
-        ['trello', 'Trello'], ['jira', 'Jira'], ['deck', 'NextCloud Deck'],
-        ['openproject', 'OpenProject'], ['github', 'GitHub'], ['gitlab', 'GitLab'],
-        ['gitea', 'Gitea'], ['forgejo', 'Forgejo'], ['asana', 'Asana'],
-        ['zenkit', 'Zenkit'], ['taiga', 'Taiga'],
-      ].map(([format, label]) => ({
-        key: format,
-        icon: 'fa-upload',
-        label,
-        path: `export/${format}`,
-        ext: 'json',
-        scopes: BOARD_ONLY,
+      { key: 'teamwork', icon: 'fa-table', label: 'Teamwork.com', path: 'export/teamwork', ext: 'xlsx' },
+      { key: 'businessmap', icon: 'fa-table', label: 'Businessmap (Kanbanize)', path: 'export/businessmap', ext: 'xlsx' },
+      { key: 'quire', icon: 'fa-sitemap', label: 'Quire', path: 'export/quire', ext: 'csv' },
+      { key: 'notion', icon: 'fa-table', label: 'Notion', path: 'export/notion', ext: 'csv' },
+      ...EXTERNAL_JSON_FILE_FORMATS.map(({ key, label, boardOnly }) => ({
+        key, label, icon: key === 'taskwarrior' ? 'fa-terminal' : 'fa-upload', path: `export/${key}`, ext: 'json',
+        ...(boardOnly ? { scopes: BOARD_ONLY } : {}),
       })),
     ],
   },
@@ -336,6 +327,11 @@ function isBoardScope() {
 }
 
 function entryApplies(entry) {
+  if (SCOPED_EXTERNAL_EXPORT_FORMATS.includes(entry.key)) {
+    const { cardId, listId, swimlaneId, checklistId } = Template.currentData() || {};
+    const scope = Object.fromEntries(Object.entries({ cardId, listId, swimlaneId, checklistId }).filter(([, id]) => id));
+    return externalExportScope(entry.key, scope) !== null;
+  }
   return !entry.scopes || entry.scopes.includes('board') === isBoardScope();
 }
 
@@ -343,6 +339,7 @@ function entryApplies(entry) {
 // carries its URL; the response supplies its localized, scope-aware filename.
 // A group whose every entry is out of scope is dropped, heading and all.
 function resolvedFormatGroups() {
+  const ownerName = cleanPart(Template.currentData()?.title, 'WeKan');
   return EXPORT_FORMAT_GROUPS
     .filter(group => !group.scopes || group.scopes.includes('board') === isBoardScope())
     .map(group => ({
@@ -355,6 +352,8 @@ function resolvedFormatGroups() {
             ? `${entry.labelPrefix} (${TAPi18n.__(entry.labelKey)})`
             : TAPi18n.__(entry.labelKey))
           : entry.label,
+        downloadName: /^export\/[a-z]+$/.test(entry.path || '') && entry.path !== 'export/csv'
+          ? `${ownerName}-${entry.key}.${exportFileExtension(entry.key)}` : '',
         url: entry.path ? exportUrl(`/api/boards/:boardId/${entry.path}`, entry.query || {}) : '',
       })),
     }))
@@ -405,6 +404,15 @@ const scopeHelpers = {
   importBusy() { return importState.get('busy'); },
   importError() { return importState.get('error'); },
   importDone() { return importState.get('done'); },
+  scopedImportFileLabels() {
+    return Object.values(SCOPED_FILE_FORMATS).filter(format => format.providers)
+      .map(({ label, providers }) => `${label} (${providers.join(', ')})`).join(', ');
+  },
+  scopedImportFileAccept() {
+    return Object.entries(SCOPED_FILE_FORMATS)
+      .flatMap(([extension, { mimeType }]) => mimeType ? [`.${extension}`, mimeType] : []).join(',');
+  },
+  scopedJsonFormatNames() { return SCOPED_EXTERNAL_JSON_FORMATS.map(({ label, importLabel }) => importLabel || label).join(', '); },
   exportFields() {
     return BOARD_EXPORT_FIELDS.map(({ field, label }) => ({
       field,
@@ -426,6 +434,78 @@ const scopeHelpers = {
 // One helper object, registered on both halves: the checkbox list is its own
 // template so the layout can put it in a pane, and it asks the same questions.
 Template.exportScopeBody.helpers(scopeHelpers);
+Template.exportScopeBody.onCreated(function () {
+  this.people = new ReactiveDict();
+  this.apiService = new ReactiveVar(null);
+  this.openProjectExport = new ReactiveDict();
+});
+
+function scopedImportTarget(data) {
+  return { boardId: Session.get('currentBoard'), ...currentScope(data), ...(data.cardId ? { cardId: data.cardId } : {}) };
+}
+
+async function applyScopedDocument(template, doc, target, attachmentAuth, peopleMode, fields) {
+  template.pendingImport = null;
+  template.people.set('rows', []);
+  if (peopleMode === 'review') {
+    const rows = await importJsonDocument(doc, target, null, { preview: true }, fields);
+    if (template.view.isDestroyed) return;
+    if (rows.length) {
+      template.pendingImport = { doc, target, attachmentAuth, fields };
+      template.people.set('rows', rows);
+      return;
+    }
+  }
+  showImportCounts(await importJsonDocument(doc, target, attachmentAuth, peopleMode === 'me', fields));
+}
+
+Template.exportScopeBody.helpers({
+  canExportToOpenProject() {
+    return !Meteor.settings.public?.sandstorm && !Template.currentData()?.checklistId;
+  },
+  openProjectExportBusy() { return Template.instance().openProjectExport.get('busy'); },
+  openProjectExportProjects() { return Template.instance().openProjectExport.get('projects'); },
+  openProjectExportMessage() { return Template.instance().openProjectExport.get('message'); },
+  openProjectExportResult() { return Template.instance().openProjectExport.get('result'); },
+  openProjectExportUnknown() { return Template.instance().openProjectExport.get('result')?.outcome === 'unknown'; },
+  scopedApiServices() {
+    return Meteor.settings.public?.sandstorm ? [] : BOARD_API_IMPORT_SERVICES;
+  },
+  scopedApiImportSelection() {
+    const template = Template.instance();
+    const choice = template.apiService.get();
+    if (!choice) return [];
+    const { service, target } = choice;
+    return [{ _id: service, service, scopedImport: async ({ id, credentials, fields }) => {
+      if (importState.get('busy')) return;
+      const peopleMode = template.find('.js-scoped-import-people-mode')?.value;
+      const { token, url = '', username = '' } = credentials;
+      const attachmentAuth = token ? { token, url, username } : null;
+      importState.set('error', '');
+      importState.set('done', '');
+      importState.set('busy', true);
+      try {
+        const doc = await Meteor.callAsync('apiImportFetch', service, credentials, id, fields);
+        if (!template.view.isDestroyed) {
+          await applyScopedDocument(template, { scopedApiSource: service, scopedApiDocument: doc }, target, attachmentAuth, peopleMode, fields);
+        }
+      } finally {
+        importState.set('busy', false);
+      }
+    } }];
+  },
+  canMapImportedPeople() {
+    return Boolean(ReactiveCache.getBoard(Session.get('currentBoard'))?.hasAdmin(Meteor.userId()));
+  },
+  importedPeople() { return Template.instance().people.get('rows'); },
+  importMemberChoices() {
+    const board = ReactiveCache.getBoard(Session.get('currentBoard'));
+    return (board?.members || []).filter(member => member.isActive).map(({ userId }) => {
+      const user = ReactiveCache.getUser(userId);
+      return { userId, name: user?.profile?.fullname || user?.username || userId };
+    });
+  },
+});
 Template.exportScopeSelect.helpers(scopeHelpers);
 
 // THE TOGGLES, BOUND ON THE DOCUMENT - and deliberately not as a template event
@@ -480,35 +560,99 @@ Meteor.startup(() => {
   }, true);
 });
 
+function showImportCounts(counts) {
+  importState.set('done', Object.entries(counts || {})
+    .filter(([, n]) => n > 0)
+    .map(([what, n]) => `${n} ${what}`)
+    .join(', ') || '0');
+}
+
 Template.exportScopeBody.events({
-  async 'change .js-import-file'(event) {
+  'input .js-openproject-export-credential'(event, template) {
+    template.openProjectExport.set('projects', []);
+  },
+  async 'submit .js-openproject-export-form'(event, template) {
+    event.preventDefault();
+    const state = template.openProjectExport;
+    if (state.get('busy')) return;
+    const { currentTarget } = event;
+    const submitter = event.submitter || event.originalEvent?.submitter;
+    const credentials = {
+      url: currentTarget.elements.namedItem('url').value,
+      token: currentTarget.elements.namedItem('token').value,
+    };
+    const { boardId, ...scope } = scopedImportTarget(Template.currentData() || {});
+    const exporting = submitter?.value === 'export';
+    const projectId = currentTarget.elements.namedItem('project')?.value;
+    if (exporting && !projectId) return;
+    state.set('message', '');
+    state.set('result', null);
+    state.set('busy', true);
+    try {
+      if (!exporting) {
+        const projects = await Meteor.callAsync('apiExportListOpenProject', boardId, scope, credentials);
+        if (!template.view.isDestroyed) {
+          state.set('projects', projects);
+          if (!projects.length) state.set('message', 'no-results');
+        }
+        return;
+      }
+      currentTarget.elements.namedItem('token').value = '';
+      state.set('projects', []);
+      const fields = ['title', ...selectedFields().filter(field => field === 'description' || field === 'dates')];
+      const result = await Meteor.applyAsync('apiExportOpenProject', [boardId, scope, credentials, projectId, fields], {
+        noRetry: true,
+        returnServerResultPromise: true,
+      });
+      if (!template.view.isDestroyed) state.set('result', result);
+    } catch (error) {
+      if (!template.view.isDestroyed) {
+        state.set('message', exporting && error.error === 'invocation-failed' ? 'flow-unknown' : 'error');
+      }
+    } finally {
+      if (!template.view.isDestroyed) state.set('busy', false);
+    }
+  },
+  'change .js-scoped-import-api-service'(event, template) {
+    const service = event.currentTarget.value;
+    template.apiService.set(service ? { service, target: scopedImportTarget(Template.currentData() || {}) } : null);
+  },
+  async 'change .js-import-file'(event, template) {
     const file = event.currentTarget.files && event.currentTarget.files[0];
     if (!file) return;
-    const data = Template.currentData() || {};
-    const target = {
-      boardId: Session.get('currentBoard'),
-      ...currentScope(),
-    };
-    // A card's menu imports below THAT card, so the target is the card the popup
-    // was opened on - the same id the export side uses as its scope.
-    if (data.cardId) target.cardId = data.cardId;
+    if (importState.get('busy')) {
+      event.currentTarget.value = '';
+      return;
+    }
+    template.pendingImport = null;
+    template.people.set('rows', []);
+    const target = scopedImportTarget(Template.currentData() || {});
 
     importState.set('error', '');
     importState.set('done', '');
     importState.set('busy', true);
+    const tokenField = template.find('.js-scoped-import-token');
+    const token = tokenField?.value;
+    const peopleMode = template.find('.js-scoped-import-people-mode')?.value;
+    const fields = selectedFields();
+    if (tokenField) tokenField.value = '';
+    const attachmentAuth = token ? {
+      url: template.find('.js-scoped-import-url')?.value.trim() || '',
+      username: template.find('.js-scoped-import-username')?.value.trim() || '',
+      token,
+    } : null;
     try {
-      const counts = String(file.name || '').toLowerCase().endsWith('.zip')
+      if (isArchiveImport(file)) {
         // A .zip goes to the server AS A FILE. Unpacking it here and sending
         // base64 over DDP is what made a large archive expensive: 2 GB of
         // attachments became 2.7 GB in one message. The route streams it to
         // disk, reads the archive's directory, and pipes one attachment at a
         // time into storage.
-        ? await uploadZipImport(file, target)
-        : await importJsonDocument(await readExportFile(file), target);
-      importState.set('done', Object.entries(counts || {})
-        .filter(([, n]) => n > 0)
-        .map(([what, n]) => `${n} ${what}`)
-        .join(', ') || '0');
+        showImportCounts(await uploadZipImport(file, target));
+        return;
+      }
+      const doc = await readExportFile(file);
+      await applyScopedDocument(template, doc, target, attachmentAuth, peopleMode, fields);
     } catch (error) {
       const message = error && error.message === 'import-not-wekan-export'
         ? 'import-not-wekan-export'
@@ -522,6 +666,30 @@ Template.exportScopeBody.events({
       event.currentTarget.value = '';
     }
   },
+  async 'submit .js-scoped-import-people'(event, template) {
+    event.preventDefault();
+    const pending = template.pendingImport;
+    if (!pending || importState.get('busy')) return;
+    const mapping = [...event.currentTarget.querySelectorAll('select[data-source]')]
+      .filter(select => select.value)
+      .map(select => ({ source: select.dataset.source, userId: select.value }));
+    template.pendingImport = null;
+    template.people.set('rows', []);
+    importState.set('busy', true);
+    try {
+      showImportCounts(await importJsonDocument(pending.doc, pending.target, pending.attachmentAuth, { mapping }, pending.fields));
+    } catch (error) {
+      importState.set('error', 'import-scoped-failed');
+      console.error('scoped import failed', error);
+    } finally {
+      importState.set('busy', false);
+    }
+  },
+  'click .js-cancel-scoped-import-people'(event, template) {
+    event.preventDefault();
+    template.pendingImport = null;
+    template.people.set('rows', []);
+  },
 });
 
 // "Export all boards" (server/routes/exportAllBoards.js): the formats of this
@@ -534,7 +702,10 @@ function massExportFormats() {
   EXPORT_FORMAT_GROUPS.forEach(group => group.entries.forEach(entry => {
     if (entry.key === 'excel') out.push({ key: 'excel', label: 'Excel' });
     else if (['csv', 'scsv', 'tsv'].includes(entry.key)) out.push({ key: entry.key, label: entry.key === 'tsv' ? 'TSV' : `CSV ${entry.label}` });
-    else if (/^export\/[a-z]+$/.test(entry.path || '') && entry.path !== 'export/csv') out.push({ key: entry.path.slice(7), label: entry.label });
+    else if (/^export\/[a-z]+$/.test(entry.path || '') && entry.path !== 'export/csv') {
+      const key = entry.path.slice(7);
+      if (!SINGLE_BOARD_STREAMING_FORMATS.includes(key)) out.push({ key, label: entry.label });
+    }
   }));
   return out;
 }

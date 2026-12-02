@@ -17,15 +17,16 @@ import {
 import { pruneImportDocument } from '/models/lib/importParts';
 import { importDeadlineFor } from '/models/lib/importDeadline';
 import { slimTaigaDump } from '/models/lib/taigaFormat';
-import { expandFiles, documentForFile, isGeneralizedSource } from '/models/lib/importManyFiles';
+import { readBulkImportFiles, expandFiles, documentForFile, isGeneralizedSource } from '/models/lib/importManyFiles';
 import { IMPORT_SOURCES, importSource as importSourceSpec, acceptFor, isApiImport } from '/models/lib/importSources';
 import { TAPi18n } from '/imports/i18n';
 import TrelloImportJobs from '/models/trelloImportJobs';
 import GithubImportJobs from '/models/githubImportJobs';
-import { csvMappingData, parseCsvImportText, startCsvMapping } from './csvMapping';
+import { csvMappingData, startCsvMapping } from './csvMapping';
+import { parseCsvImportText } from '/models/lib/csvImportMapping';
 
 const { jiraEstimateCandidates, discoveredJiraEstimateMapping } = require('/models/lib/jiraEstimateMapping');
-const { attachmentAuthFields } = require('/models/lib/importAttachmentAuth');
+const { attachmentAuthFields, isAttachmentAuthShape } = require('/models/lib/importAttachmentAuth');
 
 // The sign-in for an import's attachment files (models/lib/importAttachmentAuth.js),
 // read from the page when Import is pressed and held only until that import
@@ -33,6 +34,10 @@ const { attachmentAuthFields } = require('/models/lib/importAttachmentAuth');
 // The token field is emptied at once.
 function takeAttachmentAuth(tpl, importTpl) {
   importTpl.attachmentAuth = null;
+  importTpl.apiImportProject = null;
+  importTpl.rememberSyncCredential = false;
+  const fetched = tpl.fetchedAttachmentAuth;
+  tpl.fetchedAttachmentAuth = null;
   if (!attachmentAuthFields(Session.get('importSource'))) return;
   const field = cls => tpl.find(cls);
   const value = cls => (field(cls) ? field(cls).value.trim() : '');
@@ -40,13 +45,24 @@ function takeAttachmentAuth(tpl, importTpl) {
     token: value('.js-import-attachment-token') };
   if (field('.js-import-attachment-token')) field('.js-import-attachment-token').value = '';
   if (auth.token) importTpl.attachmentAuth = auth;
+  else if (fetched && !field('.js-import-file')?.files.length &&
+      fetched.text === field('.js-import-json')?.value) {
+    importTpl.attachmentAuth = fetched.credentials;
+    importTpl.apiImportProject = fetched.projectId;
+    importTpl.rememberSyncCredential = fetched.rememberSyncCredential;
+  }
 }
 
 // Sent with ONE import call, then forgotten.
 function attachmentAuthData(importTpl) {
   const auth = importTpl.attachmentAuth;
+  const project = importTpl.apiImportProject;
+  const remember = importTpl.rememberSyncCredential;
   importTpl.attachmentAuth = null;
-  return auth ? { attachmentAuth: auth } : {};
+  importTpl.apiImportProject = null;
+  importTpl.rememberSyncCredential = false;
+  return auth ? { attachmentAuth: auth, ...(project ? { apiImportProject: project } : {}),
+    ...(remember ? { rememberSyncCredential: true } : {}) } : {};
 }
 
 // The file streamed to the server for this import (postImportUpload), by its
@@ -483,12 +499,9 @@ Template.import.onCreated(function () {
   this.importMany = async (source, fileList) => {
     this.setError('');
     this.manyResults.set(null);
-    const chosen = [];
-    for (const file of Array.from(fileList)) {
-      chosen.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
-    }
+    const { chosen, skipped: unreadable } = await readBulkImportFiles(Array.from(fileList));
     const { files, skipped } = expandFiles(source, chosen);
-    const results = skipped.map(reason => ({ name: reason, ok: false, error: '' }));
+    const results = [...unreadable, ...skipped].map(reason => ({ name: reason, ok: false, error: '' }));
     const split = splitByProject(source);
     // One person at a time cannot be chosen for many files: their people are
     // placeholders, or all the person importing.
@@ -502,8 +515,8 @@ Template.import.onCreated(function () {
         let doc;
         if (source === 'wekan' && /\.zip$/i.test(name)) {
           // Unpacked on the server, with its attachment files.
-          await postWekanZipAsNewBoard(bytes, membersMode);
-          results.push({ name, ok: true, error: '' });
+          const boardId = await postWekanZipAsNewBoard(bytes, membersMode);
+          results.push({ name, boardId, ok: true, error: '' });
           continue;
         }
         if (source === 'wekan') {
@@ -521,7 +534,7 @@ Template.import.onCreated(function () {
           boardId = await Meteor.callAsync('importBoard', pruneImportDocument(doc, selectedFields()),
             { membersMapping: {}, membersMode, importFields: selectedFields(), ...auth, ...(split ? { splitBy: 'swimlane' } : {}) }, source, null);
         }
-        results.push({ name, ok: !!boardId, error: boardId ? '' : TAPi18n.__('error-json-malformed') });
+        results.push({ name, boardId, ok: !!boardId, error: boardId ? '' : TAPi18n.__('error-json-malformed') });
       } catch (e) {
         results.push({ name, ok: false, error: String((e && (e.reason || e.error || e.message)) || e) });
       }
@@ -677,7 +690,11 @@ Template.import.helpers({
     return Template.instance().manyProgress.get();
   },
   manyResults() {
-    return Template.instance().manyResults.get();
+    const rows = Template.instance().manyResults.get();
+    return rows?.map(row => ({
+      ...row,
+      boardUrl: row.ok && row.boardId ? FlowRouter.path('board', { id: row.boardId, slug: 'board' }) : '',
+    }));
   },
   importSources() {
     const setting = ReactiveCache.getCurrentSetting();
@@ -831,6 +848,9 @@ Template.importTextarea.onCreated(function () {
 });
 
 Template.importTextarea.events({
+  'change .js-import-file, input .js-import-json'(event, tpl) {
+    tpl.fetchedAttachmentAuth = null;
+  },
   'input .js-import-json'(evt, tpl) {
     if (Session.get('importSource') !== 'jira') return;
     let data = null;
@@ -1522,6 +1542,8 @@ Template.apiImportFetch.onCreated(function () {
 
 Template.apiImportFetch.helpers({
   fields() { return (apiImportService(Template.currentData().service) || { fields: [] }).fields; },
+  batch() { return !Template.currentData().scopedImport && apiImportService(Template.currentData().service)?.batch; },
+  rememberSyncAvailable() { return !Template.currentData().scopedImport && ['jira', 'openproject'].includes(Template.currentData().service); },
   items() { return Template.instance().items.get(); },
   busy() { return Template.instance().busy.get(); },
   message() { return Template.instance().message.get(); },
@@ -1546,6 +1568,7 @@ Template.apiImportFetch.events({
     tpl.busy.set(true);
     tpl.message.set('');
     Meteor.call('apiImportList', Template.currentData().service, apiImportCredentials(tpl), (error, items) => {
+      if (tpl.view.isDestroyed) return;
       if (error) return apiImportFailed(tpl, error);
       tpl.busy.set(false);
       tpl.items.set(items || []);
@@ -1553,19 +1576,78 @@ Template.apiImportFetch.events({
       return undefined;
     });
   },
-  'click .js-api-import-fetch'(event, tpl) {
-    event.preventDefault();
-    const id = String(tpl.$('.js-api-import-item').val() || '');
+  'click .js-api-import-select-all'(event, tpl) {
+    for (const option of tpl.find('.js-api-import-item').options) option.selected = true;
+  },
+  async 'click .js-api-import-projects'(event, tpl) {
+    const selected = [...tpl.find('.js-api-import-item').selectedOptions];
+    if (!selected.length || tpl.busy.get()) return;
+    const parent = findParentTemplateInstance(tpl, 'import');
+    if (!parent) return;
+    const service = Template.currentData().service;
+    const credentials = apiImportCredentials(tpl);
     tpl.busy.set(true);
     tpl.message.set('');
-    Meteor.call('apiImportFetch', Template.currentData().service, apiImportCredentials(tpl), id, (error, data) => {
+    parent.manyResults.set(null);
+    parent.manyProgress.set(TAPi18n.__('import-many-boards'));
+    tpl.$('.js-api-import-field[type="password"]').val('');
+    try {
+      const result = await Meteor.applyAsync('apiImportProjects',
+        [service, credentials, selected.map(option => option.value), selectedFields(), chosenMembersMode(true),
+          !!tpl.find('.js-api-import-remember-sync')?.checked],
+        { noRetry: true });
+      const names = new Map(selected.map(option => [option.value, option.text]));
+      const completed = new Set(result.filter(row => row.ok).map(row => row.id));
+      tpl.items.set(tpl.items.get().filter(item => !completed.has(item.id)));
+      parent.manyResults.set(result.map(row => ({
+        name: names.get(row.id), boardId: row.boardId, ok: row.ok, error: row.ok ? '' : TAPi18n.__(row.error || 'error-json-malformed'),
+      })));
+    } catch (error) {
+      apiImportFailed(tpl, error);
+    } finally {
+      parent.manyProgress.set('');
+      tpl.busy.set(false);
+    }
+  },
+  async 'click .js-api-import-fetch'(event, tpl) {
+    event.preventDefault();
+    const selected = tpl.find('.js-api-import-item').selectedOptions;
+    if (selected.length !== 1 || tpl.busy.get()) return;
+    const id = selected[0].value;
+    tpl.busy.set(true);
+    tpl.message.set('');
+    const service = Template.currentData().service;
+    const credentials = apiImportCredentials(tpl);
+    const { scopedImport } = Template.currentData();
+    if (scopedImport) {
+      const fields = selectedFields();
+      tpl.$('.js-api-import-field[type="password"]').val('');
+      try {
+        await scopedImport({ id, credentials, fields });
+      } catch (error) {
+        if (!tpl.view.isDestroyed) apiImportFailed(tpl, error);
+      } finally {
+        if (!tpl.view.isDestroyed) tpl.busy.set(false);
+      }
+      return;
+    }
+    const parent = findParentTemplateInstance(tpl, 'importTextarea');
+    const rememberSyncCredential = !!tpl.find('.js-api-import-remember-sync')?.checked;
+    if (parent) parent.fetchedAttachmentAuth = null;
+    Meteor.call('apiImportFetch', service, credentials, id, selectedFields(), (error, data) => {
       if (error) return apiImportFailed(tpl, error);
       tpl.busy.set(false);
       tpl.$('.js-api-import-field[type="password"]').val('');
-      const textarea = document.getElementById('import-textarea');
+      const textarea = parent?.find('.js-import-json');
       if (textarea) {
-        textarea.value = JSON.stringify(data);
+        const text = JSON.stringify(data);
+        textarea.value = text;
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        if (apiImportService(service)?.batch && credentials.token && isAttachmentAuthShape(credentials)) {
+          // This credential is for the fetched document only, through the
+          // upcoming import. Editing or replacing the document drops it.
+          parent.fetchedAttachmentAuth = { text, credentials, projectId: id, rememberSyncCredential };
+        }
       }
       tpl.message.set(TAPi18n.__('api-import-fetched'));
       return undefined;

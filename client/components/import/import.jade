@@ -22,7 +22,14 @@ template(name="import")
         h2 {{_ 'import-many-results-heading'}}
         ul
           each manyResults
-            li.import-report-row(class="{{#if ok}}is-imported{{else}}is-failed{{/if}}") {{name}}: {{#if ok}}{{_ 'import-many-imported'}}{{else}}{{error}}{{/if}}
+            li.import-report-row(class="{{#if ok}}is-imported{{else}}is-failed{{/if}}")
+              | {{name}}:
+              if boardUrl
+                a(href="{{boardUrl}}") {{_ 'import-report-open-board'}}
+              else if ok
+                | {{_ 'import-many-imported'}}
+              else
+                | {{error}}
         button.primary.js-import-many-all-boards(type="button") {{_ 'all-boards'}}
     //- #1173: ONE import page. Every source used to be its own address reached
       from its own link in the board sidebar, and the page never said which
@@ -358,7 +365,8 @@ template(name="importMapMembersAddPopup")
 
 template(name="apiImportFetch")
   .api-import-fetch
-    p.quiet {{_ 'api-import-desc'}}
+    unless rememberSyncAvailable
+      p.quiet {{_ 'api-import-desc'}}
     each fields
       p
         label(for="api-import-{{name}}") {{_ label}}
@@ -371,10 +379,19 @@ template(name="apiImportFetch")
     if items.length
       p
         label(for="api-import-item") {{_ 'api-import-choose'}}
-        select.js-api-import-item(id="api-import-item")
+        select.js-api-import-item(id="api-import-item" multiple=batch disabled=busy)
           each items
             option(value=id) {{name}}
+      if rememberSyncAvailable
+        p
+          label
+            input.js-api-import-remember-sync(type="checkbox" disabled=busy)
+            | {{_ 'list-sync-menu'}} — {{_ 'save'}} {{_ 'list-sync-credential'}} (24 {{_ 'hours'}})
       p
         button.primary.js-api-import-fetch(type="button" disabled=busy) {{_ 'api-import-fetch'}}
+      if batch
+        p
+          button.js-api-import-select-all(type="button" disabled=busy) {{_ 'select-all'}}
+          button.primary.js-api-import-projects(type="button" disabled=busy) {{_ 'import-many-boards'}}
     if message
       p.quiet.js-api-import-message= message

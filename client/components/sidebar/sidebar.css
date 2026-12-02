@@ -738,6 +738,7 @@ body.sidebar-resizing-active {
 /* Keep native filter controls visible despite the application's custom inputs. */
 .filter-native-choice input[type="checkbox"],
 .filter-native-choice input[type="radio"],
+.js-assignee-effort-settings input[type="checkbox"],
 .js-card-date-range input[type="checkbox"] {
   display: inline-block;
   visibility: visible;
@@ -799,4 +800,19 @@ body.sidebar-resizing-active {
 }
 .board-view-settings .board-view-settings-group-heading:first-child {
   border-top: 0;
+}
+
+.board-info-on-my-boards .auto-archive-setting {
+  margin-block-end: 5px;
+  margin-inline-start: 35px;
+}
+
+.board-info-on-my-boards .auto-archive-setting label {
+  font-weight: 400;
+}
+
+.board-info-on-my-boards .auto-archive-setting input {
+  display: block;
+  inline-size: 7rem;
+  max-inline-size: 100%;
 }

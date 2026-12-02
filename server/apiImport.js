@@ -1,13 +1,20 @@
 // Import from a service's API (models/lib/apiImportServices.js): the import
 // page asks what can be imported, then fetches the chosen one; the JSON it
 // gets back is imported like a pasted export, through importBoard. The
-// credentials come with each call, are used for that call's requests only,
-// and are never stored or logged.
+// credentials come with each call and are never logged. Project imports can
+// opt in to retaining them on the server for List Sync setup.
 import { Meteor } from 'meteor/meteor';
 import { check, Match } from 'meteor/check';
 import { DDPRateLimiter } from 'meteor/ddp-rate-limiter';
 import { assertImportEnabled } from '/models/lib/importExportSecurity';
+import { pruneImportDocument } from '/models/lib/importParts';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
+import { ReactiveCache } from '/imports/reactiveCache';
+import { Exporter } from '/models/exporter';
+import { externalExportScope } from '/models/lib/exportFields';
+import { anonymizeExportIdentities, assertExportEnabled } from '/models/lib/importExportSecurity';
+import { createOpenProjectWorkPackages } from '/models/lib/openProjectApiExport';
+import { secureTransfer } from '/server/lib/secureTransfer';
 import * as planka from '/models/lib/apiImport/planka';
 import * as mstodo from '/models/lib/apiImport/mstodo';
 import * as onenote from '/models/lib/apiImport/onenote';
@@ -17,11 +24,18 @@ import * as basecamp from '/models/lib/apiImport/basecamp';
 import * as googletasks from '/models/lib/apiImport/googletasks';
 import * as googlekeep from '/models/lib/apiImport/googlekeep';
 import * as trellolist from '/models/lib/apiImport/trellolist';
+import * as jira from '/models/lib/apiImport/jira';
+import * as openproject from '/models/lib/apiImport/openproject';
 import * as todoistapi from '/models/lib/apiImport/todoistapi';
 
-const { apiImportService, cleanApiImportCredentials } = require('/models/lib/apiImportServices');
+import * as linearapi from '/models/lib/apiImport/linearapi';
+import * as clickupapi from '/models/lib/apiImport/clickupapi';
+import * as asana from '/models/lib/apiImport/asana';
+import * as redmineapi from '/models/lib/apiImport/redmineapi';
 
-const CLIENTS = { planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi };
+const { apiImportService, boardApiImportService, cleanApiImportCredentials } = require('/models/lib/apiImportServices');
+
+const CLIENTS = { planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, asana, clickupapi, linearapi, jira };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -37,6 +51,29 @@ async function prepare(userId, service, credentials) {
 // Only the message - origin and status - reaches the page.
 const failure = error => new Meteor.Error('api-import-failed', String((error && error.message) || error).slice(0, 300));
 
+async function prepareOpenProjectExport(userId, boardId, scope, credentials) {
+  if (!userId) throw new Meteor.Error('error-notAuthorized');
+  if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
+  await assertExportEnabled('export:openproject-api');
+  const cardScope = externalExportScope('openproject', scope);
+  if (!cardScope || Object.keys(cardScope).length !== Object.keys(scope).length) {
+    throw new Meteor.Error('invalid-export-scope');
+  }
+  const exporter = new Exporter(boardId, undefined, { scope: cardScope, excludeArchived: true });
+  const user = await ReactiveCache.getUser(userId);
+  if (!user || !(await exporter.canExport(user))) throw new Meteor.Error('error-notAuthorized');
+  try {
+    return { exporter, user, clean: cleanApiImportCredentials('openproject', credentials) };
+  } catch (error) {
+    throw new Meteor.Error('api-import-credentials', error.message);
+  }
+}
+
+function apiProjectChoices(items) {
+  return (Array.isArray(items) ? items : []).slice(0, 1000)
+    .map(item => ({ id: String(item.id).slice(0, MAX_ID_LENGTH), name: String(item.name || item.id).slice(0, 300) }));
+}
+
 Meteor.methods({
   async apiImportList(service, credentials) {
     check(service, String);
@@ -44,21 +81,87 @@ Meteor.methods({
     const clean = await prepare(this.userId, service, credentials);
     try {
       const items = await CLIENTS[service].list(clean, apiImportRequest);
-      return (Array.isArray(items) ? items : []).slice(0, 1000)
-        .map(item => ({ id: String(item.id).slice(0, MAX_ID_LENGTH), name: String(item.name || item.id).slice(0, 300) }));
+      return apiProjectChoices(items);
     } catch (error) { throw failure(error); }
   },
 
-  async apiImportFetch(service, credentials, id) {
+  async apiImportProjects(service, credentials, ids, fields, membersMode, rememberSyncCredential) {
+    check(service, String);
+    check(credentials, Match.Any);
+    check(ids, [String]);
+    check(fields, Match.Optional([String]));
+    check(membersMode, Match.OneOf('me', 'placeholder'));
+    check(rememberSyncCredential, Match.Optional(Boolean));
+    const clean = await prepare(this.userId, service, credentials);
+    if (!boardApiImportService(service)?.batch) throw new Meteor.Error('api-import-unknown-service');
+    if (!ids.length || ids.length > 1000 || ids.some(id => !id || id.length > MAX_ID_LENGTH)) {
+      throw new Meteor.Error('api-import-failed', 'Choose what to import.');
+    }
+
+    const result = [];
+    for (const id of new Set(ids)) {
+      try {
+        const document = await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
+        const boardId = await Meteor.callAsync('importBoard', pruneImportDocument(document, fields),
+          { membersMapping: {}, membersMode, importFields: fields, attachmentAuth: clean, apiImportProject: id,
+            ...(rememberSyncCredential ? { rememberSyncCredential } : {}) }, service, null);
+        result.push({ id, ok: Boolean(boardId), ...(boardId ? { boardId } : {}) });
+      } catch (error) {
+        // Return only an error code; request details can contain private data.
+        result.push({ id, ok: false, error: error instanceof Meteor.Error ? error.error : 'api-import-failed' });
+      }
+    }
+    return result;
+  },
+
+  async apiExportListOpenProject(boardId, scope, credentials) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    const { clean } = await prepareOpenProjectExport(this.userId, boardId, scope, credentials);
+    try {
+      return apiProjectChoices(await openproject.list(clean, apiImportRequest));
+    } catch (error) {
+      throw failure(error);
+    }
+  },
+
+  async apiExportOpenProject(boardId, scope, credentials, projectId, fields) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(projectId, String);
+    check(fields, Match.Optional([String]));
+    const { exporter, user, clean } = await prepareOpenProjectExport(this.userId, boardId, scope, credentials);
+    const includeDescription = !fields?.length || fields.includes('description');
+    const includeDates = !fields?.length || fields.includes('dates');
+    const selector = await exporter._scopedCardSelector(boardId);
+    const cards = await ReactiveCache.getCards(selector, {
+      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}) },
+      sort: { sort: 1, _id: 1 },
+    });
+    const records = cards.map(({ _id, title, description, startAt, dueAt }) => ({ cardId: _id, title, description, startAt, dueAt }));
+    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:openproject-api' });
+    try {
+      return await createOpenProjectWorkPackages(clean, projectId, safeRecords, apiImportRequest);
+    } catch (error) {
+      throw new Meteor.Error('api-export-failed', error.message);
+    }
+  },
+
+  async apiImportFetch(service, credentials, id, fields) {
     check(service, String);
     check(credentials, Match.Any);
     check(id, String);
+    check(fields, Match.Optional([String]));
     const clean = await prepare(this.userId, service, credentials);
     // A List Sync source only (a Trello list): synced, never imported from here.
-    if (apiImportService(service).syncOnly) throw new Meteor.Error('api-import-unknown-service');
+    if (!boardApiImportService(service)) throw new Meteor.Error('api-import-unknown-service');
     if (!id || id.length > MAX_ID_LENGTH) throw new Meteor.Error('api-import-failed', 'Choose what to import.');
     try {
-      return await CLIENTS[service].fetch(clean, id, apiImportRequest);
+      return await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
     } catch (error) { throw failure(error); }
   },
 });
@@ -66,3 +169,9 @@ Meteor.methods({
 // Each call makes requests to another site with the member's credentials.
 DDPRateLimiter.addRule({ type: 'method', name: name => ['apiImportList', 'apiImportFetch'].includes(name),
   connectionId: () => true }, 10, 60000);
+
+DDPRateLimiter.addRule({ type: 'method', name: 'apiImportProjects', userId: id => Boolean(id) }, 2, 60000);
+
+DDPRateLimiter.addRule({ type: 'method', name: 'apiExportOpenProject', userId: id => Boolean(id) }, 2, 60000);
+
+DDPRateLimiter.addRule({ type: 'method', name: 'apiExportListOpenProject', userId: id => Boolean(id) }, 10, 60000);

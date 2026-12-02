@@ -381,6 +381,21 @@ Template.createCustomFieldPopup.events({
         data.settings.jiraEstimateFieldId = editing.settings.jiraEstimateFieldId;
         data.settings.jiraEstimateUnit = editing.settings.jiraEstimateUnit;
       }
+      if (data.type === 'text' && editing.settings?.openProjectFormattable) {
+        data.settings.openProjectFormattable = true;
+      }
+      if (data.type === 'text' && editing.settings?.openProjectLink) {
+        data.settings.openProjectLink = true;
+      }
+      if (data.type === editing.type && editing.settings?.openProjectScalarType) {
+        data.settings.openProjectScalarType = editing.settings.openProjectScalarType;
+      }
+      if (data.type === 'date' && editing.settings?.openProjectDateOnly) {
+        data.settings.openProjectDateOnly = true;
+      }
+      if (editing.settings?.openProjectCommentKey) {
+        data.settings.openProjectCommentKey = editing.settings.openProjectCommentKey;
+      }
       CustomFields.update(currentData._id, { $set: data });
     }
 

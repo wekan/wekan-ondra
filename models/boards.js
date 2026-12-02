@@ -1,3 +1,4 @@
+import { JIRA_COMPONENT_ASSIGNEE_TYPES, JIRA_COMPONENT_ROLES, jiraComponentMetadata } from './lib/jiraProjectComponents';
 import { normalizeBoardCopyOptions } from '/models/lib/boardCopyOptions';
 import { Meteor } from 'meteor/meteor';
 import { Mongo } from 'meteor/mongo';
@@ -82,6 +83,7 @@ const Boards = new Mongo.Collection('boards');
 Boards.attachSchema(
   new SimpleSchema({
     // Scrum metadata is optional and hidden by default; only validated methods write it.
+    assigneeEffortSettings: { type: Object, optional: true, blackbox: true },
     scrum: { type: Object, optional: true, blackbox: true },
     scrumRevision: { type: Number, optional: true, min: 0 },
     scrumImportLosses: { type: Array, optional: true },
@@ -203,6 +205,18 @@ Boards.attachSchema(
       type: String,
       optional: true,
     },
+    'labels.$.jiraComponent': { type: Object, optional: true },
+    'labels.$.jiraComponent.id': { type: String, optional: true, max: 16 },
+    'labels.$.jiraComponent.description': { type: String, optional: true, max: 4000 },
+    'labels.$.jiraComponent.leadDisplayName': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.assigneeDisplayName': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.realAssigneeDisplayName': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.leadUserId': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.assigneeUserId': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.realAssigneeUserId': { type: String, optional: true, max: 256 },
+    'labels.$.jiraComponent.assigneeType': { type: String, optional: true, allowedValues: JIRA_COMPONENT_ASSIGNEE_TYPES },
+    'labels.$.jiraComponent.realAssigneeType': { type: String, optional: true, allowedValues: JIRA_COMPONENT_ASSIGNEE_TYPES },
+    'labels.$.jiraComponent.isAssigneeTypeValid': { type: Boolean, optional: true },
     'labels.$.color': {
       /**
        * color of a label.
@@ -471,6 +485,10 @@ Boards.attachSchema(
       type: String,
       optional: true,
     },
+    importSyncSource: { type: Object, optional: true },
+    'importSyncSource.type': { type: String, allowedValues: ['jira', 'openproject'] },
+    'importSyncSource.url': { type: String },
+    'importSyncSource.projectKey': { type: String },
     importUsernames: {
       /**
        * Usernames of imported (e.g. Trello) board members that were not mapped
@@ -2744,84 +2762,41 @@ Boards.helpers({
   },
 
   getDefaultSwimline() {
-    // Issue #1971: pick a NON-archived swimlane so a card added in List view
-    // never lands in an archived (invisible-in-swimlane-view) swimlane. The pure
-    // pickDefaultSwimlane helper prefers the first active swimlane, falling back
-    // to the first one only when every swimlane is archived (so callers reading
-    // ._id never crash).
+    // ReactiveCache reads are asynchronous on the server. Use the same
+    // board-scoped lookup and repair as callers that use the async helper.
+    if (Meteor.isServer) return this.getDefaultSwimlineAsync();
     const { pickDefaultSwimlane } = require('./lib/defaultSwimlane');
-    let result = pickDefaultSwimlane(ReactiveCache.getSwimlanes({ boardId: this._id }));
-    if (result === undefined && Meteor.isServer && this._id) {
-      // Issue #6382: only the server may auto-create the default swimlane. On
-      // the client this getter runs inside reactive render contexts; when a
-      // board's swimlanes are not yet loaded/subscribed (e.g. the default
-      // subtasks board viewed via "All boards"), getSwimlanes() is transiently
-      // empty and every re-render would insert another empty swimlane —
-      // producing thousands of them and freezing the browser. The server
-      // creates the default swimlane at board creation and self-heals here.
-      // Issue #6429: self-heal via a DETERMINISTIC _id so concurrent/repeated
-      // calls are idempotent (see ensureDefaultSwimlaneId).
-      result = this.ensureDefaultSwimlaneId();
-    }
-    return result;
+    return pickDefaultSwimlane(ReactiveCache.getSwimlanes({ boardId: this._id }));
   },
 
-  // Deterministic _id for a board's auto-created default swimlane. Because _id
-  // carries a unique index, an upsert on it can create AT MOST ONE default
-  // swimlane per board, no matter how many times (or how concurrently) the
-  // self-heal runs — the fix for #6429 (a check-then-insert race in the getters
-  // below produced 30 000+ empty "Default" swimlanes on some boards).
+  // Deterministic base ID for the server's default swimlane repair (#6429).
   defaultSwimlaneId() {
     const { defaultSwimlaneId } = require('./lib/defaultSwimlane');
     return defaultSwimlaneId(this._id);
   },
 
-  ensureDefaultSwimlaneId() {
-    const defaultId = this.defaultSwimlaneId();
-    // Upsert keyed on the deterministic _id: concurrent self-heals collide on
-    // the _id unique index, so only one insert wins instead of racing the
-    // check-then-insert and each inserting a new swimlane.
-    //
-    // It must be the ASYNC upsert. Meteor 3 removed the synchronous one on the
-    // server, and calling it threw
-    //   Error: update is not available on the server. Please use updateAsync()
-    // out of every `moveSwimlane` that reached this self-heal - the failure an
-    // admin kept seeing in Admin Panel / Problems / Database problems. This
-    // getter is SYNCHRONOUS and cannot await, so the upsert is started and not
-    // waited for: the self-heal still happens, and this call returns whatever
-    // is in the cache, which the caller already had to handle (it was undefined
-    // before the self-heal existed too). A caller that needs the swimlane back
-    // in the same tick uses ensureDefaultSwimlaneIdAsync().
-    try {
-      const p = Swimlanes.upsertAsync(
-        { _id: defaultId },
-        { $setOnInsert: this.defaultSwimlaneFields() },
-      );
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch (e) {
-      if (process.env.DEBUG === 'true') {
-        // eslint-disable-next-line no-console
-        console.warn('default swimlane self-heal failed:', e && e.message);
-      }
-    }
-    return ReactiveCache.getSwimlane({ _id: defaultId });
-  },
-
   async ensureDefaultSwimlaneIdAsync() {
-    const defaultId = this.defaultSwimlaneId();
-    await Swimlanes.upsertAsync(
-      { _id: defaultId },
-      { $setOnInsert: this.defaultSwimlaneFields() },
-    );
-    return (
-      (await ReactiveCache.getSwimlane({ _id: defaultId })) ||
-      (Meteor.isServer ? await Swimlanes.findOneAsync(defaultId) : undefined)
-    );
+    const { isDuplicateKeyError } = require('./lib/sandstormUsername');
+    const baseId = this.defaultSwimlaneId();
+    const fields = this.defaultSwimlaneFields();
+    for (let index = 0; ; index++) {
+      // A previous default can be archived or moved to another board. Leave it
+      // there and use the next deterministic ID so concurrent repairs agree.
+      const defaultId = index === 0 ? baseId : `${baseId}-${index}`;
+      let lane = await Swimlanes.findOneAsync(defaultId);
+      if (!lane) {
+        try {
+          await Swimlanes.insertAsync({ ...fields, _id: defaultId });
+        } catch (error) {
+          if (!isDuplicateKeyError(error)) throw error;
+        }
+        lane = await Swimlanes.findOneAsync(defaultId);
+      }
+      if (lane?.boardId === this._id && !lane.archived) return lane;
+    }
   },
 
-  // Fields for an upsert-inserted default swimlane. archived/type must be set
-  // explicitly: their schema autoValue/defaultValue only fire on isInsert, not
-  // on the isUpsert path used here, so omitting them fails required validation.
+  // Fields for a replacement default swimlane.
   defaultSwimlaneFields() {
     const { defaultSwimlaneFields } = require('./lib/defaultSwimlane');
     // Use fallback title if i18n is not available (e.g., during migration).
@@ -2841,8 +2816,7 @@ Boards.helpers({
     if (result === undefined && Meteor.isServer && this._id) {
       // Issue #6382: never auto-create swimlanes from the client (see
       // getDefaultSwimline) — only the server may insert the default one.
-      // Issue #6429: idempotent deterministic-_id upsert instead of a racy
-      // check-then-insert that produced thousands of empty swimlanes.
+      // Issue #6429: deterministic IDs keep concurrent repairs idempotent.
       result = await this.ensureDefaultSwimlaneIdAsync();
     }
     return result;
@@ -3041,14 +3015,24 @@ Boards.helpers({
     return await Boards.updateAsync(this._id, { $set: { permission: visibility } });
   },
 
-  async addLabel(name, color, dueAt) {
-    if (!this.getLabel(name, color)) {
+  async addLabel(name, color, dueAt, { jiraComponent, jiraComponentUserIds } = {}) {
+    const trimmedName = typeof name === 'string' ? name.trim() : name;
+    if (!this.getLabel(trimmedName, color)) {
       const _id = Random.id(6);
-      const label = { _id, name, color };
+      const label = { _id, name: trimmedName, color };
+      const component = { ...jiraComponentMetadata(jiraComponent) };
+      for (const role of JIRA_COMPONENT_ROLES) {
+        const field = role + 'UserId';
+        const userId = jiraComponentUserIds?.[field];
+        if (typeof userId === 'string' && this.isActiveMember(userId)) component[field] = userId;
+      }
+      if (Object.keys(component).length) label.jiraComponent = component;
       // #2802: an optional due date turns a label into a "milestone" (e.g.
       // "Sprint 1" due 2026-01-15) without a separate Milestone object.
       if (dueAt) label.dueAt = dueAt;
-      return await Boards.updateAsync(this._id, { $push: { labels: label } });
+      return await Boards.updateAsync({
+        _id: this._id, labels: { $not: { $elemMatch: { name: trimmedName, color } } },
+      }, { $push: { labels: label } });
     }
     return null;
   },
@@ -3811,9 +3795,9 @@ export default Boards;
 // Prevent direct DDP writes bypassing Scrum reference and lifecycle validation.
 if (Meteor.isServer) {
   Boards.deny({
-    insert(userId, doc) { return doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.scrumImportLosses !== undefined; },
+    insert(userId, doc) { return doc.assigneeEffortSettings !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.scrumImportLosses !== undefined; },
     update(userId, doc, fields) {
-      return fields.some(field => field === 'scrum' || field.startsWith('scrum.') || field === 'scrumRevision' || field === 'scrumImportLosses' || field.startsWith('scrumImportLosses.'));
+      return fields.some(field => field === 'assigneeEffortSettings' || field.startsWith('assigneeEffortSettings.') || field === 'scrum' || field.startsWith('scrum.') || field === 'scrumRevision' || field === 'scrumImportLosses' || field.startsWith('scrumImportLosses.'));
     },
   });
 }

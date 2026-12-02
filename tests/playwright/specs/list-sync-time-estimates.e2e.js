@@ -7,10 +7,14 @@ const call = (page, name, ...args) => page.evaluate(async ({ name, args }) => {
   try { return await Meteor.callAsync(name, ...args); }
   catch (error) { throw new Error(error.reason || error.message); }
 }, { name, args });
-let server, base, fields;
+let server, base, fields, openProjectFields;
 test.beforeAll(async () => {
-  server = http.createServer((_req, res) => {
+  server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url.startsWith('/api/v3/projects/time/work_packages?')) {
+      res.end(JSON.stringify({ total: 1, _embedded: { elements: [{ id: 14, subject: 'Planned work', ...openProjectFields }] } }));
+      return;
+    }
     res.end(JSON.stringify({ startAt: 0, total: 1, issues: [{ key: 'TIME-1', fields: { summary: 'Time estimates', ...fields } }] }));
   });
   // Where WeKan can reach it, in Docker on macOS too (helpers/reachable-server.cjs).
@@ -95,4 +99,182 @@ test('time estimate settings reject missing, foreign and ambiguous mappings', as
     await expect(call(page, 'setListSyncSource', listId, config)).rejects.toThrow('exactly one');
     expect((await call(page, 'syncListNow', listId)).error).toContain('exactly one');
   } finally { db.deleteMany('customFields', { _id: { $in: [id, `${id}-duplicate`] } }); }
+});
+
+test('OpenProject syncs estimated and remaining work in hours', async ({ page, user, board }) => {
+  const listId = board.listIds[0], ids = ['estimate', 'remaining'].map(key => `${listId}-${key}`);
+  for (const [index, name] of ['Estimated time (hours)', 'Remaining time (hours)'].entries()) {
+    db.insertOne('customFields', { _id: ids[index], boardIds: [board.boardId], type: 'number', name });
+  }
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    const config = { type: 'openproject', url: base, projectKey: 'time', token: 'local-test-token' };
+    await call(page, 'setListSyncSource', listId, config);
+    await page.evaluate(list => {
+      Popup.close(); Popup.open('listSync', { dataContext: list })({ currentTarget: document.body,
+        target: document.body, preventDefault() {}, stopPropagation() {} });
+    }, db.findOne('lists', { _id: listId }));
+    await page.locator('.js-toggle-sync-field[data-field="originalEstimate"]').click();
+    await page.locator('.js-toggle-sync-field[data-field="remainingEstimate"]').click();
+    await page.locator('.js-list-sync-save').click();
+    await expect.poll(() => db.findOne('lists', { _id: listId }).syncSource.fields).toContain('remainingEstimate');
+    const card = () => db.findOne('cards', { listId, syncExternalId: '14' });
+    openProjectFields = { estimatedTime: 'PT2H30M', remainingTime: 'PT0S' };
+    expect((await call(page, 'previewListSync', listId)).preview.items[0].fields)
+      .toEqual(expect.arrayContaining(['originalEstimate', 'remainingEstimate']));
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    expect(card().customFields).toEqual([{ _id: ids[0], value: 2.5 }, { _id: ids[1], value: 0 }]);
+    openProjectFields = { remainingTime: 'PT45M' };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields).toEqual([{ _id: ids[0], value: 2.5 }, { _id: ids[1], value: 0.75 }]);
+    openProjectFields = { estimatedTime: null, remainingTime: 'PTNotValid' };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ error: expect.stringContaining('ISO 8601') });
+    expect(card().customFields).toEqual([{ _id: ids[0], value: 2.5 }, { _id: ids[1], value: 0.75 }]);
+    openProjectFields = { estimatedTime: null };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields).toEqual([{ _id: ids[1], value: 0.75 }]);
+  } finally {
+    openProjectFields = undefined;
+    db.deleteMany('customFields', { _id: { $in: ids } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject syncs percentage progress into a numeric board field', async ({ page, user, board }) => {
+  const listId = board.listIds[0], id = `${listId}-progress`;
+  db.insertOne('customFields', { _id: id, boardIds: [board.boardId], type: 'number', name: 'Progress (%)' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    const config = { type: 'openproject', url: base, projectKey: 'time', token: 'local-test-token' };
+    await call(page, 'setListSyncSource', listId, config);
+    await page.evaluate(list => {
+      Popup.close(); Popup.open('listSync', { dataContext: list })({ currentTarget: document.body,
+        target: document.body, preventDefault() {}, stopPropagation() {} });
+    }, db.findOne('lists', { _id: listId }));
+    await page.locator('.js-toggle-sync-field[data-field="progress"]').click();
+    await page.locator('.js-list-sync-save').click();
+    await expect.poll(() => db.findOne('lists', { _id: listId }).syncSource.fields).toContain('progress');
+    const card = () => db.findOne('cards', { listId, syncExternalId: '14' });
+    openProjectFields = { percentageDone: 0 };
+    expect((await call(page, 'previewListSync', listId)).preview.items[0].fields).toContain('progress');
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    expect(card().customFields).toContainEqual({ _id: id, value: 0 });
+    openProjectFields = { percentageDone: 75 };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields).toContainEqual({ _id: id, value: 75 });
+    openProjectFields = {};
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 0 });
+    expect(card().customFields).toContainEqual({ _id: id, value: 75 });
+    openProjectFields = { percentageDone: null };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields || []).toEqual([]);
+  } finally {
+    openProjectFields = undefined;
+    db.deleteOne('customFields', { _id: id });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject syncs story points into a chosen board field', async ({ page, user, board }) => {
+  const listId = board.listIds[0], id = `${listId}-points`;
+  db.insertOne('customFields', { _id: id, boardIds: [board.boardId], type: 'number', name: 'Story points' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    const config = { type: 'openproject', url: base, projectKey: 'time', token: 'local-test-token' };
+    await call(page, 'setListSyncSource', listId, config);
+    await page.evaluate(list => {
+      Popup.close(); Popup.open('listSync', { dataContext: list })({ currentTarget: document.body,
+        target: document.body, preventDefault() {}, stopPropagation() {} });
+    }, db.findOne('lists', { _id: listId }));
+    await page.locator('.js-toggle-sync-field[data-field="estimate"]').click();
+    await page.locator('.js-list-sync-estimate-field').selectOption(id);
+    await page.locator('.js-list-sync-save').click();
+    await expect.poll(() => db.findOne('lists', { _id: listId }).syncSource.estimateCustomFieldId).toBe(id);
+    const card = () => db.findOne('cards', { listId, syncExternalId: '14' });
+    openProjectFields = { storyPoints: 0 };
+    expect((await call(page, 'previewListSync', listId)).preview.items[0].fields).toContain('estimate');
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    expect(card().customFields).toContainEqual({ _id: id, value: 0 });
+    openProjectFields = { storyPoints: 8 };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields).toContainEqual({ _id: id, value: 8 });
+    openProjectFields = {};
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 0 });
+    expect(card().customFields).toContainEqual({ _id: id, value: 8 });
+    openProjectFields = { storyPoints: null };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields || []).toEqual([]);
+  } finally {
+    openProjectFields = undefined;
+    db.deleteOne('customFields', { _id: id });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject syncs descendant totals and dates into board fields', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  const names = {
+    derivedEstimatedTime: 'Total estimated time (hours)',
+    derivedRemainingTime: 'Total remaining time (hours)',
+    derivedPercentageDone: 'Total progress (%)',
+    derivedStartDate: 'Derived start date',
+    derivedDueDate: 'Derived due date',
+  };
+  const ids = Object.fromEntries(Object.keys(names).map(field => [field, `${listId}-${field}`]));
+  for (const [field, name] of Object.entries(names)) {
+    db.insertOne('customFields', { _id: ids[field], boardIds: [board.boardId], type: field.endsWith('Date') ? 'date' : 'number', name });
+  }
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    const config = { type: 'openproject', url: base, projectKey: 'time', token: 'local-test-token' };
+    await call(page, 'setListSyncSource', listId, config);
+    await page.evaluate(list => {
+      Popup.close(); Popup.open('listSync', { dataContext: list })({ currentTarget: document.body,
+        target: document.body, preventDefault() {}, stopPropagation() {} });
+    }, db.findOne('lists', { _id: listId }));
+    for (const [field, name] of Object.entries(names)) {
+      const choice = page.locator(`.js-toggle-sync-field[data-field="${field}"]`);
+      await expect(choice).toHaveText(name);
+      await choice.click();
+    }
+    await page.locator('.js-list-sync-save').click();
+    await expect.poll(() => db.findOne('lists', { _id: listId }).syncSource.fields)
+      .toEqual(expect.arrayContaining(Object.keys(names)));
+
+    openProjectFields = { derivedEstimatedTime: 'PT5H30M', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100,
+      derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02' };
+    const preview = await call(page, 'previewListSync', listId);
+    expect(preview.error, 'Sync preview error').toBeUndefined();
+    expect(preview.preview.items[0].fields).toEqual(expect.arrayContaining(Object.keys(names)));
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    const values = () => db.findOne('cards', { listId, syncExternalId: '14' }).customFields;
+    expect(values()).toEqual(expect.arrayContaining([
+      { _id: ids.derivedEstimatedTime, value: 5.5 },
+      { _id: ids.derivedRemainingTime, value: 0 },
+      { _id: ids.derivedPercentageDone, value: 100 },
+      { _id: ids.derivedStartDate, value: '2028-02-29T00:00:00.000Z' },
+      { _id: ids.derivedDueDate, value: '2028-03-02T00:00:00.000Z' },
+    ]));
+
+    openProjectFields = { derivedRemainingTime: null, derivedPercentageDone: 75, derivedDueDate: null };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(values()).toHaveLength(3);
+    expect(values()).toEqual(expect.arrayContaining([
+      { _id: ids.derivedEstimatedTime, value: 5.5 },
+      { _id: ids.derivedPercentageDone, value: 75 },
+      { _id: ids.derivedStartDate, value: '2028-02-29T00:00:00.000Z' },
+    ]));
+  } finally {
+    openProjectFields = undefined;
+    db.deleteMany('customFields', { _id: { $in: Object.values(ids) } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
 });

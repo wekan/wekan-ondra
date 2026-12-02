@@ -1,23 +1,71 @@
 'use strict';
+const { isoDurationHours, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_ROLLUP_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('./openProjectDurations');
+const { isCalendarDate } = require('./listSyncIssueDueDates');
 const { cardSyncEstimate, estimateChanges } = require('./listSyncEstimate');
+const { JIRA_VOTES_FIELD } = require('./jiraVotes');
 const TIME_FIELDS = {
   originalEstimate: { key: 'original', nested: 'originalEstimateSeconds', flat: 'timeoriginalestimate' },
   remainingEstimate: { key: 'remaining', nested: 'remainingEstimateSeconds', flat: 'timeestimate' },
 };
+const OPENPROJECT_READ_ONLY_FIELDS = {
+  ...Object.fromEntries(Object.entries(OPENPROJECT_DERIVED_DATES)
+    .map(([remote, name]) => [remote, { remote, name, unit: 'date' }])),
+  ...Object.fromEntries(Object.entries(OPENPROJECT_BOOLEAN_FIELDS)
+    .map(([remote, name]) => [remote, { remote, name, unit: 'boolean' }])),
+  openProjectMilestone: { remote: 'date', name: OPENPROJECT_MILESTONE_FIELD, unit: 'boolean' },
+  ...Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS)
+    .map(([remote, { name }]) => [remote, { remote, name, unit: 'text' }])),
+  progress: { ...OPENPROJECT_PROGRESS_FIELD, unit: 'percent' },
+  ...Object.fromEntries(OPENPROJECT_ROLLUP_FIELDS.map(spec => [spec.remote, { ...spec, unit: spec.duration ? 'hours' : 'percent' }])),
+};
+const MAPPED_FIELDS = [...Object.keys(TIME_FIELDS), ...Object.keys(OPENPROJECT_READ_ONLY_FIELDS), 'jiraVotes'];
+function syncTimeFieldSelector(type) {
+  return type === 'openproject' ? { name: { $in: [...Object.values(OPENPROJECT_TIME_FIELDS), ...Object.values(OPENPROJECT_READ_ONLY_FIELDS)].map(spec => spec.name) } }
+    : { $or: [{ 'settings.jiraTimeField': { $in: ['original', 'remaining'] } }, { name: JIRA_VOTES_FIELD }] };
+}
 function invalid(message) {
   const error = new Error(message); error.code = 'sync-time-estimate-invalid'; throw error;
 }
 function syncTimeMappings(source, definitions = [], estimateMapping = null) {
   const mappings = {};
-  for (const [field, spec] of Object.entries(TIME_FIELDS)) {
+  for (const field of MAPPED_FIELDS) {
+    const spec = TIME_FIELDS[field];
     if (!source.fields?.includes(field)) continue;
-    const matches = definitions.filter(definition => definition.type === 'number' && definition.settings?.jiraTimeField === spec.key);
-    if (source.type !== 'jira' || matches.length !== 1) {
+    if (field === 'jiraVotes') {
+      const matches = definitions.filter(definition => definition.name === JIRA_VOTES_FIELD && definition.type === 'number');
+      const localFieldId = matches[0]?._id;
+      if (source.type !== 'jira' || matches.length !== 1 || matches[0].adminOnly ||
+          typeof localFieldId !== 'string' || !localFieldId || localFieldId === estimateMapping?.localFieldId) {
+        invalid(`Sync Jira votes requires exactly one board-visible numeric field named "${JIRA_VOTES_FIELD}".`);
+      }
+      mappings[field] = { localFieldId, identity: JSON.stringify([localFieldId, 'jiraVotes', 'count']) };
+      continue;
+    }
+    const readOnly = OPENPROJECT_READ_ONLY_FIELDS[field];
+    if (readOnly && source.type !== 'openproject') invalid(`Sync ${field} requires an OpenProject source.`);
+    const openProject = source.type === 'openproject'
+      ? (readOnly || OPENPROJECT_TIME_FIELDS[field]) : undefined;
+    const fieldType = { date: 'date', boolean: 'checkbox', text: 'text' }[readOnly?.unit] || 'number';
+    const matches = definitions.filter(definition => definition.type === fieldType &&
+      (openProject ? definition.name === openProject.name : definition.settings?.jiraTimeField === spec.key));
+    if (openProject && matches.length !== 1) {
+      invalid(`Sync ${field} requires exactly one OpenProject ${fieldType === 'number' ? 'numeric' : fieldType} field named "${openProject.name}" on this board.`);
+    }
+    if (!openProject && (source.type !== 'jira' || matches.length !== 1)) {
       invalid(`Sync ${field} requires exactly one imported Jira ${spec.key} time field on this board.`);
+    }
+    if (readOnly && matches[0].adminOnly) invalid(`Sync ${field} requires a board-visible field.`);
+    if (openProject && !readOnly && source.writeBack === true && matches[0].adminOnly) {
+      invalid('OpenProject cannot write back an administrator-only time estimate field.');
     }
     const localFieldId = matches[0]._id;
     if (typeof localFieldId !== 'string' || !localFieldId || localFieldId === estimateMapping?.localFieldId) invalid('Sync estimate mappings must use distinct valid local fields.');
-    mappings[field] = { ...spec, localFieldId, identity: JSON.stringify([localFieldId, spec.key, 'hours']) };
+    // Keep existing scheduled-duration baselines after sharing text validation.
+    const identityUnit = field === 'duration' ? 'duration' : openProject?.unit || 'hours';
+    mappings[field] = openProject
+      ? { ...openProject, localFieldId, identity: JSON.stringify([localFieldId, openProject.remote, identityUnit]),
+        ...(['status', 'priority'].includes(field) && matches[0].readOnly ? { openProjectReadOnly: true } : {}) }
+      : { ...spec, localFieldId, ...(matches[0].adminOnly || matches[0].readOnly ? { jiraReadOnly: true } : {}), identity: JSON.stringify([localFieldId, spec.key, 'hours']) };
   }
   return mappings;
 }
@@ -26,10 +74,63 @@ const timeMappingIdentities = mappings => Object.fromEntries(Object.entries(mapp
 // Import normalization omits unavailable totals; Sync must distinguish that
 // from a field deliberately cleared upstream. Never parse localized durations.
 function addSyncTimeEstimates(tasks, raw, mappings) {
+  if (!Object.keys(mappings).length) return tasks;
+  const openProject = Object.values(mappings).some(mapping => mapping.remote);
+  const packages = new Map(openProject
+    ? (raw._embedded?.elements || []).map(item => [String(item.id), item]) : []);
   const issues = new Map((Array.isArray(raw) ? raw : raw.issues || []).map(issue => [String(issue.key), issue.fields || {}]));
   return tasks.map(task => {
     const result = { ...task }, source = issues.get(String(task.externalId)) || {};
     for (const [field, mapping] of Object.entries(mappings)) {
+      if (field === 'jiraVotes') {
+        const value = source.votes?.votes;
+        if (value === undefined) continue;
+        if (!Number.isSafeInteger(value) || value < 0 || value > 1e12) invalid('Invalid Jira vote count.');
+        result[field] = value;
+        continue;
+      }
+      if (mapping.remote) {
+        const item = packages.get(String(task.externalId));
+        if (field === 'openProjectMilestone') {
+          if (item && Object.hasOwn(item, 'date')) {
+            if (item.date !== null && !isCalendarDate(item.date)) invalid('Invalid OpenProject milestone date.');
+            result[field] = true;
+          } else if (item && (Object.hasOwn(item, 'dueDate') || Object.hasOwn(item, 'startDate'))) {
+            result[field] = false;
+          }
+          continue;
+        }
+        const value = mapping.unit === 'text' ? openProjectTextValue(item, mapping.remote) : item?.[mapping.remote];
+        if (value === undefined) continue;
+        if (mapping.unit === 'boolean') {
+          if (typeof value !== 'boolean') invalid(`Invalid OpenProject ${mapping.remote}: expected a boolean.`);
+          result[field] = value;
+          continue;
+        }
+        if (mapping.unit === 'text') {
+          if (value !== null && !OPENPROJECT_TEXT_FIELDS[mapping.remote].valid(value)) invalid(`Invalid OpenProject ${mapping.name.replace(/^OpenProject /, '')}.`);
+          result[field] = value;
+          continue;
+        }
+        if (mapping.unit === 'date') {
+          if (value !== null && !isCalendarDate(value)) invalid(`Invalid OpenProject ${mapping.remote}: expected a calendar date or null.`);
+          result[field] = value;
+          continue;
+        }
+        if (mapping.unit === 'percent' || field === 'progress') {
+          if (value !== null && (!Number.isInteger(value) || value < 0 || value > 100)) {
+            invalid(`Invalid OpenProject ${mapping.remote}: expected an integer from 0 to 100 or null.`);
+          }
+          result[field] = value;
+          continue;
+        }
+        const hours = value === null ? null : isoDurationHours(value, 3600);
+        if (hours !== null && (!Number.isFinite(hours) || hours > 1e12)) {
+          invalid(`Invalid OpenProject ${mapping.remote}: expected an ISO 8601 duration or null.`);
+        }
+        result[field] = hours;
+        continue;
+      }
       const tracking = source.timetracking || {};
       const value = Object.hasOwn(tracking, mapping.nested) ? tracking[mapping.nested] : source[mapping.flat];
       if (value === undefined) continue;
@@ -42,7 +143,23 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
   });
 }
 function cardSyncTimes(card, mappings) {
-  return Object.fromEntries(Object.entries(mappings).map(([field, mapping]) => [field, cardSyncEstimate(card, mapping)]));
+  return Object.fromEntries(Object.entries(mappings).map(([field, mapping]) => {
+    if (!['date', 'boolean', 'text'].includes(mapping.unit)) return [field, cardSyncEstimate(card, mapping)];
+    const values = (card.customFields || []).filter(entry => entry._id === mapping.localFieldId);
+    const value = values[0]?.value === '' ? null : values[0]?.value ?? null;
+    if (mapping.unit === 'text') {
+      if (values.length > 1 || (value !== null && !OPENPROJECT_TEXT_FIELDS[mapping.remote].valid(value))) invalid(`Invalid local ${mapping.name}.`);
+      return [field, value];
+    }
+    if (mapping.unit === 'boolean') {
+      if (values.length > 1 || (value !== null && typeof value !== 'boolean')) invalid(`Invalid local OpenProject ${field} checkbox.`);
+      return [field, value];
+    }
+    if (values.length > 1 || (value !== null && (!(value instanceof Date) || !Number.isFinite(value.getTime())))) {
+      invalid(`Invalid local OpenProject ${field} date.`);
+    }
+    return [field, value === null ? null : value.toISOString().slice(0, 10)];
+  }));
 }
 function syncTimeBaseline(task, mappings) {
   const baseline = {};
@@ -53,13 +170,19 @@ function syncTimeBaseline(task, mappings) {
 }
 function syncValueChanges(changes, card, estimateMapping, timeMappings = {}) {
   let result = estimateChanges(changes, card, estimateMapping);
-  for (const field of Object.keys(TIME_FIELDS)) {
+  for (const field of MAPPED_FIELDS) {
     if (!Object.hasOwn(result, field)) continue;
     const { [field]: value, ...rest } = result;
     if (!timeMappings[field]) invalid('Missing Sync time estimate mapping.');
     const current = { customFields: result.customFields || card?.customFields || [] };
-    result = { ...rest, ...estimateChanges({ estimate: value }, current, timeMappings[field]) };
+    const mapped = timeMappings[field].unit === 'date' && value !== null ? new Date(`${value}T00:00:00.000Z`) : value;
+    result = { ...rest, ...estimateChanges({ estimate: mapped }, current, timeMappings[field]) };
+  }
+  for (const [field, stored] of [['dueDate', 'dueAt'], ['startDate', 'startAt'], ['reminderDate', 'reminderAt']]) {
+    if (!Object.hasOwn(result, field)) continue;
+    const { [field]: date, ...rest } = result;
+    result = { ...rest, [stored]: date ? new Date(date.length === 10 ? `${date}T00:00:00Z` : date) : null };
   }
   return result;
 }
-module.exports = { TIME_FIELDS, syncTimeMappings, timeMappingIdentities, addSyncTimeEstimates, cardSyncTimes, syncTimeBaseline, syncValueChanges };
+module.exports = { MAPPED_FIELDS, OPENPROJECT_READ_ONLY_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdentities, addSyncTimeEstimates, cardSyncTimes, syncTimeBaseline, syncValueChanges };

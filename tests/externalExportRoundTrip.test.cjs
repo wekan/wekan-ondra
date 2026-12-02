@@ -64,7 +64,7 @@ async function main() {
     assert.equal(t.parent_ref, parentRef(parsed.tasks), 'the parent link survives');
     assert.deepEqual([t.date_started, t.date_creation, t.owner_username, t.assignees, t.requested_by],
       ['2026-10-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', 'alice', ['bob'], 'carol']);
-    assert.deepEqual(t.custom_fields, { Pressure: 42, Room: 'B12' });
+    assert.deepEqual(t.custom_fields, { Pressure: 42, Room: 'B12', 'OpenProject source creation time': '2026-09-01T00:00:00.000Z', 'OpenProject work package status': 'Done' });
     assert.deepEqual(t.comments, [{ text: 'Looks good', author: 'bob', date: '2026-09-02T00:00:00.000Z' }]);
   }
   // GitLab (#2698).
@@ -137,8 +137,8 @@ async function main() {
   // (server/lib/renderExternalExport.js), which calls the collector.
   // The fields are checked before either path: the streamed one (.mbox, .enex)
   // and the shared renderer.
-  assert.match(route, /await require\('\/server\/lib\/adminOnlyCustomFields'\)\.assertFieldExport\(boardId, user\?\._id\);[\s\S]{0,240}streamExternalExport\(res, boardId, format, fields\)[\s\S]{0,300}renderExternalExport\(boardId, format,/);
-  assert.match(read('server/lib/renderExternalExport.js'), /const built = await buildExternalExport\(boardId, format, fields\);/);
+  assert.match(route, /await require\('\/server\/lib\/adminOnlyCustomFields'\)\.assertFieldExport\(boardId, user\?\._id\);[\s\S]{0,1050}streamExternalExport\(res, boardId, format, fields, cardSelector\)[\s\S]{0,300}renderExternalExport\(boardId, format,/);
+  assert.match(read('server/lib/renderExternalExport.js'), /const built = await buildExternalExport\(boardId, format, fields, cardSelector\);/);
   console.log('  ok - extras are selected by the export selection; Kanboard uses the shared route');
 }
 

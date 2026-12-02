@@ -1,3 +1,5 @@
+import { OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS } from '/models/lib/openProjectDurations';
+import { JIRA_VOTES_FIELD } from '/models/lib/jiraVotes';
 import { titlesFromComposer } from '/client/components/forms/multilineTitleChoice';
 import { relativePosition } from '/models/lib/relativePosition';
 import { formatDateForDisplay } from '/client/lib/dateDisplay';
@@ -41,11 +43,9 @@ import {
 // server/methods/listSync.js. SYNC_CAPABLE_SOURCES is the same list those
 // methods validate `type` against, reused here so the picker can never offer
 // a source the backend would reject.
-import { SYNC_CAPABLE_SOURCES } from '/models/lib/externalParsers';
 // The services WeKan imports from through their API, as Sync sources.
-import { API_SYNC_SOURCES, isApiSyncSource, apiSyncFixedUrl } from '/models/lib/apiSyncSources';
+import { SYNC_CAPABLE_SOURCES, listSyncProvider, listSyncFields, API_SYNC_SOURCES, apiSyncFixedUrl } from '/models/lib/apiSyncSources';
 const { ISSUE_DETAIL_SOURCES } = require('/models/lib/listSyncIssueDetails');
-const { WRITE_BACK_SOURCES } = require('/models/lib/listSyncWriteBack');
 import { fromNow } from '/imports/lib/dateUtils';
 
 let listsColors;
@@ -925,20 +925,29 @@ Template.setListColorPopup.events({
 // only: reads the list's own (already published, credential-free) syncSource
 // fields and calls the configuration, Sync and conflict-resolution methods in
 // server/methods/listSync.js. Authority and fresh comparison checks stay there.
-const syncFieldLabel = field => ({ spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
+const supportsProjectLookup = type => !Meteor.settings.public?.sandstorm &&
+  Boolean(listSyncProvider(type)?.projectLookup);
+
+function clearProjectLookup(tpl) {
+  tpl.projectLookup = null;
+  tpl.syncFoundItems.set([]);
+  tpl.syncFindMessage.set('');
+  tpl.syncFinding.set(false);
+}
+
+const syncFieldLabel = field => ({ taskOrder: 'sort', timeEntries: 'time-entries', openProjectHierarchy: 'custom-fields', dueDate: 'due-date', dueComplete: 'due-complete', startDate: 'card-start', comments: 'comments', subtasks: 'subtasks', dependencies: 'card-dependencies', spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
   originalEstimate: 'sync-original-time', remainingEstimate: 'sync-remaining-time',
   // Scrum planning (models/lib/listSyncPlanning.js); `scrum` is how a preview
   // names a card whose planning changes.
   sprint: 'sync-planning-sprint', releases: 'sync-planning-releases', scrum: 'sync-planning-fields' })[field] || field;
-// The fields each source can sync: planning only where its issues carry it
-// (models/lib/listSyncPlanning.js SOURCE_PLANNING).
-const syncFieldChoices = type => (type === 'jira'
-  ? ['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'sprint', 'releases']
-  : type === 'gitlab' ? ['title', 'description', 'estimate', 'sprint', 'releases']
-    // Releases only where the issues carry them (models/lib/listSyncPlanning.js
-    // SOURCE_PLANNING); OpenProject and the API services have none in Sync.
-    : ['github', 'gitea', 'forgejo'].includes(type) ? ['title', 'description', 'releases'] : ['title', 'description']);
-
+const openProjectDerivedNames = { ...OPENPROJECT_ROLLUP_NAMES, ...OPENPROJECT_DERIVED_DATES, ...OPENPROJECT_BOOLEAN_FIELDS, ...Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS).map(([field, { name }]) => [field, name])), openProjectMilestone: OPENPROJECT_MILESTONE_FIELD };
+function syncFieldText(field) {
+  if (field === 'reminderDate') return 'Microsoft To Do · Reminder';
+  if (field === 'jiraVotes') return JIRA_VOTES_FIELD;
+  if (field === 'jiraHistory') return `Jira · ${TAPi18n.__('history')}`;
+  if (field === 'jiraVoterIdentities') return `Jira · ${TAPi18n.__('vote-public')}`;
+  return openProjectDerivedNames[field] || TAPi18n.__(syncFieldLabel(field));
+}
 Template.listSyncPopup.onCreated(function () {
   const tpl = this;
   const list = Template.currentData();
@@ -946,6 +955,15 @@ Template.listSyncPopup.onCreated(function () {
   // at whatever the list already has, then tracks the user's picks so the
   // form fields below (url/projectKey/credential) show/hide live.
   tpl.selectedSyncType = new ReactiveVar((list && list.syncSource && list.syncSource.type) || '');
+  tpl.importSyncSource = new ReactiveVar(null);
+  if (list?._id && !list.syncSource?.type) {
+    Meteor.call('listSyncImportSource', list._id, (error, source) => {
+      if (error || !source || tpl.view.isDestroyed || tpl.selectedSyncType.get()) return;
+      tpl.importSyncSource.set(source);
+      tpl.selectedSyncType.set(source.type);
+      if (source.hasCredential) tpl.hasCredential.set(true);
+    });
+  }
   tpl.selectedSyncEnabled = new ReactiveVar(
     !(list && list.syncSource && list.syncSource.enabled === false),
   );
@@ -962,6 +980,8 @@ Template.listSyncPopup.onCreated(function () {
     archiveCards: list?.syncSource?.archiveCards !== false,
     issueDetails: list?.syncSource?.issueDetails === true,
     writeBack: list?.syncSource?.writeBack === true,
+    jiraServicePublicComments: !!list?.syncSource?.jiraServicePublicCommentsSince,
+    writeBackState: !!(list?.syncSource?.todoistStateSince || list?.syncSource?.googleTasksStateSince || list?.syncSource?.mstodoStateSince || list?.syncSource?.trelloStateSince),
   });
   tpl.hasCredential = new ReactiveVar(false);
   // What a service has to sync (apiImportList), for the project picker.
@@ -1010,6 +1030,7 @@ Template.listSyncPopup.helpers({
     return (Template.instance().runReports.get() || []).map(report => ({ ...report,
       when: new Date(report.startedAt).toLocaleString(),
       hasCounts: report.created !== undefined,
+      hasTimeEntryCount: Number.isSafeInteger(report.timeEntriesUpdated),
       statusLabel: `sync-report-${report.status}`,
       sourceRows: (report.coverage?.source?.rows || []).map(row => ({ ...row,
         reasonLabel: `sync-source-${row.reason}`,
@@ -1020,8 +1041,7 @@ Template.listSyncPopup.helpers({
   syncPreviewItems() {
     return (Template.instance().syncPreview.get()?.items || []).map(row => ({ ...row,
       actionLabel: `sync-preview-${row.action}`,
-      fieldsText: row.fields.map(field => TAPi18n.__(field === 'syncLastSource' ? 'sync-preview-baseline' :
-        syncFieldLabel(field))).join(', '),
+      fieldsText: row.fields.map(field => field === 'syncLastSource' ? TAPi18n.__('sync-preview-baseline') : syncFieldText(field)).join(', '),
     }));
   },
   syncSourceOmissions() {
@@ -1037,27 +1057,41 @@ Template.listSyncPopup.helpers({
     }));
   },
   syncConflicts() { return Template.instance().syncConflicts.get().filter(row => row.fingerprint).map(row => ({
-    ...row, label: row.creation ? 'sync-conflict-creation' : row.archive ? 'sync-conflict-archive' : row.duplicate ? 'sync-conflict-duplicate' : syncFieldLabel(row.field),
+    ...row, label: row.creation ? TAPi18n.__('sync-conflict-creation') : row.archive ? TAPi18n.__('sync-conflict-archive') : row.duplicate ? TAPi18n.__('sync-conflict-duplicate') : syncFieldText(row.field),
   })); },
   syncBusy() { return Template.instance().syncBusy.get(); },
   syncOperations() {
     const selected = Template.instance().selectedSyncOperations.get();
+    const type = Template.instance().selectedSyncType.get();
+    const provider = listSyncProvider(type);
     return [
       { operation: 'createCards', label: 'add-card', checked: selected.createCards },
       { operation: 'archiveCards', label: 'archive-card', checked: selected.archiveCards },
       // GitHub, GitLab, Gitea and Forgejo issues: their comments, labels,
       // state and files too (models/lib/listSyncIssueDetails.js).
-      ...(ISSUE_DETAIL_SOURCES.includes(Template.instance().selectedSyncType.get())
+      ...(ISSUE_DETAIL_SOURCES.includes(type)
         ? [{ operation: 'issueDetails', label: 'sync-issue-details', checked: selected.issueDetails }] : []),
-      // #2698: GitLab - WeKan's changes written back to the issues.
-      ...(WRITE_BACK_SOURCES.includes(Template.instance().selectedSyncType.get())
-        ? [{ operation: 'writeBack', label: 'sync-write-back', checked: selected.writeBack }] : []),
+      ...(provider?.writeBack ? [{
+        operation: 'writeBack', label: 'sync-write-back', checked: selected.writeBack,
+        text: provider.writeBack.length
+          ? `WeKan → ${provider.name} (${provider.writeBack.map(field => TAPi18n.__(field)).join(', ')})`
+          : '',
+      }] : []),
+      ...(type === 'jira' && selected.writeBack && Template.instance().selectedSyncFields.get().includes('comments') ? [{
+        operation: 'jiraServicePublicComments', checked: selected.jiraServicePublicComments,
+        text: `WeKan → Jira Service Management (${TAPi18n.__('comments')} · ${TAPi18n.__('public')})`,
+      }] : []),
+      ...(['todoistapi', 'googletasks', 'mstodo', 'trellolist'].includes(type) && selected.writeBack ? [{
+        operation: 'writeBackState', checked: selected.writeBackState,
+        text: `WeKan → ${type === 'todoistapi' ? 'Todoist' : type === 'googletasks' ? 'Google Tasks' : type === 'mstodo' ? 'Microsoft To Do' : 'Trello'} (${TAPi18n.__('archive-card')}, ${TAPi18n.__('restore')})`,
+      }] : []),
     ];
   },
   syncEstimateEnabled() {
-    return ['jira', 'gitlab'].includes(Template.instance().selectedSyncType.get()) &&
+    return ['jira', 'gitlab', 'openproject'].includes(Template.instance().selectedSyncType.get()) &&
       Template.instance().selectedSyncFields.get().includes('estimate');
   },
+  syncEstimateOpenProject() { return Template.instance().selectedSyncType.get() === 'openproject'; },
   syncEstimateGitlab() { return Template.instance().selectedSyncType.get() === 'gitlab'; },
   syncEstimateSources() {
     const selected = Template.instance().selectedEstimateSource.get();
@@ -1067,25 +1101,29 @@ Template.listSyncPopup.helpers({
   },
   syncEstimateFields() {
     const selected = Template.instance().selectedEstimateField.get();
-    const gitlab = Template.instance().selectedSyncType.get() === 'gitlab';
+    const type = Template.instance().selectedSyncType.get();
     const fields = ReactiveCache.getCustomFields({ boardIds: Template.currentData().boardId, type: 'number' });
     // GitLab writes into any numeric field the administrator picks.
-    if (gitlab) return fields.map(field => ({ _id: field._id, selected: field._id === selected, name: field.name }));
+    if (type === 'openproject') return fields.filter(field => !field.adminOnly)
+      .map(field => ({ _id: field._id, selected: field._id === selected, name: field.name }));
+    if (type === 'gitlab') return fields.map(field => ({ _id: field._id, selected: field._id === selected, name: field.name }));
     return fields
       .filter(field => field.settings?.jiraEstimateFieldId && field.settings?.jiraEstimateUnit)
       .map(field => ({ _id: field._id, selected: field._id === selected,
         name: `${field.name} (${field.settings.jiraEstimateFieldId}, ${field.settings.jiraEstimateUnit})` }));
   },
   syncTimeEnabled() {
-    return Template.instance().selectedSyncFields.get().some(field => ['originalEstimate', 'remainingEstimate'].includes(field));
+    const tpl = Template.instance();
+    return tpl.selectedSyncType.get() === 'jira' &&
+      tpl.selectedSyncFields.get().some(field => ['originalEstimate', 'remainingEstimate'].includes(field));
   },
   syncPlanningEnabled() {
     return Template.instance().selectedSyncFields.get().some(field => ['sprint', 'releases'].includes(field));
   },
   syncTextFields() {
     const fields = Template.instance().selectedSyncFields.get();
-    const choices = syncFieldChoices(Template.instance().selectedSyncType.get());
-    return choices.map(field => ({ field, label: syncFieldLabel(field), checked: fields.includes(field) }));
+    const choices = listSyncFields(Template.instance().selectedSyncType.get());
+    return choices.map(field => ({ field, label: syncFieldText(field), checked: fields.includes(field) }));
   },
   listSyncSourceTypes() {
     return SYNC_CAPABLE_SOURCES;
@@ -1093,16 +1131,7 @@ Template.listSyncPopup.helpers({
   listSyncSourceLabel(type) {
     // Technical identifiers (source names), not language content - same
     // reasoning as the LDAP env-var badges not being translated.
-    const labels = {
-      jira: 'Jira',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      gitea: 'Gitea',
-      forgejo: 'Forgejo',
-      openproject: 'OpenProject',
-      ...Object.fromEntries(Object.entries(API_SYNC_SOURCES).map(([key, source]) => [key, source.name])),
-    };
-    return labels[type] || type;
+    return listSyncProvider(type)?.name || type;
   },
   isCurrentSyncType(type) {
     return Template.instance().selectedSyncType.get() === type;
@@ -1111,7 +1140,7 @@ Template.listSyncPopup.helpers({
     return !!Template.instance().selectedSyncType.get();
   },
   isApiSyncType() {
-    return isApiSyncSource(Template.instance().selectedSyncType.get());
+    return supportsProjectLookup(Template.instance().selectedSyncType.get());
   },
   syncFixedUrl() {
     return !!apiSyncFixedUrl(Template.instance().selectedSyncType.get());
@@ -1131,11 +1160,35 @@ Template.listSyncPopup.helpers({
   },
   currentSyncUrl() {
     const list = Template.currentData();
-    return (list && list.syncSource && list.syncSource.url) || '';
+    const tpl = Template.instance();
+    const source = list?.syncSource || tpl.importSyncSource.get();
+    return source?.type === tpl.selectedSyncType.get() ? source.url : '';
   },
   currentSyncProjectKey() {
     const list = Template.currentData();
-    return (list && list.syncSource && list.syncSource.projectKey) || '';
+    const tpl = Template.instance();
+    const source = list?.syncSource || tpl.importSyncSource.get();
+    return source?.type === tpl.selectedSyncType.get() ? source.projectKey : '';
+  },
+  supportsSyncStatus() {
+    return ['jira', 'openproject'].includes(Template.instance().selectedSyncType.get());
+  },
+  supportsSyncFilter() {
+    return ['jira', 'openproject'].includes(Template.instance().selectedSyncType.get());
+  },
+  showOpenProjectTimeActivity() {
+    const tpl = Template.instance();
+    return tpl.selectedSyncType.get() === 'openproject' && tpl.selectedSyncOperations.get().writeBack === true &&
+      tpl.selectedSyncFields.get().includes('timeEntries');
+  },
+  currentOpenProjectTimeActivityId() {
+    return Template.currentData()?.syncSource?.openProjectTimeActivityId || '';
+  },
+  currentSyncFilterId() {
+    return Template.currentData()?.syncSource?.filterId || '';
+  },
+  currentSyncStatusId() {
+    return Template.currentData()?.syncSource?.statusId || '';
   },
   currentSyncUsername() {
     const list = Template.currentData();
@@ -1179,27 +1232,37 @@ Template.listSyncPopup.events({
   async 'click .js-list-sync-find'(event, tpl) {
     event.preventDefault();
     const type = tpl.selectedSyncType.get();
-    if (!isApiSyncSource(type)) return;
+    if (!supportsProjectLookup(type) || tpl.syncFinding.get()) return;
     const token = tpl.$('.js-list-sync-token').val() || '';
     const username = (tpl.$('.js-list-sync-username').val() || '').trim();
     const url = (tpl.$('.js-list-sync-url').val() || '').trim();
-    const sign = API_SYNC_SOURCES[type].sign;
-    const credentials = sign === 'token' ? { token } : sign === 'keytoken' ? { key: username, token } : { url, username, password: token };
+    const sign = API_SYNC_SOURCES[type]?.sign;
+    const credentials = sign === 'token' ? { token } : sign === 'keytoken' ? { key: username, token }
+      : sign === 'password' ? { url, username, password: token }
+        : { url, token, ...(type === 'jira' && username ? { username } : {}) };
+    const request = {};
+    tpl.projectLookup = request;
     tpl.syncFinding.set(true);
     tpl.syncFindMessage.set('');
     try {
-      const items = await Meteor.callAsync('apiImportList', type, credentials);
+      const saved = tpl.importSyncSource.get();
+      const reuse = !token && !username && saved?.hasCredential && saved.type === type && saved.url === url;
+      const items = reuse ? await Meteor.callAsync('listSyncImportProjects', Template.currentData()._id, type, url)
+        : await Meteor.callAsync('apiImportList', type, credentials);
+      if (tpl.view.isDestroyed || tpl.projectLookup !== request) return;
       tpl.syncFoundItems.set(items || []);
       if (!items || !items.length) tpl.syncFindMessage.set(TAPi18n.__('api-import-nothing'));
       else if (!tpl.$('.js-list-sync-project-key').val()) tpl.$('.js-list-sync-project-key').val(items[0].id);
     } catch (error) {
+      if (tpl.view.isDestroyed || tpl.projectLookup !== request) return;
       tpl.syncFoundItems.set([]);
       tpl.syncFindMessage.set(`${TAPi18n.__('api-import-failed')}: ${error.reason || error.message}`);
     } finally {
-      tpl.syncFinding.set(false);
+      if (tpl.projectLookup === request) tpl.syncFinding.set(false);
     }
   },
   'change .js-list-sync-found'(event, tpl) {
+    tpl.clearSyncPreview();
     tpl.$('.js-list-sync-project-key').val(event.currentTarget.value);
   },
   async 'click .js-sandstorm-sync-grant'(evt, tpl) {
@@ -1226,8 +1289,12 @@ Template.listSyncPopup.events({
       else tpl.runReports.set(reports);
     });
   },
-  'input .js-list-sync-url, input .js-list-sync-project-key, input .js-list-sync-token, input .js-list-sync-username'(event, tpl) {
+  'input .js-list-sync-project-key, input .js-list-sync-status-id, input .js-list-sync-filter-id'(event, tpl) {
     tpl.clearSyncPreview();
+  },
+  'input .js-list-sync-url, input .js-list-sync-token, input .js-list-sync-username'(event, tpl) {
+    tpl.clearSyncPreview();
+    clearProjectLookup(tpl);
   },
   'click .js-list-sync-preview'(event, tpl) {
     event.preventDefault();
@@ -1294,8 +1361,9 @@ Template.listSyncPopup.events({
   },
   'change .js-list-sync-type'(event, tpl) {
     tpl.clearSyncPreview();
+    clearProjectLookup(tpl);
     tpl.selectedSyncType.set(event.currentTarget.value);
-    const kept = syncFieldChoices(event.currentTarget.value);
+    const kept = listSyncFields(event.currentTarget.value);
     tpl.selectedSyncFields.set(tpl.selectedSyncFields.get().filter(field => kept.includes(field)));
   },
   'click a.js-toggle-list-sync-enabled'(event, tpl) {
@@ -1315,13 +1383,18 @@ Template.listSyncPopup.events({
     const url = tpl.$('.js-list-sync-url').val() || '';
     const token = tpl.$('.js-list-sync-token').val() || '';
     const username = tpl.$('.js-list-sync-username').val() || '';
+    const imported = tpl.importSyncSource.get();
     const config = {
       type,
       url,
       projectKey,
+      ...(['jira', 'openproject'].includes(type) ? { statusId: tpl.find('.js-list-sync-status-id')?.value || '' } : {}),
+      ...(['jira', 'openproject'].includes(type) ? { filterId: tpl.find('.js-list-sync-filter-id')?.value || '' } : {}),
+      ...(type === 'openproject' && tpl.selectedSyncOperations.get().writeBack && tpl.selectedSyncFields.get().includes('timeEntries')
+        ? { openProjectTimeActivityId: tpl.find('.js-openproject-time-activity-id')?.value || '' } : {}),
       enabled: tpl.selectedSyncEnabled.get(),
       fields: tpl.selectedSyncFields.get(),
-      ...(['jira', 'gitlab'].includes(type) && tpl.selectedSyncFields.get().includes('estimate')
+      ...(['jira', 'gitlab', 'openproject'].includes(type) && tpl.selectedSyncFields.get().includes('estimate')
         ? { estimateCustomFieldId: tpl.selectedEstimateField.get(),
           ...(type === 'gitlab' ? { estimateSourceField: tpl.selectedEstimateSource.get() } : {}) } : {}),
       ...tpl.selectedSyncOperations.get(),
@@ -1329,6 +1402,8 @@ Template.listSyncPopup.events({
       // Switching source requires entering a credential for the new source.
       token: token || null,
       username,
+      ...(!token && !username && imported?.hasCredential && imported.type === type && imported.url === url
+        ? { reuseImportCredential: true } : {}),
     };
     Meteor.call('setListSyncSource', list._id, config, (err) => {
       tpl.$('.js-list-sync-token').val('');

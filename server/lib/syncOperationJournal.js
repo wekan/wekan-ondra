@@ -2,6 +2,9 @@
 const { randomUUID, createHash } = require('node:crypto');
 const { EJSON, calculateObjectSize } = require('bson');
 const { normalizeJiraEstimateMapping } = require('../../models/lib/jiraEstimateMapping');
+const { OPENPROJECT_TIME_FIELDS } = require('../../models/lib/openProjectDurations');
+const { MAPPED_FIELDS, OPENPROJECT_READ_ONLY_FIELDS } = require('../../models/lib/listSyncTimeEstimates');
+const { isCalendarDate } = require('../../models/lib/listSyncIssueDueDates');
 const { GITLAB_ESTIMATES } = require('../../models/lib/listSyncEstimate');
 const { validStepScrum, validPlanningBaseline, validatePlanningChange } = require('../../models/lib/listSyncPlanning');
 
@@ -17,8 +20,13 @@ function identity(scope) {
     revision: scope.revision, sourceKey: scope.sourceKey };
 }
 const plain = value => value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
-const estimateFields = ['estimate', 'originalEstimate', 'remainingEstimate'];
-function estimateIdentity(value, field = 'estimate') {
+const estimateFields = ['estimate', ...MAPPED_FIELDS];
+const OPENPROJECT_ESTIMATES = {
+  estimate: ['openproject:storyPoints', 'points'],
+  ...Object.fromEntries(Object.entries(OPENPROJECT_READ_ONLY_FIELDS).map(([key, spec]) => [key, [spec.remote, spec.unit]])),
+  ...Object.fromEntries(Object.entries(OPENPROJECT_TIME_FIELDS).map(([key, spec]) => [key, [spec.remote, 'hours']])),
+};
+function estimateIdentity(value, field = 'estimate', sourceType) {
   if (typeof value !== 'string') fail('invalid-sync-operation-estimate-mapping');
   try {
     const parts = JSON.parse(value);
@@ -28,6 +36,16 @@ function estimateIdentity(value, field = 'estimate') {
     // Jira field.
     const gitlab = field === 'estimate' && typeof parts[1] === 'string' && parts[1].startsWith('gitlab:')
       && Object.hasOwn(GITLAB_ESTIMATES, parts[1].slice('gitlab:'.length)) ? parts[1].slice('gitlab:'.length) : null;
+    const openProject = sourceType === 'openproject' ? OPENPROJECT_ESTIMATES[field] : undefined;
+    if (openProject) {
+      if (JSON.stringify([parts[0], ...openProject]) !== value) throw new Error();
+      return parts[0];
+    }
+    if (field === 'jiraVotes') {
+      if (sourceType !== 'jira' || JSON.stringify([parts[0], 'jiraVotes', 'count']) !== value) throw new Error();
+      return parts[0];
+    }
+    if (Object.hasOwn(OPENPROJECT_READ_ONLY_FIELDS, field)) throw new Error();
     const mapping = gitlab ? { estimateFieldId: `gitlab:${gitlab}`, estimateUnit: GITLAB_ESTIMATES[gitlab] }
       : field === 'estimate'
         ? normalizeJiraEstimateMapping({ estimateFieldId: parts[1], estimateUnit: parts[2] })
@@ -56,15 +74,20 @@ function validateCustomFields(fields) {
 }
 function validateEstimateChange(step) {
   if (![step.before, step.after].some(snapshot => snapshot && Object.hasOwn(snapshot, 'customFields'))) return;
-  const ids = estimateFields.filter(field => Object.hasOwn(step.after.syncLastSource || {}, `${field}Mapping`))
-    .map(field => estimateIdentity(step.after.syncLastSource[`${field}Mapping`], field));
+  const mappings = estimateFields.filter(field => Object.hasOwn(step.after.syncLastSource || {}, `${field}Mapping`))
+    .map(field => [estimateIdentity(step.after.syncLastSource[`${field}Mapping`], field, step.after.syncSourceType),
+      OPENPROJECT_READ_ONLY_FIELDS[field]?.unit]);
+  const ids = mappings.map(([id]) => id);
   if (!ids.length) fail('invalid-sync-operation-estimate-mapping');
   const unrelated = snapshot => (snapshot?.customFields || []).filter(field => !ids.includes(field._id));
   if (digest(unrelated(step.before)) !== digest(unrelated(step.after))) fail('sync-operation-unmapped-field-change');
-  for (const snapshot of [step.before, step.after]) for (const fieldId of ids) {
+  for (const snapshot of [step.before, step.after]) for (const [fieldId, unit] of mappings) {
     const value = snapshot?.customFields?.find(field => field._id === fieldId)?.value;
-    if (value !== undefined && value !== null &&
-        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1e12)) fail('invalid-sync-operation-estimate');
+    if (value === undefined || value === null) continue;
+    const valid = unit === 'boolean' ? typeof value === 'boolean'
+      : unit === 'date' ? value === '' || (value instanceof Date && Number.isFinite(value.getTime()))
+      : typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12;
+    if (!valid) fail('invalid-sync-operation-estimate');
   }
 }
 function validateStep(step) {
@@ -80,7 +103,7 @@ function validateStep(step) {
   // `scrum` and `scrumRevision` only with a planning mapping
   // (models/lib/listSyncPlanning.js validatePlanningChange).
   const allowed = new Set(['_id','boardId','listId','swimlaneId','title','description','spentTime','archived',
-    'archivedAt','dateLastActivity','sort','customFields','syncExternalId','syncSourceType','syncSourceKey','syncLastSource',
+    'archivedAt','dueAt','dueComplete','startAt','syncArchivedFromSourceAt','dateLastActivity','sort','customFields','syncExternalId','syncSourceType','syncSourceKey','syncLastSource',
     'scrum','scrumRevision']);
   for (const snapshot of [step.before, step.after]) {
     if (!snapshot) continue;
@@ -93,13 +116,14 @@ function validateStep(step) {
       if (snapshot[key] !== undefined && snapshot[key] !== null && (typeof snapshot[key] !== 'number' || !Number.isFinite(snapshot[key]))) fail('invalid-sync-operation-number');
     }
     if (snapshot.archived !== undefined && snapshot.archived !== null && typeof snapshot.archived !== 'boolean') fail('invalid-sync-operation-archive');
-    for (const key of ['archivedAt','dateLastActivity']) {
+    if (Object.hasOwn(snapshot, 'dueComplete') && typeof snapshot.dueComplete !== 'boolean') fail('invalid-sync-operation-value');
+    for (const key of ['archivedAt','dueAt','startAt','syncArchivedFromSourceAt','dateLastActivity']) {
       if (snapshot[key] !== undefined && snapshot[key] !== null && (!(snapshot[key] instanceof Date) || !Number.isFinite(snapshot[key].getTime()))) fail('invalid-sync-operation-date');
     }
     if (Object.hasOwn(snapshot, 'customFields')) validateCustomFields(snapshot.customFields);
     if (Object.hasOwn(snapshot, 'scrum') && !validStepScrum(snapshot.scrum)) fail('invalid-sync-operation-planning');
     if (Object.hasOwn(snapshot, 'scrumRevision') && (!Number.isSafeInteger(snapshot.scrumRevision) || snapshot.scrumRevision < 0)) fail('invalid-sync-operation-planning');
-    if (snapshot.syncLastSource !== undefined && snapshot.syncLastSource !== null && (!plain(snapshot.syncLastSource) || Object.keys(snapshot.syncLastSource).some(key => !['title','description','spentTime','sprint','releases', ...estimateFields, ...estimateFields.map(field => `${field}Mapping`)].includes(key)))) fail('invalid-sync-operation-baseline');
+    if (snapshot.syncLastSource !== undefined && snapshot.syncLastSource !== null && (!plain(snapshot.syncLastSource) || Object.keys(snapshot.syncLastSource).some(key => !['title','description','spentTime','dueDate','dueComplete','startDate','sprint','releases', ...estimateFields, ...estimateFields.map(field => `${field}Mapping`)].includes(key)))) fail('invalid-sync-operation-baseline');
   }
   for (const snapshot of [step.before, step.after]) {
     const ids = new Set();
@@ -107,12 +131,21 @@ function validateStep(step) {
       if (key === 'sprint' || key === 'releases') {
         if (!validPlanningBaseline(key, value)) fail('invalid-sync-operation-baseline-value');
       } else if (estimateFields.some(field => key === `${field}Mapping`)) {
-        const id = estimateIdentity(value, key.slice(0, -'Mapping'.length));
+        const id = estimateIdentity(value, key.slice(0, -'Mapping'.length), snapshot.syncSourceType);
         if (ids.has(id)) fail('invalid-sync-operation-estimate-mapping');
         ids.add(id);
       } else if (estimateFields.includes(key)) {
-        if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1e12)) fail('invalid-sync-operation-estimate');
-        estimateIdentity(snapshot.syncLastSource[`${key}Mapping`], key);
+        const unit = OPENPROJECT_READ_ONLY_FIELDS[key]?.unit;
+        const valid = unit === 'boolean' ? typeof value === 'boolean' : unit === 'date' ? isCalendarDate(value)
+          : typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12;
+        if (value !== null && !valid) fail('invalid-sync-operation-estimate');
+        if (value !== null && ((OPENPROJECT_READ_ONLY_FIELDS[key]?.unit === 'percent' && (!Number.isInteger(value) || value > 100)) ||
+            ((key === 'jiraVotes' || (key === 'estimate' && snapshot.syncSourceType === 'openproject')) && !Number.isSafeInteger(value)))) {
+          fail('invalid-sync-operation-estimate');
+        }
+        estimateIdentity(snapshot.syncLastSource[`${key}Mapping`], key, snapshot.syncSourceType);
+      } else if (key === 'dueComplete') {
+        if (typeof value !== 'boolean') fail('invalid-sync-operation-baseline-value');
       } else if (key === 'spentTime' ? typeof value !== 'number' || !Number.isFinite(value) : typeof value !== 'string') fail('invalid-sync-operation-baseline-value');
     }
   }

@@ -18,10 +18,11 @@ const { pathToFileURL } = require('node:url');
 
 const root = path.join(__dirname, '..');
 
-function harness(responses) {
+function harness(responses, extras = {}) {
   const calls = [];
   const context = { URL, Buffer, AbortController, setTimeout, clearTimeout, process: { env: {} },
     ...require('../models/lib/listSyncIssueDetails.js'),
+    ...require('../models/lib/openProjectVersions.js'), ...extras,
     fetchSafe: async (url, options) => {
       calls.push({ url, options });
       const response = responses.shift();
@@ -34,9 +35,42 @@ function harness(responses) {
   return { context, calls };
 }
 
+test('Jira Cloud comment creation attaches a delivery marker before awaiting confirmation', async () => {
+  const deliveryId = '12345678-1234-4123-8123-123456789012';
+  const { context, calls } = harness([
+    { body: { id: '63', key: 'DEMO-1', fields: { project: { key: 'DEMO' }, security: null } } },
+    { body: { id: '203' } },
+  ], { require: () => require('../models/lib/jiraCommentDelivery.js') });
+  const id = await context.addJiraIssueComment({ url: 'https://demo.atlassian.net', projectKey: 'DEMO' },
+    { username: 'fixture', token: 'fixture' }, { id: '63', key: 'DEMO-1' }, 'Example', async () => true, deliveryId);
+  assert.equal(id, 'jira:203');
+  assert.equal(new URL(calls[1].url).pathname, '/rest/api/3/issue/63/comment');
+  assert.deepEqual(JSON.parse(calls[1].options.body), { body: 'Example',
+    properties: [{ key: 'wekan.comment.delivery', value: { id: deliveryId } }] });
+});
+
 const wp = (id, subject) => ({ _type: 'WorkPackage', id, subject, description: { raw: `About ${subject}` },
   _links: { status: { title: 'In progress' } } });
 const config = { url: 'https://openproject.example/', projectKey: 'demo-project' };
+
+test('OpenProject confirms a new comment only for the requested work package', async () => {
+  const item = { id: 41, _links: { project: { href: '/api/v3/projects/7' } } };
+  const send = href => {
+    const { context, calls } = harness([
+      { body: item },
+      { body: { id: 53, comment: { raw: 'Example' }, _links: { workPackage: { href } } } },
+    ]);
+    const result = context.addOpenProjectComment(config, { token: 'fixture' }, item, 'Example', async () => true);
+    return { result, calls };
+  };
+  const { result, calls } = send('https://openproject.example/api/v3/work_packages/41/');
+  assert.equal(await result, '53');
+  assert.equal(new URL(calls[1].url).pathname, '/api/v3/work_packages/41/activities');
+  assert.deepEqual(JSON.parse(calls[1].options.body), { comment: { raw: 'Example' } });
+  for (const href of ['/api/v3/work_packages/141', '/api/v3/work_packages/41/activities', 41]) {
+    await assert.rejects(send(href).result, /did not confirm the comment/);
+  }
+});
 
 test('OpenProject: every page and status, with the API key as Basic apikey', async () => {
   const { context, calls } = harness([
@@ -54,7 +88,7 @@ test('OpenProject: every page and status, with the API key as Basic apikey', asy
   assert.equal(calls[0].options.headers.Authorization, `Basic ${Buffer.from('apikey:KEY').toString('base64')}`);
   assert.equal(calls[0].options.maxRedirects, 0, 'through the SSRF guard, no redirect');
   assert.match(fs.readFileSync(path.join(root, 'server/lib/listSyncFetch.js'), 'utf8'),
-    /LIST_SYNC_FETCHERS = \{[^}]*openproject: fetchOpenProjectWorkPackages,/, 'the sync job finds the fetcher');
+    /LIST_SYNC_FETCHERS = \{[\s\S]*?\n  openproject: fetchOpenProjectWorkPackages,/, 'the sync job finds the fetcher');
 });
 
 test('negative: OpenProject pagination that is malformed, shrinking, changing or unbounded aborts', async () => {
@@ -96,19 +130,28 @@ test('the parser gives a work package its id as externalId, and OpenProject is a
   assert.ok(SYNC_CAPABLE_SOURCES.includes('openproject'));
   // The popup names it and offers what Sync writes for it.
   const ui = fs.readFileSync(path.join(root, 'client/components/lists/listHeader.js'), 'utf8');
-  assert.match(ui, /openproject: 'OpenProject'/);
+  assert.equal(require('../models/lib/apiSyncSources').listSyncProvider('openproject').name, 'OpenProject');
+  assert.match(ui, /return listSyncProvider\(type\)\?\.name \|\| type/);
 });
 
 test('the coverage report reads a work package collection', () => {
   const { describeSyncSourceCoverage } = require('../server/lib/listSyncSourceCoverage.js');
   const raw = { _type: 'WorkPackageCollection', total: 1, count: 1, _embedded: { elements: [{
-    ...wp(1, 'One'), dueDate: '2026-12-01', lockVersion: 3, _links: { status: { title: 'New' }, project: { title: 'Demo' } },
+    ...wp(1, 'One'), dueDate: '2026-12-01', lockVersion: 3, _links: { status: { title: 'New' }, project: { title: 'Demo' },
+      version: { href: '/api/v3/versions/8' }, targetVersions: [{ href: '/api/v3/versions/9' }] },
   }] } };
   const report = describeSyncSourceCoverage('openproject', raw, ['title', 'description']);
   assert.equal(report.sourceItems, 1);
   const paths = report.rows.map(r => `${r.path}:${r.reason}`);
   assert.ok(paths.includes('/_embedded/elements/*/lockVersion:unmapped'), paths.join(' '));
   assert.ok(paths.includes('/_embedded/elements/*/_links/project:unmapped'));
+  assert.ok(paths.includes('/_embedded/elements/*/dueDate:excluded'));
+  assert.ok(paths.includes('/_embedded/elements/*/_links/version:fallback'));
+  const selected = describeSyncSourceCoverage('openproject', raw, ['dueDate']);
+  assert.ok(selected.rows.some(row => row.path === '/_embedded/elements/*/dueDate' &&
+    row.reason === 'converted' && row.target === 'dueDate'));
+  assert.ok(describeSyncSourceCoverage('openproject', raw, ['releases']).rows.some(row =>
+    row.path === '/_embedded/elements/*/_links/targetVersions' && row.reason === 'unmapped'));
   assert.ok(!paths.some(p => p.startsWith('/_embedded/elements/*/subject')), 'the title is synced');
   assert.ok(!paths.some(p => /^\/(total|count|_type)/.test(p)), 'collection counters are no data');
   // Jira: a wiki-markup description is converted; WeKan's own Markdown export is not.
@@ -117,4 +160,312 @@ test('the coverage report reads a work package collection', () => {
   assert.equal(converted(jira({ issues: [{ key: 'A-1', fields: { description: 'h1. x' } }] })), true);
   assert.equal(converted(jira({ wekanTextFormat: 'markdown', issues: [{ key: 'A-1', fields: { description: '# x' } }] })), false);
   assert.ok(!jira({ wekanTextFormat: 'markdown', issues: [] }).rows.some(r => r.path === '/wekanTextFormat'));
+});
+
+test('OpenProject Sync carries sprint and version planning only when selected', async () => {
+  const { readOpenProjectPlanning } = await import('../models/lib/apiImport/openproject.js');
+  const planning = require('../models/lib/listSyncPlanning.js');
+  const fields = ['sprint', 'releases'];
+  const item = wp(1, 'One');
+  item._links.sprint = { href: '/api/v3/sprints/2', title: 'Old title' };
+  item._links.version = { href: '/api/v3/versions/99' };
+  item._links.targetVersions = [{ href: '/api/v3/versions/3' }, { href: '/api/v3/versions/4' }];
+  item._embedded = { targetVersions: { elements: [{ id: 4, name: 'Another version' }] } };
+  const absent = wp(2, 'No links');
+  const empty = wp(3, 'Removed links');
+  empty._links.sprint = { href: null };
+  empty._links.version = { href: '/api/v3/versions/99' };
+  empty._links.targetVersions = [];
+  const incomplete = wp(4, 'Incomplete links');
+  incomplete._links.targetVersions = [{ href: '/api/v3/versions/3' }, { href: null }];
+  const { context, calls } = harness([
+    { body: { total: 4, _embedded: { elements: [item, absent, empty, incomplete] } } },
+    { body: { id: 2, name: 'Sprint', startDate: '2026-11-30', finishDate: '2026-12-07' } },
+    { body: { id: 3, name: 'Version', endDate: '2026-12-10' } },
+  ], { readOpenProjectPlanning });
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields, statusId: '4' }, { token: 'test' });
+  const selected = planning.syncPlanningFields({ type: 'openproject', fields });
+  const records = planning.sourcePlanning('openproject', raw, selected);
+  assert.equal(records.get('1').sprint.name, 'Sprint');
+  assert.equal(records.get('1').sprint.plannedStart.toISOString(), '2026-11-30T00:00:00.000Z');
+  assert.deepEqual(records.get('1').releases.map(release => release.name), ['Version', 'Another version']);
+  assert.equal(records.has('2'), false);
+  assert.deepEqual(records.get('3'), { sprint: null, releases: [] });
+  assert.equal(records.has('4'), false);
+  assert.equal(calls.length, 3);
+});
+
+test('OpenProject Sync distinguishes a zero spent total from unavailable time', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { selectSyncTextFields } = require('../models/lib/listSyncTextMerge.js');
+  const result = parseOpenProject({ _embedded: { elements: [
+    { ...wp(1, 'One'), spentTime: 'PT1H30M' },
+    { ...wp(2, 'Two'), spentTime: 'PT0H' }, wp(3, 'Three'),
+  ] } });
+  assert.deepEqual(result.tasks.map(task => task.spentTime), [1.5, 0, undefined]);
+  assert.deepEqual(selectSyncTextFields(result.tasks, ['title']).map(task => task.spentTime), [undefined, undefined, undefined]);
+});
+
+test('OpenProject Sync applies a status filter without changing the source identity', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  const source = { ...config, type: 'openproject' };
+  const narrowed = normalizeSyncSource({ ...source, statusId: ' 9 ' });
+  assert.equal(narrowed.statusId, '9');
+  assert.equal(syncSourceKey(narrowed), syncSourceKey(source));
+  const { context, calls } = harness([{ body: { total: 0, _embedded: { elements: [] } } }]);
+  await context.fetchOpenProjectWorkPackages(narrowed, { token: 'fixture' });
+  assert.deepEqual(JSON.parse(new URL(calls[0].url).searchParams.get('filters')),
+    [{ status_id: { operator: '=', values: ['9'] } }]);
+  await assert.rejects(context.fetchOpenProjectWorkPackages({ ...source, statusId: '9&offset=2' }, { token: 'fixture' }), /Invalid/);
+  assert.equal(calls.length, 1);
+});
+
+test('Jira Cloud and Data Center Sync scope each issue search to the selected status', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  for (const cloud of [true, false]) {
+    const url = cloud ? 'https://example.atlassian.net' : 'https://jira.example.test';
+    const base = { url, type: 'jira', projectKey: 'DEMO' };
+    const source = normalizeSyncSource({ ...base, statusId: ' 22 ', filterId: ' 34 ' });
+    assert.equal(syncSourceKey(source), syncSourceKey(base));
+    const { context, calls } = harness([{ body: cloud
+      ? { issues: [], isLast: true } : { issues: [], startAt: 0, total: 0 } }]);
+    await context.fetchJiraIssues(source, { token: 'fixture', username: 'jira@example.test' });
+    const request = new URL(calls[0].url);
+    assert.equal(request.pathname, cloud ? '/rest/api/3/search/jql' : '/rest/api/2/search');
+    assert.equal(request.searchParams.get('jql'), 'project="DEMO" AND status=22 AND filter=34');
+    await assert.rejects(context.fetchJiraIssues({ ...source, statusId: '22 extra' }, { token: 'fixture' }), /status ID/);
+    await assert.rejects(context.fetchJiraIssues({ ...source, filterId: '34 extra' }, { token: 'fixture' }), /filter ID/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('OpenProject Sync paginates a saved query and refuses a different project', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  const source = { ...config, type: 'openproject' };
+  const querySource = normalizeSyncSource({ ...source, filterId: ' 21 ' });
+  assert.equal(syncSourceKey(querySource), syncSourceKey(source));
+  const queryPage = (offset, owner) => ({ body: { id: 21, _links: { project: { href: '/api/v3/projects/' + owner } },
+    _embedded: { results: { offset, total: 2, _embedded: { elements: [wp(offset, 'Task')] } } } } });
+  const { context, calls } = harness([{ body: { id: 5 } }, queryPage(1, 5), queryPage(2, 5)]);
+  const result = await context.fetchOpenProjectWorkPackages(querySource, { token: 'fixture' });
+  assert.deepEqual(Array.from(result._embedded.elements, item => item.id), [1, 2]);
+  assert.equal(new URL(calls[0].url).pathname, '/api/v3/projects/demo-project');
+  assert.equal(new URL(calls[1].url).pathname, '/api/v3/queries/21');
+  assert.equal(new URL(calls[2].url).searchParams.get('offset'), '2');
+  assert.equal(new URL(calls[2].url).searchParams.has('filters'), false);
+  const foreign = harness([{ body: { id: 5 } }, queryPage(1, 6)]);
+  await assert.rejects(foreign.context.fetchOpenProjectWorkPackages(querySource, { token: 'fixture' }), /configured project/);
+  assert.throws(() => normalizeSyncSource({ ...querySource, statusId: '2' }), /saved OpenProject query or a status ID/);
+});
+
+test('selected OpenProject milestone dates distinguish null from missing and reject invalid dates', () => {
+  const { addIssueDueDates } = require('../models/lib/listSyncIssueDueDates');
+  const tasks = [1, 2, 3].map(id => ({ externalId: String(id) }));
+  const elements = [{ id: 1, date: '2028-02-29' }, { id: 2, date: null }, { id: 3 }];
+  assert.deepEqual(addIssueDueDates('openproject', { _embedded: { elements } }, tasks), [
+    { externalId: '1', dueDate: '2028-02-29' }, { externalId: '2', dueDate: '' }, { externalId: '3' },
+  ]);
+  elements[0].date = '2028-02-30';
+  assert.throws(() => addIssueDueDates('openproject', { _embedded: { elements } }, tasks), /invalid due date/);
+});
+
+test('selected relations are paginated and invalid relation endpoints abort the run', async () => {
+  const { readOpenProjectRelations } = await import('../models/lib/apiImport/openproject.js');
+  const relation = id => ({ id, type: 'blocks', _links: {
+    from: { href: '/api/v3/work_packages/1' }, to: { href: '/api/v3/work_packages/2' },
+  } });
+  const page = (total, elements) => ({ body: { total, _embedded: { elements } } });
+  const { context, calls } = harness([
+    page(1, [wp(1, 'One')]), page(2, [relation(5)]), page(2, [relation(6)]),
+  ], { readOpenProjectRelations });
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields: ['dependencies'] }, { token: 'fixture' });
+  assert.deepEqual(raw._embedded.elements[0]._embedded.relations.map(row => row.id), [5, 6]);
+  const url = new URL(calls[2].url);
+  assert.equal(url.pathname, '/api/v3/relations');
+  assert.deepEqual(JSON.parse(url.searchParams.get('filters')), [{ from: { operator: '=', values: ['1'] } }]);
+  assert.equal(url.searchParams.get('offset'), '2');
+  const malformed = harness([page(1, [wp(2, 'Two')]), page(1, [{ ...relation(5), _links: {} }])],
+    { readOpenProjectRelations });
+  await assert.rejects(malformed.context.fetchOpenProjectWorkPackages(
+    { ...config, fields: ['dependencies'] }, { token: 'fixture' }), /Invalid OpenProject work package relation/);
+});
+
+test('Jira Cloud and Data Center request issue links when dependencies are selected', async () => {
+  for (const url of ['https://fixture.atlassian.net', 'https://jira.example.test']) {
+    const { context, calls } = harness([{ body: { issues: [], isLast: true, startAt: 0, total: 0 } }]);
+    await context.fetchJiraIssues({ url, projectKey: 'DEMO', fields: ['dependencies'] }, { token: 'fixture' });
+    assert.ok(new URL(calls[0].url).searchParams.get('fields').split(',').includes('issuelinks'));
+  }
+  const { addJiraSyncDependencies } = require('../models/lib/jiraIssueDependencies');
+  const link = { id: '1', type: { name: 'Duplicate' }, inwardIssue: { key: 'B' } };
+  const tasks = [{ externalId: 'A' }];
+  assert.deepEqual(addJiraSyncDependencies([{ key: 'A', fields: { issuelinks: [link] } }], tasks),
+    [{ externalId: 'A', dependencies: [{ ref: 'B', type: 'is-duplicated-by' }] }]);
+  assert.throws(() => addJiraSyncDependencies([{ key: 'A', fields: { issuelinks: [{}] } }], tasks), /invalid issue link/);
+});
+
+test('Jira Cloud and Data Center request parent links only for selected subtasks', async () => {
+  for (const url of ['https://fixture.atlassian.net', 'https://jira.example.test']) {
+    for (const fields of [['title'], ['subtasks']]) {
+      const { context, calls } = harness([{ body: { issues: [], isLast: true, startAt: 0, total: 0 } }]);
+      await context.fetchJiraIssues({ url, projectKey: 'DEMO', fields }, { token: 'fixture' });
+      const requested = new URL(calls[0].url).searchParams.get('fields')?.split(',') || [];
+      assert.equal(requested.includes('parent'), fields.includes('subtasks'));
+    }
+  }
+  const { parseJira } = await import('../models/lib/externalParsers.js');
+  const tasks = parseJira({ issues: [undefined, null, { key: 'DEMO-1' }, { key: 42 }].map((parent, i) =>
+    ({ key: `DEMO-${i + 2}`, fields: parent === undefined ? {} : { parent } })) }).tasks;
+  assert.deepEqual(tasks.map(task => task.parent_ref), [undefined, null, 'DEMO-1', undefined]);
+});
+
+test('OpenProject write-back requires a version and sends the selected fields to a fixed path', async () => {
+  const { context, calls } = harness([{ body: { id: 41, subject: 'Renamed' } }]);
+  await assert.rejects(context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41 },
+    { title: 'Renamed' }), /identity or version/);
+  assert.equal(calls.length, 0);
+  await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41, lockVersion: 0 },
+    { title: 'Renamed' });
+  assert.equal(calls[0].url, 'https://openproject.example/api/v3/work_packages/41');
+  assert.equal(calls[0].options.method, 'PATCH');
+  assert.equal(calls[0].options.maxRedirects, 0);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { lockVersion: 0, subject: 'Renamed' });
+});
+
+test('OpenProject milestone write-back clears its date through the milestone field', async () => {
+  const { context, calls } = harness([{ body: { id: 41, date: null } }]);
+  await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41, lockVersion: 2, date: '2028-03-01' },
+    { dueDate: '' });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { lockVersion: 2, date: null });
+});
+
+test('OpenProject estimate write-back confirms equivalent durations and explicit nulls', async () => {
+  const durations = require('../models/lib/openProjectDurations');
+  const { context, calls } = harness([{ body: { id: 41, estimatedTime: 'PT1H30M', remainingTime: null } }], durations);
+  const workPackage = { id: 41, lockVersion: 2 };
+  await assert.rejects(context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+    { originalEstimate: 1.0001 }), /whole-second precision/);
+  assert.equal(calls.length, 0);
+  await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+    { originalEstimate: 1.5, remainingEstimate: null });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { lockVersion: 2, estimatedTime: 'PT5400S', remainingTime: null });
+  const rejected = harness([{ body: { id: 41, estimatedTime: 'PT1H' } }], durations);
+  await assert.rejects(rejected.context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+    { originalEstimate: 1.5 }), /did not confirm/);
+});
+
+test('OpenProject sends and confirms whole-number story points including zero', async () => {
+  const { context, calls } = harness([{ body: { id: 41, storyPoints: 0 } }]);
+  const workPackage = { id: 41, lockVersion: 2 };
+  await assert.rejects(context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+    { estimate: 0.5 }), /whole numbers/);
+  assert.equal(calls.length, 0);
+  await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage, { estimate: 0 });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { lockVersion: 2, storyPoints: 0 });
+});
+
+
+test('OpenProject reads work package independent planning from the selected project', async () => {
+  const { readOpenProjectPlanningCatalog, readOpenProjectPlanning } = await import('../models/lib/apiImport/openproject.js');
+  const planning = require('../models/lib/listSyncPlanning');
+  const collection = elements => ({ body: { total: elements.length, _embedded: { elements } } });
+  const { context, calls } = harness([
+    { body: { id: 12 } }, collection([]),
+    collection([
+      { id: 8, name: 'Owned sprint', _links: { definingWorkspace: { href: '/api/v3/projects/12' } } },
+      { id: 9, name: 'Other sprint', _links: { definingWorkspace: { href: '/api/v3/workspaces/13' } } },
+    ]),
+    collection([{ id: 90, name: 'Available version', status: 'closed' }]),
+  ], { readOpenProjectPlanningCatalog, readOpenProjectPlanning });
+  const fields = ['sprint', 'releases'];
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields }, { token: 'test' });
+  assert.equal(new URL(calls[3].url).pathname, '/api/v3/projects/12/versions');
+  assert.deepEqual(JSON.parse(new URL(calls[2].url).searchParams.get('filters')),
+    [{ definingWorkspace: { operator: '=', values: ['12'] } }]);
+  assert.deepEqual(planning.sourceProjectPlanning('openproject', raw, fields)
+    .map(({ kind, recordId }) => [kind, recordId]), [['sprint', '8'], ['release', '90']]);
+});
+
+
+test('OpenProject reads the project catalog only for selected title-only planning on a filtered list', async () => {
+  const { readOpenProjectPlanning, readOpenProjectPlanningCatalog } = await import('../models/lib/apiImport/openproject.js');
+  const item = wp(1, 'Named version');
+  item._links.version = { title: 'Release' };
+  const { context, calls } = harness([
+    { body: { total: 1, _embedded: { elements: [item] } } },
+    { body: { id: 8 } },
+    { body: { total: 1, _embedded: { elements: [{ id: 9, name: 'Release' }] } } },
+  ], { readOpenProjectPlanning, readOpenProjectPlanningCatalog });
+  const result = await context.fetchOpenProjectWorkPackages({
+    ...config, fields: ['sprint', 'releases'], statusId: '4',
+  }, { token: 'test' });
+  assert.equal(result.openProjectPlanningCatalog, undefined);
+  assert.equal(result.openProjectPlanningLookup.versions[0].id, 9);
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), [
+    '/api/v3/projects/demo-project/work_packages',
+    '/api/v3/projects/demo-project',
+    '/api/v3/projects/8/versions',
+  ]);
+});
+
+
+test('OpenProject filtered Sync uses embedded planning without fetching a project catalog', async () => {
+  const { readOpenProjectPlanning } = await import('../models/lib/apiImport/openproject.js');
+  const { sourcePlanning } = require('../models/lib/listSyncPlanning');
+  const item = wp(1, 'Embedded planning');
+  item._links.sprint = { title: 'Sprint' };
+  item._links.version = { title: 'Release' };
+  item._embedded = { sprint: { id: 8, name: 'Sprint' }, version: { id: 9, name: 'Release' } };
+  const { context, calls } = harness([
+    { body: { total: 1, _embedded: { elements: [item] } } },
+  ], { readOpenProjectPlanning });
+  const fields = ['sprint', 'releases'];
+  const result = await context.fetchOpenProjectWorkPackages({ ...config, fields, statusId: '4' }, { token: 'test' });
+  assert.equal(result.openProjectPlanningLookup, undefined);
+  assert.equal(calls.length, 1);
+  const planning = sourcePlanning('openproject', result, fields).get('1');
+  assert.equal(planning.sprint.recordId, '8');
+  assert.equal(planning.releases[0].recordId, '9');
+});
+
+test('OpenProject status write-back uses a unique transition from the versioned edit form', async () => {
+  const credential = { token: 'fixture' };
+  const workPackage = { id: 41, lockVersion: 7 };
+  const choice = { href: '/api/v3/statuses/6', title: 'Done' };
+  const form = links => ({ body: { _embedded: { schema: {
+    status: { writable: true, _links: { allowedValues: links }, _embedded: { allowedValues: [
+      { name: 'Done', _links: { self: { href: choice.href } } },
+    ] } },
+  } } } });
+  const { context, calls } = harness([form([choice]), { body: { id: 41, _links: { status: choice } } }]);
+  await context.updateOpenProjectWorkPackage(config, credential, workPackage, { status: 'Done' });
+  assert.deepEqual(calls.map(call => [new URL(call.url).pathname, call.options.method, JSON.parse(call.options.body)]), [
+    ['/api/v3/work_packages/41/form', 'POST', { lockVersion: 7 }],
+    ['/api/v3/work_packages/41', 'PATCH', { lockVersion: 7, _links: { status: { href: choice.href } } }],
+  ]);
+  const ambiguous = harness([form([{ ...choice, href: '/api/v3/statuses/7' }])]);
+  assert.match(await ambiguous.context.updateOpenProjectWorkPackage(config, credential, workPackage,
+    { status: 'Done' }), /unique allowed transition/);
+  assert.equal(ambiguous.calls.length, 1);
+  const independent = harness([form([]), { body: { id: 41, subject: 'Renamed' } }]);
+  assert.match(await independent.context.updateOpenProjectWorkPackage(config, credential, workPackage,
+    { status: 'Unavailable', title: 'Renamed' }), /unique allowed transition/);
+  assert.deepEqual(JSON.parse(independent.calls[1].options.body), { lockVersion: 7, subject: 'Renamed' });
+  const stale = harness([form([choice])]);
+  await stale.context.updateOpenProjectWorkPackage(config, credential, workPackage, { status: 'Done' }, async () => false);
+  assert.equal(stale.calls.length, 1);
+  await assert.rejects(context.updateOpenProjectWorkPackage({ ...config, statusId: '4' }, credential, workPackage,
+    { status: 'Done' }), /unfiltered list/);
+  assert.equal(calls.length, 2);
+});
+
+test('OpenProject priority write-back ignores choices outside the priority resource', async () => {
+  const credential = { token: 'fixture' };
+  const workPackage = { id: 41, lockVersion: 7 };
+  const { context, calls } = harness([{ body: { _embedded: { schema: {
+    priority: { writable: true, _links: { allowedValues: [{ href: '/api/v3/statuses/6', title: 'High' }] } },
+  } } } }]);
+  assert.match(await context.updateOpenProjectWorkPackage(config, credential, workPackage, { priority: 'High' }),
+    /priority as a unique allowed value/);
+  assert.equal(calls.length, 1);
 });

@@ -21,8 +21,17 @@ import { validateAttachmentUrl } from '/models/lib/attachmentUrlValidation';
 import { attachRepositoryComments, rateLimitWait } from '/models/lib/listSyncIssueDetails';
 // The services' API clients, as the API import uses them (server/apiImport.js).
 import { apiImportRequest } from '/server/lib/apiImportRequest';
+import { openProjectSchemaPath, readOpenProjectHierarchyMetadata, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails } from '/models/lib/apiImport/openproject';
+import { openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId } from '/models/lib/openProjectVersions';
+import { OPENPROJECT_TIME_FIELDS, isoDurationHours, sameOpenProjectDuration } from '/models/lib/openProjectDurations';
+import { readJiraSyncComments, readJiraCloudIssueHistories, completeJiraDataCenterHistories, readJiraProjectSprints } from '/models/lib/apiImport/jira';
+import { readJiraSyncVoters } from '/models/lib/jiraIssueVoters';
 import * as mstodoClient from '/models/lib/apiImport/mstodo';
 import * as googletasksClient from '/models/lib/apiImport/googletasks';
+import * as linearapiClient from '/models/lib/apiImport/linearapi';
+import * as clickupapiClient from '/models/lib/apiImport/clickupapi';
+import * as asanaClient from '/models/lib/apiImport/asana';
+import * as redmineapiClient from '/models/lib/apiImport/redmineapi';
 import * as todoistapiClient from '/models/lib/apiImport/todoistapi';
 import * as kanbanflowClient from '/models/lib/apiImport/kanbanflow';
 import * as plankaClient from '/models/lib/apiImport/planka';
@@ -213,6 +222,10 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
   }
   if (planning.sprintField) fields.push(planning.sprintField);
   if (planning.releases) fields.push('fixVersions');
+  if (planning.dependencies) fields.push('issuelinks');
+  if (planning.subtasks) fields.push('parent');
+  if (planning.comments || planning.voterIdentities || planning.history) fields.push('security');
+  if (planning.votes) fields.push('votes');
   url.searchParams.set('fields', fields.join(','));
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
     const { body } = await fetchJson(url.href, headers);
@@ -234,27 +247,77 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
 // attachment sign-in decides the same, models/lib/importAttachmentAuth.js).
 export function jiraAuthorization(base, credential) {
   const username = String((credential && credential.username) || '').trim();
-  if (!username && !new URL(base).hostname.endsWith('.atlassian.net')) return `Bearer ${credential.token}`;
+  if (!username && !isJiraCloud(base)) return `Bearer ${credential.token}`;
   return `Basic ${Buffer.from(`${username}:${credential.token}`).toString('base64')}`;
 }
 
 export async function fetchJiraIssues(syncSource, credential) {
   const base = String(syncSource.url || '').replace(/\/+$/, '');
-  const query = `project=${syncSource.projectKey}`;
+  const statusId = syncSource.statusId || '';
+  const filterId = syncSource.filterId || '';
+  if (statusId && !/^[1-9]\d{0,15}$/.test(statusId)) throw new Error('Invalid Jira status ID');
+  if (filterId && !/^[1-9]\d{0,15}$/.test(filterId)) throw new Error('Invalid Jira filter ID');
+  const scoped = statusId || filterId;
+  if (scoped && !/^[A-Za-z0-9_]{1,100}$/.test(syncSource.projectKey)) throw new Error('Invalid Jira project key');
+  const query = [
+    scoped ? `project="${syncSource.projectKey}"` : `project=${syncSource.projectKey}`,
+    ...(statusId ? [`status=${statusId}`] : []),
+    ...(filterId ? [`filter=${filterId}`] : []),
+  ].join(' AND ');
   const jql = encodeURIComponent(query);
   const url = `${base}/rest/api/2/search?jql=${jql}&maxResults=200`;
   // In a grain the Powerbox grant carries the Jira sign-in (egress.mjs
   // syncApiRoot): the bridge proxy owns Authorization, so none is sent.
   const headers = inGrain() ? { Accept: 'application/json' } : { Authorization: jiraAuthorization(base, credential), Accept: 'application/json' };
   const fields = Array.isArray(syncSource.fields) ? syncSource.fields : [];
-  const planning = { releases: fields.includes('releases'),
+  const comments = fields.includes('comments');
+  const cloud = isJiraCloud(base);
+  const labels = fields.includes('labels');
+  const voterIdentities = fields.includes('jiraVoterIdentities');
+  const history = fields.includes('jiraHistory');
+  const apiVersion = cloud ? 3 : 2;
+  const get = async path => (await fetchJson(base + path, headers)).body;
+  const complete = async result => {
+    if (labels && result.issues.some(issue => !Array.isArray(issue?.fields?.labels) ||
+        issue.fields.labels.some(label => typeof label !== 'string' || !label.trim()))) {
+      throw new Error('Jira did not return complete issue labels');
+    }
+    const withComments = comments
+      ? await readJiraSyncComments(get, apiVersion, syncSource.projectKey, result, syncSource.writeBack === true)
+      : result;
+    const withHistory = history && cloud
+      ? { ...withComments, issues: await readJiraCloudIssueHistories(get, syncSource.projectKey, withComments.issues) }
+      : withComments;
+    const catalogEligible = !scoped && /^[A-Za-z0-9_]{1,100}$/.test(syncSource.projectKey);
+    let projectVersions;
+    if (fields.includes('releases') && catalogEligible) {
+      try {
+        projectVersions = await get(`/rest/api/${apiVersion}/project/${encodeURIComponent(syncSource.projectKey)}/versions`);
+        if (!Array.isArray(projectVersions) || projectVersions.length > MAX_SYNC_ITEMS) throw new Error('Invalid Jira project versions');
+      } catch (error) {
+        if (![403, 404].includes(error.status)) throw error;
+      }
+    }
+    return {
+      ...withHistory,
+      ...(projectVersions ? { jiraProjectVersions: projectVersions } : {}),
+      ...(fields.includes('sprint') && catalogEligible ? await readJiraProjectSprints(get, syncSource.projectKey) : {}),
+      ...(voterIdentities ? { jiraVoterSnapshots: await readJiraSyncVoters(get, apiVersion, syncSource.projectKey, result.issues) } : {}),
+    };
+  };
+  const planning = { releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
+    subtasks: fields.includes('subtasks'), votes: fields.includes('jiraVotes'),
     sprintField: fields.includes('sprint') ? await fetchJiraSprintField(base, headers) : null };
-  if (new URL(base).hostname.endsWith('.atlassian.net')) {
-    return fetchJiraCloudIssues(base, query, headers, syncSource.estimateFieldId, planning);
+  if (cloud) {
+    return complete(await fetchJiraCloudIssues(base, query, headers, syncSource.estimateFieldId, planning));
   }
+  const estimateFieldId = syncSource.estimateFieldId;
+  if (estimateFieldId !== undefined && !/^customfield_\d{1,20}$/.test(estimateFieldId)) throw new Error('Invalid Jira estimate field');
+  const extraFields = [...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels'] : []), ...(planning.votes ? ['votes'] : [])];
+  const selectedFields = extraFields.length ? `&fields=*navigable,${extraFields.join(',')}` : '';
   const issues = []; let total;
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
-    const { body } = await fetchJson(`${url}&startAt=${issues.length}`, headers);
+    const { body } = await fetchJson(`${url}&startAt=${issues.length}${selectedFields}${history ? '&expand=changelog' : ''}`, headers);
     if (!body || !Array.isArray(body.issues) || !Number.isSafeInteger(body.total) || body.total < 0 || body.startAt !== issues.length) throw new Error('Invalid Jira pagination');
     if (total !== undefined && total !== body.total) throw new Error('Jira results changed during pagination; retry sync');
     total = body.total;
@@ -265,7 +328,8 @@ export async function fetchJiraIssues(syncSource, credential) {
     // Jira Server/Data Center returns every navigable field, the Sprint field
     // and fixVersions included; the field list names which one is the Sprint.
     if (issues.length === total) {
-      return { ...body, startAt: 0, issues, ...(planning.sprintField ? { schema: sprintSchema(planning.sprintField) } : {}) };
+      const completeIssues = history ? completeJiraDataCenterHistories(issues) : issues;
+      return complete({ ...body, startAt: 0, issues: completeIssues, ...(planning.sprintField ? { schema: sprintSchema(planning.sprintField) } : {}) });
     }
   }
   throw new Error('Sync pagination did not finish');
@@ -347,14 +411,18 @@ export async function gitlabWrite(syncSource, credential, method, path, body) {
   if (!['PUT', 'POST'].includes(method) || !/^issues\/[1-9][0-9]{0,15}(?:\/notes)?$/.test(path)) throw new Error('Invalid write-back request');
   const base = String(syncSource.url || 'https://gitlab.com').replace(/\/+$/, '');
   const url = `${base}/api/v4/projects/${encodeURIComponent(syncSource.projectKey)}/${path}`;
+  return writeSyncJson(url, method, { 'PRIVATE-TOKEN': credential.token }, body);
+}
+
+async function writeSyncJson(url, method, auth, body, expectNoContent = false) {
   const origin = new URL(url).origin;
-  const headers = { 'PRIVATE-TOKEN': credential.token, 'Content-Type': 'application/json', Accept: 'application/json' };
-  const payload = JSON.stringify(body);
+  const headers = { ...auth, 'Content-Type': 'application/json', Accept: 'application/json' };
+  const payload = body === undefined ? undefined : JSON.stringify(body);
   let response;
   try {
     response = operatorAllowedHost(url)
       ? await fetch(url, { method, headers, body: payload, redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-      : await fetchSafe(url, { method, headers: { ...headers, 'Content-Length': String(Buffer.byteLength(payload)) }, body: payload,
+      : await fetchSafe(url, { method, headers: { ...headers, 'Content-Length': String(payload === undefined ? 0 : Buffer.byteLength(payload)) }, body: payload,
         timeoutMs: FETCH_TIMEOUT_MS, totalTimeoutMs: FETCH_TIMEOUT_MS, maxRedirects: 0, maxResponseBytes: MAX_RESPONSE_BYTES,
         recordBlocked: false });
   } catch (error) {
@@ -365,7 +433,338 @@ export async function gitlabWrite(syncSource, credential, method, path, body) {
     error.status = response.status;
     throw error;
   }
+  if (expectNoContent) {
+    if (response.status === 204) return;
+    throw new Error(`${origin} did not confirm the issue update`);
+  }
   try { return await response.json(); } catch (error) { throw new Error(`${origin} did not answer with JSON`); }
+}
+
+export function isJiraCloud(url) {
+  return new URL(url).hostname.endsWith('.atlassian.net');
+}
+
+export async function updateJiraIssue(source, credential, issue, fields, assertCurrent, timetracking) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
+  const base = String(source.url || '').replace(/\/+$/, '');
+  const version = isJiraCloud(base) ? 3 : 2;
+  const url = `${base}/rest/api/${version}/issue/${issue.id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const { isDeepStrictEqual } = require('node:util');
+  const selected = Object.keys(fields);
+  const requested = timetracking ? [...selected, 'timetracking'] : selected;
+  const { body: current } = await fetchJson(`${url}?fields=${requested.join(',')}`, { ...auth, Accept: 'application/json' });
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
+      selected.some(field => !Object.hasOwn(current.fields || {}, field) || !isDeepStrictEqual(current.fields[field], issue.fields[field]))) return false;
+  if (timetracking) {
+    const previous = issue.fields?.timetracking;
+    const latest = current.fields?.timetracking;
+    const changed = Object.keys(timetracking).some(field => {
+      const seconds = field + 'Seconds';
+      return !Object.hasOwn(previous || {}, seconds) || !Object.hasOwn(latest || {}, seconds) || latest[seconds] !== previous[seconds];
+    });
+    if (changed) return false;
+  }
+  if (!await assertCurrent()) return false;
+  await writeSyncJson(url, 'PUT', auth, {
+    ...(Object.keys(fields).length ? { fields } : {}),
+    ...(timetracking ? { update: { timetracking: [{ edit: timetracking }] } } : {}),
+  }, true);
+  return true;
+}
+
+export async function updateJiraIssueLabels(source, credential, issue, operations, assertCurrent) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
+  const base = source.url.replace(/\/+$/, '');
+  const url = `${base}/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${issue.id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const { body: current } = await fetchJson(`${url}?fields=labels,project`, { ...auth, Accept: 'application/json' });
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
+      !Array.isArray(current.fields?.labels) || current.fields.labels.some(label => typeof label !== 'string')) return false;
+  const labels = new Set(current.fields.labels);
+  const remaining = operations.filter(op => op.add ? !labels.has(op.add) : labels.has(op.remove));
+  if (!await assertCurrent(current.fields.labels)) return false;
+  if (remaining.length) await writeSyncJson(url, 'PUT', auth, { update: { labels: remaining } }, true);
+  return true;
+}
+
+export async function addJiraIssueComment(source, credential, issue, body, claim, deliveryId) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
+  const base = String(source.url || '').replace(/\/+$/, '');
+  const version = isJiraCloud(base) ? 3 : 2;
+  const url = `${base}/rest/api/${version}/issue/${issue.id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const { body: current } = await fetchJson(`${url}?fields=project,security`, { ...auth, Accept: 'application/json' });
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() || current.fields.security !== null) return null;
+  if (!await claim()) return null;
+  const { JIRA_DELIVERY_PROPERTY } = require('/models/lib/jiraCommentDelivery');
+  const properties = version === 3 && deliveryId ? [{ key: JIRA_DELIVERY_PROPERTY, value: { id: deliveryId } }] : undefined;
+  const comment = await writeSyncJson(`${url}/comment`, 'POST', auth, { body, ...(properties ? { properties } : {}) });
+  if (typeof comment?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(comment.id)) throw new Error('Jira did not confirm the comment.');
+  return `jira:${comment.id}`;
+}
+
+export async function updateJiraIssueComment(source, credential, issue, sentId, previousBody, body, assertCurrent, { serviceRequest = false } = {}) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  const id = String(issue?.id);
+  const remoteId = typeof sentId === 'string' && /^jira:([1-9]\d{0,19})$/.exec(sentId)?.[1];
+  if (!/^[1-9]\d{0,19}$/.test(id) || !remoteId) throw new Error('Invalid Jira comment identity.');
+  const base = source.url.replace(/\/+$/, '');
+  const issueUrl = `${base}/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const headers = { ...auth, Accept: 'application/json' };
+  const { body: target } = await fetchJson(`${issueUrl}?fields=project,security`, headers);
+  if (String(target?.id) !== id || target.key !== issue.key || target.fields?.security !== null ||
+      target.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase()) return false;
+  const url = `${issueUrl}/comment/${remoteId}`;
+  // The Jira platform exposes the edit endpoint. For service requests,
+  // confirm visibility through the customer request API independently.
+  const confirmPublicRequestComment = async () => {
+    const { body: reply } = await fetchJson(`${base}/rest/servicedeskapi/request/${id}/comment/${remoteId}`, headers);
+    return String(reply?.id) === remoteId && reply.public === true;
+  };
+  if (serviceRequest && !await confirmPublicRequestComment()) return false;
+  const { body: current } = await fetchJson(url, headers);
+  const isPublicComment = value => String(value?.id) === remoteId && !value.visibility && value.jsdPublic !== false;
+  if (!isPublicComment(current)) return false;
+  const { isDeepStrictEqual } = require('node:util');
+  if (isDeepStrictEqual(current.body, body)) return true;
+  if (!isDeepStrictEqual(current.body, previousBody)) throw new Error('The Jira comment changed since it was sent.');
+  if (!await assertCurrent()) return false;
+  const confirmed = await writeSyncJson(url, 'PUT', auth, { body });
+  if (!isPublicComment(confirmed) || !isDeepStrictEqual(confirmed.body, body) ||
+      (serviceRequest && !await confirmPublicRequestComment())) {
+    throw new Error('Jira did not confirm the comment edit.');
+  }
+  return true;
+}
+
+export async function addJiraServiceRequestComment(source, credential, issue, body, claim) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  const id = String(issue?.id);
+  if (!/^[1-9]\d{0,19}$/.test(id)) throw new Error('Invalid Jira request ID.');
+  const base = source.url.replace(/\/+$/, '');
+  const version = isJiraCloud(base) ? 3 : 2;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const headers = { ...auth, Accept: 'application/json' };
+  const issueUrl = `${base}/rest/api/${version}/issue/${id}?fields=project,security`;
+  const { body: current } = await fetchJson(issueUrl, headers);
+  if (String(current?.id) !== id || current.key !== issue.key || current.fields?.security !== null ||
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase()) return null;
+
+  const requestUrl = `${base}/rest/servicedeskapi/request/${id}`;
+  const { body: request } = await fetchJson(requestUrl, headers);
+  if (String(request?.issueId) !== id || request.issueKey !== issue.key || !await claim()) return null;
+  const comment = await writeSyncJson(`${requestUrl}/comment`, 'POST', auth, { body, public: true });
+  if (comment?.public !== true || comment.body !== body ||
+      typeof comment.id !== 'string' || !/^[1-9]\d{0,19}$/.test(comment.id)) {
+    throw new Error('Jira Service Management did not confirm the public comment.');
+  }
+  return `jira:${comment.id}`;
+}
+
+export async function addOpenProjectComment(source, credential, item, text, claim) {
+  if (inGrain()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
+  if (!Number.isSafeInteger(item?.id) || item.id < 1) throw new Error('Invalid OpenProject work package ID.');
+  const projectHref = item._links?.project?.href;
+  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) return null;
+  const url = `${source.url.replace(/\/+$/, '')}/api/v3/work_packages/${item.id}`;
+  const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
+  const { body: current } = await fetchJson(url, { ...auth, Accept: 'application/hal+json' });
+  if (current?.id !== item.id || current._links?.project?.href !== projectHref || !await claim()) return null;
+  const comment = await writeSyncJson(`${url}/activities`, 'POST', auth, { comment: { raw: text } });
+  const workPackageHref = comment?._links?.workPackage?.href;
+  if (!Number.isSafeInteger(comment?.id) || comment.id < 1 || comment.internal === true ||
+      comment.comment?.raw !== text || typeof workPackageHref !== 'string' ||
+      !workPackageHref.replace(/\/$/, '').endsWith(`/api/v3/work_packages/${item.id}`)) {
+    throw new Error('OpenProject did not confirm the comment.');
+  }
+  return String(comment.id);
+}
+
+export async function addOpenProjectTimeEntry(source, credential, item, entry, activityId, claim) {
+  if (inGrain()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
+  const { openProjectTimeEntryPayload, confirmedOpenProjectTimeEntry } = require('/models/lib/openProjectTimeEntryWriteBack');
+  const payload = openProjectTimeEntryPayload(entry, source.openProjectTimeSince, item?.id, activityId);
+  if (!payload) return null;
+  const projectHref = item._links?.project?.href;
+  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) return null;
+  const base = source.url.replace(/\/+$/, '');
+  const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
+  const { body: current } = await fetchJson(`${base}/api/v3/work_packages/${item.id}`, { ...auth, Accept: 'application/hal+json' });
+  if (current?.id !== item.id || current._links?.project?.href !== projectHref || !await claim()) return null;
+  const saved = await writeSyncJson(`${base}/api/v3/time_entries`, 'POST', auth, payload);
+  return confirmedOpenProjectTimeEntry(saved, payload);
+}
+
+async function readDeliveredOpenProjectTimeEntry(source, credential, item, entry) {
+  if (inGrain()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
+  const { deliveredOpenProjectTimeEntryPayload } = require('/models/lib/openProjectTimeEntryWriteBack');
+  const remoteId = entry.openProjectSentTimeEntryId;
+  if (typeof remoteId !== 'string' || !/^[1-9]\d{0,15}$/.test(remoteId) ||
+      !Number.isSafeInteger(Number(remoteId)) || entry.openProjectTimeWorkPackageId !== String(item?.id)) {
+    throw new Error('Invalid OpenProject time entry identity.');
+  }
+  const payload = deliveredOpenProjectTimeEntryPayload(entry, item.id);
+  if (!payload) throw new Error('The original OpenProject time entry could not be verified.');
+  const projectHref = item._links?.project?.href;
+  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) {
+    throw new Error('Invalid OpenProject work package project.');
+  }
+  const base = source.url.replace(/\/+$/, '');
+  const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
+  const path = `/api/v3/time_entries/${remoteId}`;
+  const { body: current } = await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' });
+  if (String(current?.id) !== remoteId || current._links?.project?.href !== projectHref) {
+    throw new Error('The OpenProject time entry changed since it was sent.');
+  }
+  return { current, payload, path, url: base + path, auth, projectHref };
+}
+
+export async function removeOpenProjectTimeEntry(source, credential, item, entry, assertCurrent) {
+  const { current, payload, path, url, auth } = await readDeliveredOpenProjectTimeEntry(source, credential, item, entry);
+  const { matchesOpenProjectTimeEntry } = require('/models/lib/openProjectTimeEntryWriteBack');
+  if (!matchesOpenProjectTimeEntry(current, payload)) throw new Error('The OpenProject time entry changed since it was sent.');
+  if (current._links?.delete?.href !== path || current._links.delete.method?.toLowerCase() !== 'delete') {
+    throw new Error('OpenProject does not allow removal of this time entry.');
+  }
+  if (!await assertCurrent()) return false;
+  await writeSyncJson(url, 'DELETE', auth, undefined, true);
+  return true;
+}
+
+export async function updateOpenProjectTimeEntry(source, credential, item, entry, assertCurrent) {
+  const { current, payload, path, url, auth, projectHref } = await readDeliveredOpenProjectTimeEntry(source, credential, item, entry);
+  const { openProjectTimeEntryPayload, matchesOpenProjectTimeEntry } = require('/models/lib/openProjectTimeEntryWriteBack');
+  const next = openProjectTimeEntryPayload(entry, entry.createdAt, item.id, entry.openProjectTimeSentActivityId);
+  if (!next) throw new Error('Invalid OpenProject time entry update.');
+  // A PATCH may have succeeded even when its confirmation was lost.
+  if (matchesOpenProjectTimeEntry(current, next)) return true;
+  if (!matchesOpenProjectTimeEntry(current, payload)) throw new Error('The OpenProject time entry changed since it was sent.');
+  const action = current._links?.updateImmediately;
+  if (action?.href !== path || action.method?.toLowerCase() !== 'patch') {
+    throw new Error('OpenProject does not allow changing this time entry.');
+  }
+  if (!await assertCurrent()) return false;
+  const saved = await writeSyncJson(url, 'PATCH', auth, {
+    spentOn: next.spentOn, hours: next.hours, comment: next.comment || { raw: '' },
+  });
+  if (saved?.id !== current.id || saved._links?.project?.href !== projectHref || !matchesOpenProjectTimeEntry(saved, next)) {
+    throw new Error('OpenProject did not confirm the time entry update.');
+  }
+  return true;
+}
+
+export async function updateOpenProjectWorkPackage(source, credential, workPackage, fields, stillCurrent) {
+  if (inGrain()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
+  const { id, lockVersion } = workPackage;
+  if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(lockVersion) || lockVersion < 0) {
+    throw new Error('Invalid OpenProject work package identity or version.');
+  }
+  const base = source.url.replace(/\/+$/, '');
+  const dueField = Object.hasOwn(workPackage, 'date') ? 'date' : 'dueDate';
+  const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
+  const payload = { lockVersion,
+    ...(fields.title !== undefined ? { subject: fields.title } : {}),
+    ...(fields.description !== undefined ? { description: { raw: fields.description } } : {}),
+    ...(fields.startDate !== undefined && dueField !== 'date' ? { startDate: fields.startDate || null } : {}),
+    ...(fields.dueDate !== undefined ? { [dueField]: fields.dueDate || null } : {}),
+  };
+  for (const field of ['scheduleManually', 'ignoreNonWorkingDays']) {
+    if (!Object.hasOwn(fields, field)) continue;
+    if (typeof fields[field] !== 'boolean') throw new Error(`OpenProject ${field} requires a boolean.`);
+    payload[field] = fields[field];
+  }
+  if (Object.hasOwn(fields, 'duration')) {
+    if (typeof fields.duration !== 'string' || !/^P[1-9]\d{0,8}D$/.test(fields.duration)) {
+      throw new Error('OpenProject scheduled duration requires whole days, for example P2D.');
+    }
+    const start = Object.hasOwn(payload, 'startDate') ? payload.startDate : workPackage.startDate;
+    const due = Object.hasOwn(payload, 'dueDate') ? payload.dueDate : workPackage.dueDate;
+    if (dueField === 'date' || (!start && !due)) {
+      throw new Error('OpenProject scheduled duration requires a dated work package other than a milestone.');
+    }
+    payload.duration = fields.duration;
+  }
+  if (Object.hasOwn(fields, 'estimate')) {
+    const points = fields.estimate;
+    if (points !== null && (!Number.isSafeInteger(points) || points < 0 || points > 1e12)) {
+      throw new Error('OpenProject story points must be nonnegative whole numbers.');
+    }
+    payload.storyPoints = points;
+  }
+  const warnings = [];
+  const linkFields = [
+    ['status', /^\/api\/v3\/statuses\/[1-9]\d*$/],
+    ['priority', /^\/api\/v3\/priorities\/[1-9]\d*$/],
+  ].filter(([field]) => Object.hasOwn(fields, field));
+  if (linkFields.length) {
+    if (source.statusId || source.filterId || linkFields.some(([field]) => typeof fields[field] !== 'string' || !fields[field].trim())) {
+      throw new Error('OpenProject status and priority write-back require a named value on an unfiltered list.');
+    }
+    const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, { lockVersion });
+    if (stillCurrent && !await stillCurrent()) return;
+    for (const [field, path] of linkFields) {
+      const property = form?._embedded?.schema?.[field];
+      const links = property?._links?.allowedValues;
+      const embedded = property?._embedded?.allowedValues;
+      const candidates = [
+        ...(Array.isArray(links) ? links : []),
+        ...(Array.isArray(embedded) ? embedded.map(value => ({ title: value?.name, href: value?._links?.self?.href })) : []),
+      ];
+      const matches = new Set(candidates.filter(link => link?.title === fields[field] &&
+        typeof link.href === 'string' && path.test(link.href)).map(link => link.href));
+      if (property?.writable === true && matches.size === 1) {
+        (payload._links ||= {})[field] = { href: matches.values().next().value };
+      } else {
+        warnings.push(field === 'status'
+          ? 'OpenProject does not report a unique allowed transition to this status.'
+          : 'OpenProject does not report this priority as a unique allowed value.');
+      }
+    }
+  }
+  if (Object.hasOwn(fields, 'progress')) {
+    if (!Number.isInteger(fields.progress) || fields.progress < 0 || fields.progress > 100) {
+      throw new Error('OpenProject progress requires a whole percentage from 0 to 100.');
+    }
+    const path = openProjectSchemaPath(workPackage._links?.schema);
+    const schema = path ? (await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })).body : null;
+    if (stillCurrent && !await stillCurrent()) return;
+    if (schema?.percentageDone?.writable === true) payload.percentageDone = fields.progress;
+    else warnings.push('OpenProject does not report this progress field as writable.');
+  }
+  const estimates = [];
+  for (const field of ['originalEstimate', 'remainingEstimate']) {
+    if (!Object.hasOwn(fields, field)) continue;
+    const value = fields[field];
+    const seconds = value === null ? null : Math.round(value * 3600);
+    if (value !== null && (typeof value !== 'number' || value < 0 || value > 1e12 ||
+        !Number.isSafeInteger(seconds) || Math.abs(seconds / 3600 - value) > Number.EPSILON * Math.max(1, value))) {
+      throw new Error('OpenProject requires work estimates with whole-second precision.');
+    }
+    const { remote } = OPENPROJECT_TIME_FIELDS[field];
+    payload[remote] = seconds === null ? null : `PT${seconds}S`;
+    estimates.push([remote, value]);
+  }
+  const warning = warnings.join(' ') || undefined;
+  if (Object.keys(payload).length === 1) return warning;
+  const updated = await writeSyncJson(`${base}/api/v3/work_packages/${id}`, 'PATCH',
+    auth, payload);
+  if (updated?.id !== id || (payload.subject !== undefined && updated.subject !== payload.subject) ||
+      (payload.description && updated.description?.raw !== payload.description.raw) ||
+      ['startDate', dueField, 'storyPoints', 'percentageDone', 'scheduleManually', 'ignoreNonWorkingDays'].some(field => Object.hasOwn(payload, field) && updated[field] !== payload[field]) ||
+      (payload.duration && !sameOpenProjectDuration(updated.duration, payload.duration)) ||
+      Object.entries(payload._links || {}).some(([field, link]) => updated._links?.[field]?.href !== link.href) ||
+      estimates.some(([remote, expected]) => expected === null
+        ? updated[remote] !== null : isoDurationHours(updated[remote], 3600) !== isoDurationHours(payload[remote], 3600))) {
+    throw new Error('OpenProject did not confirm the work package update.');
+  }
+  return warning;
 }
 
 // OpenProject: GET /api/v3/projects/<id or identifier>/work_packages, every
@@ -373,6 +772,20 @@ export async function gitlabWrite(syncSource, credential, method, path, body) {
 // is not one that went away), 100 a page; `offset` is the page number. The
 // API key is Basic apikey:KEY. The pages come back as one collection, the
 // shape parseOpenProject reads for import.
+export async function fetchOpenProjectCardTimeEntries(source, credential, externalId) {
+  const base = source.url.replace(/\/+$/, '');
+  const project = String(source.projectKey || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(project) || !/^[1-9]\d*$/.test(externalId)) {
+    throw new Error('Invalid OpenProject project or work package ID');
+  }
+  const headers = inGrain() ? { Accept: 'application/hal+json' } : {
+    Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}`, Accept: 'application/hal+json',
+  };
+  const get = async path => (await fetchJson(base + path, headers)).body;
+  const projectId = /^\d+$/.test(project) ? project : (await get(`/api/v3/projects/${encodeURIComponent(project)}`))?.id;
+  return readOpenProjectTimeEntries(get, projectId, [externalId]);
+}
+
 export async function fetchOpenProjectWorkPackages(syncSource, credential) {
   const base = String(syncSource.url || '').replace(/\/+$/, '');
   const project = String(syncSource.projectKey || '').trim();
@@ -380,19 +793,81 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
   const headers = inGrain() ? { Accept: 'application/hal+json' } : {
     Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}`, Accept: 'application/hal+json',
   };
+  const statusId = syncSource.statusId || '';
+  if (statusId && !/^[1-9]\d{0,15}$/.test(statusId)) throw new Error('Invalid OpenProject status ID');
+  const filterId = syncSource.filterId || '';
+  if (filterId && !/^[1-9]\d{0,15}$/.test(filterId)) throw new Error('Invalid OpenProject query ID');
+  if (filterId && statusId) throw new Error('Use the saved OpenProject query or a status ID');
+  const projectPath = `/api/v3/projects/${encodeURIComponent(project)}`;
+  const get = async path => (await fetchJson(base + path, headers)).body;
+  const fields = syncSource.fields || [];
+  const needsTimeEntries = fields.includes('timeEntries');
+  const catalogEligible = !filterId && !statusId && (fields.includes('sprint') || fields.includes('releases'));
+  const needsHierarchy = fields.includes('openProjectHierarchy');
+  const needsProjectId = filterId || needsTimeEntries || catalogEligible || needsHierarchy;
+  const projectId = needsProjectId && !/^\d+$/.test(project) ? String((await get(projectPath))?.id || '') : project;
+  if (filterId && !/^[1-9]\d*$/.test(projectId)) throw new Error('Invalid OpenProject query project');
+  const filters = statusId ? [{ status_id: { operator: '=', values: [statusId] } }] : [];
   const elements = [];
   let total;
   for (let page = 1; page <= MAX_SYNC_PAGES; page += 1) {
-    const url = `${base}/api/v3/projects/${encodeURIComponent(project)}/work_packages?pageSize=100&offset=${page}&filters=${encodeURIComponent('[]')}`;
-    const { body } = await fetchJson(url, headers);
+    const paging = `pageSize=100&offset=${page}`;
+    let body;
+    if (filterId) {
+      const query = await get(`/api/v3/queries/${filterId}?${paging}`);
+      const href = query?._links?.project?.href;
+      const owner = typeof href === 'string' && /\/api\/v3\/(?:projects|workspaces)\/(\d+)\/?$/.exec(href)?.[1];
+      if (String(query?.id) !== filterId || owner !== projectId) throw new Error('The OpenProject query must belong to the configured project');
+      body = query._embedded?.results;
+    } else {
+      body = await get(`${projectPath}/work_packages?${paging}&filters=${encodeURIComponent(JSON.stringify(filters))}`);
+    }
     const rows = body && body._embedded && body._embedded.elements;
-    if (!Array.isArray(rows) || !Number.isSafeInteger(body.total) || body.total < 0) throw new Error('Invalid OpenProject page');
+    if (!Array.isArray(rows) || !Number.isSafeInteger(body.total) || body.total < 0 ||
+        (filterId && body.offset !== undefined && body.offset !== page)) throw new Error('Invalid OpenProject page');
     if (total !== undefined && total !== body.total) throw new Error('OpenProject results changed during pagination; retry sync');
     total = body.total;
     if (total > MAX_SYNC_ITEMS) throw new Error('Sync item limit exceeded');
     elements.push(...rows);
     if (elements.length > total) throw new Error('Invalid OpenProject result count');
-    if (elements.length === total) return { _type: 'WorkPackageCollection', total, count: total, _embedded: { elements } };
+    if (elements.length === total) {
+      const needsLookup = (item, link, kind) => link?.href === undefined && Boolean(openProjectTitleKey(link?.title)) &&
+        !openProjectPlanningAssignmentId(item, link, kind);
+      const lookupFields = catalogEligible ? [] : fields.filter(field =>
+        field === 'sprint' ? elements.some(item => needsLookup(item, item?._links?.sprint, 'sprint'))
+          : field === 'releases' && elements.some(item => openProjectVersionLinks(item)
+            ?.some(link => needsLookup(item, link, 'version'))));
+      const readLookup = async () => {
+        if (!lookupFields.length) return undefined;
+        let id = projectId;
+        if (!/^[1-9]\d*$/.test(id)) {
+          try { id = String((await get(projectPath))?.id || ''); }
+          catch (error) {
+            if (![403, 404].includes(error.status)) throw error;
+            return undefined;
+          }
+        }
+        return /^[1-9]\d*$/.test(id) ? readOpenProjectPlanningCatalog(get, id, lookupFields) : undefined;
+      };
+      const [sprints, versions, workPackages, timeEntries, openProjectPlanningCatalog, openProjectPlanningLookup] = await Promise.all([
+        fields.includes('sprint') ? readOpenProjectPlanning(get, elements, 'sprint') : [],
+        fields.includes('releases') ? readOpenProjectPlanning(get, elements, 'version') : [],
+        fields.includes('dependencies') ? readOpenProjectRelations(get, elements) : elements,
+        needsTimeEntries ? readOpenProjectTimeEntries(get, projectId, elements.map(row => row?.id)) : undefined,
+        catalogEligible ? readOpenProjectPlanningCatalog(get, projectId, fields) : undefined,
+        readLookup(),
+      ]);
+      const withComments = fields.includes('comments')
+        ? await readOpenProjectWorkPackageDetails(get, workPackages, ['comments'], { requireComplete: true }) : workPackages;
+      if (needsHierarchy && !/^[1-9]\d{0,15}$/.test(projectId)) throw new Error('Invalid OpenProject project ID');
+      const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = needsHierarchy
+        ? await readOpenProjectHierarchyMetadata(get, projectId, withComments) : {};
+      return { _type: 'WorkPackageCollection', total, count: total, ...hierarchyWarnings, ...(timeEntries ? { timeEntries } : {}),
+        ...(openProjectPlanningCatalog ? { openProjectPlanningCatalog } : {}),
+        ...(openProjectPlanningLookup ? { openProjectPlanningLookup } : {}), _embedded: {
+        elements: withComments, ...hierarchyEmbedded, ...(sprints.length ? { sprints } : {}), ...(versions.length ? { versions } : {}),
+      } };
+    }
     if (!rows.length) throw new Error('Incomplete OpenProject pagination');
   }
   throw new Error('Sync pagination did not finish');
@@ -408,11 +883,14 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
   // imports are not there yet when the table below is built in a test.
   return async (syncSource, credential) => {
     if (inGrain()) throw new Error('Sync from this service is not available in Sandstorm.');
-    const { apiSyncCredentials } = require('/models/lib/apiSyncSources');
+    const { apiSyncCredentials, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES } = require('/models/lib/apiSyncSources');
     const { cleanApiImportCredentials } = require('/models/lib/apiImportServices');
     const sign = cleanApiImportCredentials(type, apiSyncCredentials(type, syncSource, credential));
     try {
-      return await client().fetch(sign, String(syncSource.projectKey || ''), request());
+      const api = client();
+      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || type === 'todoistapi'
+        ? [syncSource.fields] : [];
+      return await (api.fetchForSync || api.fetch)(sign, String(syncSource.projectKey || ''), request(), ...fields);
     } catch (error) {
       throw syncFetchError(error);
     }
@@ -422,6 +900,10 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
 export const LIST_SYNC_FETCHERS = {
   mstodo: apiSyncFetcher('mstodo', () => mstodoClient),
   googletasks: apiSyncFetcher('googletasks', () => googletasksClient),
+  linearapi: apiSyncFetcher('linearapi', () => linearapiClient),
+  clickupapi: apiSyncFetcher('clickupapi', () => clickupapiClient),
+  asana: apiSyncFetcher('asana', () => asanaClient),
+  redmineapi: apiSyncFetcher('redmineapi', () => redmineapiClient),
   todoistapi: apiSyncFetcher('todoistapi', () => todoistapiClient),
   kanbanflow: apiSyncFetcher('kanbanflow', () => kanbanflowClient),
   planka: apiSyncFetcher('planka', () => plankaClient),

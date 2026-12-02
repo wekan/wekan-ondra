@@ -60,6 +60,7 @@ import Checklists from '/models/checklists';
 import Lists from '/models/lists';
 import { debounce } from '/imports/lib/collectionHelpers';
 const { SimpleSchema } = require('/imports/simpleSchema');
+const { mapLinkedValue } = require('/models/lib/customFieldLinks');
 const { formatCardKey } = require('/models/lib/boardKey');
 // A title or description cleared in the card details is the value '', not an
 // absence. collection2's default clean removes '' from $set, and a $set left
@@ -406,19 +407,117 @@ Cards.attachSchema(
     // "Comments, labels, state and files" (models/lib/listSyncIssueDetails.js):
     // the labels sync put on the card - the only ones it ever takes off - and
     // the issue's state upstream, which Board View / Version Control shows.
+    syncParentId: { type: String, optional: true },
+    googleTaskOrderBaseline: { type: Object, optional: true },
+    'googleTaskOrderBaseline.since': { type: Date },
+    'googleTaskOrderBaseline.signature': { type: String },
+    googleTaskParentBaseline: { type: Object, optional: true },
+    'googleTaskParentBaseline.since': { type: Date },
+    'googleTaskParentBaseline.parent': { type: String },
+    syncDependencyKeys: { type: Array, optional: true },
+    'syncDependencyKeys.$': { type: String },
     syncLabelIds: { type: Array, optional: true },
     'syncLabelIds.$': { type: String },
+    plankaLabelBaseline: { type: Object, optional: true },
+    'plankaLabelBaseline.since': { type: Date },
+    'plankaLabelBaseline.localIds': { type: Array },
+    'plankaLabelBaseline.localIds.$': { type: String },
+    'plankaLabelBaseline.remote': { type: Array },
+    'plankaLabelBaseline.remote.$': { type: Object },
+    'plankaLabelBaseline.remote.$.id': { type: String },
+    'plankaLabelBaseline.remote.$.localId': { type: String },
+    'plankaLabelBaseline.remote.$.name': { type: String },
+    msTodoLabelBaseline: { type: Object, optional: true },
+    'msTodoLabelBaseline.since': { type: Date },
+    'msTodoLabelBaseline.localNames': { type: Array },
+    'msTodoLabelBaseline.localNames.$': { type: String },
+    'msTodoLabelBaseline.categories': { type: Array },
+    'msTodoLabelBaseline.categories.$': { type: String },
+    'msTodoLabelBaseline.importance': { type: String, allowedValues: ['low', 'normal', 'high'] },
+    jiraLabelBaseline: { type: Object, optional: true },
+    'jiraLabelBaseline.since': { type: Date },
+    'jiraLabelBaseline.localIds': { type: Array },
+    'jiraLabelBaseline.localIds.$': { type: String },
+    'jiraLabelBaseline.remote': { type: Array },
+    'jiraLabelBaseline.remote.$': { type: Object },
+    'jiraLabelBaseline.remote.$.id': { type: String },
+    'jiraLabelBaseline.remote.$.name': { type: String },
     syncIssueState: { type: String, optional: true, allowedValues: ['open', 'closed'] },
     syncLastSource: { type: Object, optional: true },
+    jiraIssueHistory: { type: Array, optional: true },
+    'jiraIssueHistory.$': { type: Object, blackbox: true },
+    jiraSyncedVoterIds: { type: Array, optional: true },
+    'jiraSyncedVoterIds.$': { type: String },
+    openProjectTimeEntriesOmitted: { type: SimpleSchema.Integer, optional: true, min: 0 },
+    openProjectTimeEntries: { type: Array, optional: true, maxCount: 500 },
+    'openProjectTimeEntries.$': { type: Object },
+    'openProjectTimeEntries.$.id': { type: String },
+    'openProjectTimeEntries.$.hours': { type: Number, min: 0, max: 10000 },
+    'openProjectTimeEntries.$.date': { type: String, optional: true },
+    'openProjectTimeEntries.$.author': { type: String, optional: true, max: 200 },
+    'openProjectTimeEntries.$.note': { type: String, optional: true, max: 500 },
     // #2698: WeKan closed this card's GitLab issue when the card was archived,
     // so restoring the card reopens it (server/lib/listSyncWriteBack.js).
+    syncMsTodoPreviousStatus: { type: String, optional: true, allowedValues: ['notStarted', 'inProgress', 'waitingOnOthers', 'deferred'] },
+    syncArchivedFromSourceAt: { type: Date, optional: true },
     syncClosedByWeKan: { type: Boolean, optional: true },
+    syncTodoistOccurrence: { type: Object, optional: true },
+    'syncTodoistOccurrence.since': { type: Date },
+    'syncTodoistOccurrence.date': { type: String },
+    'syncLastSource.reminderDate': { type: String, optional: true },
+    'syncLastSource.startDate': { type: String, optional: true },
+    'syncLastSource.dueDate': { type: String, optional: true },
+    'syncLastSource.dueComplete': { type: Boolean, optional: true },
     'syncLastSource.title': { type: String, optional: true },
     'syncLastSource.description': { type: String, optional: true },
     'syncLastSource.estimate': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.originalEstimate': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.remainingEstimate': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.originalEstimateMapping': { type: String, optional: true },
+    'syncLastSource.jiraVotes': { type: SimpleSchema.Integer, optional: true, min: 0, max: 1e12 },
+    'syncLastSource.jiraVotesMapping': { type: String, optional: true },
+    'syncLastSource.progress': { type: Number, optional: true, min: 0, max: 100 },
+    'syncLastSource.derivedStartDate': { type: String, optional: true },
+    'syncLastSource.derivedDueDate': { type: String, optional: true },
+    'syncLastSource.derivedStartDateMapping': { type: String, optional: true },
+    'syncLastSource.derivedDueDateMapping': { type: String, optional: true },
+    'syncLastSource.openProjectMilestone': { type: Boolean, optional: true },
+    'syncLastSource.openProjectMilestoneMapping': { type: String, optional: true },
+    'syncLastSource.scheduleManually': { type: Boolean, optional: true },
+    'syncLastSource.ignoreNonWorkingDays': { type: Boolean, optional: true },
+    'syncLastSource.scheduleManuallyMapping': { type: String, optional: true },
+    'syncLastSource.createdAt': { type: String, optional: true },
+    'syncLastSource.createdAtMapping': { type: String, optional: true },
+    'syncLastSource.updatedAt': { type: String, optional: true },
+    'syncLastSource.updatedAtMapping': { type: String, optional: true },
+    'syncLastSource.budget': { type: String, optional: true, max: 256 },
+    'syncLastSource.budgetMapping': { type: String, optional: true },
+    'syncLastSource.projectPhaseDefinition': { type: String, optional: true, max: 256 },
+    'syncLastSource.projectPhaseDefinitionMapping': { type: String, optional: true },
+    'syncLastSource.project': { type: String, optional: true, max: 256 },
+    'syncLastSource.projectMapping': { type: String, optional: true },
+    'syncLastSource.type': { type: String, optional: true, max: 256 },
+    'syncLastSource.typeMapping': { type: String, optional: true },
+    'syncLastSource.status': { type: String, optional: true, max: 256 },
+    'syncLastSource.statusMapping': { type: String, optional: true },
+    'syncLastSource.priority': { type: String, optional: true, max: 256 },
+    'syncLastSource.priorityMapping': { type: String, optional: true },
+    'syncLastSource.displayId': { type: String, optional: true, max: 128 },
+    'syncLastSource.displayIdMapping': { type: String, optional: true },
+    'syncLastSource.duration': { type: String, optional: true },
+    'syncLastSource.durationMapping': { type: String, optional: true },
+    'syncLastSource.readonly': { type: Boolean, optional: true },
+    'syncLastSource.readonlyMapping': { type: String, optional: true },
+    'syncLastSource.hasProjectAttributes': { type: Boolean, optional: true },
+    'syncLastSource.hasProjectAttributesMapping': { type: String, optional: true },
+    'syncLastSource.ignoreNonWorkingDaysMapping': { type: String, optional: true },
+    'syncLastSource.derivedEstimatedTime': { type: Number, optional: true, min: 0, max: 1e12 },
+    'syncLastSource.derivedRemainingTime': { type: Number, optional: true, min: 0, max: 1e12 },
+    'syncLastSource.derivedPercentageDone': { type: Number, optional: true, min: 0, max: 100 },
+    'syncLastSource.derivedEstimatedTimeMapping': { type: String, optional: true },
+    'syncLastSource.derivedRemainingTimeMapping': { type: String, optional: true },
+    'syncLastSource.derivedPercentageDoneMapping': { type: String, optional: true },
+    'syncLastSource.progressMapping': { type: String, optional: true },
     'syncLastSource.remainingEstimateMapping': { type: String, optional: true },
     'syncLastSource.estimateMapping': { type: String, optional: true },
     'syncLastSource.spentTime': { type: Number, optional: true, min: 0 },
@@ -519,6 +618,7 @@ Cards.attachSchema(
       optional: true,
       blackbox: true,
     },
+    reminderAt: { type: Date, optional: true },
     startAt: {
       /**
        * Date the card was started to be worked on
@@ -687,6 +787,7 @@ Cards.attachSchema(
       optional: true,
       defaultValue: 0,
     },
+    assigneeEffort: { type: Object, optional: true, blackbox: true },
     estimatedHours: {
       /**
        * How many hours the card is estimated to take (Workload,
@@ -1241,9 +1342,14 @@ Cards.helpers({
         });
 
         if (newCf) {
-            // The destination board has its own definition of the same field:
-            // point the value at it.
-            result.push({ ...cf, _id: newCf._id });
+            const dropdown = oldCf.type === 'dropdown' || oldCf.type === 'dropdownMultiSelect';
+            const hasSourceReferences = field => field.settings?.dropdownItems?.some(item => item?.openProjectHref);
+            if (dropdown && oldCf._id !== newCf._id && (hasSourceReferences(oldCf) || hasSourceReferences(newCf))) {
+                const mapped = mapLinkedValue(cf.value, oldCf, newCf);
+                if (mapped.ok) result.push({ ...cf, _id: newCf._id, value: mapped.value });
+            } else {
+                result.push({ ...cf, _id: newCf._id });
+            }
             continue;
         }
 
@@ -1293,7 +1399,21 @@ Cards.helpers({
     delete cardData.syncSourceType;
     delete cardData.syncSourceKey;
     delete cardData.syncLastSource;
+    delete cardData.jiraLabelBaseline;
+    delete cardData.plankaLabelBaseline;
+    delete cardData.msTodoLabelBaseline;
+    delete cardData.jiraIssueHistory;
+    delete cardData.jiraSyncedVoterIds;
+    delete cardData.openProjectTimeEntries;
+    delete cardData.openProjectTimeEntriesOmitted;
+    delete cardData.syncDependencyKeys;
+    delete cardData.syncParentId;
+    delete cardData.googleTaskOrderBaseline;
+    delete cardData.googleTaskParentBaseline;
     delete cardData.syncClosedByWeKan;
+    delete cardData.syncTodoistOccurrence;
+    delete cardData.syncArchivedFromSourceAt;
+    delete cardData.syncMsTodoPreviousStatus;
 
     // Normalize customFields to ensure it's always an array
     if (!Array.isArray(cardData.customFields)) {
@@ -2160,6 +2280,12 @@ Cards.helpers({
     } else {
       return Cards.updateAsync({ _id: this.getRealId() }, { $set: { startAt } });
     }
+  },
+
+  setReminder(reminderAt) {
+    return Cards.updateAsync({ _id: this._id }, reminderAt
+      ? { $set: { reminderAt } }
+      : { $unset: { reminderAt: '' } });
   },
 
   getDue() {
@@ -4371,11 +4497,20 @@ export default Cards;
 // Prevent direct DDP writes bypassing Scrum reference and lifecycle validation.
 if (Meteor.isServer) {
   Cards.deny({
-    insert(userId, doc) { return doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined; },
+    insert(userId, doc) { return doc.assigneeEffort !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined || doc.googleTaskOrderBaseline !== undefined || doc.googleTaskParentBaseline !== undefined || doc.syncTodoistOccurrence !== undefined || doc.plankaLabelBaseline !== undefined || doc.msTodoLabelBaseline !== undefined || doc.jiraLabelBaseline !== undefined || doc.jiraIssueHistory !== undefined || doc.jiraSyncedVoterIds !== undefined || doc.openProjectTimeEntries !== undefined || doc.openProjectTimeEntriesOmitted !== undefined; },
     update(userId, doc, fields) {
-      return fields.some(field => field === 'scrum' || field.startsWith('scrum.') || field === 'scrumRevision'
+      return fields.some(field => field === 'assigneeEffort' || field.startsWith('assigneeEffort.') || field === 'scrum' || field.startsWith('scrum.') || field === 'scrumRevision'
         // The flow fields' who and when are the server's (server/lib/cardFlowMethod.js).
-        || field === 'flow' || field.startsWith('flow.'));
+        || field === 'flow' || field.startsWith('flow.')
+        || field === 'googleTaskOrderBaseline' || field.startsWith('googleTaskOrderBaseline.')
+        || field === 'googleTaskParentBaseline' || field.startsWith('googleTaskParentBaseline.')
+        || field === 'syncTodoistOccurrence' || field.startsWith('syncTodoistOccurrence.')
+        || field === 'plankaLabelBaseline' || field.startsWith('plankaLabelBaseline.')
+        || field === 'msTodoLabelBaseline' || field.startsWith('msTodoLabelBaseline.')
+        || field === 'jiraLabelBaseline' || field.startsWith('jiraLabelBaseline.')
+        || field === 'jiraIssueHistory' || field.startsWith('jiraIssueHistory.')
+        || field === 'jiraSyncedVoterIds' || field.startsWith('jiraSyncedVoterIds.')
+        || field === 'openProjectTimeEntriesOmitted' || field === 'openProjectTimeEntries' || field.startsWith('openProjectTimeEntries.'));
     },
   });
 }

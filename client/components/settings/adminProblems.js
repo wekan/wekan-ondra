@@ -862,11 +862,17 @@ function reportTablePageData(tmpl) {
     totalPages: info.totalPages,
     hasPrev: info.hasPrev,
     hasNext: info.hasNext,
-    // WP-10: every board, and who has which role on which board.
     csvLinks: reportId === 'report-boards' ? adminCsvLinks([
       { name: 'boards', labelKey: 'export-csv' },
       { name: 'board-roles', labelKey: 'export-csv-board-roles' },
-    ]) : [],
+    ]) : adminCsvLinks(({
+      'report-recovery': ['recovery-events'],
+      'report-broken': ['broken-cards'],
+      'report-cards': ['cards'],
+      'report-files': ['files'],
+      'report-rules': ['rules'],
+      'report-impersonation': ['impersonation'],
+    }[reportId] || []).map(name => ({ name, labelKey: 'export-csv' }))),
   };
 }
 // Broken cards has no template of its own any more: it is a column spec in
@@ -969,6 +975,7 @@ Template.instrumentationReport.helpers({
     const info = pageInfo(all.length, t.page.get(), TABLE_PAGE_ROWS_PER_PAGE);
     return {
       header: buildHeader(INSTRUMENTATION_COLUMNS),
+      csvLinks: adminCsvLinks([{ name: 'instrumentation', labelKey: 'export-csv' }]),
       rows: buildRows(all.slice(info.skip, info.skip + info.limit), INSTRUMENTATION_COLUMNS),
       rowCount: all.length,
       total: all.length,
@@ -1232,8 +1239,17 @@ Template.eventStreamReport.helpers({
       // means WITH_API is off.
       emptyKey: t.stream === 'api' ? 'api-no-calls' : 'no-new-problems',
       // WP-10: every summarised security problem, for an incident report.
-      csvLinks: t.stream === 'security' ? adminCsvLinks([{ name: 'security', labelKey: 'export-csv' }])
-        : adminCsvLinks([{ name: `problems-${t.stream}`, labelKey: 'export-csv' }]),
+      csvLinks: t.stream === 'security' ? adminCsvLinks([
+        { name: 'security', labelKey: 'export-csv' },
+        { name: 'security-events', labelKey: 'summary' },
+      ])
+        : t.stream === 'api' ? adminCsvLinks([
+          { name: 'api-usage-details', labelKey: 'export-csv' },
+          { name: 'api-usage', labelKey: 'summary' },
+        ]) : adminCsvLinks([
+          { name: `${t.stream}-events`, labelKey: 'export-csv' },
+          ...(['cpu', 'ram', 'disk'].includes(t.stream) ? [{ name: `${t.stream}-current`, labelKey: 'current' }] : []),
+        ]),
       searchTerm: t.search.get(),
       header: buildHeader(columnsFor(t.stream)),
       rows: buildRows(rows, columnsFor(t.stream)),
@@ -1384,6 +1400,15 @@ const featurePaneEvents = {
     toggleSettingField('enablePermanentDelete');
   },
 };
+Template.featuresPerformance.helpers({
+  performanceCsvLinks() {
+    return adminCsvLinks([
+      { name: 'speed-events', labelKey: 'speedReportTitle' },
+      { name: 'instrumentation', labelKey: 'instrumentationReportTitle' },
+    ]);
+  },
+});
+
 for (const tpl of [Template.featuresPerformance, Template.featuresSecurity,
   Template.featuresDelete, Template.featuresNotifications]) {
   tpl.helpers(featurePaneHelpers);
@@ -1440,6 +1465,7 @@ Template.officeReport.helpers({
     const rows = t.rows.get() || [];
     const info = pageInfo(t.total.get(), t.page.get(), OFFICES_PER_PAGE);
     return {
+      csvLinks: adminCsvLinks([{ name: 'offices', labelKey: 'export-csv' }]),
       // No title: the pane heading is the open menu entry's own label, once, for
       // every Admin Panel pane (docs/Features/All-Boards/Left-Menu.md).
       descKey: 'office-report-desc',
@@ -1502,6 +1528,7 @@ Template.fileStatusAudit.onDestroyed(function () {
   Meteor.clearInterval(this.timer);
 });
 Template.fileStatusAudit.helpers({
+  csvLinks() { return adminCsvLinks([{ name: 'file-status-audit', labelKey: 'export-csv' }]); },
   result() { return Template.instance().result.get(); },
   running() { return Template.instance().result.get()?.state === 'running'; },
   error() { return Template.instance().error.get(); },
@@ -1583,8 +1610,10 @@ Template.syncRecoveryReports.helpers({
     return {
       header: buildHeader([{ labelKey: 'date' }, { labelKey: 'list' }, { labelKey: 'status' }, { labelKey: 'details' }]),
       rowTemplate: 'syncRecoveryReportRow', emptyKey: 'sync-report-empty',
+      csvLinks: adminCsvLinks([{ name: 'sync-run-reports', labelKey: 'export-csv' }]),
       docs: result.rows.map(row => ({ ...row, started: formatDate(row.startedAt),
-        hasCounts: row.created !== undefined, statusLabel: `sync-report-${row.status}`,
+        hasCounts: row.created !== undefined, hasTimeEntryCount: Number.isSafeInteger(row.timeEntriesUpdated),
+        statusLabel: `sync-report-${row.status}`,
         sourceRows: (row.coverage?.source?.rows || []).map(field => ({ ...field, reasonLabel: `sync-source-${field.reason}` })),
         normalizedRows: (row.coverage?.rows || []).map(field => ({ ...field, reasonLabel: `sync-source-${field.reason}` })),
       })),
@@ -1646,6 +1675,7 @@ Template.emailRecoveryReports.helpers({
       header: buildHeader([{ labelKey: 'username' }, { labelKey: 'status' }, { labelKey: 'email-recovery-queued' },
         { labelKey: 'date' }, { labelKey: 'actions' }]),
       rowTemplate: 'emailRecoveryReportRow', emptyKey: 'email-recovery-empty',
+      csvLinks: adminCsvLinks([{ name: 'email-recovery', labelKey: 'export-csv' }]),
       docs: result.rows.map(row => ({ ...row, busy: t.busy.get(),
         statusLabel: row.paused ? 'email-recovery-paused' : row.failed ? 'email-recovery-attention' : 'email-recovery-pending',
         failureRows: (row.failures || []).map(failure => ({ ...failure, labelKey: `email-failure-${failure.reason}` })),
@@ -1722,6 +1752,7 @@ Template.activityNotificationRecoveryReports.helpers({
     return { header: buildHeader([{ labelKey: 'activity' }, { labelKey: 'board' }, { labelKey: 'status' },
       { labelKey: 'date' }, { labelKey: 'actions' }]),
     rowTemplate: 'activityNotificationRecoveryRow', emptyKey: 'activity-recovery-empty',
+    csvLinks: adminCsvLinks([{ name: 'activity-notification-recovery', labelKey: 'export-csv' }]),
     docs: result.rows.map(row => ({ ...row, showPaused: row.paused && row.status !== 'cancelled', statusLabel: `activity-recovery-status-${row.status}`,
       createdText: row.createdAt ? formatDate(row.createdAt) : '—', retryDisabled: t.busy.get() || !row.canRetry,
       controlDisabled: t.busy.get() || !row.canControl, controlLabel: row.paused ? 'activity-recovery-resume' : 'activity-recovery-pause' })),
@@ -1870,6 +1901,7 @@ Template.syncRuleEmailRecoveryReports.helpers({
     return { header: buildHeader([{ labelKey: 'rule-email-recovery-identifiers' }, { labelKey: 'status' },
       { labelKey: 'rule-email-recovery-started' }, { labelKey: 'rule-email-recovery-finished' }, { labelKey: 'actions' }]),
       rowTemplate: 'syncRuleEmailRecoveryRow', emptyKey: 'rule-email-recovery-empty',
+      csvLinks: adminCsvLinks([{ name: 'sync-rule-email-attempts', labelKey: 'export-csv' }]),
       docs: result.rows.map(row => ({ ...row, statusLabel: `rule-email-recovery-${row.status}`,
         canReview: row.status === 'unconfirmed' && !!row.commandId,
         startedText: row.startedAt ? formatDate(row.startedAt) : '—', finishedText: row.finishedAt ? formatDate(row.finishedAt) : '—' })),
@@ -1943,6 +1975,7 @@ Template.syncRuleEmailLegacyCommands.onCreated(function () {
   this.load();
 });
 Template.syncRuleEmailLegacyCommands.helpers({
+  csvLinks() { return adminCsvLinks([{ name: 'sync-rule-email-legacy', labelKey: 'export-csv' }]); },
   error() { return Template.instance().error.get(); },
   busy() { return Template.instance().busy.get(); },
   rows() {
@@ -2004,6 +2037,7 @@ Template.listSyncStuckOperations.onCreated(function () {
   this.load();
 });
 Template.listSyncStuckOperations.helpers({
+  csvLinks() { return adminCsvLinks([{ name: 'stuck-list-sync', labelKey: 'export-csv' }]); },
   error() { return Template.instance().error.get(); },
   busy() { return Template.instance().busy.get(); },
   truncated() { return Template.instance().result.get().truncated; },
@@ -2061,6 +2095,7 @@ Template.interruptedImports.onCreated(function () {
   this.load();
 });
 Template.interruptedImports.helpers({
+  csvLinks() { return adminCsvLinks([{ name: 'interrupted-imports', labelKey: 'export-csv' }]); },
   error() { return Template.instance().error.get(); },
   busy() { return Template.instance().busy.get(); },
   truncated() { return Template.instance().result.get().truncated; },

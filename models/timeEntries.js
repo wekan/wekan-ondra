@@ -25,6 +25,18 @@ TimeEntries.attachSchema(new SimpleSchema({
   approvalNote: { type: String, optional: true, max: 200 },
   approvedBy: { type: String, optional: true },
   approvedAt: { type: Date, optional: true },
+  // Server-only delivery state. An unconfirmed request is never resent automatically.
+  openProjectSendStartedAt: { type: Date, optional: true },
+  openProjectSentTimeEntryId: { type: String, optional: true },
+  openProjectTimeRemovedAt: { type: Date, optional: true },
+  openProjectTimeSourceKey: { type: String, optional: true },
+  openProjectTimeWorkPackageId: { type: String, optional: true },
+  openProjectTimeEditPending: { type: Boolean, optional: true },
+  openProjectTimeBaseline: { type: Object, optional: true },
+  'openProjectTimeBaseline.date': { type: String, regEx: /^\d{4}-\d\d-\d\d$/ },
+  'openProjectTimeBaseline.hours': { type: Number, min: 0, max: 1000 },
+  'openProjectTimeBaseline.note': { type: String, optional: true, max: 500 },
+  openProjectTimeSentActivityId: { type: SimpleSchema.Integer, optional: true, min: 1 },
   createdAt: { type: Date, optional: true, autoValue: createdAtAutoValue },
   modifiedAt: { type: Date, optional: true, autoValue: modifiedAtAutoValue },
 }));

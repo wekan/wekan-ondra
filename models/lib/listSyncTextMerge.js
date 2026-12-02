@@ -1,4 +1,6 @@
 'use strict';
+const { MAPPED_FIELDS } = require('./listSyncTimeEstimates');
+const { sameOpenProjectDuration } = require('./openProjectDurations');
 const { exactFieldSelector } = require('./exactFieldSelector');
 
 // All workers protect the same first mapping, independent of cursor order.
@@ -29,13 +31,15 @@ function planSyncTextMerge(tasks, cards, estimateMapping = null, timeMappings = 
         delete baseline[field]; baseline[`${field}Mapping`] = mapping.identity;
       }
     }
-    for (const field of ['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate']) {
+    for (const field of ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS, 'dueDate', 'startDate', 'reminderDate', 'dueComplete']) {
       if (task[field] === undefined) continue;
       const incoming = task[field], local = card[field];
       const known = Object.prototype.hasOwnProperty.call(baseline, field);
-      if (local === incoming) baseline[field] = incoming;
-      else if (known && local === baseline[field]) baseline[field] = incoming;
-      else if (known && incoming === baseline[field]) result[field] = local;
+      const same = field === 'duration' ? sameOpenProjectDuration : (a, b) => a === b;
+      if (same(local, incoming)) baseline[field] = incoming;
+      else if (known && same(local, baseline[field])) baseline[field] = incoming;
+      else if (!known && field === 'reminderDate' && local === '') baseline[field] = incoming;
+      else if (known && same(incoming, baseline[field])) result[field] = local;
       else conflicts.push({ cardId: card._id, externalId: String(task.externalId), field });
     }
     if (JSON.stringify(baseline) !== JSON.stringify(card.syncLastSource || {})) baselines.set(card._id, baseline);
@@ -46,9 +50,13 @@ function planSyncTextMerge(tasks, cards, estimateMapping = null, timeMappings = 
 function syncTextSelector(card, boardId, listId) {
   const selector = { _id: card._id, boardId, listId };
   const fields = ['title', 'description', 'spentTime', 'archived', 'syncExternalId', 'syncSourceType', 'syncSourceKey', 'syncLastSource'];
-  if (['estimate', 'originalEstimate', 'remainingEstimate'].some(field => Object.hasOwn(card, field))) fields.push('customFields');
+  if (['estimate', ...MAPPED_FIELDS].some(field => Object.hasOwn(card, field))) fields.push('customFields');
   // A run that maps planning compares the card's Scrum planning and its
   // revision too, so a concurrent Scrum edit is a retry, not a lost edit.
+  if (Object.hasOwn(card, 'dueComplete')) fields.push('dueComplete');
+  if (Object.hasOwn(card, 'dueDate')) fields.push('dueAt');
+  if (Object.hasOwn(card, 'startDate')) fields.push('startAt');
+  if (Object.hasOwn(card, 'reminderDate')) fields.push('reminderAt');
   if (Object.hasOwn(card, 'scrum')) fields.push('scrum', 'scrumRevision');
   Object.assign(selector, exactFieldSelector(card, fields));
   return selector;
@@ -57,7 +65,7 @@ function selectSyncTextFields(tasks, fields) {
   const wanted = new Set(fields === undefined ? ['title', 'description'] : fields);
   return tasks.map(task => {
     const selected = { ...task };
-    for (const field of ['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate']) if (!wanted.has(field)) delete selected[field];
+    for (const field of ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS, 'dueDate', 'startDate', 'reminderDate', 'dueComplete']) if (!wanted.has(field)) delete selected[field];
     return selected;
   });
 }

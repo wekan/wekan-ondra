@@ -134,3 +134,30 @@ The card's ID is returned in the format:
 # In Wekan code
 
 If you believe that code is the best documentation, be our guest: [models/cards.js](../../models/cards.js "Card API code")
+## Synchronize the cards on a board
+
+`GET /api/boards/:boardId/cards` returns the active cards in one array. Each
+entry includes both placement IDs, `createdAt` and `userId`, plus the fields
+returned by the list-scoped card endpoint.
+
+Add `?modifiedSince=2026-11-30T12:00:00.000Z` to receive
+`{ "cards": [...], "removedIds": [...] }`. The timestamp is inclusive.
+`removedIds` lists cards that are no longer active on this board after an
+archive, deletion or cross-board move. This delta relies on the board's retained
+activity history. Do a full refresh if the previous sync predates that history.
+
+These GET responses and the existing list and swimlane card collections
+return an `ETag`. Send its value in `If-None-Match` on a subsequent request to
+the same URL to receive HTTP 304 when the response is unchanged.
+
+## Per-assignee effort
+
+A board with per-assignee estimates enabled includes `assigneeEffort` in card
+and card-list responses. It contains the board's `unit` (`hours` or `days`),
+an `assignees` array with `userId`, `estimated` and `remaining`, and `totals`
+with the two sums. A day represents eight hours.
+
+Send `PUT /api/boards/:boardId/cards/:cardId/assignee-effort/:assigneeId`
+with `{"estimated":15,"remaining":4}` in the board's unit, or
+`{"clear":true}` to clear the row. The person must be assigned to the card.
+The board chooses which users with card write access can save an entry.

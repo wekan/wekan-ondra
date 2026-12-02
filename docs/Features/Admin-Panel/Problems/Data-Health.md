@@ -26,6 +26,32 @@ that was still happening.
 
 ## How to use it
 
+**Export CSV** in the Data health section downloads the last completed
+scan time, duration and each check's count, including zeroes. The on-screen
+diagnostics provide examples for checks with findings.
+
+Beside **Details** for boards without an active administrator or duplicate
+card numbers, **Export CSV** downloads the current findings. The board report
+lists board IDs and titles. The card report lists each affected card with its
+ID, title, board and shared card number.
+
+Open **Details (CSV)** in the Data health section for the other live reports.
+These exports read the current database, so their rows can differ from the
+last completed scan.
+
+| Download | Findings |
+| --- | --- |
+| Details | Records with missing cards and records assigned to the wrong board |
+| Links | Missing parent cards, broken card or board links, and checklist items with missing or mismatched checklists |
+| Broken Cards | Cards on missing boards, lists or swimlanes, and cards in another board's list or swimlane |
+| Members | Duplicate memberships and memberships of deleted accounts |
+| Custom Fields | Fields with missing board references and cards using fields outside their board |
+| Lists | Orphaned lists or swimlanes, invalid swimlane bindings, nonfinite sort values and missing card archive flags |
+| People | User IDs of accounts sharing an email address |
+
+Live exports are limited to 200,000 rows each. The custom field and account
+reports omit field values and email addresses.
+
 **To run a scan now:**
 
 1. Open your member menu (your avatar at the top right) and click

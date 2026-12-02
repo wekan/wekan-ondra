@@ -20,7 +20,7 @@ details; WeKan's are below.
 
 | Repository | In progress, or not verified yet | Needs a person |
 | --- | --- | --- |
-| WeKan | Import, Export and Sync of OpenProject and Jira (planned) | The Firefox and WebKit stages, on a host; push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories; the dev-only glob 13 |
+| WeKan | Import, Export and Sync of OpenProject and Jira (planned) | The Firefox and WebKit stages, on a host; push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories |
 | [gitea-patches](https://github.com/wekan/gitea-patches/blob/main/TODO.md) | 90 new upstream Gitea strings not yet in Finnish | Run "Migrate all Gitea to backups" with `--dry-run` first |
 | [omi](https://github.com/wekan/omi/blob/main/TODO.md) | Delete and import not yet run on a real Gitea folder or against the real GitHub; the import has no reactions, review comments, LFS, Actions or fork branches | Stop and back up Gitea before the first real write |
 | [welite](https://github.com/wekan/welite/blob/main/TODO.md) | WeKan data folders: no zip archives, GridFS or object-storage downloads, avatars or cross-target builds yet; retro-browser acceptance | - |
@@ -67,17 +67,6 @@ details; WeKan's are below.
 - wekango: confirm the review of the new mongo-tools license notices (only
   permissive attributions changed).
 
-## Needs a maintainer decision on the intended contract
-
-
-- WeKan's dev-only `glob` 13.0.6 under `@babel/cli`, which builds the vendored
-  `npm-packages/`, is in the range of GHSA-3g3m-2fjr-6pw4 (medium,
-  CVE-2026-118773: 9.0.0 to 14.0.1). The bundle's own `glob` is 14.0.3, which
-  is patched. `@babel/cli` 8.0.6 asks for `^13.0.0`, and the advisory names no
-  patched 13 (13.0.7 is inside its range), so the fix is an override to glob
-  14 - a major version over what `@babel/cli` asks for - or waiting for a
-  `@babel/cli` that takes 14.
-
 ## Repositories left out, and why
 
 - wepica: too old; its failing Dependabot runs are not fixed (decided
@@ -97,85 +86,48 @@ details; WeKan's are below.
   WeKan's Card Settings specs toggle them in desktop Chromium and pass; it
   needs the reporter's details to reproduce - which popup, whether as a board
   admin, and the browser console's error. The comment's spacing is fixed.)
-- The WebKit stage cannot run in the Flatpak sandbox: MiniBrowser needs its own
-  sandbox, and turning that off is not allowed there. Run it on a host.
-- Firefox cannot run in the Flatpak sandbox either: Playwright's Firefox 159
-  needs NSS 3.126, newer than the runtime's, and with a newer NSS supplied it
-  still crashes, as its own sandbox cannot create a user namespace there -
-  the same as WebKit, and turning that sandbox off is not allowed. Run the Firefox stage on a host -
-  in particular the Shop, webhooks, Admin Panel addresses and accessibility
-  (47) specs, which pass in Chromium.
+- Run the full Firefox and WebKit Playwright stages with the Docker backend
+  on the host. Native Firefox and WebKit need their own browser sandboxes,
+  which cannot start inside Flatpak.
 
 ## Feature requests: Import, Export and Sync with other programs
 
 Asked on 2026-11-28. One Import, Export and Sync of OpenProject and Jira with
-WeKan, so that all their data can be imported and shown in WeKan. What is there
-already: importing a Jira or OpenProject file on Add Board / Import, exporting
-a board as Jira or OpenProject JSON, and List Sync from Jira to one list (list
-menu / Sync, every 15 minutes, items that went away archived, read-only:
-write-back is GitLab's only). What is left:
+WeKan, so that all their data can be imported and shown in WeKan.
+Completed import, export and sync changes are recorded in the
+[Upcoming changelog](CHANGELOG-big.md#upcoming-wekan--release).
 
 - **One Import / Export / Sync in every hamburger menu** (asked 2026-11-28):
   the swimlane's, the list's, the card's and the board's menus each offer
   Import, Export and Sync with any program that can, choosing the program and
-  typing its API key, token or password in the popup. What each program can
-  do, and in which direction, is one table (a catalog beside
-  `models/lib/apiImportServices.js` and `SYNC_CAPABLE_SOURCES`), so a menu
-  offers only what works: some programs only import (an API to read, none to
-  write), some sync one way, GitLab both ways. There now: Import and Export in
-  the swimlane, list and card menus (files), the import page's API import
-  (Trello, Planka, Microsoft To Do, OneNote, Teams, KanbanFlow, Basecamp,
-  Google Tasks, Google Keep), and List Sync with Jira, GitHub, GitLab (both
-  ways), Gitea, Forgejo, OpenProject, Microsoft To Do, Google Tasks,
-  KanbanFlow, Planka, Todoist projects and a Trello list (one way). Left:
-  - Sync of a **swimlane** and of a single **card**, with Sync settings in
-    their menus, as the list's.
-  - **Asana, ClickUp, Linear, monday.com, Notion, Wrike, Taiga,
-    Redmine** and the other file imports as API imports and Sync sources:
-    each needs an API client through the SSRF guard and its tasks' ids as
-    `externalId`. Todoist API imports active tasks; completed task history,
-    comments and write-back still need support. The npm packages for the other
-    services, their licenses and why none is a
-    dependency yet are in
-    [Sync.md](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
-  - **Write-back** where the API allows it (Microsoft To Do, Google Tasks,
-    Jira, OpenProject, Trello, Planka): WeKan's changes written to the
-    service, as GitLab's are.
-- **Mass import from the service itself**, not only from a file: on Add Board
-  / Import / Jira and / OpenProject, give the address and the API key (Jira
-  Cloud's email and API token, a Data Center personal access token, an
-  OpenProject API key), choose projects, and import everything or what is
-  selected - the same parts as the import page and its popups already choose
-  (description, comments, checklists, custom fields, dates, people,
-  attachments), with one board per project. Only Trello imports from its API
-  now (`server/trelloApiImport.js`).
-- **Export to the service**: the board's Jira and OpenProject JSON exist; a
-  board, list or card is not written to a Jira or OpenProject project yet.
-- **Sync settings from the import's sign-in**: when the address and API key
-  were given at Add Board / Import / Jira or / OpenProject, the board's List
-  menu / Sync Settings offers that source and its projects without asking for
-  them again. The key stays server-only and write-only, as in
-  `ListSyncCredentials` now.
-- **Sync more than a list**: one Jira or OpenProject list (a status, a board
-  column, a JQL filter or a saved query) shown in a WeKan list, and likewise a
-  Swimlane (an epic, a component, a version or a sprint), a single Card (one
-  issue or work package) and other data (sprints and versions to WeKan Scrum,
-  custom fields, people), each with Sync Settings in its own menu.
-- **History of a sync**: what a sync replaced goes to that list's (swimlane's,
-  card's) History, newest visible; now an item that went away is archived and
-  a changed title or description is overwritten when not edited locally.
-- **Two-way sync** for Jira and OpenProject, as GitLab's write-back
-  (`models/lib/listSyncWriteBack.js`): a card's changes written back.
-- **The rest of their data shown in WeKan**: from Jira the issue history
-  (`changelog.histories`) - WeKan's History rows are hash-chained and undoable,
-  so how an imported row behaves under undo needs a decision first - and the
-  voters (a search gives only the count, which is imported); from OpenProject
-  its journals (history), time entries and custom field types, and its
-  sprints and versions in Sync (Sync offers it title and description). Each is
-  imported, shown on the card or board, exported back, and kept by Sync.
-  Watchers, affected versions, worklog entries, web links, votes and the
-  markup's images came in on 2026-11-28 for Jira, and OpenProject is a Sync
-  source.
+  typing its API key, token or password in the popup. One capability catalog
+  should drive the available operations and directions. The scoped file
+  catalog now supplies import formats and export scope and extensions.
+  List Sync and its settings share provider directions and API project
+  lookup. Scoped import menus use all existing board API import providers.
+  Direct API exports, new API providers and additional Sync targets
+  still need to use the provider definitions.
+  - **monday.com, Notion, Wrike, Taiga** and the other file-only providers
+    still need API import and Sync using stable external task IDs. See
+    [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
+  - **Jira Cloud and Data Center** still need additional Markdown formatting
+    in write-back and more writable fields. Planka still needs more writable
+    fields.
+- **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
+  and preserve other project-wide records.
+- **Export to the service**: the OpenProject export menu creates work
+  packages with their title, optional description, start date and due date. Support more fields
+  and relationships and implement direct Jira issue creation from a WeKan
+  board, swimlane, list or card.
+- **Sync more than a list**: add swimlane and single-card Sync targets,
+  each with Sync Settings and History in its own menu. Support additional
+  custom fields and people mappings.
+- **Two-way sync** for more Jira and OpenProject fields, as GitLab's write-back
+  (`models/lib/listSyncWriteBack.js`).
+- **The rest of their data shown in WeKan**: other OpenProject work package
+  fields in Sync and custom field types without a WeKan equivalent remain open.
+  Each remaining record is imported, shown on the card or board, exported
+  back, and kept by Sync.
 
 ## Need accounts on the tools, or a running copy of one
 

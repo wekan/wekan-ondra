@@ -16,6 +16,14 @@
 // creators read `board.cards`, `board.checklists` and so on directly, and an
 // undefined array is a crash where an empty one is "there were none".
 
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS } from './openProjectDurations.js';
+const OPENPROJECT_CUSTOM_PROPERTIES = [
+  ...OPENPROJECT_WORK_FIELDS.map(({ remote }) => remote),
+  ...Object.keys(OPENPROJECT_DERIVED_DATES),
+  ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS),
+  'storyPoints', 'duration',
+];
+
 // selection key -> the arrays it covers, whatever the source calls them
 const PART_ARRAYS = {
   comments: ['comments', 'cardComments', 'actions'],
@@ -26,13 +34,55 @@ const PART_ARRAYS = {
   subtasks: ['subtaskItems'],
 };
 
-function pruneImportDocument(doc, fields) {
+function pruneOpenProject(doc, wanted) {
+  const embedded = doc._embedded;
+  const rows = Array.isArray(doc) ? doc : embedded?.elements || doc.elements;
+  if (!Array.isArray(rows)) return;
+  if (embedded && !wanted.has('dates')) delete embedded.timeEntries;
+  if (!wanted.has('custom-fields')) {
+    if (embedded) {
+      delete embedded.schemas;
+      delete embedded.customFieldItems;
+      delete embedded.customFieldCatalogs;
+    }
+    delete doc.customFieldWeightsUnavailable;
+    delete doc.customFieldCatalogsUnavailable;
+  }
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const details = row._embedded;
+    if (!wanted.has('comments') && details) delete details.activities;
+    if (!wanted.has('attachments') && details) delete details.attachments;
+    if (!wanted.has('dependencies') && details) delete details.relations;
+    if (!wanted.has('people') && details) delete details.watchers;
+    if (!wanted.has('dates')) {
+      for (const key of ['startDate', 'dueDate', 'due_date', 'date', 'createdAt', 'updatedAt', 'spentTime']) delete row[key];
+      if (details) delete details.timeEntries;
+    }
+    if (!wanted.has('custom-fields')) {
+      if (details) delete details.schema;
+      for (const values of [row, row._links]) {
+        for (const key of Object.keys(values || {})) if (/^custom(?:Field|Comment)\d+$/.test(key)) delete values[key];
+      }
+      for (const key of OPENPROJECT_CUSTOM_PROPERTIES) delete row[key];
+    }
+  }
+}
+
+function pruneImportDocument(doc, fields, source) {
   // No selection is "everything", the same rule every exporter follows.
   if (!doc || typeof doc !== 'object' || !Array.isArray(fields) || fields.length === 0) {
     return doc;
   }
   const wanted = new Set(fields);
+  if (source === 'openproject') pruneOpenProject(doc, wanted);
   if (!wanted.has('scrum') || !wanted.has('custom-fields')) delete doc.wekanScrumMapping;
+  if (!wanted.has('scrum')) {
+    delete doc.jiraProjectVersions;
+    delete doc.jiraProjectVersionsUnavailable;
+    delete doc.jiraProjectSprints;
+    delete doc.jiraProjectSprintsUnavailable;
+  }
   // Jira time tracking is nested in issues rather than top-level customFields.
   // Prune both supported representations so fallback fields cannot restore a
   // value the user explicitly excluded in the existing import selector.
@@ -56,6 +106,7 @@ function pruneImportDocument(doc, fields) {
     }
     // Jira's attachments are per issue, not a top-level array.
     if (!wanted.has('attachments')) delete values.attachment;
+    if (!wanted.has('people') && values.votes && typeof values.votes === 'object') delete values.votes.voters;
     if (!wanted.has('dates')) {
       delete values.timespent;
       if (tracking && typeof tracking === 'object') {

@@ -31,8 +31,8 @@ const WORKBOOKS = {
   planner: () => require('/server/lib/plannerWorkbook').writePlannerWorkbook, // models/lib/plannerFormat.js
 };
 
-async function renderExternalExport(boardId, format, fields) {
-  const built = await buildExternalExport(boardId, format, fields);
+async function renderExternalExport(boardId, format, fields, cardSelector) {
+  const built = await buildExternalExport(boardId, format, fields, cardSelector);
   if (TEXT_TYPES[format]) {
     return { contentType: `${TEXT_TYPES[format]}; charset=utf-8`, body: String(built == null ? '' : built) };
   }
@@ -172,7 +172,7 @@ const ARRAY_PLACE = '__wekan_paged_array__';
 // `paths` may be a function of the document around the arrays (Vikunja: three
 // arrays in each of its projects); `transform` makes the written document of
 // the formatter's (Vikunja's archive HTML).
-async function streamJsonArrays(res, boardId, format, fields, paths = JSON_PAGED[format].paths, transform = doc => doc) {
+async function streamJsonArrays(res, boardId, format, fields, paths = JSON_PAGED[format].paths, transform = doc => doc, cardSelector) {
   const { externalExportPages, formatters } = require('/models/lib/externalExporters');
   const { secureTransfer } = require('/server/lib/secureTransfer');
   const { containsFields } = require('/models/lib/adminOnlyCustomFields');
@@ -189,7 +189,7 @@ async function streamJsonArrays(res, boardId, format, fields, paths = JSON_PAGED
     if (!res.write(text)) await new Promise(resolve => res.once('drain', resolve));
   };
   const at = (doc, path) => path.reduce((node, key) => (node ? node[key] : undefined), doc) || [];
-  const pages = () => externalExportPages(boardId, format, fields, 500, { paged: true });
+  const pages = () => externalExportPages(boardId, format, fields, 500, { paged: true, cardSelector });
   // The document around the arrays, from the first page with no cards.
   let skeleton = null;
   for await (const collected of pages()) {
@@ -245,11 +245,11 @@ async function streamJsonArrays(res, boardId, format, fields, paths = JSON_PAGED
   return true;
 }
 
-async function streamJsonExport(res, boardId, format, fields) {
+async function streamJsonExport(res, boardId, format, fields, cardSelector) {
   if (JSON_PAGED[format].paths) {
     // A formatter that writes its JSON as text (Super Productivity) is read as JSON.
     const transform = JSON_PAGED[format].text ? doc => JSON.parse(doc) : undefined;
-    return streamJsonArrays(res, boardId, format, fields, JSON_PAGED[format].paths, transform);
+    return streamJsonArrays(res, boardId, format, fields, JSON_PAGED[format].paths, transform, cardSelector);
   }
   const { path, nested, byList, text: asText } = JSON_PAGED[format];
   const formatted = collected => {
@@ -289,7 +289,7 @@ async function streamJsonExport(res, boardId, format, fields) {
       count = 0;
     }
   };
-  for await (const collected of externalExportPages(boardId, format, fields, 500, { paged: true, ...(byList ? { byList } : {}) })) {
+  for await (const collected of externalExportPages(boardId, format, fields, 500, { paged: true, ...(byList ? { byList } : {}), cardSelector })) {
     const doc = formatted(collected);
     if (nested) {
       const lists = path.reduce((node, key) => (node ? node[key] : undefined), doc) || [];
@@ -390,7 +390,7 @@ const STREAMED_WORKBOOKS = {
   },
 };
 
-async function streamWorkbookExport(res, boardId, format, fields) {
+async function streamWorkbookExport(res, boardId, format, fields, cardSelector) {
   const { externalExportPages, formatters } = require('/models/lib/externalExporters');
   const spec = STREAMED_WORKBOOKS[format];
   const { secureTransfer } = require('/server/lib/secureTransfer');
@@ -399,7 +399,7 @@ async function streamWorkbookExport(res, boardId, format, fields) {
   // Each page's rows pass the export boundary, as the whole workbook's do
   // (buildExternalExport).
   async function* pages() {
-    for await (const collected of externalExportPages(boardId, format, fields, 500, { paged: true, ...(spec.order() ? { order: spec.order() } : {}) })) {
+    for await (const collected of externalExportPages(boardId, format, fields, 500, { paged: true, cardSelector, ...(spec.order() ? { order: spec.order() } : {}) })) {
       yield secureTransfer(formatters[format](collected), context);
     }
   }
@@ -495,15 +495,15 @@ async function streamTrelloZip(res, boardId, fields) {
 
 // Writes the export to `res` page by page, or answers false when the format
 // is not one that streams.
-async function streamExternalExport(res, boardId, format, fields) {
+async function streamExternalExport(res, boardId, format, fields, cardSelector) {
   if (format === 'trellozip') return streamTrelloZip(res, boardId, fields);
   if (format === 'vikunja') return streamVikunjaZip(res, boardId, fields);
-  if (STREAMED_WORKBOOKS[format]) return streamWorkbookExport(res, boardId, format, fields);
-  if (JSON_PAGED[format]) return streamJsonExport(res, boardId, format, fields);
+  if (STREAMED_WORKBOOKS[format]) return streamWorkbookExport(res, boardId, format, fields, cardSelector);
+  if (JSON_PAGED[format]) return streamJsonExport(res, boardId, format, fields, cardSelector);
   if (!STREAMED[format] && !PAGED[format]) return false;
   const { externalExportPages, formatters } = require('/models/lib/externalExporters');
   const parts = STREAMED[format] ? STREAMED[format]() : { head: '', page: collected => formatters[format](collected), tail: '' };
-  const options = PAGED[format] ? { paged: true, ...PAGED[format] } : {};
+  const options = { ...(PAGED[format] ? { paged: true, ...PAGED[format] } : {}), cardSelector };
   res.writeHead(200, { 'Content-Type': `${TEXT_TYPES[format]}; charset=utf-8` });
   if (parts.head) res.write(parts.head);
   for await (const collected of externalExportPages(boardId, format, fields, 500, options)) {

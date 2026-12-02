@@ -1,4 +1,5 @@
 'use strict';
+const { sameOpenProjectDuration } = require('./openProjectDurations');
 
 // #2698: List Sync's write-back to GitLab (syncSource.writeBack). Before a
 // GitLab list is synced, what members changed on its cards in WeKan goes to
@@ -19,7 +20,7 @@
 // Pure and plain Node: server/lib/listSyncWriteBack.js reads, writes and
 // fences; tests/listSyncWriteBack.test.cjs runs this with GitLab's shapes.
 
-const WRITE_BACK_SOURCES = ['gitlab'];
+const { WRITE_BACK_SOURCES } = require('./apiSyncSources');
 const MAX_WRITES_PER_RUN = 100;
 
 // The footer models/lib/externalParsers.js parseGitlab appends to a card's
@@ -105,6 +106,48 @@ function planGitlabWriteBack({ issues, cards, comments = [], since }) {
   return { operations, skipped };
 }
 
+function planTodoistTextWriteBack(options) {
+  return planTaskTextWriteBack(options)
+    .map(({ card, body }) => ({ card, body: {
+      ...(body.title !== undefined ? { content: body.title } : {}),
+      ...(body.description !== undefined ? { description: body.description } : {}),
+    } }));
+}
+
+function planTaskTextWriteBack({ tasks, cards, fields, timeMappings = {} }) {
+  const selected = new Set(fields || ['title', 'description']);
+  const byId = new Map(tasks.map(task => [task.externalId, task]));
+  const matched = cards.filter(card => byId.has(card.syncExternalId));
+  if (new Set(matched.map(card => card.syncExternalId)).size !== matched.length) {
+    throw new Error('Duplicate local task Sync identity');
+  }
+  const writes = [];
+  for (const card of matched) {
+    if (card.archived || writes.length >= MAX_WRITES_PER_RUN) continue;
+    const task = byId.get(card.syncExternalId);
+    const baseline = card.syncLastSource || {};
+    const body = {};
+    for (const local of ['title', 'description', 'dueDate', 'startDate', 'reminderDate', 'dueComplete']) {
+      if (selected.has(local) && Object.hasOwn(baseline, local) && task[local] === baseline[local] &&
+          typeof card[local] === (local === 'dueComplete' ? 'boolean' : 'string') && card[local] !== baseline[local] &&
+          (local !== 'title' || card.title.trim())) body[local] = card[local];
+    }
+    if (selected.has('spentTime') && Number.isFinite(task.spentTime) && task.spentTime === baseline.spentTime &&
+        Number.isFinite(card.spentTime) && card.spentTime >= 0 && card.spentTime !== baseline.spentTime) {
+      body.spentTime = card.spentTime;
+    }
+    for (const [field, mapping] of Object.entries(timeMappings)) {
+      const same = field === 'duration' ? sameOpenProjectDuration : (a, b) => a === b;
+      if (selected.has(field) && Object.hasOwn(baseline, field) &&
+          baseline[`${field}Mapping`] === mapping.identity && same(task[field], baseline[field]) &&
+          card[field] !== undefined && (mapping.unit !== 'boolean' || typeof card[field] === 'boolean') &&
+          !same(card[field], baseline[field])) body[field] = card[field];
+    }
+    if (Object.keys(body).length) writes.push({ card, body });
+  }
+  return writes;
+}
+
 // The GitLab request for one operation: [method, path below the project, body].
 function gitlabRequest(operation) {
   const issue = `issues/${Number(operation.iid)}`;
@@ -119,5 +162,5 @@ function gitlabRequest(operation) {
 
 module.exports = {
   WRITE_BACK_SOURCES, MAX_WRITES_PER_RUN,
-  gitlabDescriptionFooter, gitlabCardDescription, gitlabIssueDescription, planGitlabWriteBack, gitlabRequest,
+  gitlabDescriptionFooter, gitlabCardDescription, gitlabIssueDescription, planGitlabWriteBack, gitlabRequest, planTodoistTextWriteBack, planTaskTextWriteBack,
 };

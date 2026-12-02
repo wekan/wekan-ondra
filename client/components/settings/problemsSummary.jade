@@ -32,6 +32,8 @@ template(name="problemsSummary")
               if detailedHealthCheck problem.checkId
                 .admin-problem-actions
                   button.js-health-details(type="button" data-check=problem.checkId aria-expanded="{{#if healthDetailsFor problem.checkId}}true{{else}}false{{/if}}") {{_ 'details'}}
+                  each dataHealthDetailCsvLinks problem.checkId
+                    a.js-data-health-detail-csv(href=url) {{_ labelKey}}
                 with healthDetailsFor problem.checkId
                   if loading
                     +spinner
@@ -129,6 +131,14 @@ template(name="problemsSummary")
     //- Problems/Data-Health.md; each finding explains itself above.
     h2 {{_ 'data-health'}}
     p.quiet {{_ 'last-run'}}: {{dataHealthStatus}}
+    each dataHealthCsvLinks
+      a.admin-report-action.js-data-health-csv(href=url) {{_ labelKey}}
+    details.js-data-health-finding-csv
+      summary {{_ 'details'}} (CSV)
+      ul
+        each dataHealthFindingCsvLinks
+          li
+            a(href=url data-dataset=name download) {{_ labelKey}}
     .admin-problem-actions
       button.js-data-health-scan.primary(disabled="{{#if dataHealthScanning}}disabled{{/if}}")
         if dataHealthScanning
@@ -142,6 +152,8 @@ template(name="problemsSummary")
     //- still sees one generic message (models/lib/loginRefusals.js).
     if loginRefusals.length
       h2 {{_ 'login-refusals'}}
+      each loginRefusalCsvLinks
+        a.js-login-refusals-csv(href=url) {{_ labelKey}}
       table.admin-login-refusals
         tbody
           each loginRefusals

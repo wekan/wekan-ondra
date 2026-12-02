@@ -16,7 +16,19 @@ function normalizeSyncSource(source) {
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error('Use a Sync server URL without credentials, query parameters or fragments.');
   }
-  return { ...source, url: parsed.href.replace(/\/+$/, ''), projectKey };
+  const { statusId: requestedStatus, filterId: requestedFilter, ...rest } = source;
+  const statusId = ['jira', 'openproject'].includes(source.type) ? String(requestedStatus || '').trim() : '';
+  if (statusId && !/^[1-9]\d{0,15}$/.test(statusId)) throw new Error('Invalid Sync status ID.');
+  const filterId = ['jira', 'openproject'].includes(source.type) ? String(requestedFilter || '').trim() : '';
+  if (filterId && !/^[1-9]\d{0,15}$/.test(filterId)) throw new Error('Invalid Sync filter ID.');
+  if (source.type === 'openproject' && statusId && filterId) {
+    throw new Error('Use the saved OpenProject query or a status ID.');
+  }
+  if (source.type === 'jira' && (statusId || filterId) && !/^[A-Za-z0-9_]{1,100}$/.test(projectKey)) {
+    throw new Error('Invalid Jira project key.');
+  }
+  return { ...rest, url: parsed.href.replace(/\/+$/, ''), projectKey,
+    ...(statusId ? { statusId } : {}), ...(filterId ? { filterId } : {}) };
 }
 
 function syncSourceKey(source) {
@@ -24,4 +36,12 @@ function syncSourceKey(source) {
   return JSON.stringify([normalized.type, normalized.url, normalized.projectKey]);
 }
 
-module.exports = { normalizeSyncSource, syncSourceKey };
+function plannedApiImportSource(type, url, projectKey) {
+  if (!['jira', 'openproject'].includes(type)) return undefined;
+  const validProject = type === 'jira' ? /^[A-Z][A-Z0-9_]{0,99}$/i : /^[1-9]\d{0,15}$/;
+  if (typeof projectKey !== 'string' || !validProject.test(projectKey)) return undefined;
+  try { return normalizeSyncSource({ type, url, projectKey }); }
+  catch (_) { return undefined; }
+}
+
+module.exports = { normalizeSyncSource, syncSourceKey, plannedApiImportSource };

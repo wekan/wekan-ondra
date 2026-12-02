@@ -10,6 +10,10 @@
 // startAt, endAt, createdAt, owner, assignees, creator, requestedBy, comments,
 // checklists, parentCardId and customFields. A format drops what it has no
 // field for; that is the honest answer, not a loss this module invents.
+import { JIRA_VOTES_FIELD, JIRA_AFFECTED_VERSION_PREFIX } from './jiraIssueExtras.js';
+import { OPENPROJECT_LABEL_COLLECTIONS, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
+import { isCalendarDate } from './listSyncIssueDueDates.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, matchesOpenProjectJournalText, validOpenProjectWorkValue } from './openProjectDurations.js';
 import { pagingOf, blockersOf } from './exportPaging.js';
 import { kanboardRecurrenceOf, KANBOARD_ESTIMATE_FIELD, kanboardColorId } from './kanboardFields.js';
 import { formatMarkdownKanban } from './markdownKanbanFormat.js';
@@ -91,6 +95,128 @@ const numericIds = items => new Map(items.map((item, index) => [item.cardId, ind
 // those APIs number theirs. What the importer reads back is
 // models/lib/externalScrumPlanning.js. A cancelled sprint or release has no
 // equivalent in either and is left out, with its cards unassigned.
+function openProjectTimeEntries(item) {
+  const entries = list(item.timeEntries).filter(entry => entry && typeof entry.date === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && Number.isFinite(entry.hours) && entry.hours > 0 && entry.hours <= 1000);
+  // OpenProject worklogs are positive. When a negative adjustment makes their
+  // sum exceed the card total, preserve the total without those worklogs.
+  const sum = entries.reduce((total, entry) => total + Math.round(entry.hours * 10000), 0);
+  if (sum > Math.round((Number(item.spentTime) || 0) * 10000)) return [];
+  return entries.map(entry => ({
+    _type: 'TimeEntry',
+    hours: `PT${entry.hours}H`,
+    spentOn: entry.date,
+    ...(entry.note ? { comment: { raw: entry.note } } : {}),
+    ...(entry.author ? { _links: { user: { title: entry.author } } } : {}),
+  }));
+}
+
+function openProjectLabelLinks(item) {
+  const links = {};
+  for (const { remote, prefix, single, legacy } of OPENPROJECT_LABEL_COLLECTIONS) {
+    const titles = new Set(list(item.labels).filter(label => typeof label === 'string' && label.startsWith(prefix))
+      .map(label => label.slice(prefix.length).trim()).filter(Boolean));
+    if (single && titles.size === 1) links[remote] = { title: titles.values().next().value };
+    else if (!single && titles.size) {
+      links[remote] = [...titles].map(title => ({ title }));
+      if (legacy && titles.size === 1) links[legacy] = links[remote][0];
+    }
+  }
+  return links;
+}
+
+function jiraWorklogs(item) {
+  const rows = list(item.timeEntries)
+    .filter(entry => entry && isCalendarDate(entry.date) && Number.isFinite(entry.hours) && entry.hours > 0 && entry.hours <= 1000)
+    .map(entry => ({
+      started: `${entry.date}T00:00:00.000+0000`,
+      timeSpentSeconds: Math.round(entry.hours * 3600),
+      ...(entry.author ? { author: { name: entry.author } } : {}),
+      ...(entry.note ? { comment: entry.note } : {}),
+    }))
+    .filter(row => row.timeSpentSeconds > 0);
+  const totalSeconds = item.timetracking?.timeSpentSeconds;
+  // Jira has no negative worklogs. Keep any net adjustment in time tracking.
+  if (!rows.length || rows.reduce((sum, row) => sum + row.timeSpentSeconds, 0) > (totalSeconds ?? 0)) return undefined;
+  return { startAt: 0, total: rows.length, maxResults: rows.length, worklogs: rows };
+}
+
+function openProjectActivity(comment) {
+  const original = typeof comment.text === 'string' ? comment.text : '';
+  const journal = comment.openProjectJournal;
+  if (journal?.details?.length) {
+    const raw = journal.comment || '';
+    // Keep an independently edited local note intact.
+    if (matchesOpenProjectJournalText(original, journal)) {
+      const id = Number(journal.id);
+      return {
+        _type: raw ? 'Activity::Comment' : 'Activity',
+        ...(Number.isSafeInteger(id) && id > 0 ? { id } : {}),
+        comment: { raw }, createdAt: comment.date,
+        _links: { user: { title: comment.includeJournalAuthor === false ? undefined : journal.author || comment.author } },
+        details: journal.details.map(detail => ({ format: 'custom', raw: detail })),
+      };
+    }
+  }
+  const lengths = list(comment.openProjectActivityDetailLengths);
+  const heading = OPENPROJECT_ACTIVITY_HEADING;
+  const details = [];
+  let body = original;
+  if (lengths.length && lengths.every(length => Number.isSafeInteger(length) && length > 0)) {
+    const suffixLength = heading.length + lengths.reduce((sum, length) => sum + 2 + length, 0);
+    const start = original.length - suffixLength;
+    const prefix = original.slice(0, start);
+    if (start >= 0 && (!prefix || prefix.endsWith('\n\n') || prefix.endsWith(': ')) &&
+        original.startsWith(heading, start)) {
+      let cursor = start + heading.length;
+      for (const length of lengths) {
+        if (!original.startsWith('\n\n', cursor)) break;
+        cursor += 2;
+        details.push({ format: 'custom', raw: original.slice(cursor, cursor + length) });
+        cursor += length;
+      }
+      if (details.length === lengths.length) body = prefix.trimEnd();
+      else details.length = 0;
+    }
+  }
+  return {
+    _type: details.length && !body ? 'Activity' : 'Activity::Comment',
+    comment: { raw: body }, createdAt: comment.date,
+    _links: { user: { title: comment.author } },
+    ...(details.length ? { details } : {}),
+  };
+}
+
+function openProjectRelations(items, ids) {
+  const rows = new Map();
+  const seen = new Set();
+  const types = new Map([
+    ['blocks', 'blocks'], ['is-blocked-by', 'blocked'], ['duplicates', 'duplicates'],
+    ['is-duplicated-by', 'duplicated'], ['related-to', 'relates'],
+  ]);
+  for (const item of items) {
+    const from = ids.get(item.cardId);
+    for (const dependency of list(item.dependencies)) {
+      const to = ids.get(dependency?.cardId);
+      const type = types.get(dependency?.type);
+      if (!type || !to || from === to) continue;
+      let identity = [type, from, to];
+      if (type === 'blocked') identity = ['blocks', to, from];
+      if (type === 'duplicated') identity = ['duplicates', to, from];
+      if (type === 'relates') identity = [type, Math.min(from, to), Math.max(from, to)];
+      const key = JSON.stringify(identity);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!rows.has(item.cardId)) rows.set(item.cardId, []);
+      rows.get(item.cardId).push({
+        _type: 'Relation', type,
+        _links: { from: { href: `/api/v3/work_packages/${from}` }, to: { href: `/api/v3/work_packages/${to}` } },
+      });
+    }
+  }
+  return rows;
+}
+
 const day = value => (value ? new Date(value).toISOString().slice(0, 10) : undefined);
 function planningIndex({ scrumSprints, scrumReleases }) {
   const numbered = rows => new Map(list(rows).filter(row => row && row.state !== 'cancelled')
@@ -101,7 +227,8 @@ const GITLAB_ITERATION_STATE = { planned: 1, active: 2, closed: 3 };
 const OPENPROJECT_SPRINT_STATUS = { planned: 'in_planning', active: 'active', closed: 'completed' };
 const OPENPROJECT_SPRINT_TITLE = { planned: 'In planning', active: 'Active', closed: 'Completed' };
 const sprintOf = (planning, item) => (item.scrum && planning.sprints.get(item.scrum.sprintId)) || null;
-const releaseOf = (planning, item) => (item.scrum && planning.releases.get(item.scrum.firstReleaseId)) || null;
+const itemReleaseIds = item => item.scrum?.releaseIds ?? (item.scrum?.firstReleaseId ? [item.scrum.firstReleaseId] : []);
+const releaseOf = (planning, item) => planning.releases.get(itemReleaseIds(item)[0]) || null;
 // Backlog rank as OpenProject's integer position: 1..n in rank order.
 function positions(items) {
   const ranked = items.filter(i => i.scrum && typeof i.scrum.backlogRank === 'number')
@@ -282,7 +409,10 @@ export const formatters = {
     const links = kanboardTaskLinks(items);
     return {
       board: { name: board.title },
-      columns: lists.map(l => ({ title: l.title })),
+      columns: lists.map(l => ({ title: l.title,
+        ...(l.wipLimit?.enabled && !l.wipLimit.soft && Number.isSafeInteger(l.wipLimit.value) && l.wipLimit.value > 0
+          ? { task_limit: l.wipLimit.value } : {}),
+      })),
       swimlanes: swimlanes.map(s => ({ name: s.title })),
       tasks: items.map((i, index) => ({
         id: index + 1,
@@ -319,9 +449,15 @@ export const formatters = {
   openproject: collected => {
     const { items, all } = pagingOf(collected);
     const ids = numericIds(all);
-    const blockers = blockersOf(all);
+    const relations = openProjectRelations(all, ids);
     const planning = planningIndex(collected);
     const ranks = positions(all);
+    if (collected.scoped) {
+      const sprintIds = new Set(all.map(item => item.scrum?.sprintId).filter(Boolean));
+      const releaseIds = new Set(all.flatMap(itemReleaseIds));
+      for (const id of planning.sprints.keys()) if (!sprintIds.has(id)) planning.sprints.delete(id);
+      for (const id of planning.releases.keys()) if (!releaseIds.has(id)) planning.releases.delete(id);
+    }
     const versions = [...planning.releases.values()].map(r => ({ _type: 'Version', id: r.number, name: r.name,
       ...(has(r.notes) ? { description: { raw: r.notes } } : {}),
       ...(r.plannedStart ? { startDate: day(r.plannedStart) } : {}), ...(r.plannedEnd ? { endDate: day(r.plannedEnd) } : {}),
@@ -332,45 +468,185 @@ export const formatters = {
       _links: { self: { href: `/api/v3/sprints/${sp.number}`, title: sp.name },
         status: { href: `urn:openproject-org:api:v3:sprints:status:${OPENPROJECT_SPRINT_STATUS[sp.state] || 'in_planning'}`,
           title: OPENPROJECT_SPRINT_TITLE[sp.state] || 'In planning' } } }));
-    const fieldNames = [...new Set(all.flatMap(i => Object.keys(i.customFields || {})))];
-    const fieldKey = name => `customField${fieldNames.indexOf(name) + 1}`;
+    const workFieldsByName = new Map(OPENPROJECT_WORK_FIELDS.map(field => [field.name, field]));
+    const workFieldOf = (item, name, value) => {
+      const field = workFieldsByName.get(name);
+      return field && !item.customFieldTypes?.[name] && validOpenProjectWorkValue(value, field.duration) ? field : null;
+    };
+    const textFieldsByName = new Map(Object.entries(OPENPROJECT_TEXT_FIELDS)
+      .map(([remote, { name, valid }]) => [name, { remote, valid }]));
+    const workPackageTextField = (item, name, value) => {
+      const field = textFieldsByName.get(name);
+      return !item.customFieldTypes?.[name] && field?.valid(value) ? field.remote : undefined;
+    };
+    const flagNames = new Map(Object.entries(OPENPROJECT_BOOLEAN_FIELDS).map(([remote, name]) => [name, remote]));
+    const flagOf = (name, value) => typeof value === 'boolean' ? flagNames.get(name) : undefined;
+    const dateNames = new Map(Object.entries(OPENPROJECT_DERIVED_DATES).map(([remote, name]) => [name, remote]));
+    const derivedDateOf = (item, name, value) => {
+      const remote = dateNames.get(name);
+      if (!remote || item.customFieldTypes?.[name] !== 'date' || !Number.isFinite(new Date(value).getTime())) return null;
+      return remote;
+    };
+    const isMilestoneMarker = (name, value) => name === OPENPROJECT_MILESTONE_FIELD && value === true;
+    const fieldNames = [...new Set(all.flatMap(item => Object.entries(item.customFields || {})
+      .filter(([name, value]) => !workFieldOf(item, name, value) && !workPackageTextField(item, name, value) && !derivedDateOf(item, name, value) && !flagOf(name, value) && !isMilestoneMarker(name, value))
+      .map(([name]) => name)))];
+    const choiceCatalogs = collected.openProjectChoiceCatalogs || [];
+    for (const { name } of choiceCatalogs) if (!fieldNames.includes(name)) fieldNames.push(name);
+    const commentKeys = new Map(all.flatMap(item => Object.entries(item.openProjectCommentKeys || {})));
+    const fieldKeys = new Map();
+    const pairs = new Map();
+    const usedKeys = new Set();
+    let nextFieldId = 1;
+    for (const name of fieldNames) {
+      const match = /^custom(Field|Comment)([1-9]\d{0,15})$/.exec(commentKeys.get(name));
+      const sourceId = match?.[2];
+      const id = pairs.get(sourceId) || nextFieldId++;
+      if (sourceId) pairs.set(sourceId, id);
+      let key = `custom${match?.[1] || 'Field'}${id}`;
+      if (usedKeys.has(key)) key = `customField${nextFieldId++}`;
+      usedKeys.add(key);
+      fieldKeys.set(name, key);
+    }
+    const fieldTypes = new Map(all.flatMap(item => Object.entries(item.customFieldTypes || {})));
+    for (const { name, type } of choiceCatalogs) if (!fieldTypes.has(name)) fieldTypes.set(name, type);
+    const schemaTypes = new Map([['date', 'DateTime'], ['openProjectDate', 'Date'], ['dropdown', 'CustomOption'], ['dropdownMultiSelect', '[]CustomOption'], ['openProjectFormattable', 'Formattable'], ['openProjectLink', 'Link'],
+      ['Integer', 'Integer'], ['Float', 'Float'], ['Boolean', 'Boolean'], ['String', 'String']]);
+    const linkedTypes = new Map([
+      ['users', 'User'], ['groups', 'User'], ['placeholder_users', 'User'],
+      ['versions', 'Version'], ['custom_field_items', 'CustomField::Hierarchy::Item'],
+      ['custom_options', 'CustomOption'],
+    ]);
+    const linkedTypesByField = new Map();
+    const hierarchyItems = new Map();
+    const noteLinkType = (name, type) => {
+      if (!linkedTypesByField.has(name)) linkedTypesByField.set(name, new Set());
+      linkedTypesByField.get(name).add(type);
+    };
+    for (const item of all) {
+      for (const name of item.openProjectHiddenPrincipalFields || []) noteLinkType(name, 'User');
+      for (const [name, links] of Object.entries(item.openProjectChoiceLinks || {})) {
+        for (const { href, title, weight, parent, label, short } of links) {
+          if (href) noteLinkType(name, linkedTypes.get(href.split('/')[3]));
+          const decimal = openProjectChoiceWeight(href, weight);
+          const parentHref = openProjectChoiceParent(href, parent);
+          const itemLabel = openProjectChoiceText(href, label);
+          const shortCode = openProjectChoiceText(href, short);
+          if (decimal !== undefined || weight === null || parentHref || itemLabel || shortCode) {
+            const previous = hierarchyItems.get(href);
+            hierarchyItems.set(href, { _type: 'HierarchyItem', label: itemLabel ?? previous?.label ?? title,
+              short: shortCode ?? previous?.short ?? null,
+              ...((decimal !== undefined || weight === null || previous?.weight !== undefined)
+                ? { weight: weight === null ? null : decimal ?? previous?.weight } : {}),
+              _links: { self: { href }, ...previous?._links, ...(parentHref ? { parent: { href: parentHref } } : {}) } });
+          }
+        }
+      }
+    }
+    const customFieldCatalogs = Object.fromEntries(choiceCatalogs.map(({ name, choices }) => {
+      noteLinkType(name, 'CustomField::Hierarchy::Item');
+      return [fieldKeys.get(name), choices.map(({ href, title, label, short, weight, parent }) => ({
+        _type: 'HierarchyItem', label: label || title, short: short ?? null, ...(weight !== undefined ? { weight } : {}),
+        _links: { self: { href, title }, ...(parent ? { parent: { href: parent } } : {}) },
+      }))];
+    }));
+    const choiceLink = ({ title, href }) => ({ title, ...(href ? { href } : {}) });
+    const schemas = Object.fromEntries(fieldNames.map(name => {
+      const fieldType = fieldTypes.get(name);
+      const candidates = linkedTypesByField.get(name);
+      const linkType = candidates?.size === 1 ? [...candidates][0] : undefined;
+      let type = schemaTypes.get(fieldType);
+      if (linkType && fieldType === 'dropdown') type = linkType;
+      if (linkType && fieldType === 'dropdownMultiSelect') type = `[]${linkType}`;
+      return [fieldKeys.get(name), { name, ...(type ? { type } : {}) }];
+    }));
     return {
+      ...(has(collected.board?.title) ? { _links: { self: { title: collected.board.title } } } : {}),
       _embedded: {
-        ...(fieldNames.length ? { schemas: [Object.fromEntries(fieldNames.map(name => [fieldKey(name), { name }]))] } : {}),
+        ...(fieldNames.length ? { schemas: [schemas] } : {}),
+        ...(choiceCatalogs.length ? { customFieldCatalogs } : {}),
+        ...(hierarchyItems.size ? { customFieldItems: [...hierarchyItems.values()] } : {}),
         ...(versions.length ? { versions } : {}),
         ...(sprints.length ? { sprints } : {}),
-        elements: items.map(i => ({
-          id: ids.get(i.cardId),
-          subject: i.title,
-          description: { raw: i.description },
-          dueDate: i.dueAt,
-          ...(has(i.startAt) ? { startDate: i.startAt } : {}),
-          ...(has(i.createdAt) ? { createdAt: i.createdAt } : {}),
-          ...(ranks.has(i.cardId) ? { position: ranks.get(i.cardId) } : {}),
-          // Hours spent as OpenProject's ISO 8601 duration, which parseOpenProject reads back.
-          ...(Number(i.spentTime) > 0 ? { spentTime: `PT${Math.round(Number(i.spentTime) * 100) / 100}H` } : {}),
-          ...Object.fromEntries(Object.entries(i.customFields || {}).map(([name, value]) => [fieldKey(name), value])),
-          _links: {
-            status: { title: i.listTitle },
-            ...(releaseOf(planning, i) ? { version: { href: `/api/v3/versions/${releaseOf(planning, i).number}`,
-              title: releaseOf(planning, i).name } } : {}),
-            ...(sprintOf(planning, i) ? { sprint: { href: `/api/v3/sprints/${sprintOf(planning, i).number}`,
-              title: sprintOf(planning, i).name } } : {}),
-            ...(has(i.owner) ? { assignee: { title: i.owner } } : {}),
-            ...(list(i.assignees).length ? { responsible: { title: i.assignees[0] } } : {}),
-            ...(has(i.creator) ? { author: { title: i.creator } } : {}),
-            ...(ids.has(i.parentCardId) ? { parent: { href: `/api/v3/work_packages/${ids.get(i.parentCardId)}` } } : {}),
-          },
-          // Comments as activities, and what the work package waits for as
-          // "blocked" relations from it, which the OpenProject import reads.
-          ...(list(i.comments).length || blockers.has(i.cardId) ? { _embedded: {
-            ...(list(i.comments).length ? { activities: i.comments.map(c => ({
-              _type: 'Activity::Comment', comment: { raw: c.text }, createdAt: c.date,
-              _links: { user: { title: c.author } } })) } : {}),
-            ...(blockers.has(i.cardId) ? { relations: blockers.get(i.cardId).map(on => ({ _type: 'Relation', type: 'blocked',
-              _links: { from: { href: `/api/v3/work_packages/${ids.get(i.cardId)}` }, to: { href: `/api/v3/work_packages/${ids.get(on)}` } } })) } : {}),
-          } } : {}),
-        })),
+        elements: items.map(i => {
+          const timeEntries = openProjectTimeEntries(i);
+          const customValues = {};
+          const customLinks = {};
+          const workPackageFields = {};
+          for (const [name, value] of Object.entries(i.customFields || {})) {
+            if (isMilestoneMarker(name, value)) continue;
+            const textField = workPackageTextField(i, name, value);
+            if (textField) {
+              if (OPENPROJECT_TEXT_FIELDS[textField].linked) customLinks[textField] = { title: value };
+              else workPackageFields[textField] = value;
+              continue;
+            }
+            const workField = workFieldOf(i, name, value);
+            if (workField) {
+              workPackageFields[workField.remote] = workField.duration ? `PT${Math.round(value * 3600)}S` : value;
+              continue;
+            }
+            const derivedDate = derivedDateOf(i, name, value);
+            if (derivedDate) {
+              workPackageFields[derivedDate] = day(value);
+              continue;
+            }
+            const flag = flagOf(name, value);
+            if (flag) {
+              workPackageFields[flag] = value;
+              continue;
+            }
+            const key = fieldKeys.get(name);
+            const type = fieldTypes.get(name);
+            if (type === 'dropdown') customLinks[key] = choiceLink(i.openProjectChoiceLinks?.[name]?.[0] || { title: value });
+            else if (type === 'dropdownMultiSelect' && Array.isArray(value)) customLinks[key] = i.openProjectChoiceLinks?.[name]?.map(choiceLink) || value.map(title => ({ title }));
+            else if (type === 'openProjectDate') {
+              if (Number.isFinite(new Date(value).getTime())) customValues[key] = day(value);
+            } else if (type === 'openProjectFormattable') customValues[key] = { raw: value };
+            else customValues[key] = value;
+          }
+          const sourceStatus = customLinks.status?.title;
+          return {
+            id: ids.get(i.cardId),
+            subject: i.title,
+            description: { raw: i.description },
+            ...(i.customFields?.[OPENPROJECT_MILESTONE_FIELD] === true
+              ? { date: day(i.dueAt) ?? null } : { dueDate: i.dueAt }),
+            ...(has(i.startAt) ? { startDate: i.startAt } : {}),
+            ...(has(i.createdAt) ? { createdAt: i.createdAt } : {}),
+            ...(has(i.modifiedAt) ? { updatedAt: i.modifiedAt } : {}),
+            ...(ranks.has(i.cardId) ? { position: ranks.get(i.cardId) } : {}),
+            // Hours spent as OpenProject's ISO 8601 duration, which parseOpenProject reads back.
+            ...(Number(i.spentTime) > 0 ? { spentTime: `PT${Math.round(Number(i.spentTime) * 10000) / 10000}H` } : {}),
+            ...workPackageFields,
+            ...customValues,
+            ...(sourceStatus && has(i.listTitle) && sourceStatus !== i.listTitle
+              ? { wekanListName: i.listTitle } : {}),
+            _links: {
+              status: { title: i.listTitle },
+              ...openProjectLabelLinks(i),
+              ...customLinks,
+              ...(releaseOf(planning, i) ? { version: { href: `/api/v3/versions/${releaseOf(planning, i).number}`,
+                title: releaseOf(planning, i).name } } : {}),
+              ...(itemReleaseIds(i).length ? { targetVersions: itemReleaseIds(i)
+                .map(id => planning.releases.get(id)).filter(Boolean)
+                .map(release => ({ href: `/api/v3/versions/${release.number}`, title: release.name })) } : {}),
+              ...(sprintOf(planning, i) ? { sprint: { href: `/api/v3/sprints/${sprintOf(planning, i).number}`,
+                title: sprintOf(planning, i).name } } : {}),
+              ...(has(i.owner) ? { assignee: { title: i.owner } } : {}),
+              ...(list(i.assignees).length ? { responsible: { title: i.assignees[0] } } : {}),
+              ...(has(i.creator) ? { author: { title: i.creator } } : {}),
+              ...(ids.has(i.parentCardId) ? { parent: { href: `/api/v3/work_packages/${ids.get(i.parentCardId)}` } } : {}),
+            },
+            // Comments and relations use the work package API shapes.
+            ...(timeEntries.length || list(i.watchers).length || list(i.comments).length || relations.has(i.cardId) ? { _embedded: {
+              ...(timeEntries.length ? { timeEntries } : {}),
+              ...(list(i.watchers).length ? { watchers: { elements: i.watchers.map(login => ({ login })) } } : {}),
+              ...(list(i.comments).length ? { activities: i.comments.map(openProjectActivity) } : {}),
+              ...(relations.has(i.cardId) ? { relations: relations.get(i.cardId) } : {}),
+            } } : {}),
+          };
+        }),
       },
     };
   },
@@ -384,7 +660,10 @@ export const formatters = {
   // Sprints and releases go out as each issue's iteration and milestone.
   gitlab: collected => {
     const planning = planningIndex(collected);
-    return collected.items.map(i => ({
+    const { items, offset } = pagingOf(collected);
+    return items.map((i, index) => ({
+      // A file-local ID identifies the row without inventing a GitLab issue number.
+      id: offset + index + 1,
       title: i.title,
       description: i.description,
       state: isClosed(i.listTitle) ? 'closed' : 'opened',
@@ -419,34 +698,85 @@ export const formatters = {
   // The issue keys and custom field names are counted over the whole board,
   // whichever page is written (models/lib/exportPaging.js).
   jira: collected => {
-    const { board, jiraEstimateMapping } = collected;
+    const { board, jiraEstimateMapping, jiraProjectVersions, jiraBoardLabels, jiraProjectSprints, jiraProjectComponents, jiraSprintSnapshots } = collected;
     const { items, all } = pagingOf(collected);
     const keys = new Map(all.map((item, idx) => [item.cardId, `WEKAN-${idx + 1}`]));
-    const fieldNames = [...new Set(all.flatMap(i => Object.keys(i.customFields || {})))];
+    const listNames = new Map((collected.lists || []).map(list => [list._id, list.title]));
+    const exportedListNames = new Set(all.map(item => item.listTitle));
+    const exportSnapshot = snapshot => {
+      const cards = snapshot.cards.flatMap(row => {
+        const cardId = keys.get(row.cardId), listId = listNames.get(row.listId);
+        return cardId && exportedListNames.has(listId) ? [{ ...row, cardId, listId }] : [];
+      });
+      return { ...snapshot, cards,
+        estimateCustomFieldId: snapshot.estimateSource === 'customField' ? 'jira-estimate' : null,
+        missingEstimates: cards.filter(row => row.estimate === null).length,
+        totalEstimate: cards.reduce((sum, row) => sum + (row.estimate ?? 0), 0),
+        ...(cards.length !== snapshot.cards.length ? { partial: true } : {}),
+      };
+    };
+    const referenced = new Set((jiraProjectSprints || []).map(sprint => sprint.id));
+    for (const item of all) for (const sprint of item.jiraPastSprints || []) referenced.add(sprint.id);
+    const snapshots = (jiraSprintSnapshots || []).filter(sprint => referenced.has(sprint.id)).map(sprint => ({
+      id: sprint.id, startSnapshot: exportSnapshot(sprint.startSnapshot), closeSnapshot: exportSnapshot(sprint.closeSnapshot),
+    }));
+    const isVoteCount = (name, value) => name === JIRA_VOTES_FIELD && Number.isSafeInteger(value) && value > 0;
+    const customFieldsOf = item => Object.entries(item.customFields || {}).filter(([name, value]) => !isVoteCount(name, value));
+    const fieldNames = [...new Set(all.flatMap(i => customFieldsOf(i).map(([name]) => name)))];
+    const versionLabel = label => label.startsWith(JIRA_AFFECTED_VERSION_PREFIX) && label.length > JIRA_AFFECTED_VERSION_PREFIX.length;
     const fieldKey = name => `customfield_${90000 + fieldNames.indexOf(name) + 1}`;
+    const sprintKey = jiraEstimateMapping?.estimateFieldId === 'customfield_90000' ? 'customfield_89999' : 'customfield_90000';
+    const names = Object.fromEntries(fieldNames.map(name => [fieldKey(name), name]));
+    const hasSprint = all.some(item => item.jiraSprint);
+    if (hasSprint) names[sprintKey] = 'Sprint';
+    const schema = {
+      ...(jiraEstimateMapping ? { [jiraEstimateMapping.estimateFieldId]: { type: 'number' } } : {}),
+      ...(hasSprint ? { [sprintKey]: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } } : {}),
+    };
     return {
-      board: { name: board.title },
+      board: { name: board.title, ...(jiraBoardLabels?.length ? { labels: jiraBoardLabels } : {}) },
       // The text below is WeKan's Markdown, not Jira's wiki markup: WeKan's
       // import keeps it as it is (models/lib/jiraWikiMarkup.js).
       wekanTextFormat: 'markdown',
+      ...(jiraProjectVersions?.length ? { jiraProjectVersions } : {}),
+      ...(jiraProjectSprints?.length ? { jiraProjectSprints } : {}),
+      ...(snapshots.length ? { wekanSprintSnapshots: snapshots } : {}),
+      ...(jiraProjectComponents?.length ? { jiraProjectComponents } : {}),
       ...(jiraEstimateMapping ? {
         wekanScrumMapping: { estimateFieldId: jiraEstimateMapping.estimateFieldId, estimateUnit: jiraEstimateMapping.estimateUnit },
-        schema: { [jiraEstimateMapping.estimateFieldId]: { type: 'number' } },
       } : {}),
-      ...(fieldNames.length ? { names: Object.fromEntries(fieldNames.map(name => [fieldKey(name), name])) } : {}),
+      ...(Object.keys(schema).length ? { schema } : {}),
+      ...(Object.keys(names).length ? { names } : {}),
       issues: items.map(i => ({
         key: keys.get(i.cardId),
+        ...(list(i.jiraPastSprints).length ? { wekanPastSprints: i.jiraPastSprints } : {}),
+        ...(list(i.jiraIssueHistory).length ? { changelog: {
+          histories: i.jiraIssueHistory.map(({ id, created, author, changes }) => ({
+            id, created, ...(author ? { author: { displayName: author } } : {}), items: changes,
+          })),
+        } } : {}),
+        ...(list(i.watchers).length ? { watchers: { watchers: i.watchers.map(name => ({ name })) } } : {}),
         fields: {
           summary: i.title,
           description: i.description,
           status: { name: i.listTitle, ...(i.jiraScrum?.statusCategory ? { statusCategory: i.jiraScrum.statusCategory } : {}) },
           ...(i.jiraScrum?.issuetype ? { issuetype: i.jiraScrum.issuetype } : {}),
           ...(i.jiraScrum?.fixVersions ? { fixVersions: i.jiraScrum.fixVersions } : {}),
+          ...(i.jiraSprint ? { [sprintKey]: [i.jiraSprint] } : {}),
           ...(i.jiraEstimate || {}),
-          labels: i.labels,
+          labels: list(i.labels).filter(label => !versionLabel(label)),
+          versions: list(i.labels).filter(versionLabel).map(label => ({ name: label.slice(JIRA_AFFECTED_VERSION_PREFIX.length) })),
+          ...(isVoteCount(JIRA_VOTES_FIELD, i.customFields?.[JIRA_VOTES_FIELD]) || list(i.voters).length
+            ? { votes: {
+              votes: Math.max(isVoteCount(JIRA_VOTES_FIELD, i.customFields?.[JIRA_VOTES_FIELD])
+                ? i.customFields[JIRA_VOTES_FIELD] : 0, list(i.voters).length),
+              ...(list(i.voters).length ? { voters: i.voters.map(name => ({ name })) } : {}),
+            } } : {}),
           duedate: i.dueAt,
           ...(Object.keys(i.timetracking || {}).length ? { timetracking: i.timetracking } : {}),
+          worklog: jiraWorklogs(i),
           ...(has(i.createdAt) ? { created: i.createdAt } : {}),
+          ...(has(i.modifiedAt) ? { updated: i.modifiedAt } : {}),
           ...(has(i.owner) ? { assignee: { name: i.owner } } : {}),
           ...(has(i.requestedBy || i.creator) ? { reporter: { displayName: i.requestedBy || i.creator } } : {}),
           ...(keys.has(i.parentCardId) ? { parent: { key: keys.get(i.parentCardId) } } : {}),
@@ -464,7 +794,7 @@ export const formatters = {
             fields: { summary: x.title, status: { statusCategory: { key: x.done ? 'done' : 'new' } } } })) } : {}),
           ...(list(i.comments).length ? { comment: { comments: i.comments.map(c => ({
             body: c.text, author: { name: c.author }, created: c.date })) } } : {}),
-          ...Object.fromEntries(Object.entries(i.customFields || {}).map(([name, value]) => [fieldKey(name), value])),
+          ...Object.fromEntries(customFieldsOf(i).map(([name, value]) => [fieldKey(name), value])),
         },
       })),
     };
@@ -472,51 +802,62 @@ export const formatters = {
   // Asana tasks (sections become the board columns).
   // A task's dependencies are what it waits for, as the Asana import reads
   // them (models/lib/externalParsers.js parseAsana): over the whole board.
-  asana: collected => { const { items, all } = pagingOf(collected); const blockers = blockersOf(all); return {
-    data: items.map(i => ({
-      ...(blockers.has(i.cardId) ? { dependencies: blockers.get(i.cardId).map(gid => ({ gid })) } : {}),
-      gid: i.cardId,
-      name: i.title,
-      notes: i.description,
-      completed: isClosed(i.listTitle),
-      ...(isClosed(i.listTitle) && has(i.endAt) ? { completed_at: i.endAt } : {}),
-      due_on: i.dueAt,
-      // Asana's time tracking, in minutes - what parseAsana reads back.
-      ...(Number(i.spentTime) > 0 ? { actual_time_minutes: Math.round(Number(i.spentTime) * 60) } : {}),
-      ...(has(i.startAt) ? { start_on: i.startAt } : {}),
-      ...(has(i.createdAt) ? { created_at: i.createdAt } : {}),
-      ...(has(i.owner) ? { assignee: { name: i.owner } } : {}),
-      ...(has(i.parentCardId) ? { parent: { gid: i.parentCardId } } : {}),
-      memberships: [{ section: { name: i.listTitle } }],
-      tags: i.labels.map(name => ({ name })),
-      ...(Object.keys(i.customFields || {}).length ? { custom_fields: Object.entries(i.customFields).map(([name, value]) =>
-        (typeof value === 'number' ? { name, number_value: value } : { name, text_value: Array.isArray(value) ? value.join(', ') : String(value) })) } : {}),
-      ...(checklistItems(i).length ? { subtasks: checklistItems(i).map(x => ({ name: x.title, completed: Boolean(x.done) })) } : {}),
-      ...(list(i.comments).length ? { stories: i.comments.map(c => ({
-        resource_subtype: 'comment_added', text: c.text, created_by: { name: c.author }, created_at: c.date })) } : {}),
-    })),
-  }; },
+  asana: collected => {
+    const { items, all } = pagingOf(collected);
+    const blockers = blockersOf(all);
+    const scopedIds = collected.scoped ? new Set(all.map(item => item.cardId)) : null;
+    return {
+      data: items.map(i => ({
+        ...(blockers.has(i.cardId) ? { dependencies: blockers.get(i.cardId).map(gid => ({ gid })) } : {}),
+        gid: i.cardId,
+        name: i.title,
+        notes: i.description,
+        completed: isClosed(i.listTitle),
+        ...(isClosed(i.listTitle) && has(i.endAt) ? { completed_at: i.endAt } : {}),
+        due_on: i.dueAt,
+        // Asana's time tracking, in minutes - what parseAsana reads back.
+        ...(Number(i.spentTime) > 0 ? { actual_time_minutes: Math.round(Number(i.spentTime) * 60) } : {}),
+        ...(has(i.startAt) ? { start_on: i.startAt } : {}),
+        ...(has(i.createdAt) ? { created_at: i.createdAt } : {}),
+        ...(has(i.owner) ? { assignee: { name: i.owner } } : {}),
+        ...(has(i.parentCardId) && (!scopedIds || scopedIds.has(i.parentCardId)) ? { parent: { gid: i.parentCardId } } : {}),
+        memberships: [{ section: { name: i.listTitle } }],
+        tags: i.labels.map(name => ({ name })),
+        ...(Object.keys(i.customFields || {}).length ? { custom_fields: Object.entries(i.customFields).map(([name, value]) =>
+          (typeof value === 'number' ? { name, number_value: value } : { name, text_value: Array.isArray(value) ? value.join(', ') : String(value) })) } : {}),
+        ...(checklistItems(i).length ? { subtasks: checklistItems(i).map(x => ({ name: x.title, completed: Boolean(x.done) })) } : {}),
+        ...(list(i.comments).length ? { stories: i.comments.map(c => ({
+          resource_subtype: 'comment_added', text: c.text, created_by: { name: c.author }, created_at: c.date })) } : {}),
+      })),
+    };
+  },
   // ZenKit-style export (stages + items), the adapter shape the importer reads.
-  zenkit: ({ board, lists, items }) => ({
-    title: board.title,
-    stages: lists.map(l => ({ name: l.title })),
-    items: items.map(i => ({
-      id: i.cardId,
-      title: i.title,
-      description: i.description,
-      stage_name: i.listTitle,
-      due: i.dueAt,
-      tags: i.labels,
-      ...(has(i.startAt) ? { start: i.startAt } : {}),
-      ...(has(i.createdAt) ? { created_at: i.createdAt } : {}),
-      ...(has(i.parentCardId) ? { parent_id: i.parentCardId } : {}),
-      ...(has(i.owner) || list(i.assignees).length ? { assignees: [i.owner, ...list(i.assignees)].filter(has) } : {}),
-      ...(Object.keys(i.customFields || {}).length ? { fields: i.customFields } : {}),
-      ...(list(i.checklists).length ? { checklists: i.checklists.map(c => ({
-        name: c.title, items: list(c.items).map(x => ({ text: x.title, checked: Boolean(x.done) })) })) } : {}),
-      ...(list(i.comments).length ? { comments: i.comments.map(c => ({ text: c.text, author: c.author, date: c.date })) } : {}),
-    })),
-  }),
+  zenkit: collected => {
+    const { board, lists, scoped } = collected;
+    const { items, all } = pagingOf(collected);
+    const cardIds = scoped ? new Set(all.map(item => item.cardId)) : null;
+    const listIds = scoped ? new Set(all.map(item => item.listId)) : null;
+    return {
+      title: board.title,
+      stages: lists.filter(stage => !listIds || listIds.has(stage._id)).map(l => ({ name: l.title })),
+      items: items.map(i => ({
+        id: i.cardId,
+        title: i.title,
+        description: i.description,
+        stage_name: i.listTitle,
+        due: i.dueAt,
+        tags: i.labels,
+        ...(has(i.startAt) ? { start: i.startAt } : {}),
+        ...(has(i.createdAt) ? { created_at: i.createdAt } : {}),
+        ...(has(i.parentCardId) && (!cardIds || cardIds.has(i.parentCardId)) ? { parent_id: i.parentCardId } : {}),
+        ...(has(i.owner) || list(i.assignees).length ? { assignees: [i.owner, ...list(i.assignees)].filter(has) } : {}),
+        ...(Object.keys(i.customFields || {}).length ? { fields: i.customFields } : {}),
+        ...(list(i.checklists).length ? { checklists: i.checklists.map(c => ({
+          name: c.title, items: list(c.items).map(x => ({ text: x.title, checked: Boolean(x.done) })) })) } : {}),
+        ...(list(i.comments).length ? { comments: i.comments.map(c => ({ text: c.text, author: c.author, date: c.date })) } : {}),
+      })),
+    };
+  },
   // Markdown "task list" kanban - the convention several markdown-kanban tools
   // use (Obsidian Kanban and similar): `## List name` headings, `- [ ]`/`- [x]`
   // items underneath, indented continuation lines as the item's description.

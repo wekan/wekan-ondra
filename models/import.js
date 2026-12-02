@@ -1,3 +1,4 @@
+import { pruneImportDocument } from './lib/importParts';
 import { validateImportSourceShape } from './lib/importSourceShape';
 import { requireBoardMutation } from '/models/lib/boardMutationGuard';
 import { Meteor } from 'meteor/meteor';
@@ -95,8 +96,11 @@ Meteor.methods({
     check(data.csvMapping, Match.Maybe(Match.Where(isCsvMappingShape)));
     // The sign-in for the attachment files of a Jira, Deck, OpenProject, Asana
     // or GitLab import (models/lib/importAttachmentAuth.js): used for this
-    // import's downloads only, never stored or logged.
+    // import's downloads. API imports can opt in to retaining the sign-in for
+    // List Sync setup. Credentials are never logged.
     check(data.attachmentAuth, Match.Maybe(Match.Where(isAttachmentAuthShape)));
+    check(data.apiImportProject, Match.Optional(String));
+    check(data.rememberSyncCredential, Match.Optional(Boolean));
     // An upload streamed to the local disk (server/routes/importUpload.js):
     // the file is read from there instead of `board`.
     check(data.uploadId, Match.Maybe(Match.Where(id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id))));
@@ -136,6 +140,7 @@ Meteor.methods({
         return require('/models/lib/jiraMembersMapper').jiraGetMembersToMap(board);
       }
     }
+    if (importSource === 'openproject') pruneImportDocument(board, data.importFields, importSource);
     try { validateImportSourceShape(importSource, board); }
     catch (error) { throw new Meteor.Error('invalid-import-format', error.message); }
     let creator;
@@ -576,12 +581,15 @@ Meteor.methods({
       case 'basecamp':
       case 'googletasks':
       case 'todoistapi':
+      case 'linearapi':
+      case 'clickupapi':
+      case 'redmineapi':
       case 'googlekeep':
         // What server/apiImport.js fetched from the service's API (or that JSON
         // pasted) - see models/lib/<key>ApiFormat.js.
         check(board, Object);
         try {
-          importedBoard = EXTERNAL_PARSERS[importSource](importedBoard);
+          importedBoard = EXTERNAL_PARSERS[importSource](importedBoard, data.importFields);
         } catch (error) {
           throw new Meteor.Error('invalid-import-format', error.message);
         }
@@ -770,14 +778,23 @@ Meteor.methods({
       }
     }
     if (Meteor.isServer) {
+      if (['jira', 'openproject'].includes(importSource) && data.attachmentAuth?.url && data.apiImportProject) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth.url, data.apiImportProject);
+      }
       const replaceId = await replaceableBoardId(this.userId, currentBoard);
       const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource, creator,
         execute: () => creator.create(importedBoard, replaceId) });
-      return await withDeadline(
+      const boardId = await withDeadline(
         tracked.promise,
         importDeadlineFor(importDeadlineMs(), importedBoard),
         () => { tracked.abort(); return new Meteor.Error('import-timeout', 'Import took too long and was aborted'); },
       );
+      if (boardId && data.rememberSyncCredential && creator.importSyncSource) {
+        const { rememberImportSyncCredential } = require('/server/lib/importSyncCredentials');
+        await rememberImportSyncCredential(boardId, this.userId, creator.importSyncSource, data.attachmentAuth);
+      }
+      return boardId;
     }
     return await creator.create(importedBoard, await replaceableBoardId(this.userId, currentBoard));
   },
@@ -788,7 +805,7 @@ Meteor.methods({
   // used - a swimlane below that swimlane, a list after that list, a card below
   // that card. The document is the same one the export writes, and `fields` is
   // the same selection popup; on this side it means what to BRING IN.
-  async importScoped(target, doc, fields) {
+  async importScoped(target, doc, fields, attachmentAuth, peopleOptions) {
     check(target, Object);
     check(target.boardId, String);
     check(target.swimlaneId, Match.Maybe(String));
@@ -796,6 +813,12 @@ Meteor.methods({
     check(target.cardId, Match.Maybe(String));
     check(doc, Object);
     check(fields, Match.Maybe([String]));
+    const { isAttachmentAuthShape } = require('./lib/importAttachmentAuth');
+    check(attachmentAuth, Match.Maybe(Match.Where(isAttachmentAuthShape)));
+    check(peopleOptions, Match.Maybe(Match.OneOf(Boolean, {
+      preview: Match.Optional(Boolean),
+      mapping: Match.Optional([{ source: String, userId: String }]),
+    })));
     // Keep the scoped sibling explicit too. Board helpers are authorization
     // checks for an authenticated user; they are not an authentication guard.
     if (!this.userId) {
@@ -808,14 +831,64 @@ Meteor.methods({
     const board = await ReactiveCache.getBoard(target.boardId);
     if (!board) throw new Meteor.Error('board-not-found', 'Board not found');
     requireBoardMutation(userId, board, 'importScoped', Meteor);
+    if (peopleOptions && typeof peopleOptions === 'object' && !board.hasAdmin(userId)) {
+      throw new Meteor.Error('error-notAuthorized');
+    }
     if (doc._format && doc._format !== 'wekan-board-1.0.0') {
       throw new Meteor.Error('invalid-format', `Unknown export format: ${doc._format}`);
     }
 
     if (!Meteor.isServer) return null;
     const { ScopedImporter } = require('./server/scopedImporter');
-    const safeDoc = sanitizeImported(doc, 'wekan-scoped', this);
-    const importer = new ScopedImporter(target, safeDoc, {
+    let parsedFile = null;
+    try {
+      if (typeof doc.excelBase64 === 'string') {
+        const { readExcelBoards } = require('/server/lib/excelBoardWorkbook');
+        const { importHeaderNames } = require('/server/lib/importHeaderNames');
+        const { parseScopedExcel } = require('./lib/csvImportMapping');
+        const translations = await importHeaderNames();
+        parsedFile = { format: 'excel', document: parseScopedExcel(await readExcelBoards(doc.excelBase64, translations), translations) };
+      } else if (typeof doc.text === 'string') {
+        if (doc.scopedTextFormat === 'opml') parsedFile = { format: 'opml', document: require('/server/lib/opmlImport').parseOpml(doc.text) };
+        if (doc.scopedTextFormat === 'leo') parsedFile = { format: 'leo', document: require('/server/lib/leoImport').parseLeo(doc.text) };
+        if (doc.scopedTextFormat === 'csv') {
+          const { importHeaderNames } = require('/server/lib/importHeaderNames');
+          const { parseScopedCsv } = require('./lib/csvImportMapping');
+          parsedFile = { format: 'csv', document: parseScopedCsv(doc.text, await importHeaderNames()) };
+        }
+      }
+    } catch (error) {
+      throw new Meteor.Error('invalid-import-format', error.message);
+    }
+    const safeDoc = sanitizeImported(parsedFile?.document ?? doc, 'scoped', this);
+    const { scopedExternalDocument } = require('./lib/scopedExternalImport');
+    const mappedUserId = peopleOptions === true && board.isActiveMember(userId) ? userId : undefined;
+    const peopleMapping = peopleOptions?.mapping?.filter(row => board.isActiveMember(row.userId));
+    let scopedDoc;
+    try {
+      const selected = field => !fields?.length || fields.includes(field);
+      scopedDoc = scopedExternalDocument(safeDoc, {
+        parsedFileFormat: parsedFile?.format,
+        includeScrum: selected('scrum'),
+        includeSubtasks: selected('subtasks'),
+        includeDependencies: selected('dependencies'),
+        includePeople: selected('people'),
+        includeLabels: selected('labels'),
+        includeCustomFields: selected('custom-fields'),
+        includeDates: selected('dates'),
+        mappedUserId,
+        peopleMapping,
+        previewPeople: peopleOptions?.preview === true,
+        includeLists: !target.cardId,
+      });
+    }
+    catch (error) { throw new Meteor.Error('invalid-import-format', error.message); }
+    if (peopleOptions?.preview) return scopedDoc !== safeDoc ? scopedDoc.people || [] : [];
+    const importer = new ScopedImporter(target, scopedDoc, {
+      externalSource: scopedDoc !== safeDoc ? scopedDoc.externalSource : null,
+      attachmentAuth,
+      mappedUserId,
+      peopleMapping,
       userId,
       fields,
       source: 'method:importScoped',

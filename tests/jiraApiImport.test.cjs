@@ -1,0 +1,435 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+for (const cloud of [true, false]) {
+  test(`Jira ${cloud ? 'Cloud' : 'Data Center'} lists projects and reads all search pages`, async () => {
+    const client = await import('../models/lib/apiImport/jira.js');
+    const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://example.test/jira',
+      token: 'fake-token', ...(cloud ? { username: 'test@example.test' } : {}) };
+    const request = async (url, { headers }) => {
+      const { pathname, searchParams } = new URL(url);
+      assert.ok(!url.includes(credentials.token));
+      assert.equal(headers.Authorization, cloud
+        ? 'Basic ' + Buffer.from('test@example.test:fake-token').toString('base64') : 'Bearer fake-token');
+      const project = { key: 'DEMO', name: 'Demo' };
+      if (pathname.endsWith('/project/search')) return { values: [project], isLast: true, startAt: 0 };
+      if (pathname.endsWith('/project')) return [project];
+      if (pathname.endsWith('/versions')) return [{ id: '32', name: 'Unassigned release' }];
+      if (pathname.endsWith('/components')) return [{ id: '41', name: 'Unassigned component' }];
+      if (pathname.endsWith('/agile/1.0/board')) {
+        return { startAt: 0, isLast: true, values: [{ id: 8 }] };
+      }
+      if (pathname.endsWith('/board/8/sprint')) {
+        return { startAt: 0, isLast: true, values: [{ id: 82, originBoardId: 8, name: 'Future sprint', state: 'future' }] };
+      }
+      if (pathname.endsWith('/remotelink')) return [{ object: { title: 'Build', url: 'https://ci.example.test/build' } }];
+      if (pathname.endsWith('/watchers')) {
+        if (pathname.includes('DEMO-2')) throw Object.assign(new Error('Forbidden'), { status: 403 });
+        return { watchers: [{ accountId: 'person1', name: 'person1' }] };
+      }
+      if (pathname.endsWith('/votes')) {
+        return pathname.includes('DEMO-1') ? { votes: 2, voters: [{ name: 'voter1' }] } : { votes: 2 };
+      }
+      assert.equal(searchParams.get('jql'), 'project = "DEMO" ORDER BY key ASC');
+      assert.equal(searchParams.get('fields'), '*all');
+      const next = searchParams.has('nextPageToken') || searchParams.get('startAt') === '1';
+      const issues = [{ key: next ? 'DEMO-2' : 'DEMO-1', fields: { project, watches: { watchCount: 1 }, votes: { votes: 2 } } }];
+      return cloud
+        ? { issues, isLast: next, nextPageToken: 'cursor' }
+        : { issues, startAt: next ? 1 : 0, total: 2 };
+    };
+    assert.deepEqual(await client.list(credentials, request), [{ id: 'DEMO', name: 'Demo' }]);
+    const result = await client.fetch(credentials, 'DEMO', request);
+    assert.deepEqual(result.jiraProjectVersions.map(row => row.name), ['Unassigned release']);
+    assert.deepEqual(result.jiraProjectSprints.map(row => row.name), ['Future sprint']);
+    assert.deepEqual(result.board.labels, ['Unassigned component']);
+    assert.deepEqual(result.issues.map(issue => issue.key), ['DEMO-1', 'DEMO-2']);
+    const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+    assert.deepEqual(jiraIssueExtras(result.issues[0]).watchers, ['person1']);
+    assert.deepEqual(jiraIssueExtras(result.issues[1]).watchers, []);
+    assert.deepEqual(jiraIssueExtras(result.issues[0]).voters, ['voter1']);
+    assert.deepEqual(jiraIssueExtras(result.issues[1]).voters, []);
+    assert.equal(jiraIssueExtras(result.issues[1]).custom_fields['Jira votes'], 2);
+    assert.deepEqual(jiraIssueExtras(result.issues[0]).remoteLinks, [{ title: 'Build', url: 'https://ci.example.test/build' }]);
+    await assert.rejects(client.fetch(credentials, 'DEMO" OR project=OTHER', () => assert.fail('Made request')), /Choose/);
+  });
+}
+
+test('Jira rejects repeat search cursors and incomplete Data Center pages', async () => {
+  const client = await import('../models/lib/apiImport/jira.js');
+  await assert.rejects(client.fetch({ url: 'https://jira.atlassian.net', username: 'x', token: 'x' }, 'DEMO',
+    async () => ({ issues: [], isLast: false, nextPageToken: 'same' })), /repeating/);
+  await assert.rejects(client.fetch({ url: 'https://jira.example.test', token: 'x' }, 'DEMO',
+    async () => ({ issues: [], startAt: 0, total: 1 })), /Incomplete/);
+});
+
+test('Jira follows truncated comments and worklogs, honoring the comment selection', async () => {
+  const client = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://example.test', token: 'fixture' };
+  const calls = [];
+  const request = async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/search')) return { total: 1, startAt: 0, issues: [{ key: 'DEMO-1', fields: {
+      comment: { total: 2, comments: [{ id: '1' }] }, worklog: { total: 2, worklogs: [{ id: '1' }] },
+      watches: { watchCount: 1 },
+    } }] };
+    if (pathname.endsWith('/versions') || pathname.endsWith('/components') || pathname.endsWith('/agile/1.0/board')) {
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    }
+    if (pathname.endsWith('/watchers') || pathname.endsWith('/remotelink')) {
+      calls.push(pathname.split('/').at(-1));
+      throw Object.assign(new Error('Not found'), { status: 404 });
+    }
+    const key = pathname.endsWith('/comment') ? 'comments' : 'worklogs';
+    calls.push(key);
+    const offset = Number(searchParams.get('startAt'));
+    return { total: 2, startAt: offset, [key]: [{ id: String(offset + 1) }] };
+  };
+  const full = await client.fetch(credentials, 'DEMO', request);
+  assert.equal(full.issues[0].fields.comment.comments.length, 2);
+  assert.equal(full.jiraProjectVersionsUnavailable, true);
+  assert.equal(full.jiraProjectSprintsUnavailable, true);
+  assert.equal(full.jiraProjectComponentsUnavailable, true);
+  assert.equal(full.issues[0].fields.worklog.worklogs.length, 2);
+  assert.deepEqual(calls, ['comments', 'comments', 'worklogs', 'worklogs', 'watchers', 'remotelink']);
+  calls.length = 0;
+  await client.fetch(credentials, 'DEMO', request, ['dates']);
+  assert.deepEqual(calls, ['worklogs', 'worklogs']);
+});
+
+test('Jira Sync paginates public comments and checks project, issue and comment scope', async () => {
+  const { readJiraSyncComments } = await import('../models/lib/apiImport/jira.js');
+  const { parseJira } = await import('../models/lib/externalParsers.js');
+  const issues = [
+    { key: 'DEMO-1', fields: { security: null } },
+    { key: 'DEMO-2', fields: { security: { id: '1000' } } },
+  ];
+  const calls = [];
+  const get = async path => {
+    calls.push(path);
+    if (path === '/rest/api/3/project/DEMO') return { key: 'DEMO', projectTypeKey: 'software' };
+    const { pathname, searchParams } = new URL(path, 'https://example.test');
+    assert.equal(pathname, '/rest/api/3/issue/DEMO-1/comment');
+    const startAt = Number(searchParams.get('startAt'));
+    const comments = startAt === 0 ? [{ id: '101', body: { type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Public note' }] },
+    ] }, author: { displayName: 'Alice' }, created: '2026-11-30T00:00:00Z' }] : [
+      { id: '102', body: 'Private', visibility: { type: 'role' } },
+      { id: '103', body: 'Internal', jsdPublic: false },
+    ];
+    return { startAt, total: 3, comments };
+  };
+  const synced = parseJira(await readJiraSyncComments(get, 3, 'DEMO', { issues }));
+  assert.equal(calls.length, 3);
+  assert.deepEqual(synced.tasks[0].comments, [{
+    externalId: 'jira:101', text: 'Public note', authorName: 'Alice', date: '2026-11-30T00:00:00Z',
+  }]);
+  assert.deepEqual(synced.tasks[1].comments, []);
+  await assert.rejects(readJiraSyncComments(async () => ({ key: 'DEMO', projectTypeKey: 'unknown' }),
+    3, 'DEMO', { issues }), /Software, Business or Service Management/);
+  await assert.rejects(readJiraSyncComments(get, 3, 'DEMO', { issues: [{ key: 'OTHER-1' }] }), /Unexpected/);
+  await assert.rejects(readJiraSyncComments(async path => path.includes('/project/')
+    ? { key: 'DEMO', projectTypeKey: 'business' }
+    : { startAt: 0, total: 1, comments: [{ id: 'bad' }] }, 2, 'DEMO', { issues }), /Invalid Jira comment ID/);
+});
+
+test('Jira Cloud confirms a pending comment only through a unique delivery marker', async () => {
+  const { readJiraSyncComments } = await import('../models/lib/apiImport/jira.js');
+  const { parseJira } = await import('../models/lib/externalParsers.js');
+  const { planIssueComments } = require('../models/lib/listSyncIssueDetails.js');
+  const id = '12345678-1234-4123-8123-123456789012';
+  const publicRemote = { id: '93', body: 'The comment', properties: [{ key: 'wekan.comment.delivery', value: { id } }] };
+  const result = await readJiraSyncComments(async path => {
+    if (path.includes('/project/')) return { key: 'DEMO', projectTypeKey: 'business' };
+    assert.equal(new URL(path, 'https://example.test').searchParams.get('expand'), 'properties');
+    return { startAt: 0, total: 1, comments: [publicRemote] };
+  }, 3, 'DEMO', { issues: [{ key: 'DEMO-1', fields: { security: null } }] }, true);
+  const [task] = parseJira(result).tasks;
+  const local = { _id: 'local', jiraCommentDeliveryId: id };
+  const duplicate = { _id: 'copy', syncCommentId: 'jira:93' };
+  assert.deepEqual(planIssueComments(task, [local, duplicate], 'jira'), {
+    insertComments: [], updateComments: [], removeComments: [duplicate],
+    confirmedDeliveries: [{ comment: local, remoteId: 'jira:93' }],
+  });
+  task.comments.push({ ...task.comments[0], externalId: 'jira:94' });
+  assert.equal(planIssueComments(task, [local], 'jira').confirmedDeliveries, undefined);
+});
+
+test('Jira Sync reads only explicitly public Service Management request comments', async () => {
+  const { readJiraSyncComments } = await import('../models/lib/apiImport/jira.js');
+  const { parseJira } = await import('../models/lib/externalParsers.js');
+  const scope = { issues: [{ key: 'DESK-1', fields: { security: null } }] };
+  const getProject = { key: 'DESK', projectTypeKey: 'service_desk' };
+  const get = async path => {
+    if (path === '/rest/api/3/project/DESK') return getProject;
+    const { pathname, searchParams } = new URL(path, 'https://example.test');
+    assert.equal(pathname, '/rest/servicedeskapi/request/DESK-1/comment');
+    assert.equal(searchParams.get('public'), 'true');
+    assert.equal(searchParams.get('internal'), 'false');
+    const start = Number(searchParams.get('start'));
+    if (start === 0) return {
+      start, isLastPage: false,
+      values: [{ id: '101', public: false, body: 'Internal' }, { id: '102', body: 'Unknown' }],
+      _links: { next: 'https://example.test/private' },
+    };
+    assert.equal(start, 2);
+    return { start, isLastPage: true, values: [{ id: '103', public: true, body: 'Customer reply',
+      created: { iso8601: '2026-11-30T00:00:00Z' } }] };
+  };
+  const result = parseJira(await readJiraSyncComments(get, 3, 'DESK', scope));
+  assert.deepEqual(result.tasks[0].comments, [{
+    externalId: 'jira:103', text: 'Customer reply', authorName: undefined, date: '2026-11-30T00:00:00Z',
+  }]);
+  const missing = Object.assign(new Error('Not found'), { status: 404 });
+  const mixed = await readJiraSyncComments(async path => {
+    if (path.includes('/request/DESK-2/')) throw missing;
+    return get(path);
+  }, 3, 'DESK', { issues: [...scope.issues, { key: 'DESK-2', fields: {} }] });
+  assert.equal(parseJira(mixed).tasks[1].comments, undefined);
+  await assert.rejects(readJiraSyncComments(async path => {
+    if (path.includes('start=2')) throw missing;
+    return get(path);
+  }, 3, 'DESK', scope), error => error === missing);
+  await assert.rejects(readJiraSyncComments(async path => path.includes('/project/') ? getProject :
+    { start: 0, isLastPage: false, values: [] }, 2, 'DESK', scope), /Incomplete/);
+});
+
+test('Jira voter lookup distinguishes an empty vote from unavailable identities', async () => {
+  const { readJiraIssueVoters } = await import('../models/lib/jiraIssueVoters.js');
+  const lookup = get => readJiraIssueVoters(get, 3, 'DEMO-1');
+  assert.deepEqual(await lookup(async path => {
+    assert.equal(path, '/rest/api/3/issue/DEMO-1/votes');
+    return { votes: 0, voters: [] };
+  }), []);
+  assert.equal(await lookup(async () => ({ votes: 2 })), undefined);
+  for (const status of [403, 404]) {
+    assert.equal(await lookup(async () => { throw Object.assign(new Error('Unavailable'), { status }); }), undefined);
+  }
+  await assert.rejects(lookup(async () => { throw Object.assign(new Error('Rate limited'), { status: 429 }); }), /Rate limited/);
+});
+
+test('Jira voter snapshot accepts only complete lists with distinct identities', async () => {
+  const { readJiraVoterSnapshot } = await import('../models/lib/jiraIssueVoters.js');
+  const lookup = result => readJiraVoterSnapshot(async () => result, 2, 'DEMO-1');
+  const voters = [{ accountId: 'id-1' }, { name: 'voter2' }];
+  assert.deepEqual(await lookup({ votes: 2, voters }), voters);
+  assert.deepEqual(await lookup({ votes: 0, voters: [] }), []);
+  for (const result of [{ votes: 0 }, { votes: 3, voters }, { voters }, { votes: 2, voters: [voters[0], voters[0]] },
+    { votes: 1, voters: [{ displayName: 'Name' }] }]) {
+    assert.equal(await lookup(result), undefined);
+  }
+});
+
+test('Jira voter sync checks issue scope before requesting unrestricted snapshots', async () => {
+  const { readJiraSyncVoters } = await import('../models/lib/jiraIssueVoters.js');
+  const issue = { key: 'DEMO-1', fields: {} };
+  const makeRequest = async path => {
+    assert.equal(path, '/rest/api/3/issue/DEMO-1/votes');
+    return { votes: 1, voters: [{ accountId: 'voter' }] };
+  };
+  assert.deepEqual(await readJiraSyncVoters(makeRequest, 3, 'DEMO',
+    [issue, { key: 'DEMO-2', fields: { security: { id: '1' } } }]),
+  new Map([['DEMO-1', [{ accountId: 'voter' }]]]));
+  for (const bad of [{ key: 'OTHER-1' }, { key: 'demo-1' }, { key: 'DEMO-2/../DEMO-1' }]) {
+    await assert.rejects(readJiraSyncVoters(() => assert.fail('Made request'), 3, 'DEMO', [issue, bad]), /Unexpected Jira voter/);
+  }
+});
+
+test('Jira voter sync maps only unambiguous active members', async () => {
+  const { jiraSyncVoterMembers } = await import('../models/lib/jiraSyncVoterMembers.js');
+  const members = ['a', 'b', 'c', 'd'].map(userId => ({ userId, isActive: userId !== 'd' }));
+  const users = [
+    { _id: 'a', username: 'alice', emails: [{ address: 'alice@example.test', verified: true }] },
+    { _id: 'b', username: 'bob', emails: [{ address: 'shared@example.test', verified: true }] },
+    { _id: 'c', username: 'carol', emails: [{ address: 'shared@example.test', verified: true },
+      { address: 'unverified@example.test' }] },
+    { _id: 'd', username: 'disabled', emails: [{ address: 'disabled@example.test', verified: true }] },
+    { _id: 'e', username: 'nonmember' },
+  ];
+  const unmappable = [{ displayName: 'alice' }, { accountId: 'alice' }, { emailAddress: 'unverified@example.test' },
+    { emailAddress: 'shared@example.test' }, { name: 'disabled' }, { name: 'nonmember' }];
+  assert.deepEqual(jiraSyncVoterMembers(unmappable, members, users, false), []);
+  assert.deepEqual(jiraSyncVoterMembers([{ name: 'alice', emailAddress: 'shared@example.test' }], members, users, false), []);
+  assert.deepEqual(jiraSyncVoterMembers([{ name: 'alice' }, { emailAddress: 'ALICE@example.test' }, { name: 'bob' }],
+    members, users, false), ['a', 'b']);
+  assert.deepEqual(jiraSyncVoterMembers([{ name: 'bob' }, { accountId: 'cloud-id', emailAddress: 'ALICE@example.test' }],
+    members, users, true), ['a']);
+});
+
+test('Jira Cloud history follows complete pages only for unrestricted issues in scope', async () => {
+  const { readJiraCloudIssueHistories } = await import('../models/lib/apiImport/jira.js');
+  const issues = [{ key: 'DEMO-1', fields: { security: null } }, { key: 'DEMO-2', fields: { security: { id: '1' } } }];
+  const paths = [];
+  const result = await readJiraCloudIssueHistories(async path => {
+    paths.push(path);
+    const startAt = Number(new URL(path, 'https://example.test').searchParams.get('startAt'));
+    return { startAt, total: 2, values: [{ id: String(startAt + 1) }] };
+  }, 'DEMO', issues);
+  assert.deepEqual(paths, [
+    '/rest/api/3/issue/DEMO-1/changelog?startAt=0&maxResults=100',
+    '/rest/api/3/issue/DEMO-1/changelog?startAt=1&maxResults=100',
+  ]);
+  assert.deepEqual(result[0].changelog.histories, [{ id: '1' }, { id: '2' }]);
+  assert.equal(result[1].changelog, undefined);
+  await assert.rejects(readJiraCloudIssueHistories(() => assert.fail('Made request'), 'DEMO',
+    [issues[0], { key: 'OTHER-1' }]), /Unexpected Jira history/);
+  const unavailable = await readJiraCloudIssueHistories(async () => { throw Object.assign(new Error('Forbidden'), { status: 403 }); }, 'DEMO', issues);
+  assert.equal(unavailable[0].changelog, undefined);
+});
+
+test('Jira API import includes complete history in all-fields and Comments imports, and limits Scrum-only history', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const event = { id: '32', created: '2026-09-10T10:00:00Z', author: { displayName: 'Private history author' },
+    items: [{ field: 'status', fromString: 'To Do', toString: 'Done' }, { field: 'summary', fromString: 'Previous title' }, { fieldId: 'customfield_12', fromString: '3.5' }] };
+  for (const cloud of [true, false]) {
+    const credentials = { url: cloud ? 'https://demo.atlassian.net' : 'https://jira.example.test', username: 'admin', token: 'test' };
+    const sourceEvent = cloud ? event : { ...event, items: [...event.items.slice(0, -1),
+      { field: 'Story points', fieldtype: 'custom', fromString: '3.5' }] };
+    for (const fields of [undefined, [], ['comments'], ['scrum'], ['dates']]) {
+      const full = !fields?.length || fields.includes('comments');
+      const scrumOnly = fields?.includes('scrum');
+      const expected = full || scrumOnly;
+      let historyRequests = 0;
+      const result = await fetch(credentials, 'DEMO', async url => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname.endsWith('/statuses')) {
+          assert.ok(!fields?.length || scrumOnly);
+          return [{ statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] }];
+        }
+        if (pathname.endsWith('/versions') || pathname.endsWith('/components')) return [];
+        if (pathname.endsWith('/agile/1.0/board')) return { startAt: 0, isLast: true, values: [] };
+        if (pathname.endsWith('/remotelink')) return [];
+        if (pathname.endsWith('/changelog')) {
+          historyRequests += 1;
+          return { startAt: 0, total: 1, values: [sourceEvent] };
+        }
+        const issues = [
+          { key: 'DEMO-1', fields: { security: null } },
+          { key: 'DEMO-2', fields: { security: { id: 'private' } } },
+        ];
+        const schema = { customfield_12: { type: 'number' } };
+        const names = { customfield_12: 'Story points' };
+        if (cloud) return { issues, schema, names, isLast: true };
+        assert.equal(searchParams.get('expand'), expected ? 'names,schema,changelog' : 'names,schema');
+        if (expected) for (const issue of issues) issue.changelog = { startAt: 0, total: 1, histories: [sourceEvent] };
+        return { issues, schema, names, startAt: 0, total: issues.length };
+      }, fields);
+      assert.deepEqual(result.issues[0].changelog?.histories, full ? [sourceEvent] : scrumOnly ? [{ created: event.created,
+        items: [{ field: 'status', from: undefined, fromString: 'To Do' }, { fieldId: 'customfield_12', from: undefined, fromString: '3.5' }] }] : undefined);
+      assert.equal(result.issues[1].changelog, undefined);
+      assert.deepEqual(result.jiraProjectStatuses, !fields?.length || scrumOnly ? [{ id: '18', category: 'done' }] : undefined);
+      assert.equal(historyRequests, cloud && expected ? 1 : 0);
+    }
+  }
+});
+
+test('Jira project versions include releases with no issue assignments when Scrum is selected', async () => {
+  const client = await import('../models/lib/apiImport/jira.js');
+  const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
+  const versions = [
+    { id: '1', name: 'Current release', description: 'Project notes', startDate: '2028-01-01', releaseDate: '2028-02-01' },
+    { id: '2', name: 'Unassigned release', released: true, releaseDate: '2028-03-01' },
+  ];
+  for (const cloud of [true, false]) {
+    const credentials = cloud ? { url: 'https://jira.atlassian.net', username: 'test@example.test', token: 'test' }
+      : { url: 'https://jira.example.test/jira', token: 'test' };
+    let versionRequests = 0;
+    let denied = false;
+    const request = async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/agile/1.0/board')) return { startAt: 0, isLast: true, values: [] };
+      if (pathname.endsWith('/versions')) {
+        assert.ok(pathname.endsWith(`/rest/api/${cloud ? 3 : 2}/project/DEMO/versions`));
+        versionRequests += 1;
+        if (denied) throw Object.assign(new Error('Forbidden'), { status: 403 });
+        return versions;
+      }
+      return { isLast: true, startAt: 0, total: 1, issues: [
+        { key: 'DEMO-1', fields: { fixVersions: [{ id: '1', name: 'Current release' }] } },
+      ] };
+    };
+    const document = await client.fetch(credentials, 'DEMO', request, ['scrum']);
+    const { transfer } = jiraScrumPlanning(document);
+    assert.deepEqual(transfer.releases.map(release => release.name), ['Current release', 'Unassigned release']);
+    assert.equal(transfer.releases[0].notes, 'Project notes');
+    assert.equal(transfer.releases[0].plannedStart.toISOString(), '2028-01-01T00:00:00.000Z');
+    assert.equal(transfer.releases[1].state, 'released');
+    assert.deepEqual(transfer.cards[0].scrum, { releaseId: 'jira-version-1' });
+    await client.fetch(credentials, 'DEMO', request, ['dates']);
+    assert.equal(versionRequests, 1);
+    denied = true;
+    const fallback = jiraScrumPlanning(await client.fetch(credentials, 'DEMO', request, ['scrum']));
+    assert.deepEqual(fallback.transfer.releases.map(release => release.name), ['Current release']);
+    assert.equal(fallback.losses[0].path, 'jiraProjectVersions');
+  }
+});
+
+test('Jira imports component names independently of issue assignments when Labels is selected', async () => {
+  const client = await import('../models/lib/apiImport/jira.js');
+  for (const cloud of [true, false]) {
+    const credentials = cloud ? { url: 'https://jira.atlassian.net', username: 'test@example.test', token: 'test' }
+      : { url: 'https://jira.example.test/jira', token: 'test' };
+    let denied = false;
+    let componentCalls = 0;
+    const request = async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/components')) {
+        assert.ok(pathname.endsWith(`/rest/api/${cloud ? 3 : 2}/project/DEMO/components`));
+        componentCalls += 1;
+        if (denied) throw Object.assign(new Error('Forbidden'), { status: 403 });
+        return [{ id: '18', name: 'API', description: 'Public API', assigneeType: 'COMPONENT_LEAD',
+          realAssigneeType: 'PROJECT_LEAD', isAssigneeTypeValid: false, lead: { displayName: ' Component Lead ', emailAddress: 'omitted@example.test', accountId: 'private' },
+          assignee: { displayName: 'Default Assignee', name: 'private' }, realAssignee: { displayName: 'Effective Assignee' } },
+          { id: 19, name: 'Unassigned', assigneeType: 'UNKNOWN', isAssigneeTypeValid: 'false' }, { name: 'API' }, { name: ' ' }];
+      }
+      return { isLast: true, startAt: 0, total: 0, issues: [] };
+    };
+    const document = await client.fetch(credentials, 'DEMO', request, ['labels']);
+    assert.deepEqual(document.board.labels, ['API', 'Unassigned']);
+    assert.deepEqual(document.jiraProjectComponents, [
+      { id: '18', name: 'API', description: 'Public API', assigneeType: 'COMPONENT_LEAD',
+        realAssigneeType: 'PROJECT_LEAD', isAssigneeTypeValid: false, leadDisplayName: 'Component Lead',
+        assigneeDisplayName: 'Default Assignee', realAssigneeDisplayName: 'Effective Assignee' }, { id: '19', name: 'Unassigned' },
+    ]);
+    const withPeople = await client.fetch(credentials, 'DEMO', request, ['labels', 'people']);
+    assert.deepEqual(withPeople.jiraProjectComponents[0].lead, { accountId: 'private', displayName: 'Component Lead' });
+    assert.deepEqual(withPeople.jiraProjectComponents[0].assignee, { name: 'private', displayName: 'Default Assignee' });
+    const { jiraGetMembersToMap } = await import('../models/lib/jiraMembersMapper.js');
+    assert.deepEqual(jiraGetMembersToMap(withPeople).map(person => person.id), ['private']);
+    assert.equal((await client.fetch(credentials, 'DEMO', request, ['dates'])).board, undefined);
+    assert.equal(componentCalls, 2);
+    denied = true;
+    assert.equal((await client.fetch(credentials, 'DEMO', request, ['labels'])).jiraProjectComponentsUnavailable, true);
+  }
+});
+
+test('Jira Scrum import reads owned sprints across Agile pages and reports missing history', async () => {
+  const client = await import('../models/lib/apiImport/jira.js');
+  const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
+  const credentials = { url: 'https://jira.example.test/jira', token: 'test' };
+  const request = async url => {
+    const { pathname, searchParams } = new URL(url);
+    const startAt = Number(searchParams.get('startAt'));
+    if (pathname.endsWith('/versions')) return [];
+    if (pathname.endsWith('/board')) {
+      assert.equal(searchParams.get('projectKeyOrId'), 'DEMO');
+      assert.equal(searchParams.get('type'), 'scrum');
+      return { startAt, isLast: startAt === 1, values: [{ id: startAt + 1 }] };
+    }
+    if (pathname.endsWith('/board/2/sprint')) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    if (pathname.endsWith('/board/1/sprint')) {
+      return { startAt, isLast: startAt === 2, values: startAt === 0
+        ? [{ id: 21, originBoardId: 1, name: 'Unassigned future', state: 'future' },
+          { id: 22, originBoardId: 99, name: 'Foreign sprint', state: 'future' }]
+        : [{ id: 23, originBoardId: 1, name: 'Closed without issues', state: 'closed' }] };
+    }
+    return { startAt: 0, total: 0, issues: [] };
+  };
+  const document = await client.fetch(credentials, 'DEMO', request, ['scrum']);
+  assert.deepEqual(document.jiraProjectSprints.map(sprint => sprint.id), [21, 23]);
+  const { transfer, losses } = jiraScrumPlanning(document);
+  assert.deepEqual(transfer.sprints.map(({ name, state }) => [name, state]), [['Unassigned future', 'planned'], ['Closed without issues', 'closed']]);
+  assert.deepEqual(losses.map(loss => loss.path), ['jiraProjectSprints', 'sprint/23']);
+  assert.equal(jiraScrumPlanning(document, { includeProjectPlanning: false }).transfer, null);
+});

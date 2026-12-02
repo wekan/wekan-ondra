@@ -1,3 +1,5 @@
+import { todoistDiscussionId } from './apiSyncSources.js';
+
 const DEFAULT_SWIMLANE = 'Default';
 const text = value => typeof value === 'string' ? value : '';
 
@@ -16,7 +18,18 @@ function byOrder(field) {
   };
 }
 
-export function parseTodoistApi(data) {
+function importComments(comments) {
+  return (Array.isArray(comments) ? comments : [])
+    .filter(comment => !comment?.is_deleted && text(comment?.content).trim())
+    .map(comment => ({
+      text: comment.content,
+      ...(comment.id ? { externalId: comment.id } : {}),
+      date: isoDate(comment.posted_at),
+      author: text(comment.posted_uid),
+    }));
+}
+
+export function parseTodoistApi(data, fields, { forSync = false, includeEmptyDiscussion = false } = {}) {
   if (!data?.project || typeof data.project !== 'object' || Array.isArray(data.project) ||
       !Array.isArray(data.sections) || !Array.isArray(data.tasks)) {
     throw new Error('Todoist data must contain a project, sections and tasks');
@@ -34,6 +47,8 @@ export function parseTodoistApi(data) {
     columns.push({ title });
   }
 
+  const includeComments = !fields?.length || fields.includes('comments');
+  const includeDates = !fields?.length || fields.includes('dates');
   const tasks = [];
   const seen = new Set();
   for (const task of data.tasks.filter(task => !task?.is_deleted).sort(byOrder('child_order'))) {
@@ -41,6 +56,8 @@ export function parseTodoistApi(data) {
     seen.add(task.id);
     const due = isoDate(task.due?.datetime || task.due?.date);
     const deadline = isoDate(task.deadline?.date);
+    const completed = task.checked === true ? isoDate(task.completed_at) : undefined;
+    const comments = includeComments ? importComments(task.comments) : [];
     tasks.push({
       ref: task.id,
       externalId: task.id,
@@ -49,16 +66,31 @@ export function parseTodoistApi(data) {
       column_name: sections.get(task.section_id) || 'Inbox',
       swimlane_name: DEFAULT_SWIMLANE,
       tags: Array.isArray(task.labels) ? task.labels.filter(label => typeof label === 'string' && label.trim()) : [],
-      ...(task.parent_id ? { parent_ref: task.parent_id } : {}),
-      ...(deadline || due ? { date_due: deadline || due } : {}),
-      ...(deadline && due ? { date_started: due } : {}),
+      ...(comments.length ? { comments } : {}),
+      ...(task.parent_id === null || (typeof task.parent_id === 'string' && task.parent_id)
+        ? { parent_ref: task.parent_id } : {}),
+      ...(includeDates && (deadline || due) ? { date_due: deadline || due } : {}),
+      ...(includeDates && deadline && due ? { date_started: due } : {}),
+      ...(task.checked === true ? { archived: true, due_complete: true } : {}),
+      ...(includeDates && completed ? { date_end: completed } : {}),
     });
   }
 
+  const name = text(data.project.name).trim() || 'Todoist';
+  const projectComments = includeComments ? importComments(data.projectComments) : [];
+  if (projectComments.length || (forSync && includeEmptyDiscussion && includeComments && Array.isArray(data.projectComments))) {
+    const externalId = forSync ? todoistDiscussionId(data.project.id) : undefined;
+    tasks.push({ title: name, column_name: 'Inbox', swimlane_name: DEFAULT_SWIMLANE, comments: projectComments,
+      ...(externalId ? { externalId } : {}) });
+  }
   return {
-    board: { name: text(data.project.name).trim() || 'Todoist', description: text(data.project.description) },
+    board: { name, description: text(data.project.description) },
     columns,
     swimlanes: [{ name: DEFAULT_SWIMLANE }],
     tasks,
+    ...(data.incompleteCompletionHistory === true ? { unsupported: [{
+      path: '/tasks',
+      reason: 'Todoist did not provide a project creation date. Only the last 84 days of completion history were requested.',
+    }] } : {}),
   };
 }
