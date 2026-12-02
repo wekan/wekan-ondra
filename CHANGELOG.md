@@ -5,6 +5,21 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.39 2026-12-02 WeKan ® release
+
+The export menu sends selected WeKan cards to a chosen **Jira**
+project and issue type, including start and due dates, labels, dependencies and
+subtasks
+where Jira supports them. Direct **OpenProject** exports can preserve parent
+relationships and supported dependencies between exported cards. **Checkboxes**
+use the same style in Legal Pages, board settings, and other forms. **Planka**
+List Sync sends new checklists and tasks to Planka and synchronizes edits and
+deletions in both directions. The **REST API** can update several cards in one
+request while checking each card’s revision. Administrators can set a default
+board template per feature profile.
+
+[All changes in v13.39](CHANGELOG-big.md#v1339-2026-12-02-wekan--release)
+
 # v13.38 2026-12-02 WeKan ® release
 
 **Jira**, **OpenProject**, **Redmine**, **Asana**, **ClickUp**
@@ -43,17 +58,3 @@ and the minicard, instead of a yellow that looked almost like the amber of
 "due soon".
 
 [All changes in v13.35](CHANGELOG-big.md#v1335-2026-11-27-wekan--release)
-
-# v13.34 2026-11-26 WeKan ® release
-
-The **Docker image runs on musl** for amd64 and arm64, on a root
-of Alpine packages only, without the glibc and GCC runtime that held every
-finding of its security scan. WeKan's default database runs on **FerretDB
-v1.116.0**, whose one static binary is also **mongosh, sh and bash, written in
-Go**, so `docker exec -it wekan-ferretdb mongosh wekan` works again. The
-**wekan-gantt-gpl** snap and Docker image are no longer published, and
-**wekan-ondra** users get one script that moves them to the wekan snap.
-**Minicards are compact again**, and a board sets its own **due date
-colours**.
-
-[All changes in v13.34](CHANGELOG-big.md#v1334-2026-11-26-wekan--release)

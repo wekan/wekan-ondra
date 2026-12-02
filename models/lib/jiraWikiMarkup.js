@@ -9,7 +9,7 @@
 // that string means something else in Markdown: a numbered list item `# step`
 // is a heading, `*bold*` is italic, and `{code}`, `[text|url]`, `h2.` and
 // `||table||` show as typed. This writes the same text as Markdown, with what
-// has no Markdown counterpart (colour, underline, panels) kept as its text.
+// has no Markdown counterpart (such as panels) kept as its text.
 //
 // Inside {code} and {noformat} nothing is converted, and neither is
 // {{monospace}}, which become a fenced block and inline code.
@@ -43,34 +43,45 @@ function inline(line, keep) {
     const url = target.split('|')[0].trim();
     if (!/^(https?:|mailto:|ftp:|#)/i.test(url)) return all;
     const destination = /[()]/.test(url) ? `<${url}>` : url;
-    return keep(`[${label.trim() || url}](${destination})`);
+    const caption = label.trim();
+    return keep(`[${caption ? inlineEffects(caption) : url}](${destination})`);
   });
   out = out.replace(/\[~([^\[\]\n]+)\]/g, (all, user) => `@${user.trim()}`);
   out = out.replace(/\[((?:https?|ftp):\/\/[^\[\]\s|]+|mailto:[^\[\]\s|]+)\]/gi, (all, url) => keep(`<${url.replace(/^mailto:/i, '')}>`));
   // !image.png! and !image.png|thumbnail! - the issue's attachment of that
   // name, or an address.
-  out = out.replace(/!([^!\s|][^!|\n]*?)(?:\|[^!\n]*)?!/g, (all, src) => {
+  out = out.replace(/!([^!\s|][^!|\n]*?)(?:\|([^!\n]*))?!/g, (all, src, options) => {
     const name = src.trim();
     if (!/\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(name) && !/^https?:\/\//i.test(name)) return all;
-    return keep(`![${name.split('/').pop()}](${name})`);
+    const alt = /^alt=([\p{L}\p{N} ._()'-]+)$/u.exec(options || '')?.[1];
+    const label = escapeAdfSpanText(alt ?? name.split('/').pop());
+    const destination = /[()]/.test(name) ? `<${name}>` : name;
+    return keep(`![${label}](${destination})`);
   });
-  // {color:red}text{color} and the other inline macros without a Markdown form.
+  out = out.replace(/\{color:(#[a-f0-9]{6}|red|green|blue|black|white|yellow|gray|grey|orange|purple)\}([^\n{}]+)\{color\}/gi,
+    (_all, color, body) => `<span style="color:${color}">${body}</span>`);
+  // Keep the readable text for unsupported or unpaired color macros.
   out = out.replace(/\{color(?::[^}]*)?\}/g, '');
   out = out.replace(/\{anchor:[^}]*\}/g, '');
+  out = inlineEffects(out);
+  // A forced line break.
+  out = out.replace(/\s*\\\\\s*/g, '  \n');
+  return out;
+}
+
+function inlineEffects(out) {
   // ?? citation ??
   out = out.replace(/(^|[^\w?])\?\?(?=\S)(.+?)(?<=\S)\?\?(?![\w?])/g, (all, pre, body) => `${pre}<cite>${body}</cite>`);
   // *strong*  ->  **strong**
-  out = out.replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, (all, pre, body) => `${pre}**${body}**`);
+  out = out.replace(/(^|[^\w*])\*([^*\s](?:[^*\n]*?[^\s*])?)\*(?![\w*])/g, (all, pre, body) => `${pre}**${body}**`);
   // -deleted-  ->  ~~deleted~~ (never the - of a list, a range or a word)
-  out = out.replace(/(^|[\s(])-(?=[^\s-])([^-\n]*?[^\s-])-(?=$|[\s).,;:!?])/g, (all, pre, body) => `${pre}~~${body}~~`);
+  out = out.replace(/(^|[\s(])-([^-\s](?:[^-\n]*?[^\s-])?)-(?=$|[\s).,;:!?])/g, (all, pre, body) => `${pre}~~${body}~~`);
   // +inserted+ becomes the safe Markdown inline underline tag.
-  out = out.replace(/(^|[^\w+])\+(?=[^\s+])([^+\n]*?[^\s+])\+(?![\w+])/g, (all, pre, body) => `${pre}<u>${body}</u>`);
+  out = out.replace(/(^|[^\w+])\+([^+\s](?:[^+\n]*?[^\s+])?)\+(?![\w+])/g, (all, pre, body) => `${pre}<u>${body}</u>`);
   // ^superscript^ and ~subscript~ as HTML, as Markdown allows; Jira takes
   // them inside a word too (x^2^, H~2~O), but never across a space.
   out = out.replace(/(?<!\^)\^([^\s^]+)\^(?!\^)/g, (all, body) => `<sup>${body}</sup>`);
   out = out.replace(/(?<!~)~([^\s~]+)~(?!~)/g, (all, body) => `<sub>${body}</sub>`);
-  // A forced line break.
-  out = out.replace(/\s*\\\\\s*/g, '  \n');
   return out;
 }
 
@@ -180,17 +191,26 @@ function markdownLink(body, { href, title }) {
 function adfMarkedText(text, marks, wrapLink = true) {
   const types = new Set(marks.map(mark => mark?.type));
   const script = marks.find(mark => mark?.type === 'subsup')?.attrs?.type;
+  const hexColor = type => {
+    const value = marks.find(mark => mark?.type === type)?.attrs?.color;
+    return /^#[a-f0-9]{6}$/i.test(value) ? value.toLowerCase() : null;
+  };
+  const color = hexColor('textColor');
+  const background = hexColor('backgroundColor');
   const scriptTag = ['sub', 'sup'].includes(script) ? script : null;
   const body = text.trim();
   if (!body) return text;
   const safeLink = adfLink(marks);
-  if (!safeLink && !scriptTag && !['code', 'strong', 'em', 'strike', 'underline'].some(type => types.has(type))) return text;
-  let result = types.has('code') ? inlineCode(body) : body.replace(/[\\`*_[\]~<>]/g, '\\$&');
+  let result = types.has('code') ? inlineCode(body) : body.replace(/[\\`*_[\]~<>#&!]/g, '\\$&')
+    .replace(/^([ \t]*)([-+=])(?=[ \t]|[-=]*[ \t]*$)/gm, '$1\\$2')
+    .replace(/^([ \t]*\d{1,9})([.)])(?=[ \t]|$)/gm, '$1\\$2');
   if (types.has('em')) result = `*${result}*`;
   if (types.has('strong')) result = `**${result}**`;
   if (types.has('strike')) result = `~~${result}~~`;
   if (types.has('underline')) result = `<u>${result}</u>`;
   if (scriptTag) result = `<${scriptTag}>${result}</${scriptTag}>`;
+  if (color && !safeLink && !types.has('code')) result = `<span style="color:${color}">${result}</span>`;
+  if (background && !types.has('code')) result = `<span style="background-color:${background}">${result}</span>`;
   if (safeLink && wrapLink) result = markdownLink(result, safeLink);
   const start = text.indexOf(body);
   return text.slice(0, start) + result + text.slice(start + body.length);
@@ -242,13 +262,36 @@ function adfListToMarkdown(node, readText, alternateMarker = false) {
   }).join('\n');
 }
 
+function adfTableCellMarkdown(cell, readText) {
+  function blockMarkup(block) {
+    if (block.type === 'nestedExpand') {
+      const title = jiraAdfExpandTitle(block.attrs);
+      const summary = title === undefined ? '' : `<summary>${escapeAdfSpanText(title)}</summary>`;
+      return `<details data-jira-expand="nested">${summary}${block.content.map(blockMarkup).join('')}</details>`;
+    }
+    const kind = block.type === 'heading' ? `h${block.attrs.level}` : 'p';
+    const body = adfMarkdownContent(block.content || [], readText).map(readText).join('');
+    return `<span data-jira-cell-block="${kind}">${body}</span>`;
+  }
+  if (cell.content?.some(block => block?.type === 'nestedExpand') &&
+      cell.content.every(block => block?.type === 'paragraph' || (block?.type === 'nestedExpand' &&
+        Array.isArray(block.content) && block.content.every(child => child?.type === 'paragraph' ||
+          (child?.type === 'heading' && /^[1-6]$/.test(child.attrs?.level)))))) {
+    return cell.content.map(blockMarkup).join('');
+  }
+  return readText(adfWithMarkdown(cell, readText));
+}
+
 function adfTableToMarkdown(node, readText) {
   const rows = node.content;
   const width = rows[0]?.content?.length;
   if (!width || rows.some(row => !Array.isArray(row?.content) || row.content.length !== width ||
       row.content.some(cell => !cell || (cell.attrs?.rowspan ?? 1) !== 1 || (cell.attrs?.colspan ?? 1) !== 1))) return null;
+  // ADF text rendering already escapes literal backslashes. At the table
+  // boundary only pipes need one extra escape, including pipes after a slash.
   const rendered = rows.map(row => row.content.map(cell =>
-    escapeTableCell(readText(adfWithMarkdown(cell, readText))).replace(/\n+/g, ' ')));
+    adfTableCellMarkdown(cell, readText).replaceAll('|', '\\|')
+      .replace(/ {2}\n/g, '<br>').replace(/[ \t]*\n+/g, ' ')));
   if (!rows[0].content.every(cell => cell.type === 'tableHeader')) rendered.unshift(Array(width).fill(''));
   rendered.splice(1, 0, Array(width).fill('---'));
   return rendered.map(row => `| ${row.join(' | ')} |`).join('\n');
@@ -270,7 +313,18 @@ function adfMarkdownContent(nodes, readText) {
   };
   let previousListType;
   let alternateListMarker = false;
-  for (const node of nodes) {
+  for (let index = 0; index < nodes.length; index++) {
+    let node = nodes[index];
+    // Adjacent ADF runs with identical marks form a single Markdown span.
+    if (node?.type === 'text' && typeof node.text === 'string') {
+      const marks = JSON.stringify(node.marks || []);
+      let text = node.text;
+      while (nodes[index + 1]?.type === 'text' && typeof nodes[index + 1].text === 'string' &&
+          JSON.stringify(nodes[index + 1].marks || []) === marks) {
+        text += nodes[++index].text;
+      }
+      node = { ...node, text };
+    }
     const listType = ['bulletList', 'orderedList'].includes(node?.type) ? node.type : undefined;
     if (!isEmptyAdfParagraph(node)) {
       alternateListMarker = Boolean(listType && listType === previousListType && !alternateListMarker);
@@ -282,15 +336,98 @@ function adfMarkdownContent(nodes, readText) {
     if (link) {
       previousLink = link;
       linkedText += adfMarkedText(node.text, node.marks, false);
+    } else if (node?.type === 'hardBreak' &&
+        (index === 0 || index === nodes.length - 1 ||
+          nodes[index - 1]?.type === 'hardBreak' || nodes[index + 1]?.type === 'hardBreak')) {
+      // Markdown's whitespace syntax needs text on both sides of the break.
+      content.push({ type: 'text', text: '<br>' });
     } else content.push(adfWithMarkdown(node, readText, alternateListMarker));
   }
   flush();
   return content;
 }
 
+// Jira Cloud stores inline dates as string epoch milliseconds.
+export function jiraAdfDateIso(timestamp) {
+  if (typeof timestamp !== 'string' || !/^(?:0|-?[1-9]\d{0,14})$/.test(timestamp)) return null;
+  const date = new Date(Number(timestamp));
+  const iso = date.toISOString();
+  return iso.length === 24 ? iso : null;
+}
+
+export function jiraAdfStatusAttributes(attrs) {
+  if (!attrs || typeof attrs.text !== 'string' || !attrs.text.trim() || /[\x00-\x1f\x7f]/.test(attrs.text) ||
+      typeof attrs.color !== 'string' || !/^(?:neutral|purple|blue|red|yellow|green|#[a-fA-F0-9]{6})$/.test(attrs.color) ||
+      Object.keys(attrs).some(key => !['text', 'color', 'localId', 'style'].includes(key)) ||
+      ['localId', 'style'].some(key => Object.hasOwn(attrs, key) && typeof attrs[key] !== 'string')) return null;
+  const { text, color, localId, style } = attrs;
+  return { text, color, ...(localId !== undefined ? { localId } : {}), ...(style !== undefined ? { style } : {}) };
+}
+
+export function jiraAdfMentionAttributes(attrs) {
+  if (!attrs || typeof attrs.id !== 'string' || !attrs.id.trim() ||
+      Object.keys(attrs).some(key => !['id', 'text', 'accessLevel', 'userType'].includes(key)) ||
+      (Object.hasOwn(attrs, 'text') && (typeof attrs.text !== 'string' || /[\x00-\x1f\x7f]/.test(attrs.text))) ||
+      (Object.hasOwn(attrs, 'accessLevel') && !['NONE', 'SITE', 'APPLICATION', 'CONTAINER'].includes(attrs.accessLevel)) ||
+      (Object.hasOwn(attrs, 'userType') && !['DEFAULT', 'SPECIAL', 'APP'].includes(attrs.userType))) return null;
+  return { ...attrs };
+}
+
+export function jiraAdfMentionFallback(id) {
+  return ['all', 'here'].includes(id) ? '@' + id : '@unknown';
+}
+
+export function jiraAdfEmojiAttributes(attrs) {
+  if (!attrs || typeof attrs.shortName !== 'string' || !attrs.shortName.trim() ||
+      Object.keys(attrs).some(key => !['id', 'text', 'shortName'].includes(key)) ||
+      Object.values(attrs).some(value => typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value))) return null;
+  return { ...attrs };
+}
+
+function escapeAdfSpanText(text) {
+  const html = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '@': '&#64;' };
+  return text.replace(/[&<>@\\`*_[\]~|]/g, character => html[character] || '\\' + character);
+}
+
+export function jiraAdfExpandTitle(attrs) {
+  return typeof attrs?.title === 'string' && !/[\x00-\x1f\x7f]/.test(attrs.title) ? attrs.title : undefined;
+}
+
 // Convert Markdown-capable nodes before the plain reader joins the document.
 function adfWithMarkdown(node, readText, alternateListMarker = false) {
   if (!node || typeof node !== 'object') return node;
+  if (node.type === 'mention' || node.type === 'emoji') {
+    const isMention = node.type === 'mention';
+    const attrs = isMention ? jiraAdfMentionAttributes(node.attrs) : jiraAdfEmojiAttributes(node.attrs);
+    if (attrs) {
+      const { text, ...metadata } = attrs;
+      const fallback = isMention ? jiraAdfMentionFallback(attrs.id) : attrs.shortName;
+      const encoded = encodeURIComponent(JSON.stringify({ ...metadata, ...(text === '' ? { emptyText: true } : {}),
+        ...(text === fallback ? { explicitText: true } : {}) }));
+      const label = escapeAdfSpanText(text || fallback);
+      return { type: 'text', text: `<span data-jira-${node.type}="${encoded}">${label}</span>` };
+    }
+  }
+  if (node.type === 'status') {
+    const attrs = jiraAdfStatusAttributes(node.attrs);
+    if (attrs) {
+      const { text, color, ...metadata } = attrs;
+      const encoded = encodeURIComponent(JSON.stringify(metadata));
+      const label = escapeAdfSpanText(text);
+      return { type: 'text', text: `<span data-jira-status="${color}/${encoded}">${label}</span>` };
+    }
+  }
+  if (node.type === 'date') {
+    const iso = jiraAdfDateIso(node.attrs?.timestamp);
+    if (iso) return { type: 'text', text: `<time datetime="${iso}">${iso.slice(0, 10)}</time>` };
+  }
+  if (node.type === 'inlineCard') {
+    const url = node.attrs?.url;
+    if (typeof url === 'string' && /^https?:\/\//i.test(url) && !/[\s<>\\\x00-\x1f\x7f]/.test(url)) {
+      return { type: 'text', text: '<' + url + '>' };
+    }
+  }
+  if (node.type === 'hardBreak') return { type: 'text', text: '  \n' };
   if (node.type === 'rule') return { type: 'text', text: '\n\n---\n\n' };
   if (node.type === 'codeBlock') {
     const language = node.attrs?.language;
@@ -299,8 +436,8 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
       child?.type === 'text' && typeof child.text === 'string' ? child.text : child?.type === 'hardBreak' ? '\n' : '').join('');
     return { type: 'text', text: '\n' + fence(code, safeLanguage, { preserveBlankLines: true }) + '\n\n' };
   }
-  if (node.type === 'text' && typeof node.text === 'string' && Array.isArray(node.marks)) {
-    return { ...node, text: adfMarkedText(node.text, node.marks) };
+  if (node.type === 'text' && typeof node.text === 'string') {
+    return { ...node, text: adfMarkedText(node.text, Array.isArray(node.marks) ? node.marks : []) };
   }
   if (!Array.isArray(node.content)) return node;
   if (node.type === 'table') {
@@ -312,6 +449,13 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
     return { type: 'text', text: `\n${list}\n\n` };
   }
   const content = adfMarkdownContent(node.content, readText);
+  if (node.type === 'expand') {
+    const title = jiraAdfExpandTitle(node.attrs);
+    const html = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+    const summary = title === undefined ? '' : `<summary>${title.replace(/[&<>]/g, character => html[character])}</summary>`;
+    const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');
+    return { type: 'text', text: `\n<details data-jira-expand="true">${summary}\n\n${body}\n\n</details>\n\n` };
+  }
   if (node.type === 'blockquote') {
     const body = content.map(child => readText(child).replace(/^\n+/, '')).join('\n\n');
     const quote = body.split('\n').map(line => line ? '> ' + line : '>').join('\n');
@@ -323,7 +467,7 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   }
   const level = node.attrs?.level;
   if (node.type === 'heading' && Number.isInteger(level) && level >= 1 && level <= 6) {
-    const text = readText({ ...node, content }).replace(/\r?\n/g, ' ').trim();
+    const text = readText({ ...node, content }).replace(/ {2}\n/g, '<br>').replace(/[ \t]*\r?\n/g, ' ').trim();
     return { type: 'text', text: `\n${'#'.repeat(level)} ${text}\n\n` };
   }
   return { ...node, content };

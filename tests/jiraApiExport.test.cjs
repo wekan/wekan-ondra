@@ -1,0 +1,355 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+test('exports to Cloud and Data Center with their respective authentication and description formats', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const cards = [{ cardId: 'one', title: ' First ', description: 'Details' }];
+  for (const [credentials, version, auth, description] of [
+    [{ url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' }, '3',
+      `Basic ${Buffer.from('name@example.com:test-token').toString('base64')}`,
+      { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Details' }] }] }],
+    [{ url: 'https://jira.example.test/jira', token: 'test-token' }, '2', 'Bearer test-token', 'Details'],
+  ]) {
+    const result = await createJiraIssues(credentials, 'PROJ', '10000', cards, async (url, options) => {
+      assert.equal(url, `${credentials.url}/rest/api/${version}/issue`);
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, auth);
+      assert.deepEqual(options.body.fields, { project: { key: 'PROJ' }, issuetype: { id: '10000' }, summary: 'First', description });
+      return { key: 'PROJ-9', id: '10003' };
+    });
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0 });
+  }
+});
+
+test('exports Jira Cloud highlights and inline dates as ADF', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'Issue', description: '<span style="background-color:#fedec8">Marked</span> <time datetime="2023-07-26T04:14:39.000Z">2023-07-26</time>' }];
+  await createJiraIssues(credentials, 'PROJ', '10000', cards, async (url, options) => {
+    assert.equal(url, credentials.url + '/rest/api/3/issue');
+    assert.deepEqual(options.body.fields.description.content[0].content,
+      [
+        { type: 'text', text: 'Marked', marks: [{ type: 'backgroundColor', attrs: { color: '#fedec8' } }] },
+        { type: 'text', text: ' ' },
+        { type: 'date', attrs: { timestamp: '1690344879000' } },
+      ]);
+    return { key: 'PROJ-9', id: '10003' };
+  });
+});
+
+test('rejects invalid selection before writing and reports an unconfirmed response', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First' }, { cardId: 'two', title: 'Second' }, { cardId: 'three', title: 'Third' }];
+  const noRequest = () => assert.fail('must not send a request');
+  await assert.rejects(createJiraIssues(credentials, 'PROJ', 'invalid', cards, noRequest), /Choose a Jira issue type/);
+  await assert.rejects(createJiraIssues(credentials, 'PROJ', '12', [...cards, { title: '' }], noRequest), /needs a title/);
+  let count = 0;
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async () =>
+    ({ key: ++count === 1 ? 'PROJ-9' : 'OTHER-10' }));
+  assert.equal(count, 2);
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], stoppedAt: 'two', outcome: 'unknown', status: 0, remaining: 1 });
+});
+
+test('paginates Cloud create metadata and excludes types that require a parent', async () => {
+  const { listCreateIssueTypes } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const routes = [];
+  const types = await listCreateIssueTypes(credentials, 'PROJ', async (url, { method }) => {
+    assert.equal(method, 'GET');
+    routes.push(new URL(url).pathname + new URL(url).search);
+    const startAt = routes.length - 1;
+    return { startAt, total: 2, issueTypes: [startAt === 0
+      ? { id: '1', name: 'Subtask', subtask: true }
+      : { id: '2', name: 'Task', subtask: false }] };
+  });
+  assert.deepEqual(routes, [0, 1].map(offset => `/rest/api/3/issue/createmeta/PROJ/issuetypes?startAt=${offset}&maxResults=100`));
+  assert.deepEqual(types, [{ id: '2', name: 'Task' }]);
+});
+
+test('uses project-scoped legacy metadata when the Data Center endpoint is unavailable', async () => {
+  const { listCreateIssueTypes } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://jira.example.test/jira', token: 'test-token' };
+  const types = await listCreateIssueTypes(credentials, 'PROJ', async url => {
+    if (url.includes('/issuetypes?')) throw Object.assign(new Error('Missing endpoint'), { status: 404 });
+    assert.equal(url, 'https://jira.example.test/jira/rest/api/2/issue/createmeta?projectKeys=PROJ');
+    return { projects: [
+      { key: 'OTHER', issuetypes: [{ id: '1', name: 'Other', subtask: false }] },
+      { key: 'PROJ', issuetypes: [{ id: '2', name: 'Task', subtask: false }] },
+    ] };
+  });
+  assert.deepEqual(types, [{ id: '2', name: 'Task' }]);
+  await assert.rejects(listCreateIssueTypes(credentials, '../PROJ', () => assert.fail('Unexpected request')), /Invalid Jira project key/);
+});
+
+test('exports valid due dates as calendar dates and omits unavailable dates', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const payloads = [];
+  const cards = [
+    { cardId: 'one', title: 'First', dueAt: '2026-12-10T01:00:00+02:00' },
+    { cardId: 'two', title: 'Second', dueAt: 'invalid' },
+    { cardId: 'three', title: 'Third' },
+  ];
+  await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+    if (method === 'GET') {
+      const start = Number(new URL(url).searchParams.get('startAt'));
+      return { start, last: start === 1, values: [{ fieldId: start ? 'duedate' : 'summary' }] };
+    }
+    payloads.push(body.fields);
+    return { key: `PROJ-${payloads.length}` };
+  });
+  assert.equal(payloads[0].duedate, '2026-12-09');
+  assert.equal(Object.hasOwn(payloads[1], 'duedate'), false);
+  assert.equal(Object.hasOwn(payloads[2], 'duedate'), false);
+});
+
+test('exports a start date only when there is one writable date field on the create screen', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First', startAt: '2026-12-08T01:00:00+02:00' }];
+  const first = { fieldId: 'customfield_10400', name: 'Start date', schema: { type: 'date' }, operations: ['set'] };
+  for (const [second, ambiguous] of [[{ ...first, fieldId: 'customfield_10401' }, true],
+    [{ ...first, fieldId: 'customfield_10401', operations: [] }, false]]) {
+    const offsets = [];
+    const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+      if (method === 'GET') {
+        const startAt = Number(new URL(url).searchParams.get('startAt'));
+        offsets.push(startAt);
+        return { fields: [startAt ? second : first], startAt, total: 2 };
+      }
+      assert.equal(body.fields.customfield_10400, ambiguous ? undefined : '2026-12-07');
+      assert.equal(Object.hasOwn(body.fields, 'customfield_10401'), false);
+      return { key: 'PROJ-9' };
+    });
+    assert.deepEqual(offsets, [0, 1]);
+    assert.equal(result.skippedStartDates, ambiguous ? 1 : undefined);
+  }
+});
+
+test('exports mapped time estimates in whole minutes and reports unavailable or fractional values', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First', timetracking: { originalEstimateSeconds: 0,
+    remainingEstimateSeconds: 3600, timeSpentSeconds: 300 } },
+  { cardId: 'two', title: 'Second', timetracking: { originalEstimateSeconds: 61 } }];
+  for (const available of [true, false]) {
+    const payloads = [];
+    const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+      if (method === 'GET') return { start: 0, last: true,
+        values: [{ fieldId: 'timetracking', operations: available ? ['set'] : [] }] };
+      payloads.push(body.fields);
+      return { key: `PROJ-${payloads.length}` };
+    });
+    assert.deepEqual(payloads[0].timetracking, available ? { originalEstimate: '0m', remainingEstimate: '60m' } : undefined);
+    assert.equal(payloads[1].timetracking, undefined);
+    assert.equal(result.skippedTimeEstimates, available ? 1 : 3);
+  }
+});
+
+test('reports due dates skipped when the selected Jira issue type hides the field', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First', dueAt: new Date('2026-12-09') }];
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+    if (method === 'GET') {
+      assert.equal(new URL(url).pathname, '/rest/api/3/issue/createmeta/PROJ/issuetypes/12');
+      return { fields: [{ fieldId: 'summary' }], startAt: 0, total: 1 };
+    }
+    assert.equal(Object.hasOwn(body.fields, 'duedate'), false);
+    return { key: 'PROJ-9' };
+  });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0, skippedDueDates: 1 });
+});
+
+test('reads the selected issue type field metadata from older Jira Data Center', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First', dueAt: new Date('2026-12-09') }];
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+    if (method === 'GET') {
+      if (url.includes('/issuetypes/12?')) throw Object.assign(new Error('Missing endpoint'), { status: 404 });
+      assert.equal(new URL(url).searchParams.get('expand'), 'projects.issuetypes.fields');
+      return { projects: [{ key: 'PROJ', issuetypes: [
+        { id: '12', fields: { duedate: { required: false } } },
+        { id: '13', fields: {} },
+      ] }] };
+    }
+    assert.equal(body.fields.duedate, '2026-12-09');
+    return { key: 'PROJ-9' };
+  });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0 });
+});
+
+test('exports Jira-compatible labels and counts incompatible names without rewriting them', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [{ cardId: 'one', title: 'First', labelNames: ['priority', 'priority', 'has space', 'a'.repeat(256)] }];
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+    if (method === 'GET') return { start: 0, last: true, values: [{ fieldId: 'labels' }] };
+    assert.deepEqual(body.fields.labels, ['priority']);
+    return { key: 'PROJ-9' };
+  });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0, skippedLabels: 2 });
+});
+
+test('creates each scoped issue link once, preserves direction, and stops on an uncertain link write', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const cards = [
+    { cardId: 'one', title: 'First', cardDependencies: [{ type: 'blocks', cardId: 'two' }, { type: 'related-to', cardId: 'other' }] },
+    { cardId: 'two', title: 'Second', cardDependencies: [{ type: 'is-blocked-by', cardId: 'one' },
+      { type: 'duplicates', cardId: 'three' }, { type: 'related-to', cardId: 'three' }] },
+    { cardId: 'three', title: 'Third' },
+  ];
+  let created = 0;
+  const links = [];
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body, emptyStatus }) => {
+    const path = new URL(url).pathname;
+    if (path === '/rest/api/3/issue') return { key: `PROJ-${++created}` };
+    assert.equal(created, 3);
+    if (method === 'GET') return { issueLinkTypes: [
+      { id: '30', outward: 'blocks', inward: 'is blocked by' },
+      { id: '50', outward: 'duplicates', inward: 'is duplicated by' },
+      { id: '60', outward: 'relates to', inward: 'relates to' },
+    ] };
+    assert.equal(path, '/rest/api/3/issueLink');
+    assert.equal(emptyStatus, 201);
+    links.push(body);
+    if (links.length === 2) throw new Error('Connection interrupted');
+    return null;
+  });
+  assert.deepEqual(links, [
+    { type: { id: '30' }, inwardIssue: { key: 'PROJ-1' }, outwardIssue: { key: 'PROJ-2' } },
+    { type: { id: '50' }, inwardIssue: { key: 'PROJ-2' }, outwardIssue: { key: 'PROJ-3' } },
+  ]);
+  assert.equal(result.created.length, 3);
+  assert.equal(result.createdDependencies, 1);
+  assert.equal(result.skippedDependencies, 1);
+  assert.deepEqual(result.dependencyFailure, { outcome: 'unknown', status: 0, remaining: 1 });
+});
+
+test('reports ambiguous or unconfigured Jira link types without trying to write them', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [
+    { cardId: 'one', title: 'First', cardDependencies: [
+      { type: 'blocks', cardId: 'two' }, { type: 'related-to', cardId: 'two' },
+    ] },
+    { cardId: 'two', title: 'Second' },
+  ];
+  let created = 0;
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method }) => {
+    const path = new URL(url).pathname;
+    if (path === '/rest/api/2/issue' && method === 'POST') return { key: `PROJ-${++created}` };
+    assert.equal(method, 'GET', 'there is no unambiguous supported type to post');
+    assert.equal(path, '/rest/api/2/issueLinkType');
+    return { issueLinkTypes: ['30', '31'].map(id => ({ id, outward: 'blocks', inward: 'is blocked by' })) };
+  });
+  assert.equal(result.created.length, 2);
+  assert.equal(result.createdDependencies, 0);
+  assert.equal(result.skippedDependencies, 2);
+});
+
+test('creates parents before their subtasks and reports unrepresentable parent links', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [
+    { cardId: 'grandchild', title: 'Grandchild', parentId: 'child', parentIds: ['child', 'parent'] },
+    { cardId: 'child', title: 'Child', parentId: 'other', parentIds: ['other', 'parent'], dueAt: new Date('2026-12-09') },
+    { cardId: 'parent', title: 'Parent' },
+    { cardId: 'outside', title: 'External parent', parentId: 'unselected' },
+    { cardId: 'cycle', title: 'Cyclic parent', parentId: 'cycle' },
+  ];
+  const payloads = [];
+  const result = await createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method, body }) => {
+    const path = new URL(url).pathname;
+    if (method === 'GET') {
+      if (path.endsWith('/issuetypes')) return { start: 0, last: true, values: [
+        { id: '12', name: 'Task', subtask: false }, { id: '13', name: 'Subtask', subtask: true },
+      ] };
+      assert.ok(path.endsWith('/issuetypes/13'));
+      return { start: 0, last: true, values: [{ fieldId: 'duedate' }] };
+    }
+    payloads.push(body.fields);
+    return { key: `PROJ-${payloads.length}` };
+  }, '13');
+  assert.deepEqual(payloads.map(fields => [fields.summary, fields.issuetype.id, fields.parent?.key]), [
+    ['Parent', '12', undefined], ['Grandchild', '13', 'PROJ-1'], ['Child', '13', 'PROJ-1'],
+    ['External parent', '12', undefined], ['Cyclic parent', '12', undefined],
+  ]);
+  assert.equal(payloads[2].duedate, '2026-12-09');
+  assert.equal(result.skippedParents, 4);
+  assert.equal(result.remaining, 0);
+});
+
+test('rejects a selected regular Jira issue type as the subtask type before writing', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const cards = [{ cardId: 'parent', title: 'Parent' }, { cardId: 'child', title: 'Child', parentId: 'parent' }];
+  await assert.rejects(createJiraIssues(credentials, 'PROJ', '12', cards, async (url, { method }) => {
+    assert.equal(method, 'GET');
+    return { start: 0, last: true, values: [{ id: '13', name: 'Bug', subtask: false }] };
+  }, '13'), /Choose a Jira subtask type/);
+});
+
+test('exports a priority label only as a uniquely allowed Jira priority ID', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const labels = ['priority:High'];
+  const cards = [{ cardId: 'one', title: 'First', labelNames: labels }];
+  for (const [options, expected, operations] of [
+    [[{ id: '2', name: 'High' }], { id: '2' }],
+    [[{ id: '2', name: 'High' }, { id: '3', name: 'HIGH' }], undefined],
+    [[{ id: '2', name: 'Low' }], undefined],
+    [[{ id: '2', name: 'High' }], undefined, ['add']],
+  ]) {
+    await createJiraIssues(credentials, 'PROJ', '10000', cards, async (url, request) => {
+      if (request.method === 'GET') return { start: 0, last: true, values: [
+        { fieldId: 'priority', allowedValues: options, operations }, { fieldId: 'labels' },
+      ] };
+      assert.deepEqual(request.body.fields.priority, expected);
+      assert.deepEqual(request.body.fields.labels, expected ? undefined : labels);
+      return { key: 'PROJ-9', id: '10003' };
+    });
+  }
+});
+
+test('exports fix and affected versions to the selected Jira issue type without guessing', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const labels = ['version:Milestone 2', 'version:Old', 'affects:1.0', 'affects:Ambiguous'];
+  const cards = [{ cardId: 'one', title: 'First', labelNames: labels }];
+  await createJiraIssues(credentials, 'PROJ', '10000', cards, async (url, request) => {
+    if (request.method === 'GET') return { start: 0, last: true, values: [
+      { fieldId: 'fixVersions', allowedValues: [{ id: '2', name: 'Milestone 2' }, { id: '4', name: 'Old', archived: true }] },
+      { fieldId: 'versions', allowedValues: [{ id: '1', name: '1.0' }, { id: '5', name: 'Ambiguous' }, { id: '6', name: 'Ambiguous' }] },
+      { fieldId: 'labels' },
+    ] };
+    assert.deepEqual(request.body.fields.fixVersions, [{ id: '2' }]);
+    assert.deepEqual(request.body.fields.versions, [{ id: '1' }]);
+    assert.deepEqual(request.body.fields.labels, ['version:Old', 'affects:Ambiguous']);
+    return { key: 'PROJ-9', id: '10003' };
+  });
+});
+
+test('exports explicitly tagged Jira components without treating ordinary labels as components', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const credentials = { url: 'https://jira.example.test', token: 'test-token' };
+  const labels = ['component:Backend', 'component:UI', 'component:Ambiguous', 'Security'];
+  const cards = [{ cardId: 'one', title: 'First', labelNames: labels }];
+  await createJiraIssues(credentials, 'PROJ', '10000', cards, async (url, request) => {
+    if (request.method === 'GET') return { start: 0, last: true, values: [
+      { fieldId: 'components', allowedValues: [
+        { id: '2', name: 'Backend' }, { id: '3', name: 'UI' }, { id: '6', name: 'Security' },
+        { id: '7', name: 'Ambiguous' }, { id: '8', name: 'Ambiguous' },
+      ] },
+      { fieldId: 'labels' },
+    ] };
+    assert.deepEqual(request.body.fields.components, [{ id: '2' }, { id: '3' }]);
+    assert.deepEqual(request.body.fields.labels, ['component:Ambiguous', 'Security']);
+    return { key: 'PROJ-9', id: '10003' };
+  });
+});

@@ -1,3 +1,5 @@
+import { restoreNotionImportProgress, saveNotionImportProgress } from '/client/lib/notionImportRecovery';
+import { mergeNotionImportBatch, nextNotionImportCursor } from '/models/lib/notionImportBatches';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { trelloGetMembersToMap } from './trelloMembersMapper';
 import { FlowRouter } from 'meteor/ostrio:flow-router-extra';
@@ -16,7 +18,6 @@ import {
 } from '/client/components/boards/exportScope';
 import { pruneImportDocument } from '/models/lib/importParts';
 import { importDeadlineFor } from '/models/lib/importDeadline';
-import { slimTaigaDump } from '/models/lib/taigaFormat';
 import { readBulkImportFiles, expandFiles, documentForFile, isGeneralizedSource } from '/models/lib/importManyFiles';
 import { IMPORT_SOURCES, importSource as importSourceSpec, acceptFor, isApiImport } from '/models/lib/importSources';
 import { TAPi18n } from '/imports/i18n';
@@ -117,10 +118,11 @@ function _prepareAdditionalData(dataObject) {
 // is never auto-retried, and a .zip's attachment bytes never touch the realtime
 // connection at all. The body is either a .zip File (application/zip) or a JSON
 // string { board, membersMapping } (application/json).
-async function postTrelloImport(body, contentType) {
+async function postTrelloImport(body, contentType, query) {
   const token =
     (window.localStorage && window.localStorage.getItem('Meteor.loginToken')) || '';
-  const resp = await fetch('/import-trello', {
+  const url = query ? `/import-trello?${new URLSearchParams(query)}` : '/import-trello';
+  const resp = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -316,6 +318,7 @@ Template.import.onCreated(function () {
     // Who the file's people become (models/lib/importMembersMode.js): the
     // page's choice, or placeholders when the import skips the people step.
     this.membersMode = chosenMembersMode(skipMapping);
+    this.trelloZipUploadId = null;
     // "Import many boards": files chosen there are imported, each as its own
     // board, instead of the single file or text above.
     const manyEl = this.find('.js-import-many-files');
@@ -341,7 +344,7 @@ Template.import.onCreated(function () {
     if (spec.package) {
       const zipEl = this.find('.js-import-zip-file');
       if (zipEl && zipEl.files && zipEl.files[0]) {
-        await this.importTrelloZip(zipEl.files[0]);
+        await this.importTrelloZip(zipEl.files[0], this.membersMode === 'map' && !skipMapping);
         return;
       }
     }
@@ -365,11 +368,13 @@ Template.import.onCreated(function () {
       }
       this.upload = null;
       this.uploadExtras = null;
-      // Jira too: its people are read from the uploaded file by the server.
-      if (file && (spec.creator === 'generalized' || dataSource === 'jira' || dataSource === 'csv')) {
+      const pastedTaiga = !file && dataSource === 'taiga' ? this.find('.js-import-json')?.value : '';
+      const uploadFile = file || (pastedTaiga?.trim() ? new Blob([pastedTaiga], { type: 'application/json' }) : null);
+      // Large Taiga dumps can also arrive as pasted JSON.
+      if (uploadFile && (spec.creator === 'generalized' || dataSource === 'jira' || dataSource === 'csv')) {
         // Streamed to the server's disk, never read into this page whole.
         try {
-          this.upload = await postImportUpload(dataSource, file);
+          this.upload = await postImportUpload(dataSource, uploadFile);
         } catch (e) {
           this.setError((e && e.message) || 'import-upload-failed');
           return;
@@ -434,9 +439,6 @@ Template.import.onCreated(function () {
       const wsEl = this.find('.js-import-workspace-name');
       this.workspaceName = wsEl && wsEl.value ? wsEl.value.trim() : '';
     }
-    // A Taiga dump embeds every attachment as base64; they are not imported,
-    // so they are not sent (models/lib/taigaFormat.js).
-    if (dataSource === 'taiga') doc = slimTaigaDump(doc);
     this.importedData.set(doc);
     // The people: the generalized importer's are read by the server's parser
     // (mapPeopleOrImport); WeKan, Trello and Jira read their own.
@@ -519,13 +521,22 @@ Template.import.onCreated(function () {
           results.push({ name, boardId, ok: true, error: '' });
           continue;
         }
+        if (source === 'taiga') {
+          const upload = await postImportUpload(source, new File([bytes], name.split('/').pop()));
+          const fields = selectedFields();
+          const boardId = await Meteor.callAsync('importBoard', {}, {
+            membersMapping: {}, membersMode, importFields: fields, uploadId: upload.uploadId,
+            ...auth, ...(split ? { splitBy: 'swimlane' } : {}),
+          }, source, null);
+          results.push({ name, boardId, ok: !!boardId, error: boardId ? '' : TAPi18n.__('error-json-malformed') });
+          continue;
+        }
         if (source === 'wekan') {
           doc = await readExportFile(new File([bytes], name.split('/').pop()));
           if (wekanExportIsEmpty(doc)) throw new Error(TAPi18n.__('error-import-empty-board'));
         } else {
           doc = documentForFile(source, name, bytes);
         }
-        if (source === 'taiga') doc = slimTaigaDump(doc);
         let boardId;
         if (source === 'trello') {
           const result = await postTrelloImport(JSON.stringify({ board: doc, membersMapping: {}, membersMode }), 'application/json');
@@ -543,29 +554,47 @@ Template.import.onCreated(function () {
     this.manyResults.set(results);
   };
 
-  this.importTrelloZip = async (zipFile) => {
+  this.importTrelloZip = async (zipFile, previewPeople) => {
     this.setError('');
     const wsEl = this.find('.js-import-workspace-name');
-    const workspaceName = wsEl && wsEl.value ? wsEl.value.trim() : '';
+    this.workspaceName = wsEl && wsEl.value ? wsEl.value.trim() : '';
 
     this.zipImporting.set(true);
     let result;
     try {
-      result = await postTrelloImport(zipFile, 'application/zip');
+      result = await postTrelloImport(zipFile, 'application/zip', previewPeople
+        ? { previewPeople: '1' } : { membersMode: this.membersMode === 'me' ? 'me' : 'placeholder' });
     } catch (e) {
-      this.zipImporting.set(false);
       this.setError((e && e.message) || 'import-trello-failed');
       return;
+    } finally {
+      this.zipImporting.set(false);
     }
-    this.zipImporting.set(false);
+    if (previewPeople) {
+      this.trelloZipUploadId = result.uploadId;
+      this.membersToMap.set(trelloGetMembersToMap(result));
+      if (result.members.length) this.nextStep();
+      else await this.finishImport();
+      return;
+    }
+    this.completeTrelloZip(result);
+  };
 
-    (result.boardIds || []).forEach(boardId => {
-      if (workspaceName) {
-        assignBoardToNamedWorkspace(boardId, workspaceName);
-      }
-    });
+  this.completeTrelloZip = result => {
+    const boardIds = result.boardIds || [];
+    if (!boardIds.length) {
+      this.setError('import-trello-failed');
+      return;
+    }
+    if (this.workspaceName) {
+      boardIds.forEach(boardId => assignBoardToNamedWorkspace(boardId, this.workspaceName));
+    }
     Session.set('fromBoard', null);
-    // Go to All Boards, where the newly imported boards appear.
+    if (boardIds.length === 1) {
+      openOrReportImportedBoard(boardIds[0], '');
+      return;
+    }
+    // Multiple imported boards are available together on All Boards.
     FlowRouter.go('home');
   };
 
@@ -590,6 +619,25 @@ Template.import.onCreated(function () {
     // navigating away — that forces an empty re-render mid-teardown and can
     // throw "Can't select in removed DomRange". We navigate away, which
     // destroys the import templates.
+    if (this.trelloZipUploadId) {
+      if (this.zipImporting.get()) return;
+      this.zipImporting.set(true);
+      try {
+        const result = await postTrelloImport(
+          JSON.stringify({ uploadId: this.trelloZipUploadId, membersMapping: mappingById }),
+          'application/json', { commitZip: '1' },
+        );
+        this.completeTrelloZip(result);
+      } catch (e) {
+        this._currentStepIndex.set(0);
+        this.setError((e && e.message) || 'import-trello-failed');
+      } finally {
+        this.trelloZipUploadId = null;
+        this.zipImporting.set(false);
+      }
+      return;
+    }
+
     if (this.importSource === 'trello') {
       let result;
       try {
@@ -891,11 +939,7 @@ Template.importTextarea.events({
   },
 });
 
-// Module-level reference so popup children can access importMapMembers methods
-let _importMapMembersTpl = null;
-
 Template.importMapMembers.onCreated(function () {
-  _importMapMembersTpl = this;
   this.usersLoaded = new ReactiveVar(false);
 
   this.members = () => {
@@ -910,55 +954,9 @@ Template.importMapMembers.onCreated(function () {
     }
   };
 
-  this._setPropertyForMember = (property, value, memberId, unset = false) => {
-    const listOfMembers = this.members();
-    let finder = null;
-    if (memberId) {
-      finder = member => member.id === memberId;
-    } else {
-      finder = member => member.selected;
-    }
-    listOfMembers.forEach(member => {
-      if (finder(member)) {
-        if (value !== null) {
-          member[property] = value;
-        } else {
-          delete member[property];
-        }
-        if (!unset) {
-          // we shortcut if we don't care about unsetting the others
-          return false;
-        }
-      } else if (unset) {
-        delete member[property];
-      }
-      return true;
-    });
-    // Session.get gives us a copy, we have to set it back so it sticks
-    this._refreshMembers(listOfMembers);
-  };
-
-  this.setSelectedMember = (memberId) => {
-    return this._setPropertyForMember('selected', true, memberId, true);
-  };
-
-  this.getMember = (memberId = null) => {
-    const allMembers = this.members();
-    let finder = null;
-    if (memberId) {
-      finder = user => user.id === memberId;
-    } else {
-      finder = user => user.selected;
-    }
-    return allMembers.find(finder);
-  };
-
-  this.mapSelectedMember = (wekanId) => {
-    return this._setPropertyForMember('wekanId', wekanId, null);
-  };
-
-  this.unmapMember = (memberId) => {
-    return this._setPropertyForMember('wekanId', null, memberId);
+  this.setMemberMapping = (memberId, wekanId) => {
+    this._refreshMembers(this.members().map(member =>
+      member.id === memberId ? { ...member, wekanId } : member));
   };
 
   this.autorun(() => {
@@ -996,12 +994,6 @@ Template.importMapMembers.onCreated(function () {
   });
 });
 
-Template.importMapMembers.onDestroyed(function () {
-  if (_importMapMembersTpl === this) {
-    _importMapMembersTpl = null;
-  }
-});
-
 Template.importMapMembers.helpers({
   usersLoaded() {
     return Template.instance().usersLoaded;
@@ -1029,34 +1021,18 @@ Template.importMapMembers.events({
     }
   },
   'click .js-select-member'(evt, tpl) {
-    const memberToMap = Template.currentData();
-    if (memberToMap.wekan) {
-      // todo xxx ask for confirmation?
-      tpl.unmapMember(memberToMap.id);
-    } else {
-      tpl.setSelectedMember(memberToMap.id);
-      Popup.open('importMapMembersAdd')(evt);
-    }
+    const memberId = evt.currentTarget.dataset.memberId;
+    if (!memberId) return;
+    Popup.open('importMapMembersAdd', {
+      dataContext: { selectUser: wekanId => tpl.setMemberMapping(memberId, wekanId) },
+    })(evt);
   },
 });
 
-// Global reactive variables for import member popup
-const importMemberPopupState = {
-  searching: new ReactiveVar(false),
-  searchResults: new ReactiveVar([]),
-  noResults: new ReactiveVar(false),
-  searchTimeout: null,
-};
-
 Template.importMapMembersAddPopup.onCreated(function () {
-  this.searching = importMemberPopupState.searching;
-  this.searchResults = importMemberPopupState.searchResults;
-  this.noResults = importMemberPopupState.noResults;
-  this.searchTimeout = null;
-
-  this.searching.set(false);
-  this.searchResults.set([]);
-  this.noResults.set(false);
+  this.searching = new ReactiveVar(false);
+  this.searchResults = new ReactiveVar([]);
+  this.noResults = new ReactiveVar(false);
 });
 
 Template.importMapMembersAddPopup.onRendered(function () {
@@ -1068,41 +1044,39 @@ Template.importMapMembersAddPopup.onRendered(function () {
 });
 
 Template.importMapMembersAddPopup.onDestroyed(function () {
-  if (this.searchTimeout) {
-    clearTimeout(this.searchTimeout);
-  }
+  clearTimeout(this.searchTimeout);
+  this.searchSubscription?.stop();
   this.searching.set(false);
 });
 
 function importPerformSearch(tpl, query) {
-  if (!query || query.length < 2) {
-    tpl.searchResults.set([]);
-    tpl.noResults.set(false);
-    return;
-  }
-
-  tpl.searching.set(true);
+  tpl.searchSubscription?.stop();
+  tpl.searchResults.set([]);
   tpl.noResults.set(false);
 
-  const results = UserSearchIndex.search(query, { limit: 20 }).fetch();
-  tpl.searchResults.set(results);
-  tpl.searching.set(false);
+  const eligible = query.length >= 2 && query.length <= 128;
+  tpl.searching.set(eligible);
+  if (!eligible) return;
 
-  if (results.length === 0) {
-    tpl.noResults.set(true);
-  }
+  tpl.searchSubscription = tpl.subscribe('user-search', query, {
+    onReady() {
+      if (tpl.view.isDestroyed || tpl.find('.js-search-member-input')?.value.trim() !== query) return;
+      const results = UserSearchIndex.search(query, { limit: 20 }).fetch();
+      tpl.searchResults.set(results);
+      tpl.searching.set(false);
+      tpl.noResults.set(results.length === 0);
+    },
+  });
 }
 
 // Map the currently-selected imported member to a WeKan user and close the popup.
-function importMapToUser(wekanId) {
-  if (wekanId && _importMapMembersTpl) {
-    _importMapMembersTpl.mapSelectedMember(wekanId);
-  }
+function importMapToUser(tpl, wekanId) {
+  tpl.data.selectUser(wekanId);
   Popup.back();
 }
 
 Template.importMapMembersAddPopup.events({
-  'click .js-select-import'(event) {
+  'click .js-select-import'(event, tpl) {
     // Map to the WeKan user _id carried on the .js-select-import anchor's data-id.
     // Reading it from the anchor (event.currentTarget) is robust to the click
     // landing on a child node (the avatar or the name span), where
@@ -1111,7 +1085,7 @@ Template.importMapMembersAddPopup.events({
     // template; the earlier fix from `__originalId` to `_id` was correct but read
     // the wrong context.)
     const id = event.currentTarget.getAttribute('data-id');
-    if (id) importMapToUser(id);
+    if (id) importMapToUser(tpl, id);
   },
   // Enter selects the first (highlighted) search result, so a name can be assigned
   // by keyboard without a mouse click.
@@ -1120,14 +1094,11 @@ Template.importMapMembersAddPopup.events({
       event.preventDefault();
       const results = tpl.searchResults.get();
       if (results && results.length) {
-        importMapToUser(results[0]._id);
+        importMapToUser(tpl, results[0]._id);
       }
     }
   },
-  'keyup .js-search-member-input'(event, tpl) {
-    if (event.keyCode === 13) {
-      return; // handled on keydown
-    }
+  'input .js-search-member-input'(event, tpl) {
     const query = event.target.value.trim();
 
     if (tpl.searchTimeout) {
@@ -1142,13 +1113,13 @@ Template.importMapMembersAddPopup.events({
 
 Template.importMapMembersAddPopup.helpers({
   searchResults() {
-    return importMemberPopupState.searchResults.get();
+    return Template.instance().searchResults.get();
   },
   searching() {
-    return importMemberPopupState.searching;
+    return Template.instance().searching;
   },
   noResults() {
-    return importMemberPopupState.noResults;
+    return Template.instance().noResults;
   },
 });
 
@@ -1634,7 +1605,8 @@ Template.apiImportFetch.events({
     const parent = findParentTemplateInstance(tpl, 'importTextarea');
     const rememberSyncCredential = !!tpl.find('.js-api-import-remember-sync')?.checked;
     if (parent) parent.fetchedAttachmentAuth = null;
-    Meteor.call('apiImportFetch', service, credentials, id, selectedFields(), (error, data) => {
+    const fields = selectedFields();
+    const applyFetchedDocument = (error, data) => {
       if (error) return apiImportFailed(tpl, error);
       tpl.busy.set(false);
       tpl.$('.js-api-import-field[type="password"]').val('');
@@ -1643,7 +1615,7 @@ Template.apiImportFetch.events({
         const text = JSON.stringify(data);
         textarea.value = text;
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        if (apiImportService(service)?.batch && credentials.token && isAttachmentAuthShape(credentials)) {
+        if ((apiImportService(service)?.batch || attachmentAuthFields(service)) && credentials.token && isAttachmentAuthShape(credentials)) {
           // This credential is for the fetched document only, through the
           // upcoming import. Editing or replacing the document drops it.
           parent.fetchedAttachmentAuth = { text, credentials, projectId: id, rememberSyncCredential };
@@ -1651,6 +1623,41 @@ Template.apiImportFetch.events({
       }
       tpl.message.set(TAPi18n.__('api-import-fetched'));
       return undefined;
-    });
+    };
+    if (service !== 'notionapi') {
+      Meteor.call('apiImportFetch', service, credentials, id, fields, applyFetchedDocument);
+      return;
+    }
+    const key = JSON.stringify([Meteor.userId(), id, fields]);
+    try {
+      const remembered = tpl.notionImportProgress;
+      let progress = remembered?.key === key && remembered.token === credentials.token
+        ? remembered.progress : await restoreNotionImportProgress(key, credentials.token);
+      if (tpl.view.isDestroyed) return;
+      progress ||= { cursor: '', document: null };
+      for (let batch = 0; batch < 8; batch += 1) {
+        const response = await Meteor.applyAsync('apiImportFetch',
+          [service, credentials, id, fields, progress.cursor], { noRetry: true });
+        if (tpl.view.isDestroyed) return;
+        const document = mergeNotionImportBatch(progress.document, response);
+        const cursor = nextNotionImportCursor(progress.document, response, progress.cursor);
+        if (cursor === null) {
+          tpl.notionImportProgress = null;
+          await saveNotionImportProgress(key, credentials.token, null);
+          if (tpl.view.isDestroyed) return;
+          applyFetchedDocument(null, document);
+          return;
+        }
+        const checkpoint = { document, cursor };
+        tpl.notionImportProgress = { key, token: credentials.token, progress: checkpoint };
+        await saveNotionImportProgress(key, credentials.token, checkpoint);
+        if (tpl.view.isDestroyed) return;
+        if (cursor === progress.cursor) break;
+        progress = checkpoint;
+      }
+      applyFetchedDocument(null, tpl.notionImportProgress.progress.document);
+    } catch (error) {
+      if (!tpl.view.isDestroyed) applyFetchedDocument(error);
+    }
   },
 });

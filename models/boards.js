@@ -1175,6 +1175,8 @@ Boards.attachSchema(
       optional: true,
     },
 
+    showCardAvatarFullNames: { type: Boolean, optional: true },
+    showMinicardAvatarFullNames: { type: Boolean, optional: true },
     allowsAssignee: {
       /**
        * Does the board allows assignee?
@@ -1503,6 +1505,7 @@ Boards.attachSchema(
       type: Boolean,
       defaultValue: false,
     },
+    defaultListWidth: { type: Number, optional: true, min: 200 },
     autoWidth: {
       /**
        * Shared (per-board) auto-width for all lists (#6409). When true, lists
@@ -1667,6 +1670,8 @@ Boards.attachSchema(
       defaultValue: true,
     },
 
+    showMinicardDateTime: { type: Boolean, optional: true },
+    showMinicardDateRelative: { type: Boolean, optional: true },
     dateFormatOverride: { type: Boolean, optional: true },
     // #6947: hours before the due date a card is due soon, and after it a
     // card is overdue (models/lib/dueDateThresholds.js; unset: 48 and 0).
@@ -1976,6 +1981,7 @@ Boards.helpers({
     const integrations = selection.integrations ? await ReactiveCache.getIntegrations({ boardId: oldId }) : [];
     for (const integration of integrations) {
       delete integration._id;
+      delete integration.signingSecret;
       integration.boardId = _id;
       await Integrations.insertAsync(integration);
     }

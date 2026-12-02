@@ -5,16 +5,21 @@ import { readJiraIssueVoters } from '../jiraIssueVoters.js';
 const MAX_PAGES = 200;
 const MAX_ISSUES = 20000;
 
-function client({ url, username, token }, request) {
+export function jiraApiClient({ url, username, token }, request) {
   const cloud = new URL(url).hostname.endsWith('.atlassian.net');
   if (cloud && !username) throw new Error('Jira Cloud requires the account email');
   const Authorization = username
     ? `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` : `Bearer ${token}`;
-  return { cloud, get: path => request(url + path, { method: 'GET', headers: { Authorization, Accept: 'application/json' } }) };
+  const headers = { Authorization, Accept: 'application/json' };
+  return {
+    cloud,
+    get: path => request(url + path, { method: 'GET', headers }),
+    post: (path, body, emptyStatus) => request(url + path, { method: 'POST', headers, body, emptyStatus }),
+  };
 }
 
 export async function list(credentials, request) {
-  const { cloud, get } = client(credentials, request);
+  const { cloud, get } = jiraApiClient(credentials, request);
   const projects = [];
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const result = await get(cloud ? `/rest/api/3/project/search?startAt=${projects.length}&maxResults=100` : '/rest/api/2/project');
@@ -28,6 +33,46 @@ export async function list(credentials, request) {
     if (!rows.length || result.startAt !== projects.length - rows.length) throw new Error('Invalid Jira project pagination');
   }
   throw new Error('Jira project pagination did not finish');
+}
+
+export async function listCreateIssueTypes(credentials, projectKey, request, includeSubtasks = false) {
+  if (!/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Invalid Jira project key');
+  const { cloud, get } = jiraApiClient(credentials, request);
+  const base = `/rest/api/${cloud ? 3 : 2}/issue/createmeta`;
+  const choices = rows => rows
+    .filter(row => (row?.subtask === false || (includeSubtasks && row?.subtask === true)) && typeof row.id === 'string' &&
+      /^[1-9]\d{0,15}$/.test(row.id) && typeof row.name === 'string' && row.name.trim())
+    .map(({ id, name, subtask }) => ({ id, name, ...(subtask ? { subtask } : {}) }));
+  const types = [];
+  const seen = new Set();
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    let result;
+    try {
+      result = await get(`${base}/${projectKey}/issuetypes?startAt=${types.length}&maxResults=100`);
+    } catch (error) {
+      if (cloud || page !== 0 || error.status !== 404) throw error;
+      const legacy = await get(`${base}?projectKeys=${projectKey}`);
+      const project = legacy?.projects?.find(project => project.key === projectKey);
+      if (!Array.isArray(project?.issuetypes)) throw new Error('Invalid Jira issue type metadata');
+      return choices(project.issuetypes);
+    }
+    const rows = cloud ? result?.issueTypes : result?.values;
+    const start = cloud ? result?.startAt : (result?.startAt ?? result?.start);
+    if (!Array.isArray(rows) || start !== types.length ||
+        (!Number.isSafeInteger(result.total) && (cloud || typeof result.last !== 'boolean')) ||
+        (Number.isSafeInteger(result.total) && result.total < types.length + rows.length) ||
+        rows.some(row => typeof row?.id !== 'string')) {
+      throw new Error('Invalid Jira issue type metadata');
+    }
+    for (const row of rows) {
+      if (seen.has(row.id)) throw new Error('Repeated Jira issue type metadata');
+      seen.add(row.id);
+      types.push(row);
+    }
+    if (result.last === true || types.length === result.total) return choices(types);
+    if (!rows.length) throw new Error('Incomplete Jira issue type metadata');
+  }
+  throw new Error('Jira issue type pagination did not finish');
 }
 
 async function issueRecords(get, path, key, options = '') {
@@ -320,7 +365,7 @@ async function readOptionalIssueDetail(get, path) {
 
 export async function fetch(credentials, id, request, fields) {
   if (typeof id !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(id)) throw new Error('Choose a Jira project');
-  const { cloud, get } = client(credentials, request);
+  const { cloud, get } = jiraApiClient(credentials, request);
   const issues = [];
   const tokens = new Set();
   const ids = new Set();

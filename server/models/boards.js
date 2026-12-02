@@ -1,7 +1,10 @@
+import ChangeHistory from '/models/changeHistory';
+import { boardLabelSnapshot } from '/server/lib/boardLabelHistory';
+import { sendRevision, checkRevision, writeRevision, revisionSelector, sendRevisionConflict } from '/server/lib/restRevision';
 import { Meteor } from 'meteor/meteor';
 import { WebApp } from 'meteor/webapp';
 import { DDP } from 'meteor/ddp';
-import { check } from 'meteor/check';
+import { check, Match } from 'meteor/check';
 import { Random } from 'meteor/random';
 import { Authentication } from '/server/authentication';
 import { sendJsonResult } from '/server/apiMiddleware';
@@ -155,6 +158,16 @@ Meteor.methods({
     if (overdueAfterHours === null) $unset.overdueAfterHours = ''; else $set.overdueAfterHours = overdueAfterHours;
     return Boards.updateAsync(boardId, { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}) });
   },
+  async setBoardMinicardDateDisplay(boardId, field, enabled) {
+    check(boardId, String);
+    check(field, Match.OneOf('showMinicardDateTime', 'showMinicardDateRelative'));
+    check(enabled, Boolean);
+    const board = await ReactiveCache.getBoard(boardId);
+    if (!this.userId || !board || !allowIsBoardAdmin(this.userId, board)) {
+      throw new Meteor.Error('not-authorized');
+    }
+    return Boards.updateAsync(boardId, { $set: { [field]: enabled } });
+  },
   async setBoardDateFormat(boardId, dateFormat, override) {
     check(boardId, String);
     check(dateFormat, String);
@@ -175,6 +188,7 @@ Meteor.methods({
         type: Match.Maybe(String),
         migrationVersion: Match.Maybe(Number),
         swimlanes: Match.Maybe(Array),
+        personalTemplateSort: Match.Optional(Number),
       }),
     );
 
@@ -185,6 +199,7 @@ Meteor.methods({
       type = 'board',
       migrationVersion = 1,
       swimlanes = [],
+      personalTemplateSort,
     } = payload;
 
     for (const swimlane of swimlanes) {
@@ -205,6 +220,20 @@ Meteor.methods({
     // shared with every other path that creates a board (CreateBleed,
     // server/lib/boardCreationGuard.js).
     await assertMayCreateBoard(this.userId, { source: 'createBoardWithInitialSwimlanes', type });
+
+    const { featureProfileBoardTemplate, initializeFeatureProfileBoardTemplate } = require('/server/lib/featureProfileBoardTemplate');
+    const template = type === 'board' ? await featureProfileBoardTemplate(this.userId) : null;
+    if (!template && type === 'board' && Number.isFinite(personalTemplateSort)) {
+      const user = await Users.findOneAsync(this.userId, { fields: { 'profile.defaultBoardTemplateBoardId': 1 } });
+      const personal = user?.profile?.defaultBoardTemplateBoardId;
+      if (personal) {
+        try {
+          return await Meteor.callAsync('copyBoard', personal, { sort: personalTemplateSort, title, type: 'board' });
+        } catch (error) {
+          if (!['not-found', 'not-authorized'].includes(error.error)) throw error;
+        }
+      }
+    }
 
     // Apply the instance visibility policy on this server-side insert too.
     // Collection allow/deny does not run for insertAsync inside a method.
@@ -259,7 +288,8 @@ Meteor.methods({
       profilePointerSet['profile.templatesBoardId'] = boardId;
     }
 
-    for (const swimlane of swimlanes) {
+    const templateLaneId = template && await initializeFeatureProfileBoardTemplate(boardId, template);
+    for (const swimlane of templateLaneId ? [] : swimlanes) {
       const swimlaneId = await Swimlanes.insertAsync({
         title: swimlane.title,
         boardId,
@@ -1067,10 +1097,51 @@ WebApp.handlers.get('/api/boards/:boardId', async function(req, res) {
     const paramBoardId = req.params.boardId;
     await Authentication.checkBoardAccess(req.userId, paramBoardId);
 
-    const board = await ReactiveCache.getBoard(paramBoardId);
+    const board = await Boards.findOneAsync(paramBoardId, { transform: null });
+    Authentication.checkBoardExists(board);
+    sendRevision(res, board);
+  } catch (error) {
+    sendJsonResult(res, publicErrorData(error));
+  }
+});
+
+/**
+ * @operation get_board_members
+ * @tag Boards
+ * @summary Get the names and roles of a board's members
+ * @description Uses the same access check as GET /api/boards/{boardId}.
+ * The response contains no email addresses. Inactive memberships have no role.
+ * A missing account or profile field is represented by null.
+ * @param {string} boardId the board ID
+ * @response 200 [{userId: string, username: string, fullname: string, initials: string, isActive: boolean, role: string}] Board member directory
+ * @response 401 Authentication required
+ * @response 403 Board access is forbidden
+ * @response 404 Board not found
+ */
+WebApp.handlers.get('/api/boards/:boardId/members', async function(req, res) {
+  try {
+    const board = await Authentication.checkBoardAccess(req.userId, req.params.boardId);
+    const members = board.members || [];
+    const users = await ReactiveCache.getUsers(
+      { _id: { $in: members.map(member => member.userId) } },
+      { fields: { username: 1, 'profile.fullname': 1, 'profile.initials': 1 } },
+    );
+    const usersById = new Map(users.map(user => [user._id, user]));
+    const { memberRoleOf } = require('/models/lib/boardRoleCapabilities');
+    res.setHeader('Cache-Control', 'private, no-store');
     sendJsonResult(res, {
       code: 200,
-      data: board,
+      data: members.map(member => {
+        const user = usersById.get(member.userId);
+        return {
+          userId: member.userId,
+          username: user?.username ?? null,
+          fullname: user?.profile?.fullname ?? null,
+          initials: user?.profile?.initials ?? null,
+          isActive: member.isActive === true,
+          role: memberRoleOf(member),
+        };
+      }),
     });
   } catch (error) {
     sendJsonResult(res, publicErrorData(error));
@@ -1085,6 +1156,8 @@ WebApp.handlers.post('/api/boards', async function(req, res) {
     const allowPrivateOnly =
       (await TableVisibilityModeSettings.findOneAsync('tableVisibilityMode-allowPrivateOnly'))?.booleanValue;
     const permission = allowPrivateOnly ? 'private' : (req.body.permission || 'private');
+    const { featureProfileBoardTemplate, initializeFeatureProfileBoardTemplate } = require('/server/lib/featureProfileBoardTemplate');
+    const template = await featureProfileBoardTemplate(req.userId);
     const id = await Boards.insertAsync({
       title: req.body.title,
       members: [
@@ -1104,7 +1177,8 @@ WebApp.handlers.post('/api/boards', async function(req, res) {
       color: req.body.color || 'belize',
       migrationVersion: 1,
     });
-    const swimlaneId = await Swimlanes.insertAsync({
+    const templateLaneId = template && await initializeFeatureProfileBoardTemplate(id, template);
+    const swimlaneId = templateLaneId || await Swimlanes.insertAsync({
       title: getTranslatedString('default', 'Default'),
       boardId: id,
     });
@@ -1249,7 +1323,11 @@ WebApp.handlers.put('/api/boards/:boardId/title', async function(req, res) {
     await Authentication.checkBoardAdmin(req.userId, boardId);
     const title = req.body.title;
 
-    await Boards.direct.updateAsync({ _id: boardId }, { $set: { title } });
+    const scope = { _id: boardId };
+    const board = await Boards.findOneAsync(scope, { transform: null });
+    Authentication.checkBoardExists(board);
+    if (!checkRevision(req, res, board)) return;
+    if (!await writeRevision(res, Boards, scope, board, { $set: { title } })) return;
 
     sendJsonResult(res, {
       code: 200,
@@ -1323,6 +1401,44 @@ WebApp.handlers.put('/api/boards/:boardId/labels', async function(req, res) {
   }
 });
 
+/**
+ * @operation delete_board_label
+ * @tag Boards
+ * @summary Remove a label from the board and its cards
+ * @param {string} boardId the board ID
+ * @param {string} labelId the label ID
+ * @response 200 {_id: string} Label removed
+ * @response 404 Label not found on this board
+ * @response 412 Board revision no longer matches
+ * @response 428 Board revision required
+ */
+WebApp.handlers.delete('/api/boards/:boardId/labels/:labelId', async function(req, res) {
+  try {
+    const { boardId, labelId } = req.params;
+    await Authentication.checkBoardAdmin(req.userId, boardId);
+    const scope = { _id: boardId };
+    const board = await Boards.findOneAsync(scope, { transform: null });
+    Authentication.checkBoardExists(board);
+    if (!checkRevision(req, res, board)) return;
+    const previousContent = await boardLabelSnapshot(board, labelId);
+    if (!previousContent) {
+      sendJsonResult(res, { code: 404, data: { error: 'Label not found on this board' } });
+      return;
+    }
+    // Use the ordinary update hook also used by Board.removeLabel.
+    const matched = await Boards.updateAsync(revisionSelector(Boards, scope, board), { $pull: { labels: { _id: labelId } } });
+    if (!matched) return sendRevisionConflict(res);
+    await ChangeHistory.record({
+      boardId, entityType: 'board', entityId: labelId, group: 'labels',
+      changeType: 'removed', previousContent, newContent: null, userId: req.userId,
+    });
+    sendJsonResult(res, { code: 200, data: { _id: labelId } });
+  } catch (error) {
+    sendJsonResult(res, publicErrorData(error));
+  }
+});
+
+
 // Issue #3062: read/update the board-level "Card Settings" (the allows* toggles
 // shown under Board Settings that control which fields/badges appear on cards and
 // minicards). Board-level only — per-user presentation settings are out of scope.
@@ -1354,6 +1470,8 @@ const BOARD_CARD_SETTING_KEYS = [
   'allowsLabels',
   'allowsCreator',
   'allowsAssignee',
+  'showCardAvatarFullNames',
+  'showMinicardAvatarFullNames',
   'allowsMembers',
   'allowsRequestedBy',
   'allowsCardSortingByNumber',
@@ -1949,13 +2067,13 @@ WebApp.handlers.get('/api/boards/:boardId/boardViewSettings', async function(req
   try {
     const paramBoardId = req.params.boardId;
     await Authentication.checkBoardAccess(req.userId, paramBoardId);
-    const board = await ReactiveCache.getBoard(paramBoardId);
+    const board = await Boards.findOneAsync(paramBoardId, { transform: null });
     if (!board) {
       sendJsonResult(res, { code: 404, data: { error: 'Board not found' } });
       return;
     }
     const { boardViewSettingsSnapshot } = require('/models/lib/boardViewSettings');
-    sendJsonResult(res, { code: 200, data: boardViewSettingsSnapshot(board) });
+    sendRevision(res, board, boardViewSettingsSnapshot(board));
   } catch (error) {
     sendJsonResult(res, publicErrorData(error));
   }
@@ -1989,11 +2107,12 @@ WebApp.handlers.put('/api/boards/:boardId/boardViewSettings', async function(req
   try {
     const paramBoardId = req.params.boardId;
     await Authentication.checkBoardAdmin(req.userId, paramBoardId);
-    const board = await ReactiveCache.getBoard(paramBoardId);
+    const board = await Boards.findOneAsync(paramBoardId, { transform: null });
     if (!board) {
       sendJsonResult(res, { code: 404, data: { error: 'Board not found' } });
       return;
     }
+    if (!checkRevision(req, res, board)) return;
     const input = Object.assign({}, req.body || {});
     // Form-encoded callers send JSON text for the structured fields.
     for (const key of ['boardViewSettings', 'boardViewOrder']) {
@@ -2015,9 +2134,9 @@ WebApp.handlers.put('/api/boards/:boardId/boardViewSettings', async function(req
       sendJsonResult(res, { code: 400, data: { error: 'no recognized board view settings in body' } });
       return;
     }
-    await Boards.updateAsync(paramBoardId, { $set: result.$set });
-    const updated = await ReactiveCache.getBoard(paramBoardId);
-    sendJsonResult(res, { code: 200, data: boardViewSettingsSnapshot(updated) });
+    if (!await writeRevision(res, Boards, { _id: paramBoardId }, board, { $set: result.$set })) return;
+    const updated = await Boards.findOneAsync(paramBoardId, { transform: null });
+    sendRevision(res, updated, boardViewSettingsSnapshot(updated));
   } catch (error) {
     sendJsonResult(res, publicErrorData(error));
   }

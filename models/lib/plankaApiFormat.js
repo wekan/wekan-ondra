@@ -205,9 +205,9 @@ export function parsePlankaApi(input) {
   }
   // Checklists: v2's task lists, or v1's tasks straight on the card as one.
   const checklistsOf = new Map();
-  const taskLists = new Map(array(included.taskLists).map(taskList => [id(taskList.id), taskList]));
+  const taskLists = new Map(array(included.taskLists).filter(isObject).map(taskList => [id(taskList.id), taskList]));
   const tasksIn = new Map();
-  for (const task of array(included.tasks).sort(byPosition)) {
+  for (const task of array(included.tasks).filter(isObject).sort(byPosition)) {
     const key = task.taskListId != null ? `list:${id(task.taskListId)}` : `card:${id(task.cardId)}`;
     if (!tasksIn.has(key)) tasksIn.set(key, []);
     const title = text(task.name).trim();
@@ -298,6 +298,7 @@ export function parsePlankaApi(input) {
       .filter(c => isObject(c) && text(c.text).trim())
       .map(c => {
         const comment = { text: text(c.text) };
+        if (/^[A-Za-z0-9_-]{1,64}$/.test(c.id || '')) comment.externalId = `planka:${c.id}`;
         const author = username(c.userId);
         if (author) comment.author = author;
         const name = displayName(c.userId);
@@ -306,7 +307,7 @@ export function parsePlankaApi(input) {
         if (date) comment.date = date;
         return comment;
       });
-    if (notes.length) task.comments = notes;
+    if (notes.length || Array.isArray(comments[cardId])) task.comments = notes;
     // The stopwatch's total seconds are the card's spent time. A running
     // stopwatch (startedAt) counts what it had when the export was made.
     if (card.stopwatch && isObject(card.stopwatch) && Number(card.stopwatch.total) > 0) {
@@ -333,4 +334,52 @@ export function parsePlankaApi(input) {
     warnings: [],
     unsupported,
   };
+}
+
+// Keep task identities for List Sync without changing the file import shape.
+export function addPlankaSyncChecklists(planka, tasks) {
+  const included = planka?.included;
+  if (!Array.isArray(included?.tasks)) return tasks;
+  const listsByCard = new Map(tasks.map(task => [task.externalId, []]));
+  const lists = new Map();
+  const validId = value => /^[A-Za-z0-9_-]{1,64}$/.test(id(value));
+  for (const row of array(included.taskLists).filter(isObject).sort(byPosition)) {
+    if (!row || !validId(row.id) || !listsByCard.has(id(row.cardId))) continue;
+    const externalId = id(row.id);
+    if (lists.has(externalId)) continue;
+    const list = { externalId, title: text(row.name).trim() || 'Tasks', items: [] };
+    lists.set(externalId, list);
+    listsByCard.get(id(row.cardId)).push(list);
+  }
+  const taskIds = new Set();
+  for (const row of included.tasks.filter(Boolean).sort(byPosition)) {
+    const title = text(row.name).trim();
+    if (!validId(row.id) || !title || typeof row.isCompleted !== 'boolean') continue;
+    const externalId = id(row.id);
+    if (taskIds.has(externalId)) continue;
+    let list = lists.get(id(row.taskListId));
+    if (!list && row.taskListId == null && listsByCard.has(id(row.cardId))) {
+      const cardLists = listsByCard.get(id(row.cardId));
+      list = cardLists.find(entry => entry.externalId === 'legacy:tasks');
+      if (!list) {
+        list = { externalId: 'legacy:tasks', title: 'Tasks', items: [] };
+        cardLists.push(list);
+      }
+    }
+    if (!list) continue;
+    list.items.push({ externalId, title, isFinished: row.isCompleted });
+    taskIds.add(externalId);
+  }
+  // The documented board response supplies the full arrays in Planka v2.
+  // An incomplete or malformed snapshot cannot establish a deletion.
+  const sourceLists = array(included.taskLists);
+  const knownLists = new Set(sourceLists.filter(Boolean).map(row => id(row.id)));
+  const sourceTaskIds = new Set(included.tasks.filter(Boolean).map(row => id(row.id)));
+  const complete = Array.isArray(included.taskLists) &&
+    knownLists.size === sourceLists.length && sourceLists.every(row => row && validId(row.id) && validId(row.cardId)) &&
+    sourceTaskIds.size === included.tasks.length && included.tasks.every(row =>
+      row && validId(row.id) && knownLists.has(id(row.taskListId)) &&
+      text(row.name).trim() && typeof row.isCompleted === 'boolean');
+  return tasks.map(task => ({ ...task, plankaChecklists: listsByCard.get(task.externalId),
+    plankaChecklistsComplete: complete }));
 }

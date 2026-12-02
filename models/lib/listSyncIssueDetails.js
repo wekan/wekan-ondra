@@ -58,6 +58,14 @@ function jiraIssueLabelNames(task) {
 }
 
 function selectedIssueLabelNames(task, type, previous = []) {
+  if (type === 'jira') {
+    const labels = jiraIssueLabelNames(task);
+    const derived = task.jiraFieldLabels || {};
+    for (const prefix of ['priority:', 'component:', 'version:', 'affects:']) {
+      labels.push(...(derived[prefix]?.map(name => prefix + name) ?? previous.filter(name => name.startsWith(prefix))));
+    }
+    return [...new Set(labels)];
+  }
   if (type === 'openproject') {
     if (!OPENPROJECT_LABEL_COLLECTIONS.some(({ field }) => Array.isArray(task[field]))) return undefined;
     return OPENPROJECT_LABEL_COLLECTIONS.flatMap(({ field, prefix }) =>
@@ -65,6 +73,7 @@ function selectedIssueLabelNames(task, type, previous = []) {
   }
   if (type === 'mstodo') return task.microsoftTodoLabels;
   if (type === 'planka') return task.plankaLabels;
+  if (type === 'notionapi') return Array.isArray(task.tags) ? task.tags : undefined;
   return jiraIssueLabelNames(task);
 }
 
@@ -114,6 +123,8 @@ function planIssueLabels(card, names, labelIdByName, preserveLocalOwnership = fa
 }
 
 const MIRRORED_COMMENT_IDS = {
+  planka: /^planka:[A-Za-z0-9_-]{1,64}$/,
+  taiga: /^taiga:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
   jira: /^jira:[1-9]\d*$/,
   redmineapi: /^redmine:[1-9]\d*$/,
   openproject: /^[1-9]\d*$/,
@@ -121,7 +132,7 @@ const MIRRORED_COMMENT_IDS = {
 
 function planIssueComments(task, comments = [], sourceType) {
   const byId = new Map(comments.filter(c => c && c.syncCommentId).map(c => [String(c.syncCommentId), c]));
-  const sentField = { jira: 'jiraSentCommentId', openproject: 'openProjectSentCommentId' }[sourceType];
+  const sentField = { jira: 'jiraSentCommentId', openproject: 'openProjectSentCommentId', planka: 'plankaSentCommentId' }[sourceType];
   const sent = new Set(sentField ? comments.map(comment => comment?.[sentField]).filter(Boolean) : []);
   const confirmedDeliveries = sourceType === 'jira' ? confirmedJiraDeliveries(task.comments, comments) : [];
   confirmedDeliveries.forEach(({ remoteId }) => sent.add(remoteId));

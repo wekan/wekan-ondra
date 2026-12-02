@@ -1,3 +1,4 @@
+import { syncPlankaChecklists } from '/server/lib/plankaSyncChecklists';
 // List sync, "Comments, labels, state and files" (syncSource.issueDetails):
 // applied after a GitHub / GitLab / Gitea / Forgejo sync of a list has
 // finished, to the cards that sync manages. What changes and what is never
@@ -13,7 +14,8 @@ import CardComments from '/models/cardComments';
 const { LABEL_SYNC_SOURCES, COMMENT_SYNC_SOURCES } = require('/models/lib/apiSyncSources');
 import Cards from '/models/cards';
 import Attachments from '/models/attachments';
-import { fetchImportedAttachment } from '/models/lib/importAttachmentDownload';
+import { downloadImportAttachment, fetchImportedAttachment } from '/models/lib/importAttachmentDownload';
+import { softDeleteAttachment } from '/server/attachmentSoftDelete';
 
 const { jiraLabelBaseline, jiraLabelsReflectWriteBack } = require('/models/lib/jiraLabelWriteBack');
 const {
@@ -44,12 +46,14 @@ async function ensureLabels(boardId, names) {
  *   actorId                   who the run writes as (the sync actor)
  * Returns { labels, states, comments, files, failedFiles }.
  */
-export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId, assertCurrent, jiraLabelSnapshots, msTodoLabelSnapshots, plankaLabelSnapshots }) {
+export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId, assertCurrent, credential, jiraLabelSnapshots, msTodoLabelSnapshots, plankaLabelSnapshots }) {
   const counts = { labels: 0, states: 0, comments: 0, files: 0, failedFiles: 0 };
   const fullDetails = source?.issueDetails && ISSUE_DETAIL_SOURCES.includes(source.type);
   const commentsOnly = COMMENT_SYNC_SOURCES.includes(source?.type) && source.fields?.includes('comments');
   const selectedLabels = LABEL_SYNC_SOURCES.includes(source?.type) && source.fields?.includes('labels');
-  if (!commentsOnly && !fullDetails && !selectedLabels) return counts;
+  const taigaAttachments = source?.type === 'taiga' && source.fields?.includes('attachments');
+  const plankaChecklists = source?.type === 'planka' && source.fields?.includes('checklists');
+  if (!commentsOnly && !fullDetails && !selectedLabels && !taigaAttachments && !plankaChecklists) return counts;
   const mirrorsComments = commentsOnly && Object.hasOwn(MIRRORED_COMMENT_IDS, source.type);
   const byExternalId = new Map((tasks || []).map(t => [String(t.externalId), t]));
   const cards = await Cards.find({
@@ -57,6 +61,12 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
     syncExternalId: { $in: [...byExternalId.keys()] },
   }, { fields: { _id: 1, syncExternalId: 1, labelIds: 1, syncLabelIds: 1, jiraLabelBaseline: 1, msTodoLabelBaseline: 1, plankaLabelBaseline: 1, syncIssueState: 1 } }).fetchAsync();
   if (!cards.length) return counts;
+  if (plankaChecklists) {
+    const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey };
+    for (const card of cards) {
+      await syncPlankaChecklists({ card, scope, task: byExternalId.get(card.syncExternalId), assertCurrent });
+    }
+  }
 
   if (selectedLabels) await assertCurrent();
   const namesForCard = card => {
@@ -69,15 +79,17 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
   const cardIds = cards.map(c => c._id);
   const comments = fullDetails || commentsOnly ? await CardComments.find({ boardId: list.boardId, cardId: { $in: cardIds },
     $or: [{ syncCommentId: { $exists: true } }, { jiraSentCommentId: { $exists: true } }, { jiraCommentDeliveryId: { $exists: true } },
-      { openProjectSentCommentId: { $exists: true } }] },
+      { openProjectSentCommentId: { $exists: true } }, { plankaSentCommentId: { $exists: true } }] },
     { fields: { _id: 1, cardId: 1, syncCommentId: 1, jiraSentCommentId: 1, jiraCommentDeliveryId: 1,
-      openProjectSentCommentId: 1, text: 1, openProjectActivityDetailLengths: 1, openProjectJournal: 1 } }).fetchAsync() : [];
-  const pendingCards = commentsOnly && source.type === 'todoistapi' ? new Set((await CardComments.find({
+      openProjectSentCommentId: 1, plankaSentCommentId: 1, text: 1, openProjectActivityDetailLengths: 1, openProjectJournal: 1 } }).fetchAsync() : [];
+  const pendingField = { todoistapi: 'todoistSendStartedAt', planka: 'plankaCommentSendStartedAt' }[source.type];
+  const pendingCards = commentsOnly && pendingField ? new Set((await CardComments.find({
     boardId: list.boardId, cardId: { $in: cardIds }, syncCommentId: { $exists: false },
-    todoistSendStartedAt: { $exists: true },
+    [pendingField]: { $exists: true },
   }, { fields: { cardId: 1 } }).fetchAsync()).map(comment => comment.cardId)) : new Set();
-  const files = !fullDetails ? [] : await Attachments.collection.find({ 'meta.cardId': { $in: cardIds }, 'meta.syncUrl': { $exists: true } },
-    { fields: { 'meta.cardId': 1, 'meta.syncUrl': 1 } }).fetchAsync();
+  const files = !fullDetails && !taigaAttachments ? [] : await Attachments.collection.find({ 'meta.cardId': { $in: cardIds }, 'meta.syncUrl': { $exists: true },
+    ...(taigaAttachments ? { 'meta.boardId': list.boardId, deletedAt: null } : {}),
+  }, taigaAttachments ? {} : { fields: { 'meta.cardId': 1, 'meta.syncUrl': 1 } }).fetchAsync();
 
   let downloads = 0;
   for (const card of cards) {
@@ -106,12 +118,17 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
       });
     }
     const sourceNames = selectedLabels ? selectedIssueLabelNames(task, source.type,
-      source.type === 'openproject' ? (card.syncLabelIds || []).map(id => labelNameById.get(id)).filter(Boolean) : undefined) : undefined;
+      ['openproject', 'jira'].includes(source.type) ? (card.syncLabelIds || []).map(id => labelNameById.get(id)).filter(Boolean) : undefined) : undefined;
     const labelSnapshot = jiraLabelSnapshots?.get(card._id);
+    const { JIRA_OPTION_MARKERS, jiraOptionIds, jiraPriorityId } = require('/models/lib/jiraLabelWriteBack');
     const pendingJiraEdit = source.type === 'jira' && source.writeBack && source.jiraLabelWriteBackSince instanceof Date &&
       card.jiraLabelBaseline?.since?.getTime() === source.jiraLabelWriteBackSince.getTime() &&
       (!labelSnapshot || !require('node:util').isDeepStrictEqual(labelSnapshot.localIds, card.labelIds || []) ||
-        !jiraLabelsReflectWriteBack(sourceNames, labelSnapshot.operations));
+        !jiraLabelsReflectWriteBack(task.tags, labelSnapshot.operations) ||
+        (labelSnapshot.priorityId !== undefined && labelSnapshot.priorityId !==
+          jiraPriorityId(task.jiraPriority)) ||
+        Object.entries(labelSnapshot.optionIds || {}).some(([field, ids]) =>
+          JSON.stringify(ids) !== JSON.stringify(jiraOptionIds(task.jiraOptionValues?.[field]))));
     const msTodoLabelSince = source.type === 'mstodo' && source.writeBack && source.msTodoLabelWriteBackSince;
     const labelState = task?.microsoftTodoLabelState;
     const msTodoLabelSnapshot = msTodoLabelSnapshots?.get(card._id);
@@ -134,7 +151,14 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
     if (sourceNames !== undefined && !pendingJiraEdit && !pendingMsTodoEdit && !pendingPlankaEdit) {
       const changes = planIssueLabels(card, sourceNames, labelIdByName, true);
       if (source.type === 'jira' && source.writeBack && source.jiraLabelWriteBackSince instanceof Date) {
-        const baseline = jiraLabelBaseline(changes.labelIds || card.labelIds || [], sourceNames, labelIdByName, source.jiraLabelWriteBackSince);
+        const baseline = jiraLabelBaseline(changes.labelIds || card.labelIds || [], task.tags, labelIdByName, source.jiraLabelWriteBackSince);
+        const priorityId = jiraPriorityId(task.jiraPriority);
+        if (priorityId !== undefined) baseline.priorityId = priorityId;
+        const optionIds = Object.fromEntries(Object.keys(JIRA_OPTION_MARKERS).flatMap(field => {
+          const ids = jiraOptionIds(task.jiraOptionValues?.[field]);
+          return ids ? [[field, ids]] : [];
+        }));
+        if (Object.keys(optionIds).length) baseline.optionIds = optionIds;
         if (!require('node:util').isDeepStrictEqual(card.jiraLabelBaseline, baseline)) changes.jiraLabelBaseline = baseline;
       }
       if (msTodoLabelSnapshots && msTodoLabelSince instanceof Date && labelState) {
@@ -225,26 +249,62 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
         _id: comment._id, boardId: list.boardId, cardId: card._id, syncCommentId: comment.syncCommentId, text: comment.text,
       });
     }
-    for (const file of fullDetails ? plan.files : []) {
-      if (downloads >= MAX_DOWNLOADS_PER_RUN) break;
+    // Older copies did not record their source. Adopt them only when the
+    // current Taiga item still returns the exact attachment reference.
+    const remotePaths = new Set(taigaAttachments ? (task.attachments || []).map(file => file.path) : []);
+    const ownedFiles = taigaAttachments ? files.filter(file => file.meta?.cardId === card._id
+      && (file.meta.taigaSyncSourceKey === sourceKey || (
+        !file.meta.taigaSyncSourceKey && file.meta.source === 'import' && remotePaths.has(file.meta.syncUrl)
+      ))) : [];
+    const retainedFiles = new Set();
+    const pendingFiles = taigaAttachments ? task.attachments || [] : fullDetails ? plan.files : [];
+    for (const file of pendingFiles) {
+      const prior = ownedFiles.filter(old => old.meta.syncUrl === file.path);
+      const revision = JSON.stringify([file.name, file.sha1 || '', file.modified || '']);
+      const current = prior.find(old => old.meta.taigaSyncRevision === revision);
+      if (current) {
+        retainedFiles.add(current._id);
+        continue;
+      }
+      if (downloads >= MAX_DOWNLOADS_PER_RUN) {
+        prior.forEach(old => retainedFiles.add(old._id));
+        continue;
+      }
       downloads += 1;
       try {
         // FollowBleed: every redirect hop is validated and DNS-pinned.
         // eslint-disable-next-line no-await-in-loop
-        const downloaded = await fetchImportedAttachment(file.url);
-        if (downloaded.blocked) { counts.failedFiles += 1; continue; }
+        const downloaded = taigaAttachments
+          ? await downloadImportAttachment('taiga', file, { url: source.url, token: credential.token })
+          : await fetchImportedAttachment(file.url);
+        if (downloaded.blocked || downloaded.lost || !downloaded.buffer?.length) {
+          throw new Error('Attachment download failed');
+        }
         // writeAsync's after-upload hook checks the type and size and moves
         // the file to Admin Panel / Attachments / Default Storage.
         // eslint-disable-next-line no-await-in-loop
-        await Attachments.writeAsync(downloaded.buffer, {
+        await assertCurrent();
+        const written = await Attachments.writeAsync(downloaded.buffer, {
           fileName: file.name || 'attachment',
           type: downloaded.type || 'application/octet-stream',
           userId: actorId,
-          meta: { boardId: list.boardId, cardId: card._id, source: 'import', syncUrl: file.url },
+          meta: { boardId: list.boardId, cardId: card._id, source: 'import', syncUrl: taigaAttachments ? file.path : file.url,
+            ...(taigaAttachments ? { taigaSyncSourceKey: sourceKey, taigaSyncRevision: revision } : {}) },
         }, true);
+        if (taigaAttachments && !await Attachments.collection.findOneAsync({
+          _id: written?._id, 'meta.taigaSyncSourceKey': sourceKey, deletedAt: null,
+        })) throw new Error('Attachment upload failed');
         counts.files += 1;
       } catch (error) {
+        prior.forEach(old => retainedFiles.add(old._id));
         counts.failedFiles += 1;
+      }
+    }
+    if (taigaAttachments && Array.isArray(task.attachments)) {
+      for (const file of ownedFiles) {
+        if (retainedFiles.has(file._id)) continue;
+        await assertCurrent();
+        await softDeleteAttachment({ userId: actorId, attachment: file });
       }
     }
   }

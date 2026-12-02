@@ -1,0 +1,277 @@
+import { exportDay, planExportDependencies } from './exportFields.js';
+import { jiraApiClient, listCreateIssueTypes } from './apiImport/jira.js';
+import { jiraCloudDescription, jiraDataCenterDescription } from './jiraDescriptionWriteBack.js';
+import { jiraWikiToMarkdown } from './jiraWikiMarkup.js';
+import { cardParentIds } from './cardParents.js';
+import { planImportedLinks } from './importedTaskPlan.js';
+
+const optionLabels = { fixVersions: 'version:', versions: 'affects:', components: 'component:' };
+const optionFields = new Set(['priority', ...Object.keys(optionLabels)]);
+
+function validLabel(name) {
+  return typeof name === 'string' && name.length <= 255 && /^\S+$/u.test(name);
+}
+
+function matchingOptionIds(options, name) {
+  return [...new Set((options || []).filter(option => typeof option?.id === 'string' &&
+    /^[1-9]\d{0,15}$/.test(option.id) && option.archived !== true && typeof option.name === 'string' &&
+    option.name.trim().toLowerCase() === name).map(option => option.id))];
+}
+
+async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, requested) {
+  const available = new Map();
+  const startDates = new Set();
+  const wantsStart = requested.has('startDate');
+  function registerField(field, metadata) {
+    const canSet = metadata?.operations === undefined ||
+      (Array.isArray(metadata.operations) && metadata.operations.includes('set'));
+    if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
+      available.set(field, metadata.allowedValues);
+    } else if (!optionFields.has(field) && field !== 'startDate' && requested.has(field) && (field !== 'timetracking' || canSet)) {
+      available.set(field, field);
+    }
+    if (wantsStart && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
+        typeof metadata?.name === 'string' && metadata.name.trim().toLowerCase() === 'start date' &&
+        metadata.schema?.type === 'date' &&
+        canSet) startDates.add(field);
+  }
+  function finish() {
+    if (startDates.size === 1) available.set('startDate', [...startDates][0]);
+    return available;
+  }
+  const base = `/rest/api/${cloud ? '3' : '2'}/issue/createmeta`;
+  let offset = 0;
+  for (let page = 0; page < 200; page += 1) {
+    let result;
+    try {
+      result = await get(`${base}/${projectKey}/issuetypes/${issueTypeId}?startAt=${offset}&maxResults=100`);
+    } catch (error) {
+      if (cloud || offset !== 0 || error.status !== 404) throw error;
+      const legacy = await get(`${base}?projectKeys=${projectKey}&issuetypeIds=${issueTypeId}&expand=projects.issuetypes.fields`);
+      const project = legacy?.projects?.find(project => project.key === projectKey);
+      const fields = project?.issuetypes?.find(type => type.id === issueTypeId)?.fields;
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('Invalid Jira create field metadata');
+      Object.entries(fields).forEach(([field, metadata]) => registerField(field, metadata));
+      return finish();
+    }
+    const rows = cloud ? result?.fields : result?.values;
+    const start = cloud ? result?.startAt : (result?.startAt ?? result?.start);
+    if (!Array.isArray(rows) || start !== offset ||
+        (!Number.isSafeInteger(result.total) && (cloud || typeof result.last !== 'boolean')) ||
+        (Number.isSafeInteger(result.total) && result.total < offset + rows.length)) {
+      throw new Error('Invalid Jira create field metadata');
+    }
+    for (const row of rows) {
+      const field = row?.fieldId ?? row?.key ?? row?.schema?.system;
+      registerField(field, row);
+    }
+    offset += rows.length;
+    if ((!wantsStart && available.size === requested.size) || result.last === true || offset === result.total) return finish();
+    if (!rows.length) throw new Error('Incomplete Jira create field metadata');
+  }
+  throw new Error('Jira create field pagination did not finish');
+}
+
+const linkDescriptions = {
+  blocks: ['blocks', 'is blocked by'],
+  duplicates: ['duplicates', 'is duplicated by'],
+  relates: ['relates to', 'relates to'],
+};
+
+async function exportIssueLinks(client, base, cards, created) {
+  const keys = new Map(created.map(({ cardId, id }) => [cardId, id]));
+  const plan = planExportDependencies(cards, keys);
+  let { skippedDependencies } = plan;
+  if (!plan.links.size) return skippedDependencies ? { createdDependencies: 0, skippedDependencies } : {};
+
+  let metadata;
+  try {
+    metadata = await client.get(`${base}/issueLinkType`);
+    if (!Array.isArray(metadata?.issueLinkTypes)) throw new Error('Invalid Jira issue link types');
+  } catch (error) {
+    return { createdDependencies: 0, skippedDependencies,
+      dependencyFailure: { outcome: 'rejected', status: error.status ?? 0, remaining: plan.links.size } };
+  }
+  const linkTypeIds = new Map();
+  for (const [type, [outward, inward]] of Object.entries(linkDescriptions)) {
+    const matches = metadata.issueLinkTypes.filter(link =>
+      typeof link?.id === 'string' && /^[1-9]\d{0,19}$/.test(link.id) &&
+      typeof link.outward === 'string' && link.outward.trim().toLowerCase() === outward &&
+      typeof link.inward === 'string' && link.inward.trim().toLowerCase() === inward);
+    if (matches.length === 1) linkTypeIds.set(type, matches[0].id);
+  }
+  const links = [...plan.links.values()].filter(link => linkTypeIds.has(link.type));
+  skippedDependencies += plan.links.size - links.length;
+  let createdDependencies = 0;
+  for (const { from, to, type } of links) {
+    try {
+      // The target of the outward description is the outwardIssue field.
+      await client.post(`${base}/issueLink`, {
+        type: { id: linkTypeIds.get(type) }, inwardIssue: { key: from }, outwardIssue: { key: to },
+      }, 201);
+    } catch (error) {
+      const status = Number.isSafeInteger(error?.status) ? error.status : 0;
+      const outcome = status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'unknown';
+      return { createdDependencies, skippedDependencies,
+        dependencyFailure: { outcome, status, remaining: links.length - createdDependencies - 1 } };
+    }
+    createdDependencies += 1;
+  }
+  return { createdDependencies, skippedDependencies };
+}
+
+function planJiraSubtasks(cards, subtaskTypeId) {
+  const parentIds = cards.map(cardParentIds);
+  const selected = new Map(cards.map((card, index) => [card.cardId, index]));
+  const { parents } = planImportedLinks(cards.map(({ cardId }, index) => ({
+    ref: cardId, parent_ref: parentIds[index].find(id => id !== cardId && selected.has(id)),
+  })));
+  const hasParent = new Set(parents.map(({ index }) => index));
+  // Jira's standard subtask type supports a single parent and one subtask level.
+  // Choose only parents that will themselves be exported as regular issues.
+  const parentOf = new Map();
+  if (subtaskTypeId) {
+    for (const { index } of parents) {
+      const parent = parentIds[index].map(id => selected.get(id))
+        .find(candidate => candidate !== undefined && candidate !== index && !hasParent.has(candidate));
+      if (parent !== undefined) parentOf.set(index, parent);
+    }
+  }
+  const order = new Set();
+  for (const index of cards.keys()) {
+    if (parentOf.has(index)) order.add(parentOf.get(index));
+    order.add(index);
+  }
+  return { parentOf, order: [...order],
+    skippedParents: parentIds.reduce((count, ids) => count + ids.length, 0) - parentOf.size };
+}
+
+export async function createJiraIssues(credentials, projectKey, issueTypeId, cards, request, subtaskTypeId) {
+  if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Choose a Jira project');
+  if (typeof issueTypeId !== 'string' || !/^[1-9]\d{0,15}$/.test(issueTypeId)) throw new Error('Choose a Jira issue type');
+  if (subtaskTypeId && (subtaskTypeId === issueTypeId || !/^[1-9]\d{0,15}$/.test(subtaskTypeId))) {
+    throw new Error('Choose a Jira subtask type');
+  }
+  const { parentOf, order, skippedParents } = planJiraSubtasks(cards, subtaskTypeId);
+  const client = jiraApiClient(credentials, request);
+  const { cloud, post } = client;
+  const base = `/rest/api/${cloud ? '3' : '2'}`;
+  const requestedByType = new Map();
+  const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking }, index) => {
+    const typeId = parentOf.has(index) ? subtaskTypeId : issueTypeId;
+    if (!requestedByType.has(typeId)) requestedByType.set(typeId, new Set());
+    const requested = requestedByType.get(typeId);
+    const summary = typeof title === 'string' ? title.trim() : '';
+    if (!summary) throw new Error('Each exported card needs a title');
+    const fields = { project: { key: projectKey }, issuetype: { id: typeId }, summary };
+    if (typeof description === 'string' && description.trim()) {
+      fields.description = cloud ? jiraCloudDescription(description, null)
+        : jiraDataCenterDescription(description, null, jiraWikiToMarkdown);
+    }
+    const dueDate = exportDay(dueAt);
+    if (dueDate) {
+      fields.duedate = dueDate;
+      requested.add('duedate');
+    }
+    const startDate = exportDay(startAt);
+    if (startDate) requested.add('startDate');
+    let skippedEstimates = 0;
+    const estimates = {};
+    for (const field of ['originalEstimate', 'remainingEstimate']) {
+      const seconds = timetracking?.[field + 'Seconds'];
+      if (seconds === undefined) continue;
+      if (Number.isSafeInteger(seconds) && seconds >= 0 && seconds % 60 === 0) estimates[field] = `${seconds / 60}m`;
+      else skippedEstimates += 1;
+    }
+    if (Object.keys(estimates).length) {
+      fields.timetracking = estimates;
+      requested.add('timetracking');
+    }
+    const names = [...new Set(labelNames || [])];
+    const selectedOptions = {};
+    for (const [field, prefix] of Object.entries({ priority: 'priority:', ...optionLabels })) {
+      const entries = names.filter(label => typeof label === 'string' && label.toLowerCase().startsWith(prefix))
+        .map(label => ({ label, name: label.slice(prefix.length).trim().toLowerCase() })).filter(entry => entry.name);
+      if (entries.length && (field !== 'priority' || entries.length === 1)) {
+        selectedOptions[field] = entries;
+        requested.add(field);
+      }
+    }
+    if (names.some(validLabel)) requested.add('labels');
+    return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names };
+  });
+
+  if (parentOf.size) {
+    const types = await listCreateIssueTypes(credentials, projectKey, request, true);
+    if (!types.some(type => type.id === subtaskTypeId && type.subtask)) throw new Error('Choose a Jira subtask type');
+  }
+  const availableByType = new Map();
+  for (const [typeId, requested] of requestedByType) {
+    availableByType.set(typeId, requested.size
+      ? await availableCreateFields(client, projectKey, typeId, requested) : new Map());
+  }
+  let skippedDueDates = 0;
+  let skippedStartDates = 0;
+  let skippedLabels = 0;
+  let skippedTimeEstimates = 0;
+  const omissions = () => ({
+    ...(skippedParents ? { skippedParents } : {}),
+    ...(skippedDueDates ? { skippedDueDates } : {}),
+    ...(skippedStartDates ? { skippedStartDates } : {}),
+    ...(skippedLabels ? { skippedLabels } : {}),
+    ...(skippedTimeEstimates ? { skippedTimeEstimates } : {}),
+  });
+  const created = [];
+  const keysByIndex = new Map();
+  for (const [position, index] of order.entries()) {
+    const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names } = requests[index];
+    const remaining = requests.length - position - 1;
+    const available = availableByType.get(typeId);
+    if (parentOf.has(index)) fields.parent = { key: keysByIndex.get(parentOf.get(index)) };
+    const startField = available.get('startDate');
+    if (startDate && startField) fields[startField] = startDate;
+    const skipDueDate = !available.has('duedate') && Boolean(fields.duedate);
+    if (skipDueDate) delete fields.duedate;
+    const mappedLabels = new Set();
+    for (const [field, entries] of Object.entries(selectedOptions)) {
+      const ids = new Set();
+      for (const { label, name } of entries) {
+        const matches = matchingOptionIds(available.get(field), name);
+        if (matches.length !== 1) continue;
+        ids.add(matches[0]);
+        mappedLabels.add(label);
+      }
+      if (ids.size) {
+        const values = [...ids].map(id => ({ id }));
+        fields[field] = field === 'priority' ? values[0] : values;
+      }
+    }
+    const remainingLabels = names.filter(label => !mappedLabels.has(label));
+    const validLabels = remainingLabels.filter(validLabel);
+    if (validLabels.length && available.has('labels')) fields.labels = validLabels;
+    const unavailableEstimates = available.has('timetracking') ? 0 : Object.keys(fields.timetracking || {}).length;
+    if (unavailableEstimates) delete fields.timetracking;
+    let result;
+    try {
+      result = await post(`${base}/issue`, { fields });
+    } catch (error) {
+      // A creation with an unconfirmed response might already exist.
+      const status = Number.isSafeInteger(error?.status) ? error.status : 0;
+      const outcome = status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'unknown';
+      return { created, stoppedAt: cardId, outcome, status, remaining, ...omissions() };
+    }
+    const key = result?.key;
+    if (typeof key !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}-[1-9]\d*$/i.test(key) ||
+        key.slice(0, key.lastIndexOf('-')).toUpperCase() !== projectKey.toUpperCase()) {
+      return { created, stoppedAt: cardId, outcome: 'unknown', status: 0, remaining, ...omissions() };
+    }
+    created.push({ cardId, id: key });
+    keysByIndex.set(index, key);
+    if (skipDueDate) skippedDueDates += 1;
+    if (startDate && !startField) skippedStartDates += 1;
+    skippedLabels += remainingLabels.length - (fields.labels?.length || 0);
+    skippedTimeEstimates += skippedEstimates + unavailableEstimates;
+  }
+  const dependencies = await exportIssueLinks(client, base, cards, created);
+  return { created, remaining: 0, ...omissions(), ...dependencies };
+}

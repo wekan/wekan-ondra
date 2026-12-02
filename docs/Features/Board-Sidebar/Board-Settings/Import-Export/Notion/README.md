@@ -25,6 +25,114 @@ Each task has its own steps below: importing one board, importing many
 boards at once, exporting one board, exporting all boards at once, and the
 same from a script through the REST API.
 
+### Import or sync from the Notion API
+
+Give a Notion connection read access to the database. In WeKan choose
+**Notion (API)**, enter the connection token, and select a data source using
+**List what can be imported**. Each row becomes a card. The status sets the
+list and the Description property sets the card description. Date fields
+provide dates. Single-select and multi-select options provide labels,
+excluding the property used for status. List Sync uses the same label
+mapping when **Labels** is selected.
+
+The full-board import page fetches page contents in batches. If the fetch
+leaves page contents pending, click **Fetch** again on the same page to
+continue before importing the board. The first page in a batch can supply
+up to 5 MiB of Markdown across its responses.
+
+After reloading the same tab, enter the same Notion token and select the
+same source and fields to continue. WeKan compresses the checkpoint when
+possible and stores it encrypted in the tab's session storage and can be restored for one hour when the
+browser has enough space. WeKan keeps the token out of session storage.
+
+If the encrypted checkpoint exceeds the session storage quota, WeKan
+stores the encrypted contents in IndexedDB and keeps a pointer in the same
+tab. Completing the import removes the checkpoint.
+
+To create several boards at once, select multiple data sources and click
+**Import many boards**. Each board fetches up to eight batches of page
+contents and reports any missing content through its import report. If a
+fetch pauses, that source stays available to retry. Repeat the import with the
+same source, token, and selected fields within one hour to continue from its
+server checkpoint. Each source checkpoint can hold up to 64 MiB before
+compression.
+
+When importing into an existing board, choose **Notion (API)** in the
+destination's import menu. WeKan fetches up to eight batches at a time.
+If fetching pauses, enter the same token and select the same fields and
+destination to continue. You can reopen that destination after reloading the
+same tab. Card creation starts when the fetch completes.
+
+When an ordinary date field is unavailable for a date role, WeKan can
+read a date-returning formula named **Start**, **Start date**, **Due**,
+**Due date**, or **Date**. An explicit empty date result clears the
+selected synced dates. Missing or unsupported results leave them intact.
+
+If there is no completion checkbox, WeKan can read a boolean formula named
+**Done**, **Complete**, or **Completed**. A missing, empty, or unsupported
+formula result leaves the synced completion state intact.
+
+A text formula named **Description** can provide the card description when
+there is no rich-text **Description** field. WeKan appends the page Markdown
+when available. A missing or unsupported formula result leaves a synced
+card description intact.
+
+In List Sync, select **Spent time (hours)** to read a number or a numeric
+formula named **Spent time (hours)** or **Time spent (hours)**. Values must
+be nonnegative. Use zero to reset spent time. An empty or invalid result
+leaves the card value intact.
+
+Select **Estimate** in List Sync and choose a board-visible numeric custom
+field to receive **Story points** from a Notion number or numeric formula.
+Nonnegative estimates are imported as points. An explicit empty numeric
+value clears the mapped estimate. A missing or invalid value leaves it
+intact.
+
+Date rollups can supply start or due dates. Numeric rollups can supply spent
+hours or story points. Use the same field names as for formulas. Empty,
+incomplete, or unsupported rollups leave existing synced values intact.
+
+A rollup named **Labels** or **Tags** can also supply card labels when it
+returns select or multi-select values. An empty array, incomplete result,
+or unsupported entry leaves synced labels intact.
+
+With **Members** selected, a single rollup named **Assignee**,
+**Assignees**, **Owner**, or **Members** can supply people when there is no
+matching People field. The same verified-email matching applies.
+Incomplete rollups preserve existing assignments.
+
+With **Dependencies** selected, a rollup named **Dependencies** or
+**Related pages** can supply links to pages in the same or another data
+source. WeKan verifies up to 25 distinct external target pages per run.
+Targets already verified through a direct relation use no page lookups,
+even when that relation appears on another page of the source.
+An empty or incomplete rollup, or a target that cannot be verified,
+keeps existing links intact.
+
+For recurring import into a list, select **Notion (API)** in List Sync and
+choose the data source. Sync matches cards by their Notion page IDs.
+Select **Start date** and **Due date** to mirror the date fields. For a date
+range, the start and end become the card's start and due dates unless the
+source has a separate Start property. Clearing a selected date in Notion
+clears it on the card. Select **Labels** to mirror the multi-select properties.
+Labels added on the WeKan card are kept when a Notion label is removed.
+Select **Due complete** to mirror a **Done**, **Complete** or **Completed**
+checkbox. An unchecked box clears the completion mark.
+Select **Dependencies** to mirror relations between pages in the selected
+data source as related-card links. For List Sync, both cards must belong
+to the synced list.
+
+When importing with **Description** selected, WeKan appends the page body
+to the Description property. If Notion returns a truncated body, WeKan
+fetches the listed blocks and inserts available content back in place.
+One import makes up to 100 Markdown requests, including block requests,
+and retains up to 4 MiB of Markdown. The loss report identifies unavailable
+or incomplete bodies. With **Description** selected, List Sync also appends
+page Markdown under the same limits. When a run reaches the budget,
+the next successful run continues with the remaining pages. If Notion
+returns an incomplete body or a body cannot be fetched, the synced card
+keeps its existing description.
+
 ### How to import
 
 1. In Notion, open the database as a full page.

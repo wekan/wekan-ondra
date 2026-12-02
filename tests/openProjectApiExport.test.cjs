@@ -47,3 +47,72 @@ test('reports confirmed progress and stops when the next creation fails or is un
   const result = await createOpenProjectWorkPackages(credentials, '5', cards, async () => wrongProject);
   assert.deepEqual(result, { created: [], stoppedAt: 'one', outcome: 'unknown', status: 0, remaining: 2 });
 });
+
+test('creates parents before children and reports relationships outside the selection or in a cycle', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const sent = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [
+    { cardId: 'child', title: 'Child', parentId: 'unselected', parentIds: ['unselected', 'parent'] },
+    { cardId: 'parent', title: 'Parent' },
+    { cardId: 'outside', title: 'Outside', parentId: 'missing' },
+    { cardId: 'cyclic', title: 'Cyclic', parentId: 'cyclic' },
+  ], async (url, { body }) => { sent.push(body); return packageResponse(sent.length); });
+  assert.deepEqual(sent, [
+    { subject: 'Parent' },
+    { subject: 'Child', _links: { parent: { href: '/api/v3/work_packages/1' } } },
+    { subject: 'Outside' }, { subject: 'Cyclic' },
+  ]);
+  assert.equal(result.skippedParents, 3);
+});
+
+test('creates each selected dependency once and preserves confirmed work packages on a relation failure', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const sent = [];
+  const selected = [
+    { ...cards[0], cardDependencies: [{ cardId: 'two', type: 'blocks' }, { cardId: 'missing', type: 'blocks' }] },
+    { ...cards[1], cardDependencies: [{ cardId: 'one', type: 'is-blocked-by' }, { cardId: 'one', type: 'related-to' }] },
+  ];
+  const result = await createOpenProjectWorkPackages(credentials, '5', selected, async (url, { body }) => {
+    sent.push({ url, body });
+    if (body.type === 'relates') throw Object.assign(new Error('unconfirmed write'), { status: 503 });
+    return body.type ? { _type: 'Relation', id: 3 } : packageResponse(sent.length);
+  });
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent[2], {
+    url: `${credentials.url}/api/v3/work_packages/1/relations`,
+    body: { type: 'blocks', _links: { to: { href: '/api/v3/work_packages/2' } } },
+  });
+  assert.deepEqual(result, {
+    created: [{ cardId: 'one', id: 1 }, { cardId: 'two', id: 2 }],
+    remaining: 0, createdDependencies: 1, skippedDependencies: 1,
+    dependencyFailure: { outcome: 'unknown', status: 503, remaining: 0 },
+  });
+});
+
+test('uses the work package create schema for mapped durations and progress', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
+    await import('../models/lib/openProjectApiExport.js');
+  const mappings = openProjectExportWorkFields([
+    { _id: 'estimate', type: 'number', name: 'Estimated time (hours)' },
+    { _id: 'private', type: 'number', name: 'Remaining time (hours)', adminOnly: true },
+    { _id: 'progress', type: 'number', name: 'Progress (%)' },
+  ]);
+  assert.deepEqual(openProjectExportWorkValues({ customFields: [
+    { _id: 'estimate', value: 0 }, { _id: 'private', value: 3 }, { _id: 'progress', value: 30 },
+  ] }, mappings), { estimatedTime: 0, percentageDone: 30 });
+  const calls = [];
+  const result = await createOpenProjectWorkPackages({ url: 'https://project.example', token: 'test-token' }, '7',
+    [{ cardId: 'one', title: 'First', workFields: { estimatedTime: 0, remainingTime: 0.00001, percentageDone: 30 } }],
+    async (url, { method, body }) => {
+      calls.push([new URL(url).pathname, method, { ...body }]);
+      if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
+        estimatedTime: { writable: true }, percentageDone: { writable: false },
+      } } };
+      return { _type: 'WorkPackage', id: 41 };
+    });
+  assert.deepEqual(calls, [
+    ['/api/v3/projects/7/work_packages/form', 'POST', { subject: 'First' }],
+    ['/api/v3/projects/7/work_packages', 'POST', { subject: 'First', estimatedTime: 'PT0S' }],
+  ]);
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 41 }], remaining: 0, skippedWorkFields: 2 });
+});

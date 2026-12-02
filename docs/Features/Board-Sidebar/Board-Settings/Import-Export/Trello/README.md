@@ -64,7 +64,9 @@ same from a script through the REST API.
    users; members with the same username are matched for you. Map them and
    click **Done**, or click **Import without mapping members (map later)**.
    Members left unmapped are brought in as placeholder users, so cards,
-   comments and activities keep the original person.
+   comments and activities keep the original person. Imported members appear
+   as inactive on the new board. A WeKan board administrator can grant access
+   from the board's member settings.
 5. Read the loss report on the import page. It is also kept in **Admin Panel →
    Problems → Recovery**.
 
@@ -121,7 +123,11 @@ too. See
   [Trello Attachments Downloader](https://github.com/wekan/trello-attachments-downloader)
   writes them. Choose it under **Trello .zip file** on the Trello import page
   and click **Import**: every board in it is imported, with its attachment
-  files, and WeKan goes to All Boards. Limits: the upload is at most 200 MB,
+  files. One imported board opens directly or shows its import report. Multiple
+  boards appear on All Boards. Choose **Choose an existing user for each of
+  them** and click **Import** to review and map the archive's people before
+  creating the boards. Choose **Make them all me** to attribute them to your
+  account. You can also keep their source identities for later mapping. Limits: the upload is at most 200 MB,
   at most 5000 files, at most 1 GB uncompressed, and at most 100 MB per file.
   A zip with unsafe file paths is refused.
 - The API import above also imports many boards at once.

@@ -397,6 +397,100 @@ view), the two defaults resolved (missing or unknown reads as
 dropped, missing views appended in default order). `keys` lists the known
 view keys.
 
+## Call any REST route from api.py
+
+Use `python3 api.py request METHOD /PATH` for routes with or without a
+dedicated CLI command. Set `WEKAN_URL` and `WEKAN_API_TOKEN` to use an
+existing token. The command can also sign in using the configured
+credentials or the `WEKAN_USERNAME` and `WEKAN_PASSWORD` environment
+variables. Use `--no-auth` for public routes.
+
+```bash
+python3 api.py request GET '/api/boards/BOARDID/lists' --show-headers
+python3 api.py request PUT '/api/boards/BOARDID/lists/LISTID' \
+  --revision-from '/api/boards/BOARDID/lists/LISTID' \
+  --json '{"swimlaneId":null}'
+python3 api.py request GET '/api/boards/BOARDID/export' -o board.json
+```
+
+Use `--json-file` for JSON input, `--data-file` for raw uploads,
+`--form` and `--file` for form or multipart requests, and `-H` for
+custom headers. Run `python3 api.py request --help` for all options.
+HTTP errors return a nonzero exit status and write the response to stderr.
+
+## Revisions for REST writes
+
+A board, list, swimlane, or Board View settings response includes a
+`revision` string and an `ETag` header. Copy the full header value,
+including its quotes, into `If-Match` on these writes:
+
+- `PUT /api/boards/:boardId/title` and
+  `DELETE /api/boards/:boardId/labels/:labelId` use the board's revision.
+- `PUT /api/boards/:boardId/boardViewSettings` uses the settings response.
+- `PUT /api/boards/:boardId/lists/:listId` and
+  `PUT /api/boards/:boardId/swimlanes/:swimlaneId` use the item read.
+- Card `PUT` and `POST .../customFields/:customFieldId` use the revision
+  from `GET /api/cards/:cardId` or the list-scoped card read. Use the
+  global card read to obtain the revision of an archived card.
+
+A missing header returns `428 revision-required`. An invalid header returns
+`400 invalid-revision`. A stale revision returns `412 revision-conflict`.
+Read the resource again and reconcile any intervening changes before resending.
+
+For a conditional card update, first read the card with
+`GET /api/cards/:cardId`. Store the response's quoted `ETag` as `CARD_ETAG`
+and send it with the list-scoped update:
+
+```bash
+curl --request PUT \
+  --header "Authorization: Bearer $WEKAN_API_TOKEN" \
+  --header "If-Match: $CARD_ETAG" \
+  --header 'Content-Type: application/json' \
+  --data '{"title":"Updated title","description":"Updated description"}' \
+  "$WEKAN_URL/api/boards/$BOARD_ID/lists/$LIST_ID/cards/$CARD_ID"
+```
+
+The revision is opaque. The card update compares it against the stored
+card as part of the database write and applies the supplied fields together.
+If another edit wins, the response contains the conflict error. Use a fresh
+GET to retrieve the latest card and revision. The Python CLI fetches the
+revision before card edits and reports a conflict without retrying.
+
+[Card revision implementation](https://github.com/wekan/wekan/commit/6969bc2d8f1f3fe1515134d3e63d185ef7ded509)
+and [board, list and swimlane revision implementation](https://github.com/wekan/wekan/commit/d140a378136d0ac01e1ed88b197e9ca91b798466).
+
+## Delete a board label
+
+A board administrator can send
+`DELETE /api/boards/:boardId/labels/:labelId` with the board's current
+`If-Match` revision. The action removes the label and its card assignments.
+Board History records the authenticated user and allows Undo or Restore to
+bring the label back to cards that still belong to that board. Redo removes it
+again. Cards moved to other boards keep their current labels.
+
+```bash
+python3 api.py request DELETE '/api/boards/BOARDID/labels/LABELID' \
+  --revision-from '/api/boards/BOARDID'
+```
+
+## Share a list across swimlanes
+
+On `POST /api/boards/:boardId/lists`, omit `swimlaneId` to use the board's
+default swimlane. On both create and update, send `swimlaneId: ""` or
+`swimlaneId: null` to share the list across swimlanes. A non-empty ID
+must name an active swimlane on the same board. Binding an existing
+list to one swimlane also moves its cards there. Sharing a list keeps
+its cards in their current swimlanes.
+
+```bash
+python3 api.py createlist BOARDID 'Shared tasks' ''
+python3 api.py editlistswimlane BOARDID LISTID ''
+python3 api.py editlistswimlane BOARDID LISTID SWIMLANEID
+```
+
+The Python CLI fetches the list's current revision for each
+`editlistswimlane` command.
+
 ## Get the Board View settings
 | URL | Requires Auth (board access) | HTTP Method |
 | :--- | :--- | :--- |
@@ -430,8 +524,9 @@ Result (shortened):
 | `/api/boards/:boardId/boardViewSettings` | `yes` | `PUT` |
 
 The body is any subset of `boardViewSettings`, `defaultPublicBoardView`,
-`defaultPrivateBoardView` and `boardViewOrder`; keys not sent are left as
-they are. The rules are the popup's:
+`defaultPrivateBoardView`, `boardViewOrder`, `autoWidth` and
+`defaultListWidth`. Omitted fields keep their current values.
+`defaultListWidth` is a whole number of pixels with a minimum of 200.
 
 - a default is always shown on its side: setting a default also ticks its
   *Show* box, and hiding a side's current default is refused with `400` -
@@ -443,11 +538,12 @@ they are. The rules are the popup's:
 - `boardViewOrder` is normalised so the menu lists every view exactly once:
   the keys sent come first in the order given, the rest follow in default
   order;
-- a body with none of the four keys is a `400`.
+- a body with none of the supported keys is a `400`.
 
 ```bash
 curl -H "Authorization: Bearer t7iYB86mXoLfP_XsMegxF41oKT7iiA9lDYiKVtXcctl" \
      -H "Content-type:application/json" \
+     -H "If-Match: $ETAG" \
      -X PUT \
      http://localhost:3000/api/boards/BOARDID/boardViewSettings \
      -d '{

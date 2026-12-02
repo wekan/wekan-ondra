@@ -1,4 +1,6 @@
-import { BOARD_API_IMPORT_SERVICES } from '/models/lib/apiImportServices';
+import { restoreNotionImportProgress, saveNotionImportProgress } from '/client/lib/notionImportRecovery';
+import { fetchNotionImportBatches } from '/models/lib/notionImportBatches';
+import { BOARD_API_IMPORT_SERVICES, DIRECT_API_EXPORT_SERVICES } from '/models/lib/apiImportServices';
 import { documentForFile } from '/models/lib/importManyFiles';
 import { cleanPart } from '/models/lib/exportFilename';
 import { EXTERNAL_JSON_FILE_FORMATS, SCOPED_EXTERNAL_EXPORT_FORMATS, SCOPED_EXTERNAL_JSON_FORMATS, SCOPED_FILE_FORMATS, SINGLE_BOARD_STREAMING_FORMATS, externalExportScope, exportFileExtension, scopedImportFileFormat } from '/models/lib/exportFields';
@@ -437,7 +439,6 @@ Template.exportScopeBody.helpers(scopeHelpers);
 Template.exportScopeBody.onCreated(function () {
   this.people = new ReactiveDict();
   this.apiService = new ReactiveVar(null);
-  this.openProjectExport = new ReactiveDict();
 });
 
 function scopedImportTarget(data) {
@@ -460,14 +461,11 @@ async function applyScopedDocument(template, doc, target, attachmentAuth, people
 }
 
 Template.exportScopeBody.helpers({
-  canExportToOpenProject() {
-    return !Meteor.settings.public?.sandstorm && !Template.currentData()?.checklistId;
+  directApiExportServices() {
+    if (Meteor.settings.public?.sandstorm || Template.currentData()?.checklistId) return [];
+    const target = scopedImportTarget(Template.currentData() || {});
+    return DIRECT_API_EXPORT_SERVICES.map(service => ({ ...service, target }));
   },
-  openProjectExportBusy() { return Template.instance().openProjectExport.get('busy'); },
-  openProjectExportProjects() { return Template.instance().openProjectExport.get('projects'); },
-  openProjectExportMessage() { return Template.instance().openProjectExport.get('message'); },
-  openProjectExportResult() { return Template.instance().openProjectExport.get('result'); },
-  openProjectExportUnknown() { return Template.instance().openProjectExport.get('result')?.outcome === 'unknown'; },
   scopedApiServices() {
     return Meteor.settings.public?.sandstorm ? [] : BOARD_API_IMPORT_SERVICES;
   },
@@ -485,9 +483,33 @@ Template.exportScopeBody.helpers({
       importState.set('done', '');
       importState.set('busy', true);
       try {
-        const doc = await Meteor.callAsync('apiImportFetch', service, credentials, id, fields);
+        let doc;
+        let checkpointKey;
+        if (service === 'notionapi') {
+          checkpointKey = JSON.stringify([Meteor.userId(), id, fields, target]);
+          const remembered = template.notionImportProgress;
+          const progress = remembered?.key === checkpointKey && remembered.token === token
+            ? remembered.progress : await restoreNotionImportProgress(checkpointKey, token);
+          if (template.view.isDestroyed) return;
+          let complete = false;
+          doc = await fetchNotionImportBatches(cursor => Meteor.callAsync('apiImportFetch', service, credentials, id, fields, cursor), 8, {
+            progress,
+            onProgress: async next => {
+              complete = next.cursor === null;
+              template.notionImportProgress = { key: checkpointKey, token, progress: next };
+              await saveNotionImportProgress(checkpointKey, token, next);
+            },
+          });
+          if (!complete) throw new Error(TAPi18n.__('history-request-retry'));
+        } else {
+          doc = await Meteor.callAsync('apiImportFetch', service, credentials, id, fields);
+        }
         if (!template.view.isDestroyed) {
           await applyScopedDocument(template, { scopedApiSource: service, scopedApiDocument: doc }, target, attachmentAuth, peopleMode, fields);
+          if (checkpointKey) {
+            template.notionImportProgress = null;
+            await saveNotionImportProgress(checkpointKey, token, null);
+          }
         }
       } finally {
         importState.set('busy', false);
@@ -568,51 +590,6 @@ function showImportCounts(counts) {
 }
 
 Template.exportScopeBody.events({
-  'input .js-openproject-export-credential'(event, template) {
-    template.openProjectExport.set('projects', []);
-  },
-  async 'submit .js-openproject-export-form'(event, template) {
-    event.preventDefault();
-    const state = template.openProjectExport;
-    if (state.get('busy')) return;
-    const { currentTarget } = event;
-    const submitter = event.submitter || event.originalEvent?.submitter;
-    const credentials = {
-      url: currentTarget.elements.namedItem('url').value,
-      token: currentTarget.elements.namedItem('token').value,
-    };
-    const { boardId, ...scope } = scopedImportTarget(Template.currentData() || {});
-    const exporting = submitter?.value === 'export';
-    const projectId = currentTarget.elements.namedItem('project')?.value;
-    if (exporting && !projectId) return;
-    state.set('message', '');
-    state.set('result', null);
-    state.set('busy', true);
-    try {
-      if (!exporting) {
-        const projects = await Meteor.callAsync('apiExportListOpenProject', boardId, scope, credentials);
-        if (!template.view.isDestroyed) {
-          state.set('projects', projects);
-          if (!projects.length) state.set('message', 'no-results');
-        }
-        return;
-      }
-      currentTarget.elements.namedItem('token').value = '';
-      state.set('projects', []);
-      const fields = ['title', ...selectedFields().filter(field => field === 'description' || field === 'dates')];
-      const result = await Meteor.applyAsync('apiExportOpenProject', [boardId, scope, credentials, projectId, fields], {
-        noRetry: true,
-        returnServerResultPromise: true,
-      });
-      if (!template.view.isDestroyed) state.set('result', result);
-    } catch (error) {
-      if (!template.view.isDestroyed) {
-        state.set('message', exporting && error.error === 'invocation-failed' ? 'flow-unknown' : 'error');
-      }
-    } finally {
-      if (!template.view.isDestroyed) state.set('busy', false);
-    }
-  },
   'change .js-scoped-import-api-service'(event, template) {
     const service = event.currentTarget.value;
     template.apiService.set(service ? { service, target: scopedImportTarget(Template.currentData() || {}) } : null);
@@ -727,3 +704,119 @@ export {
   massExportUrl,
   exportUrl as exportUrlFor,
 };
+
+
+Template.directApiExport.onCreated(function () {
+  this.state = new ReactiveDict();
+});
+
+Template.directApiExport.helpers({
+  credentialFields() {
+    return Template.currentData().fields.map(field => ({
+      ...field,
+      type: field.secret ? 'password' : (field.name === 'url' ? 'url' : 'text'),
+      showEmail: field.name === 'username',
+    }));
+  },
+  exportBusy() { return Template.instance().state.get('busy'); },
+  exportProjects() { return Template.instance().state.get('projects'); },
+  exportMessage() { return Template.instance().state.get('message'); },
+  exportResult() { return Template.instance().state.get('result'); },
+  dependencyResult(result) {
+    if (typeof result?.createdDependencies !== 'number') return '';
+    const counts = [`${TAPi18n.__('completed')} ${result.createdDependencies}`];
+    if (result.skippedDependencies) counts.push(`${TAPi18n.__('sync-report-skipped')} ${result.skippedDependencies}`);
+    const failure = result.dependencyFailure;
+    if (failure) {
+      counts.push(failure.outcome === 'unknown' ? TAPi18n.__('flow-unknown') : `${TAPi18n.__('error')} ${failure.status}`);
+      if (failure.remaining) counts.push(`${TAPi18n.__('pending')} ${failure.remaining}`);
+    }
+    return `${TAPi18n.__('card-dependencies')}: ${counts.join(' · ')}`;
+  },
+  exportUnknown() { return Template.instance().state.get('result')?.outcome === 'unknown'; },
+  issueTypes() { return (Template.instance().state.get('issueTypes') || []).filter(type => !type.subtask); },
+  subtaskTypes() {
+    return !Template.currentData().target.cardId && selection.get('subtasks')
+      ? (Template.instance().state.get('issueTypes') || []).filter(type => type.subtask)
+      : [];
+  },
+  canSubmitExport() {
+    return !Template.currentData().directExport.issueTypes || Template.instance().state.get('issueTypes')?.some(type => !type.subtask);
+  },
+});
+
+function directExportCredentials(form, fields) {
+  return Object.fromEntries(fields.map(({ name }) => [name, form.elements.namedItem(name).value])
+    .filter(([, value]) => value !== ''));
+}
+
+async function runDirectExportRequest(template, request, onFailure = 'error') {
+  const { state } = template;
+  state.set({ busy: true, message: '', result: null });
+  try {
+    const update = await request();
+    if (!template.view.isDestroyed) state.set(update);
+  } catch (error) {
+    if (!template.view.isDestroyed) {
+      state.set('message', error.error === 'invocation-failed' ? onFailure : 'error');
+    }
+  } finally {
+    if (!template.view.isDestroyed) state.set('busy', false);
+  }
+}
+
+Template.directApiExport.events({
+  'input input'(event, template) {
+    template.state.set({ projects: [], issueTypes: [] });
+  },
+  async 'change select[name=project]'(event, template) {
+    const { fields: credentialFields, directExport, target: { boardId, ...scope } } = Template.currentData();
+    if (!directExport.issueTypes || template.state.get('busy')) return;
+    const project = event.currentTarget.value;
+    template.state.set('issueTypes', []);
+    if (!project) {
+      template.state.set('message', '');
+      return;
+    }
+    const credentials = directExportCredentials(event.currentTarget.form, credentialFields);
+    await runDirectExportRequest(template, async () => {
+      const issueTypes = await Meteor.callAsync(directExport.listMethod, boardId, scope, credentials, project);
+      return { issueTypes, message: issueTypes.length ? '' : 'no-results' };
+    });
+  },
+  async 'submit form'(event, template) {
+    event.preventDefault();
+    if (template.state.get('busy')) return;
+    const form = event.currentTarget;
+    const submitter = event.submitter || event.originalEvent?.submitter;
+    const { fields: credentialFields, directExport, target: { boardId, ...scope } } = Template.currentData();
+    const credentials = directExportCredentials(form, credentialFields);
+    if (submitter?.value !== 'export') {
+      template.state.set({ projects: [], issueTypes: [] });
+      await runDirectExportRequest(template, async () => {
+        const projects = await Meteor.callAsync(directExport.listMethod, boardId, scope, credentials);
+        return { projects, message: projects.length ? '' : 'no-results' };
+      });
+      return;
+    }
+
+    const projectId = form.elements.namedItem('project')?.value;
+    const issueType = form.elements.namedItem('issueType')?.value;
+    const subtaskType = form.elements.namedItem('subtaskType')?.value;
+    if (!projectId || (directExport.issueTypes && !issueType)) return;
+    for (const { name, secret } of credentialFields) {
+      if (secret) form.elements.namedItem(name).value = '';
+    }
+    template.state.set({ projects: [], issueTypes: [] });
+    const fields = ['title', ...selectedFields().filter(field => directExport.fields.includes(field))];
+    const args = [boardId, scope, credentials, projectId, ...(directExport.issueTypes ? [issueType] : []), fields];
+    if (directExport.issueTypes && subtaskType) args.push(subtaskType);
+    await runDirectExportRequest(template, async () => {
+      const result = await Meteor.applyAsync(directExport.writeMethod, args, {
+        noRetry: true,
+        returnServerResultPromise: true,
+      });
+      return { result };
+    }, 'flow-unknown');
+  },
+});

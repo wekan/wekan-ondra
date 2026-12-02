@@ -1,3 +1,4 @@
+import { cardAvatarNameField, showsCardAvatarNames } from '/models/lib/cardAvatarNames';
 import { currentRulesAccess } from '/client/lib/rulesAccess';
 import '/client/components/forms/dateFormatSettings';
 import { Meteor } from 'meteor/meteor';
@@ -1317,6 +1318,12 @@ Template.membersWidget.events({
 });
 
 Template.outgoingWebhooksPopup.helpers({
+  webhookChangedFieldOptions() {
+    const { CHANGED_FIELDS } = require('/models/lib/webhookChangedFields');
+    return Object.entries(CHANGED_FIELDS).map(([field, labelKey]) => ({
+      field, labelKey, checked: this.changedFields?.includes(field),
+    }));
+  },
   // #2026 / #1377: the activity picker of an existing webhook (this).
   webhookPicker() {
     const { pickerState } = require('/models/lib/webhookActivityPicker');
@@ -1407,7 +1414,12 @@ Template.outgoingWebhooksPopup.events({
     }
     // #1297: present only in an existing webhook's form.
     const dmToggle = $(evt.target).find('.js-toggle-webhook-mattermost-dm');
+    const secret = evt.target.elements.signingSecret.value;
+    const clearSecret = evt.target.elements.clearSigningSecret?.checked;
+    const changedFields = Array.from(evt.target.querySelectorAll('[name="changedField"]:checked'), input => input.value);
     const values = {
+      changedFields,
+      ...(secret && !clearSecret ? { signingSecret: secret } : {}),
       url,
       type,
       token,
@@ -1439,6 +1451,7 @@ Template.outgoingWebhooksPopup.events({
       } else if (integration && integration._id) {
         await Integrations.updateAsync(integration._id, {
           $set: values,
+          ...(clearSecret ? { $unset: { signingSecret: '' } } : {}),
         });
       } else if (url) {
         await Integrations.insertAsync({
@@ -3353,6 +3366,10 @@ Template.cardSettingsInline.helpers({
   ...boardCardSettingsHelpers,
   inlineSections() { return inlineSectionsOf(Template.instance(), Template.currentData()); },
   showSide() { return Template.instance().showSide.get(); },
+  avatarFullNamesEnabled() {
+    return showsCardAvatarNames(Utils.getCurrentBoard(), ReactiveCache.getCurrentSetting(),
+      Template.instance().showSide.get());
+  },
   paneTitle() {
     return TAPi18n.__(Template.instance().showSide.get() === 'minicard' ? 'show-on-minicard' : 'show-on-card');
   },
@@ -3555,6 +3572,12 @@ const paneEvents = Object.fromEntries(Object.entries(cardSettingsEvents).map(([k
 
 Template.cardSettingsInline.events({
   ...paneEvents,
+  async 'change .js-board-avatar-full-names'(event, tpl) {
+    const board = Utils.getCurrentBoard();
+    if (!board || !Utils.canModifyBoard()) return;
+    const field = cardAvatarNameField(tpl.showSide.get());
+    await Boards.updateAsync(board._id, { $set: { [field]: event.currentTarget.checked } });
+  },
   // The caret at the top of a pane: the whole pane, only its header left.
   async 'click .js-toggle-card-settings-pane'(evt, tpl) {
     evt.preventDefault();

@@ -15,32 +15,85 @@ const CardPage = require('../pages/CardPage');
 const person = name => ({ name, key: `JIRAUSER${name.length}0`, displayName: `${name[0].toUpperCase()}${name.slice(1)} Example`, emailAddress: `${name}@jira.invalid` });
 
 test('Jira Cloud imports additional list paragraphs and code inside one list item', async ({ loggedInPage: page }) => {
-  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
   const link = { type: 'link', attrs: { href: 'https://example.test/guide', title: 'Review "today" & deploy' } };
   const source = { issues: [{ key: 'CLOUD-1', fields: { summary: 'List notes', description: {
     type: 'doc', version: 1, content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [
-      paragraph('Build'), paragraph('Check the logs.'),
+      { type: 'paragraph', content: [
+        { type: 'hardBreak' }, { type: 'text', text: 'Build' }, { type: 'hardBreak' },
+      ] },
+      { type: 'paragraph', content: [
+        { type: 'text', text: 'Check the logs on ' },
+        { type: 'date', attrs: { timestamp: '1690344879000' } },
+        { type: 'text', text: ' ' },
+        { type: 'status', attrs: { text: 'Needs *review* & check', color: 'yellow', localId: 'status-one' } },
+        { type: 'text', text: ' assigned to ' },
+        { type: 'mention', attrs: { id: 'jira:1', text: '@board_members', userType: 'APP' } },
+        { type: 'text', text: ' cc @board_members' },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', attrs: { shortName: ':thumbsup::skin-tone-2:', id: '1f44d', text: '👍🏽' } },
+        { type: 'emoji', attrs: { shortName: ':jira-custom-test:', id: 'jira-emoji-1' } },
+      ] },
+      { type: 'paragraph', content: [
+        { type: 'text', text: 'Smart link: ' },
+        { type: 'inlineCard', attrs: { url: 'https://example.test/build?view=1' } },
+      ] },
       { type: 'paragraph', content: [
         { type: 'text', text: 'Open', marks: [link, { type: 'strong' }] },
         { type: 'text', text: ' the runbook', marks: [link] },
       ] },
       { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const ready = true;' }] },
-    ] }] }],
+    ] }] }, { type: 'expand', attrs: { title: 'Deployment notes' }, content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Verify the rollout', marks: [{ type: 'strong' }] }] },
+    ] }, { type: 'table', content: [
+      { type: 'tableRow', content: [{ type: 'tableHeader', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Checklist' }] },
+      ] }] },
+      { type: 'tableRow', content: [{ type: 'tableCell', content: [
+        { type: 'nestedExpand', attrs: { title: 'Checks inside the table' }, content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Review the gate', marks: [{ type: 'strong' }] }] },
+        ] },
+      ] }] },
+    ] }],
   } } }] };
   const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document, { membersMode: 'me' }, 'jira'), source);
   expect(boardId).toBeTruthy();
   try {
     const board = db.findOne('boards', { _id: boardId });
     const card = db.findOne('cards', { boardId });
+    expect(card.description).toContain('<time datetime="2023-07-26T04:14:39.000Z">2023-07-26</time>');
     await navigateInApp(page, `/b/${boardId}/${board.slug}/${card._id}`);
     const cp = new CardPage(page);
     await cp.waitForOpen();
     const item = cp.root.locator('li').filter({ has: page.locator('pre code', { hasText: 'const ready = true;' }) });
-    await expect(item).toContainText('Build');
-    await expect(item).toContainText('Check the logs.');
+    await expect(item.locator('p', { hasText: 'Build' }).locator('br')).toHaveCount(2);
+    await expect(item).toContainText('Check the logs on 2023-07-26');
+    await expect(item.locator('time')).toHaveAttribute('datetime', '2023-07-26T04:14:39.000Z');
+    const status = item.locator('[data-jira-status^="yellow/"]');
+    await expect(status).toHaveText('Needs *review* & check');
+    await expect(status).toHaveCSS('border-top-color', 'rgb(234, 179, 8)');
+    const mention = item.locator('[data-jira-mention]');
+    await expect(mention).toHaveText('@board_members');
+    await expect(mention.locator('a, u')).toHaveCount(0);
+    await expect(item.locator('u')).toHaveCount(1);
+    await expect(item.locator('[data-jira-emoji]')).toHaveText(['👍🏽', ':jira-custom-test:']);
+    await expect(item.getByRole('link', { name: 'https://example.test/build?view=1' }))
+      .toHaveAttribute('href', 'https://example.test/build?view=1');
     const runbook = item.getByRole('link', { name: 'Open the runbook' });
     await expect(runbook).toHaveAttribute('title', 'Review "today" & deploy');
     await expect(runbook.locator('strong')).toHaveText('Open');
+    const details = cp.root.locator('details').filter({ hasText: 'Deployment notes' });
+    await expect(details.locator('strong')).toBeHidden();
+    await details.locator('summary').click();
+    await expect(details.locator('strong')).toHaveText('Verify the rollout');
+    await expect(details.locator('strong')).toBeVisible();
+    await details.locator('summary').press('Enter');
+    await expect(details.locator('strong')).toBeHidden();
+    const nested = cp.root.locator('td details');
+    await expect(nested.locator('summary')).toHaveText('Checks inside the table');
+    await expect(nested.locator('strong')).toBeHidden();
+    await nested.locator('summary').click();
+    await expect(nested.locator('strong')).toBeVisible();
+    await expect(nested.locator('strong')).toHaveText('Review the gate');
   } finally {
     db.cleanup({ boardIds: [boardId] });
   }
@@ -66,6 +119,11 @@ test('a Jira Server export: wiki markup becomes formatted text and every person 
   try {
     await navigateInApp(page, '/import/jira');
     await page.locator('#import-textarea').fill(JSON.stringify(source));
+    await page.locator('.js-import-members-mode[data-mode="map"]').click();
+    await expect(page.locator('#api-import-token')).toHaveValue('');
+    await expect(page.locator('#api-import-url')).toHaveValue('');
+    await page.locator('.js-api-import-list').click();
+    await expect(page.locator('.js-api-import-message')).toContainText('url is required');
     await page.locator('input.primary.wide[type="submit"]').click();
 
     // The mapping step: the assignee, the reporter and the comment's author.
@@ -82,7 +140,7 @@ test('a Jira Server export: wiki markup becomes formatted text and every person 
     expect(server.description).toBe('## Steps\n1. Renew\n1. Deploy **today**\n\nRun `certbot renew` or see [the runbook](https://wiki.invalid/runbook).');
     expect(server.requestedBy).toBe('Rita Example');
     // Negative: Cloud's ADF is plain text, its stars are no markup.
-    expect(cloud.description).toBe('Literal *stars* stay');
+    expect(cloud.description).toBe('Literal \\*stars\\* stay');
     const comment = db.findOne('card_comments', { cardId: server._id });
     expect(comment.text).toBe('Wendy Example: Done with `certbot`, **thanks**');
 
@@ -98,6 +156,9 @@ test('a Jira Server export: wiki markup becomes formatted text and every person 
     // Negative: none of the markup is shown as typed.
     await expect(cp.root.getByText('h2. Steps')).toHaveCount(0);
     await expect(cp.root.getByText('{{certbot renew}}')).toHaveCount(0);
+    await navigateInApp(page, '/b/' + boardId + '/' + board.slug + '/' + cloud._id);
+    await cp.waitForOpen();
+    await expect(cp.root.getByText('Literal *stars* stay', { exact: true })).toBeVisible();
   } finally {
     if (boardId) db.cleanup({ boardIds: [boardId] });
   }
@@ -187,8 +248,29 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
     { key: 'CLOUD-1', fields: { summary: 'Cloud underline', description: { type: 'doc', version: 1,
       content: [{ type: 'paragraph', content: [
         { type: 'text', text: 'Read ' },
-        { type: 'text', text: 'the report', marks: [{ type: 'underline' }] },
+        { type: 'text', text: 'the rep', marks: [{ type: 'underline' }] },
+        { type: 'text', text: 'ort', marks: [{ type: 'underline' }] },
         { type: 'text', text: '.' },
+      ] }, { type: 'paragraph', content: [
+        { type: 'text', text: '1. Literal number' },
+        { type: 'hardBreak' },
+        { type: 'hardBreak' },
+        { type: 'text', text: 'Continued on a new line.' },
+      ] }, { type: 'heading', attrs: { level: 2 }, content: [
+        { type: 'text', text: 'Release notes' },
+        { type: 'hardBreak' },
+        { type: 'text', text: 'Build status' },
+      ] }, { type: 'table', content: [
+        { type: 'tableRow', content: [{ type: 'tableHeader', content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Steps' }] },
+        ] }] },
+        { type: 'tableRow', content: [{ type: 'tableCell', content: [
+          { type: 'paragraph', content: [
+            { type: 'text', text: 'Build' },
+            { type: 'hardBreak' },
+            { type: 'text', text: 'Verify' },
+          ] },
+        ] }] },
       ] }],
     } } },
   ] };
@@ -207,6 +289,17 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
       const cp = new CardPage(page);
       await cp.waitForOpen();
       await expect(cp.root.locator('u', { hasText: text })).toBeVisible();
+      if (!citation) {
+        const paragraph = cp.root.locator('p', { hasText: '1. Literal number' });
+        await expect(paragraph.locator('br')).toHaveCount(2);
+        await expect(paragraph).toContainText('Continued on a new line.');
+        const cell = cp.root.locator('td', { hasText: 'Build' });
+        await expect(cell.locator('br')).toHaveCount(1);
+        await expect(cell).toContainText('Verify');
+        const heading = cp.root.locator('h2', { hasText: 'Release notes' });
+        await expect(heading.locator('br')).toHaveCount(1);
+        await expect(heading).toContainText('Build status');
+      }
       if (citation) {
         await expect(cp.root.locator('cite', { hasText: 'Project handbook' })).toBeVisible();
         const paragraph = cp.root.locator('p', { hasText: 'Continue here.' });

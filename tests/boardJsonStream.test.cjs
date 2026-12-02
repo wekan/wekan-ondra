@@ -131,6 +131,76 @@ function response() {
     }
     assert.equal(sanitizeInput('<svg onload=alert(1)><script>alert(1)</script></svg>Safe'), 'Safe');
     assert.equal(sanitizeInput('Plain 日本語'), 'Plain 日本語');
+    const colored = '<span style="color:red">Warning</span>';
+    assert.deepEqual(secureTransfer([{ description: colored, title: colored }], {
+      direction: 'export', source: 'export:jira-api',
+    }), [{ description: colored, title: 'Warning' }]);
+    assert.deepEqual(secureTransfer([{ description: colored }], {
+      direction: 'export', source: 'export:wekan',
+    }), [{ description: 'Warning' }]);
+    assert.equal(sanitizeInput('<span style="color:red;position:fixed">One</span><span style="position:fixed">Two</span>',
+      { allowJiraTextColor: true }), '<span style="color:red">One</span>Two');
+    const highlight = '<span style="background-color:#fedec8">Marked</span>';
+    assert.deepEqual(secureTransfer([{ description: highlight, title: highlight }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    }), [{ description: highlight, title: 'Marked' }]);
+    assert.deepEqual(secureTransfer([{ description: highlight }], {
+      direction: 'export', source: 'export:jira-api',
+    }), [{ description: 'Marked' }]);
+    const date = '<time datetime="2023-07-26T04:14:39.000Z">2023-07-26</time>';
+    const untrustedDate = date.replace('<time ', '<time onclick="alert(1)" ');
+    assert.deepEqual(secureTransfer([{ description: untrustedDate, title: date }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    }), [{ description: date, title: '2023-07-26' }]);
+    assert.deepEqual(secureTransfer([{ description: date }], {
+      direction: 'export', source: 'export:jira-api',
+    }), [{ description: '2023-07-26' }]);
+    const status = '<span data-jira-status="yellow/%7B%7D">Needs \\*review\\* &amp; testing</span>';
+    const unsafeStatus = status.replace('<span ', '<span onclick="alert(1)" ');
+    const [exportedStatus] = secureTransfer([{ description: unsafeStatus, title: status }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.equal(exportedStatus.description, status);
+    assert.equal(exportedStatus.title, 'Needs \\*review\\* &amp; testing');
+    const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+    assert.deepEqual(jiraCloudDescription(exportedStatus.description, null).content[0].content[0], {
+      type: 'status', attrs: { color: 'yellow', text: 'Needs *review* & testing' },
+    });
+    const mention = '<span data-jira-mention="%7B%22id%22%3A%22jira%3A123%22%7D">&#64;Alex</span>';
+    const [exportedMention] = secureTransfer([{ description: mention }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.deepEqual(jiraCloudDescription(exportedMention.description, null).content[0].content[0], {
+      type: 'mention', attrs: { id: 'jira:123', text: '@Alex' },
+    });
+    const emoji = '<span data-jira-emoji="%7B%22shortName%22%3A%22%3Awave%3A%22%7D">👋</span>';
+    const [exportedEmoji] = secureTransfer([{ description: emoji }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.deepEqual(jiraCloudDescription(exportedEmoji.description, null).content[0].content[0], {
+      type: 'emoji', attrs: { shortName: ':wave:', text: '👋' },
+    });
+    const expand = '<details data-jira-expand="true" ontoggle="alert(1)"><summary>Notes &amp; checks</summary>\n\n**Ready**\n\n</details>';
+    const [exportedExpand] = secureTransfer([{ description: expand }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.doesNotMatch(exportedExpand.description, /ontoggle/);
+    assert.deepEqual(jiraCloudDescription(exportedExpand.description, null).content[0], {
+      type: 'expand', attrs: { title: 'Notes & checks' }, content: [{
+        type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }],
+      }],
+    });
+    const nested = '| Notes |\n| --- |\n| <details data-jira-expand="nested" ontoggle="alert(1)"><summary>Checks</summary><span data-jira-cell-block="p">**Ready**</span></details> |';
+    const [exportedNested] = secureTransfer([{ description: nested }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.doesNotMatch(exportedNested.description, /ontoggle/);
+    const table = jiraCloudDescription(exportedNested.description, null).content[0];
+    assert.deepEqual(table.content[1].content[0].content[0], {
+      type: 'nestedExpand', attrs: { title: 'Checks' }, content: [{
+        type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }],
+      }],
+    });
     console.log('ok: server sanitizer removes active markup and preserves plain text');
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

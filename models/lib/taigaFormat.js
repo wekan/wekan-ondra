@@ -42,8 +42,8 @@
 //   client_requirement,
 //   team_requirement,
 //   due_date_reason, is_iocaine   -> custom fields of those names
-// Reported, not imported: attachments (the dump embeds the files as base64;
-// the browser leaves the bytes out before sending, see slimTaigaDump), wiki
+// Attachments use embedded bytes in dumps or a metadata reference from the API.
+// Reported losses include invalid attachments, wiki
 // pages and links, the activity timeline, issue votes, WIP limits, project
 // memberships, and links to stories of another project.
 //
@@ -60,6 +60,7 @@
 // one of its users.
 
 import { taigaScrumPlanning, STORY_POINTS_FIELD } from './externalScrumPlanning.js';
+import attachmentAuth from './importAttachmentAuth.js';
 
 export const TAIGA_EPICS_SWIMLANE = 'Epics';
 export const TAIGA_ISSUES_SWIMLANE = 'Issues';
@@ -154,21 +155,6 @@ const dayText = value => {
 const tagName = tag => (typeof tag === 'string' ? tag.trim()
   : Array.isArray(tag) && typeof tag[0] === 'string' ? tag[0].trim() : '');
 
-// The dump without the file contents it embeds: attachments are not imported,
-// and their base64 makes the dump many times larger than its text. The client
-// sends this instead of the whole dump; the parser still counts them.
-export function slimTaigaDump(dump) {
-  if (!isObject(dump)) return dump;
-  const out = { ...dump };
-  const slim = items => list(items).map(item => (isObject(item) && Array.isArray(item.attachments)
-    ? { ...item, attachments: item.attachments.map(a => (isObject(a) ? { ...a, attached_file: null } : a)) } : item));
-  for (const key of ['epics', 'user_stories', 'tasks', 'issues', 'wiki_pages']) {
-    if (Array.isArray(dump[key])) out[key] = slim(dump[key]);
-  }
-  if (isObject(dump.logo)) out.logo = { name: str(dump.logo.name), data: '' };
-  return out;
-}
-
 // --- Import ------------------------------------------------------------------
 
 export function parseTaiga(input) {
@@ -241,16 +227,16 @@ export function parseTaiga(input) {
   };
 
   const comments = (item, path) => list(item.history).filter(entry => isObject(entry)
-    && str(entry.comment).trim() && !entry.delete_comment_date)
+    && str(entry.comment).trim() && !entry.delete_comment_date && !entry.is_hidden)
     .map(entry => {
       const user = Array.isArray(entry.user) ? entry.user : [];
       return { text: entry.comment, author: str(user[0]) || str(user[1]), authorName: str(user[1]),
-        date: date(entry.created_at, `${path}/history`) };
+        date: date(entry.created_at, `${path}/history`),
+        ...(typeof entry.id === 'string' ? { externalId: `taiga:${entry.id}` } : {}) };
     });
 
   let attachments = 0;
   const customFields = (item, extra = {}) => {
-    attachments += list(item.attachments).length;
     const fields = {};
     if (isObject(item.custom_attributes_values)) {
       for (const [name, value] of Object.entries(item.custom_attributes_values)) {
@@ -295,7 +281,27 @@ export function parseTaiga(input) {
 
   const tasks = [];
   const planning = [];
-  const push = (task, plan) => { planning[tasks.length] = plan; tasks.push(task); };
+  const push = (task, plan, item) => {
+    const files = [];
+    for (const attachment of list(item.attachments)) {
+      const file = attachment?.attached_file;
+      const name = str(attachment?.name) || str(file?.name) || 'attachment';
+      if (attachmentAuth.taigaAttachmentPath(attachment?.path)) {
+        files.push({ path: attachment.path, name,
+          ...(attachment.sha1 ? { sha1: attachment.sha1 } : {}),
+          ...(attachment.modified ? { modified: attachment.modified } : {}),
+        });
+      } else if (typeof file?.data === 'string' && file.data.length && file.data.length % 4 === 0
+          && /^[A-Za-z0-9+/]+={0,2}$/.test(file.data)) {
+        files.push({ file: file.data, name });
+      } else {
+        attachments += 1;
+      }
+    }
+    if (files.length || Array.isArray(item.attachments)) task.attachments = files;
+    planning[tasks.length] = plan;
+    tasks.push(task.ref ? { ...task, externalId: task.ref } : task);
+  };
 
   // User stories, in kanban order.
   const storyByRef = new Map();
@@ -332,7 +338,7 @@ export function parseTaiga(input) {
         }),
       });
       if (ref) storyByRef.set(ref, task);
-      push(task, { milestone: story.milestone, backlogOrder: num(story.backlog_order), path: at });
+      push(task, { milestone: story.milestone, backlogOrder: num(story.backlog_order), path: at }, story);
     });
 
   // Tasks, as subtask cards beside their story.
@@ -360,7 +366,7 @@ export function parseTaiga(input) {
           [TAIGA_FIELDS.taskStatus]: str(item.status).trim() || undefined,
           [TAIGA_FIELDS.iocaine]: item.is_iocaine === true ? true : undefined,
         }),
-      }), { milestone: item.milestone, path: at });
+      }), { milestone: item.milestone, path: at }, item);
     });
 
   // Epics and issues, each in a swimlane of their own.
@@ -384,7 +390,7 @@ export function parseTaiga(input) {
         [TAIGA_FIELDS.client]: epic.client_requirement === true ? true : undefined,
         [TAIGA_FIELDS.team]: epic.team_requirement === true ? true : undefined,
       }),
-    }), null);
+    }), null, epic);
   });
   let votes = 0;
   const defaultIssueStatus = str(dump.default_issue_status).trim() || 'New';
@@ -409,12 +415,12 @@ export function parseTaiga(input) {
       comments: comments(issue, at),
       ...blockedOf(issue),
         custom_fields: customFields(issue),
-    }), { milestone: issue.milestone, path: at });
+    }), { milestone: issue.milestone, path: at }, issue);
   });
   if (!columns.length) addColumn(defaultStatus);
 
   // What has no place on a WeKan board.
-  if (attachments) lost('/attachments', `${attachments} attachment(s) are not imported: download them from Taiga and attach them to the cards`);
+  if (attachments) lost('/attachments', `${attachments} attachment(s) are not imported: missing file data or invalid attachment reference`);
   if (isObject(dump.logo) && str(dump.logo.name)) lost('/logo', 'the project logo is not imported');
   const wikiPages = list(dump.wiki_pages).length;
   if (wikiPages) lost('/wiki_pages', `${wikiPages} wiki page(s) are not imported: a WeKan board has no wiki`);

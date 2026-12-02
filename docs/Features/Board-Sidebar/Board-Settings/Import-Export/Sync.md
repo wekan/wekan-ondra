@@ -232,6 +232,39 @@ enabled, adding or removing a card label also updates its assignment in
 Planka when exactly one label on each board has that name. The first
 sync after enabling this option records the starting assignments.
 
+Select **Comments** to mirror Planka comments into the matching WeKan cards.
+Sync updates edits and removes deleted mirrored comments after receiving a
+complete comment list. Local WeKan comments stay on the card.
+On Planka versions with the card Comments API, enable **WeKan → Planka** to
+send new top-level WeKan comments. Confirmed deliveries are kept on their
+original WeKan comment. If delivery cannot be confirmed, check Planka before
+sending the comment again.
+Edits to comments sent after edit tracking was added also sync to Planka.
+The remote comment must still match the last version sent by WeKan. If it
+changed independently, WeKan reports the conflict and preserves both versions.
+Deleting a comment previously sent by WeKan also deletes the matching Planka
+comment if its text still matches the last confirmed version. If the remote
+text changed, Sync reports a conflict and leaves the Planka comment in place.
+
+Select **Checklists** to bring Planka task lists and task completion states
+into matching WeKan cards. Sync recognizes lists and tasks by their Planka IDs
+and applies source updates to fields that have no independent local edit.
+With **WeKan → Planka** enabled, List Sync can send checklists and tasks
+created after write-back was enabled to Planka v2. The WeKan originals stay
+on their cards and are linked to the new Planka IDs. If Planka does not
+confirm creation, Sync holds that entry for review to avoid creating a
+second copy. Check Planka before attempting to recreate it.
+List Sync also sends checklist and task renames and changes to completion.
+A source change to the same field is reported as a conflict. If a complete
+Planka v2 response omits a previously synchronized list or task, Sync removes
+its unchanged WeKan counterpart. Local edits and independently added items
+are preserved. Deleting a synchronized checklist or task in WeKan queues a
+deletion for the next sync. Sync checks that the Planka title, task completion
+and checklist membership still match the last synchronized values. Remote
+changes and linked Planka tasks prevent deletion and produce a conflict.
+Previously mirrored checklists and tasks gain outbound deletion tracking
+after they are seen again during sync.
+
 For Jira, **WeKan → Jira** sends selected title and due date edits back
 to Jira Cloud or Data Center. Clear the date on the card to clear it in Jira.
 The card keeps its Jira issue key prefix. WeKan re-reads the fields before
@@ -259,9 +292,38 @@ Use `<u>text</u>` for inline underline in either format. On Data Center, use
 `<cite>title</cite>` for an inline citation. A fenced block with the info
 string `noformat` writes back as a literal `{noformat}` block. Explicit Markdown
 line breaks write back as Jira wiki forced line breaks. On Data Center,
-quotes can also contain headings, horizontal rules and basic tables.
+quotes can also contain headings, horizontal rules and basic tables. The Data
+Center wiki renderer also accepts inline Markdown images with HTTP(S) URLs
+or an existing Jira attachment filename, and preserves plain alternative text.
 Both formats support basic tables with a header row and one paragraph per
 cell. Cloud preserves the start number of ordered lists, including zero.
+Inline Jira Cloud dates are displayed in UTC and retain their original
+timestamp when the description is synced back.
+[Jira ADF date node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/date/).
+
+Inline Jira Cloud statuses appear as labels. API export and List Sync
+write-back retain the label, original color and any local identifier.
+Custom hexadecimal colors use a neutral outline in WeKan.
+[Jira ADF status node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/status/).
+
+Imported Jira Cloud mentions display the Jira label in WeKan. Jira Cloud API
+export and List Sync write-back use the original account ID or collection.
+[Jira ADF mention node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/mention/).
+
+Imported Jira Cloud emoji show the supplied text or the emoji's short name.
+Jira Cloud API export and List Sync write-back preserve the short name,
+text and any emoji service ID.
+[Jira ADF emoji node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/emoji/).
+
+Top-level Jira Cloud expandable sections open and close on the card.
+API export and List Sync write-back preserve their title and supported
+content, including headings, lists, and paragraphs.
+[Jira ADF expand node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/expand/).
+
+Expandable sections in table cells also open and close on the card.
+Export and write-back preserve their title, headings, paragraphs, and
+neighboring paragraphs in the same cell.
+[Jira ADF nestedExpand node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/nestedExpand/).
 It also supports empty list items and items that start with a fenced code
 block or contain only a nested list. Sync reports a write-back error when
 conversion would lose formatting from an existing Jira description or a
@@ -1030,6 +1092,38 @@ only when a record is created; Jira's epic links, rank and closed-sprint history
 are not synced.
 
 ### Sync from the services WeKan imports from through their API
+
+For **Notion**, select **Dependencies** to mirror relations as card links.
+Both Notion data sources must be accessible to the connection. For a
+relation to another data source, the target page must already have exactly
+one synced card on the same WeKan board. Sync matches both the data source
+and the page ID.
+Select **Members** to read one People column named Assignee, Assignees,
+Owner or Members. The Notion connection needs access to email addresses.
+WeKan matches verified addresses to active members of this board and keeps
+independently added card members. Incomplete results preserve existing
+assignments.
+
+
+For **monday.com**, enter your personal API token and choose a board. List
+Sync reads active items by item ID. Select the dates, completion and direct
+subitems you want synchronized. Dates and completion use uniquely named
+Start Date, Due Date and Status columns. Changes flow from monday.com to
+WeKan.
+
+For **Wrike**, enter the base URL for your Wrike region and an access token,
+then select a folder or project. WeKan reads its descendants and updates
+existing cards by Wrike task ID. Select the dates, completion and subtask
+fields you want synchronized. Changes flow from Wrike to WeKan.
+
+For **Taiga**, enter the server address and access token, then select a
+project using **List what can be imported**. List Sync brings in its user
+stories, tasks, issues and epics. Select **Subtasks** to mirror the parent
+relationships between them. Select **Comments** to mirror the visible
+comments, including later edits and deletions. Select **Attachments** to
+mirror Taiga files. A changed file replaces the previous synced copy after
+a successful download. Deleted copies can be recovered from card history.
+Files added directly in WeKan stay on the card. Changes flow from Taiga to WeKan.
 
 Since 2026-11-28 a list can be kept in step, one way, with a **Microsoft To
 Do** list, a **Google Tasks** task list, a **KanbanFlow** board, a

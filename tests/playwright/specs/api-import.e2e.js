@@ -25,6 +25,8 @@ const FIELDS = {
   clickupapi: ['token'],
   linearapi: ['token'],
   jira: ['url', 'username', 'token'],
+  taiga: ['url', 'token'],
+  notionapi: ['token'],
 };
 
 // What each fetch returns, small.
@@ -343,8 +345,8 @@ test('the fetch methods refuse a stranger, an unknown service, bad credentials a
     'api-import-credentials', 'api-import-failed', 'api-import-failed']);
 });
 
-test('Jira and OpenProject batch selection reports each project and keeps failed projects available', async ({ loggedInPage: page }) => {
-  for (const service of ['jira', 'openproject']) {
+test('API batch selection reports each project and keeps failed projects available', async ({ loggedInPage: page }) => {
+  for (const service of ['jira', 'openproject', 'notionapi']) {
     await navigateInApp(page, `/import/${service}`);
     await page.evaluate(() => {
       const meteor = window.Meteor;
@@ -361,20 +363,23 @@ test('Jira and OpenProject batch selection reports each project and keeps failed
       meteor.applyAsync = function (name, ...args) {
         if (name !== 'apiImportProjects') return originalApply.call(this, name, ...args);
         window.__projectImportCalls.push(args);
-        return Promise.resolve([{ id: 'A', ok: true }, { id: 'B', ok: false, error: 'api-import-failed' }]);
+        return Promise.resolve([{ id: 'A', ok: true },
+          { id: 'B', ok: false, error: args[0][0] === 'notionapi' ? 'history-request-retry' : 'api-import-failed' }]);
       };
     });
-    await page.locator('#api-import-url').fill('https://example.test');
+    if (service !== 'notionapi') await page.locator('#api-import-url').fill('https://example.test');
     await page.locator('#api-import-token').fill('test-token');
     await page.locator('.js-api-import-list').click();
     await page.locator('.js-api-import-select-all').click();
     const remember = page.locator('.js-api-import-remember-sync');
-    await expect(remember).not.toBeChecked();
+    if (service === 'notionapi') await expect(remember).toHaveCount(0);
+    else await expect(remember).not.toBeChecked();
     if (service === 'jira') await remember.check();
     await page.locator('.js-api-import-projects').click();
     const results = page.locator('.js-import-many-results');
     await expect(results.locator('.is-imported')).toContainText('First project');
     await expect(results.locator('.is-failed')).toContainText('Second project');
+    if (service === 'notionapi') await expect(results.locator('.is-failed')).toContainText('Try again');
     await expect(page.locator('.js-api-import-item option')).toHaveText(['Second project']);
     await expect(page.locator('#api-import-token')).toHaveValue('');
     const [args, options] = await page.evaluate(() => window.__projectImportCalls.at(-1));
@@ -506,10 +511,10 @@ for (const [service, title] of [
   ['linearapi', 'Inspect seal'], ['clickupapi', 'Open valve'],
   ['mstodo', 'Buy milk'], ['googletasks', 'Buy bulbs'], ['todoistapi', 'Return bottles'], ['googlekeep', 'Ideas'],
   ['planka', 'Planka card'], ['kanbanflow', 'KanbanFlow card'], ['basecamp', 'Basecamp task'],
-  ['onenote', 'Subpage'], ['teams', 'Teams chat'],
+  ['onenote', 'Subpage'], ['teams', 'Teams chat'], ['notionapi', 'Second Notion page'],
 ]) test(`scoped API import places ${service} cards beside the selected card`, async ({ boardPage: page, board }) => {
   const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
-  await page.evaluate(({ card, fetched }) => {
+  const openImport = resumed => page.evaluate(({ card, fetched, resumed }) => {
     const originalCall = Meteor.call;
     const originalCallAsync = Meteor.callAsync;
     window.scopedApiRequests = [];
@@ -520,10 +525,29 @@ for (const [service, title] of [
     Meteor.callAsync = function (name, ...args) {
       if (name === 'apiImportFetch') {
         window.scopedApiRequests.push(args);
+        if (args[0] === 'notionapi') {
+          const first = '00aa1234-1234-1234-1234-123456789ab2';
+          const second = '00aa1234-1234-1234-1234-123456789ab3';
+          const cursor = args[4];
+          const complete = resumed;
+          if (resumed ? cursor !== first : cursor !== '' && cursor !== first) throw new Error('Unexpected Notion cursor');
+          const lastEdited = '2026-12-01T10:00:00Z';
+          return Promise.resolve({
+            source: { name: 'Notion project' },
+            pages: [
+              { id: first, title: 'First Notion page', lastEdited, ...(cursor ? { bodyOmitted: 'limit' } : { body: 'First body' }) },
+              { id: second, title: 'Second Notion page', lastEdited, ...(complete ? { body: 'Second body' } : { bodyOmitted: 'limit' }) },
+            ],
+            nextImportBodyAfter: complete ? null : first,
+          });
+        }
         if (fetched[args[0]]) return Promise.resolve(fetched[args[0]]);
         return Promise.resolve({ issues: [
           { key: 'API-1', fields: { summary: 'API parent' } },
-          { key: 'API-2', fields: { summary: 'API child', parent: { key: 'API-1' } } },
+          { key: 'API-2', fields: { summary: 'API child', parent: { key: 'API-1' }, components: [{ name: 'Backend' }],
+            description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [
+              { type: 'text', text: 'Highlighted', marks: [{ type: 'backgroundColor', attrs: { color: '#fedec8' } }] },
+            ] }] } } },
         ] });
       }
       return originalCallAsync.call(this, name, ...args);
@@ -531,7 +555,7 @@ for (const [service, title] of [
     Popup.open('importCard', { dataContext: card })({
       currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
     });
-  }, { card: target, fetched: {
+  }, { card: target, resumed, fetched: {
     redmineapi: FETCHED.redmineapi,
     onenote: { onenote: true, notebooks: [{ id: 'nb', displayName: 'Notebook', sections: [
       { id: 's1', displayName: 'Section', pages: [
@@ -560,6 +584,7 @@ for (const [service, title] of [
     clickupapi: { ...FETCHED.clickupapi, tasks: FETCHED.clickupapi.tasks.map(task => ({ ...task, attachments: [] })) },
   } });
 
+  await openImport(false);
   const provider = page.locator('.js-scoped-import-api-service');
   await provider.selectOption('asana');
   await page.locator('#api-import-token').fill('first-token');
@@ -577,9 +602,35 @@ for (const [service, title] of [
   await expect(page.locator('.js-api-import-remember-sync')).toHaveCount(0);
   await page.locator('.js-api-import-fetch').click();
   await expect(secret).toHaveValue('');
+  if (service === 'notionapi') {
+    await expect(page.locator('.js-api-import-message')).toContainText('Try again');
+    expect(db.findOne('cards', { boardId: board.boardId, title: 'First Notion page' })).toBeFalsy();
+    const firstRequests = await page.evaluate(() => window.scopedApiRequests.map(args => args[4]));
+    expect(firstRequests).toEqual(['', '00aa1234-1234-1234-1234-123456789ab2']);
+    await page.reload();
+    await page.waitForFunction(() => window.Meteor?.userId() && typeof window.Popup?.open === 'function');
+    await openImport(true);
+    await provider.selectOption(service);
+    await secret.fill(credentials.token);
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-item').selectOption('my-project');
+    await page.locator('.js-api-import-fetch').click();
+  }
   await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title }))
     .toMatchObject({ listId: target.listId, swimlaneId: target.swimlaneId });
   const imported = db.findOne('cards', { boardId: board.boardId, title });
+  if (service === 'notionapi') {
+    expect(imported.description).toBe('Second body');
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('wekan.notionImportProgress'))).toBeNull();
+    const first = db.findOne('cards', { boardId: board.boardId, title: 'First Notion page' });
+    expect(first).toMatchObject({ description: 'First body', listId: target.listId, swimlaneId: target.swimlaneId });
+  }
+  if (service === 'jira') {
+    expect(imported.description).toBe('<span style="background-color:#fedec8">Highlighted</span>');
+    const labels = db.findOne('boards', { _id: board.boardId }).labels;
+    expect(labels.filter(label => imported.labelIds.includes(label._id)).map(label => label.name))
+      .toEqual(expect.arrayContaining(['Backend', 'component:Backend']));
+  }
   const parentTitle = { jira: '[API-1] API parent', googletasks: 'Plant tulips', todoistapi: 'Buy milk', onenote: 'Notebook page' }[service];
   if (parentTitle) {
     const parent = db.findOne('cards', { boardId: board.boardId, title: parentTitle });
@@ -594,12 +645,13 @@ for (const [service, title] of [
   if (service === 'teams') {
     await expect.poll(() => db.findOne('card_comments', { cardId: imported._id })?.text).toContain('Ready to review');
   }
-  expect(await page.evaluate(() => window.scopedApiRequests)).toEqual([
-    [service, credentials, 'my-project', expect.any(Array)],
-  ]);
+  const request = [service, credentials, 'my-project', expect.any(Array)];
+  expect(await page.evaluate(() => window.scopedApiRequests)).toEqual(service === 'notionapi'
+    ? [[...request, '00aa1234-1234-1234-1234-123456789ab2']]
+    : [request]);
 });
 
-test('OpenProject API export sends only the selected WeKan card to the chosen project', async ({ boardPage: page, board }) => {
+for (const scope of ['card', 'list']) test(`OpenProject API export sends only the selected WeKan ${scope} to the chosen project`, async ({ boardPage: page, board }) => {
   const calls = [];
   const server = http.createServer((request, response) => {
     if (request.method === 'GET') {
@@ -614,24 +666,45 @@ test('OpenProject API export sends only the selected WeKan card to the chosen pr
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       calls.push({ path: request.url, method: request.method, body: JSON.parse(body) });
-      response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
-        _type: 'WorkPackage', id: 21, _links: { project: { href: '/api/v3/projects/7' } },
-      }));
+      if (request.url.endsWith('/form')) {
+        response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+          _type: 'Form', _embedded: { schema: { estimatedTime: { writable: true }, percentageDone: { writable: scope === 'card' } } },
+        }));
+        return;
+      }
+      const result = request.url.endsWith('/relations') ? { _type: 'Relation', id: 101 } : {
+        _type: 'WorkPackage', id: 19 + calls.filter(call => !call.path.endsWith('/form')).length, _links: { project: { href: '/api/v3/projects/7' } },
+      };
+      response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(result));
     });
   });
   const url = await listenReachable(server);
   try {
     const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
-    db.updateOne('cards', { _id: card._id }, { $set: { description: 'Details to omit', startAt: new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
-    await page.evaluate(card => {
-      Popup.open('exportCard', { dataContext: card })({
+    const estimated = db.uid('estimate');
+    const progress = db.uid('progress');
+    db.insertOne('customFields', { _id: estimated, boardIds: [board.boardId], name: 'Estimated time (hours)', type: 'number' });
+    db.insertOne('customFields', { _id: progress, boardIds: [board.boardId], name: 'Progress (%)', type: 'number' });
+    db.updateOne('cards', { _id: card._id }, { $set: {
+      customFields: [{ _id: estimated, value: 1.5 }, { _id: progress, value: 40 }], description: 'Details to omit', startAt: new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
+    if (scope === 'list') {
+      db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
+        $set: { listId: card.listId, swimlaneId: card.swimlaneId, parentId: 'outside-selection', parentIds: ['outside-selection', card._id], sort: -1,
+          cardDependencies: [{ cardId: card._id, type: 'is-blocked-by' }] },
+      });
+    }
+    const source = scope === 'list' ? db.findOne('lists', { _id: card.listId }) : card;
+    await page.evaluate(({ scope, source }) => {
+      Popup.open(scope === 'list' ? 'exportList' : 'exportCard', { dataContext: source })({
         currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
       });
-    }, card);
+    }, { scope, source });
     const description = page.locator('.js-export-field-toggle[data-field="description"]');
     if (await description.getAttribute('aria-checked') === 'true') await description.click();
+    const workFields = page.locator('.js-export-field-toggle[data-field="custom-fields"]');
+    if (await workFields.getAttribute('aria-checked') !== 'true') await workFields.click();
     await page.getByText('OpenProject API', { exact: true }).click();
-    const form = page.locator('.js-openproject-export-form');
+    const form = page.locator('details').filter({ has: page.getByText('OpenProject API', { exact: true }) }).locator('form');
     await form.locator('[name="url"]').fill(url);
     await form.locator('[name="token"]').fill('test-token');
     await form.locator('[value="list"]').click();
@@ -639,13 +712,388 @@ test('OpenProject API export sends only the selected WeKan card to the chosen pr
     await expect.poll(() => calls).toEqual([{ method: 'GET', path: '/api/v3/projects' }]);
     await form.locator('[value="export"]').click();
     await expect(form.locator('[name="token"]')).toHaveValue('');
-    await expect(form.getByRole('status')).toContainText('Completed 1');
-    await expect(form.locator('li')).toHaveText('21');
+    await expect(form.getByText(scope === 'list' ? 'Completed 2' : 'Completed 1', { exact: true })).toBeVisible();
+    if (scope === 'list') {
+      await expect(form.getByText('Dependencies: Completed 1', { exact: true })).toBeVisible();
+      await expect(form.getByText('Custom Fields — Skipped 1')).toBeVisible();
+      await expect(form.getByText(/Subtasks.*Skipped 1/i)).toBeVisible();
+    }
+    await expect(form.locator('li')).toHaveText(scope === 'list' ? ['21', '22'] : ['21']);
     expect(calls).toEqual([
       { method: 'GET', path: '/api/v3/projects' },
-      { path: '/api/v3/projects/7/work_packages', method: 'POST', body: { subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09' } },
+      { path: '/api/v3/projects/7/work_packages/form', method: 'POST', body: {
+        subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09' } },
+      { path: '/api/v3/projects/7/work_packages', method: 'POST', body: {
+        subject: 'Alpha Card', startDate: '2026-12-03', dueDate: '2026-12-09',
+        estimatedTime: 'PT5400S', ...(scope === 'card' ? { percentageDone: 40 } : {}),
+      } },
+      ...(scope === 'list' ? [{ path: '/api/v3/projects/7/work_packages', method: 'POST',
+        body: { subject: 'Beta Card', _links: { parent: { href: '/api/v3/work_packages/21' } } } },
+      { path: '/api/v3/work_packages/21/relations', method: 'POST',
+        body: { type: 'blocks', _links: { to: { href: '/api/v3/work_packages/22' } } } }] : []),
     ]);
   } finally {
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relationships']) test(`Jira API export creates issues for the selected scope with export mode ${exportMode}`, async ({ boardPage: page, board }) => {
+  const listExport = exportMode === 'relationships';
+  const includeDates = !listExport && exportMode !== 'deselected';
+  const dueDateAvailable = exportMode === 'included';
+  const includeDescription = exportMode === 'included';
+  const calls = [];
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    const json = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (request.method === 'GET') {
+      calls.push({ path: request.url, method: 'GET', auth: request.headers.authorization });
+      if (url.pathname === '/rest/api/2/project') {
+        return json(200, [{ key: 'FIRST', name: 'First project' }, { key: 'PROJ', name: 'Target project' }]);
+      }
+      if (url.pathname === '/rest/api/2/issue/createmeta/FIRST/issuetypes') {
+        return json(200, { start: 0, total: 1, values: [{ id: '90', name: 'First project type', subtask: false }] });
+      }
+      if (url.pathname === '/rest/api/2/issue/createmeta/PROJ/issuetypes') {
+        return json(200, { start: 0, last: true, values: [
+          { id: '10000', name: 'Bug', subtask: false },
+          { id: '10001', name: 'Subtask', subtask: true },
+        ] });
+      }
+      if (url.pathname === '/rest/api/2/issue/createmeta/PROJ/issuetypes/10000') {
+        return json(200, { start: 0, last: true, values: [
+          { fieldId: dueDateAvailable ? 'duedate' : 'summary' },
+          ...(dueDateAvailable ? [{ fieldId: 'labels' }, { fieldId: 'priority', allowedValues: [{ id: '2', name: 'High' }] },
+            { fieldId: 'fixVersions', allowedValues: [{ id: '4', name: 'Next' }] },
+            { fieldId: 'components', allowedValues: [{ id: '6', name: 'Backend' }] },
+            { fieldId: 'customfield_10400', name: 'Start date', schema: { type: 'date' }, operations: ['set'] },
+            { fieldId: 'timetracking', operations: ['set'] }] : []),
+        ] });
+      }
+      if (url.pathname === '/rest/api/2/issueLinkType') {
+        return json(200, { issueLinkTypes: [{ id: '18', name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }] });
+      }
+      return json(404, {});
+    }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      calls.push({ path: request.url, method: request.method, auth: request.headers.authorization, body: JSON.parse(body) });
+      if (url.pathname === '/rest/api/2/issueLink') {
+        response.writeHead(201).end();
+        return;
+      }
+      const issue = calls.filter(call => call.method === 'POST').length;
+      json(201, { id: String(100 + issue), key: `PROJ-${8 + issue}` });
+    });
+  });
+  const url = await listenReachable(server);
+  try {
+    const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+    db.updateOne('boards', { _id: board.boardId }, { $set: {
+      labels: [{ _id: 'labelone', name: 'priority:High', color: 'green' }, { _id: 'release', name: 'version:Next', color: 'blue' }, { _id: 'component', name: 'component:Backend', color: 'red' }],
+    } });
+    const estimateId = db.uid('estimate');
+    db.insertOne('customFields', { _id: estimateId, boardIds: [board.boardId], name: 'Estimate', type: 'number',
+      settings: { jiraTimeField: 'original' } });
+    db.updateOne('cards', { _id: card._id }, { $set: {
+      customFields: [{ _id: estimateId, value: 1.5 }],
+      description: '<span style="color:red">Review <span style="background-color:#fedec8">**Warning**</span> [now](https://example.test/guide) with `--help`</span>', startAt: new Date('2026-12-07T15:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'), labelIds: ['labelone', 'release', 'component'],
+    } });
+    if (listExport) db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
+      $set: { listId: card.listId, swimlaneId: card.swimlaneId, sort: (card.sort || 0) - 1, parentId: 'outside-selection', parentIds: ['outside-selection', card._id],
+        cardDependencies: [{ cardId: card._id, type: 'is-blocked-by' }] },
+    });
+    const source = listExport ? db.findOne('lists', { _id: card.listId }) : card;
+    await page.evaluate(({ source, listExport }) => {
+      Popup.open(listExport ? 'exportList' : 'exportCard', { dataContext: source })({
+        currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+      });
+    }, { source, listExport });
+    const description = page.locator('.js-export-field-toggle[data-field="description"]');
+    if ((await description.getAttribute('aria-checked') === 'true') !== includeDescription) await description.click();
+    const dates = page.locator('.js-export-field-toggle[data-field="dates"]');
+    if ((await dates.getAttribute('aria-checked') === 'true') !== includeDates) await dates.click();
+    const labels = page.locator('.js-export-field-toggle[data-field="labels"]');
+    if ((await labels.getAttribute('aria-checked') === 'true') !== includeDates) await labels.click();
+    const estimates = page.locator('.js-export-field-toggle[data-field="custom-fields"]');
+    if ((await estimates.getAttribute('aria-checked') === 'true') !== includeDates) await estimates.click();
+    const summary = page.getByText('Jira API', { exact: true });
+    await summary.click();
+    const form = page.locator('details').filter({ has: summary }).locator('form');
+    await form.locator('[name="url"]').fill(url);
+    await form.locator('[name="token"]').fill('test-token');
+    await form.locator('[value="list"]').click();
+    const project = form.locator('[name="project"]');
+    const types = form.locator('[name="issueType"] option');
+    await project.selectOption({ label: 'First project' });
+    await expect(types).toHaveText(['First project type']);
+    await project.selectOption({ label: 'Target project' });
+    await expect(types).toHaveText(['Bug']);
+    if (listExport) {
+      const subtasks = page.locator('.js-export-field-toggle[data-field="subtasks"]');
+      if (await subtasks.getAttribute('aria-checked') !== 'true') await subtasks.click();
+      await form.locator('[name="subtaskType"]').selectOption({ label: 'Subtask' });
+    } else {
+      await expect(form.locator('[name="subtaskType"]')).toHaveCount(0);
+    }
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('[name="token"]')).toHaveValue('');
+    await expect(form.getByText(listExport ? 'Completed 2' : 'Completed 1', { exact: true })).toBeVisible();
+    await expect(form.locator('li')).toHaveText(listExport ? ['PROJ-9', 'PROJ-10'] : ['PROJ-9']);
+    if (listExport) {
+      await expect(form.getByText('Dependencies: Completed 1', { exact: true })).toBeVisible();
+      await expect(form.getByText(/Subtasks.*Skipped 1/i)).toBeVisible();
+    }
+    if (exportMode === 'hidden in Jira') {
+      await expect(form.getByText('Start Date — Skipped 1', { exact: false })).toBeVisible();
+      await expect(form.getByText('Estimated hours — Skipped 1', { exact: false })).toBeVisible();
+      await expect(form.getByText('Due Date — Skipped 1', { exact: false })).toBeVisible();
+      await expect(form.getByText('Labels — Skipped 3', { exact: false })).toBeVisible();
+    }
+    expect(calls).toEqual([
+      ...['/rest/api/2/project', '/rest/api/2/issue/createmeta/FIRST/issuetypes?startAt=0&maxResults=100',
+        '/rest/api/2/issue/createmeta/PROJ/issuetypes?startAt=0&maxResults=100',
+        ...(includeDates ? ['/rest/api/2/issue/createmeta/PROJ/issuetypes/10000?startAt=0&maxResults=100'] : []),
+        ...(listExport ? ['/rest/api/2/issue/createmeta/PROJ/issuetypes?startAt=0&maxResults=100'] : [])]
+        .map(path => ({ path, method: 'GET', auth: 'Bearer test-token' })),
+      { path: '/rest/api/2/issue', method: 'POST', auth: 'Bearer test-token',
+        body: { fields: { project: { key: 'PROJ' }, issuetype: { id: '10000' }, summary: 'Alpha Card',
+          ...(includeDescription ? { description: '{color:red}Review *Warning* [now|https://example.test/guide] with {{--help}}{color}' } : {}),
+          ...(dueDateAvailable ? { duedate: '2026-12-09', customfield_10400: '2026-12-07', components: [{ id: '6' }], priority: { id: '2' }, fixVersions: [{ id: '4' }], timetracking: { originalEstimate: '90m' } } : {}) } } },
+      ...(listExport ? [
+        { path: '/rest/api/2/issue', method: 'POST', auth: 'Bearer test-token',
+          body: { fields: { project: { key: 'PROJ' }, issuetype: { id: '10001' }, summary: 'Beta Card', parent: { key: 'PROJ-9' } } } },
+        { path: '/rest/api/2/issueLinkType', method: 'GET', auth: 'Bearer test-token' },
+        { path: '/rest/api/2/issueLink', method: 'POST', auth: 'Bearer test-token',
+          body: { type: { id: '18' }, inwardIssue: { key: 'PROJ-9' }, outwardIssue: { key: 'PROJ-10' } } },
+      ] : []),
+    ]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Taiga API imports a selected project and its story tasks', async ({ loggedInPage: page }) => {
+  const story = { id: 9, project: 25, ref: 4, subject: 'Taiga story', status: 3 };
+  const replies = new Map([
+    ['/api/v1/users/me', { id: 2 }],
+    ['/api/v1/projects?member=2', [{ id: 25, name: 'Taiga API board' }]],
+    ['/api/v1/projects/25', { id: 25, name: 'Taiga API board', us_statuses: [{ id: 3, name: 'Doing', order: 1 }] }],
+    ['/api/v1/userstories?project=25', [story]],
+    ['/api/v1/userstories/9', { ...story, description: 'Fetched description' }],
+    ['/api/v1/history/userstory/9', [
+      { id: '00aa1234-1234-1234-1234-123456789abc', comment: 'Existing Taiga note', user: { username: 'ann', name: 'Ann' }, created_at: '2026-11-30T12:00:00Z' },
+      { comment: 'Deleted Taiga note', delete_comment_date: '2026-11-30T13:00:00Z' },
+    ]],
+    ['/api/v1/history/task/10', []],
+    ['/api/v1/userstories/attachments?project=25&object_id=9', [
+      { id: 8, project: 25, object_id: 9, name: 'inspection.txt', url: '/media/inspection.txt?token=fixture-media' },
+    ]],
+    ['/api/v1/tasks/attachments?project=25&object_id=10', []],
+    ['/api/v1/userstories/attachments/8', { id: 8, url: '/media/inspection.txt?token=fixture-media#refresh' }],
+    ['/api/v1/tasks?project=25', [{ id: 10, project: 25, ref: 5, subject: 'Taiga child', description: '', user_story: 9 }]],
+    ['/api/v1/epics?project=25', []],
+    ['/api/v1/issues?project=25', []],
+  ]);
+  const server = http.createServer((request, response) => {
+    if (request.url === '/media/inspection.txt?token=fixture-media' && !request.headers.authorization) {
+      response.writeHead(200, { 'Content-Type': 'text/plain' }).end('Test attachment contents');
+      return;
+    }
+    if (request.headers.authorization !== 'Bearer taiga-token' || !replies.has(request.url)) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(replies.get(request.url)));
+  });
+  const url = await listenReachable(server);
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/taiga');
+    await page.locator('#api-import-url').fill(url);
+    const token = page.locator('#api-import-token');
+    await token.fill('taiga-token');
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-item').selectOption({ label: 'Taiga API board' });
+    await page.locator('.js-api-import-fetch').click();
+    await expect(token).toHaveValue('');
+    await expect(page.locator('#import-textarea')).toHaveValue(/Fetched description/);
+    await expect(page.locator('#import-textarea')).not.toHaveValue(/fixture-media/);
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const storyCard = db.findOne('cards', { boardId, title: 'Taiga story' });
+    expect(storyCard.description).toBe('Fetched description');
+    await expect.poll(() => db.findOne('attachments', { 'meta.cardId': storyCard._id })?.name).toBe('inspection.txt');
+    expect(db.find('card_comments', { cardId: storyCard._id }).map(comment => comment.text).join(' ')).toContain('Existing Taiga note');
+    expect(db.find('card_comments', { cardId: storyCard._id })).toHaveLength(1);
+    expect(db.findOne('cards', { boardId, title: 'Taiga child' }).parentId).toBe(storyCard._id);
+  } finally {
+    if (boardId) db.deleteMany('boards', { _id: boardId });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('monday.com API documents import groups, dated cards and subitems', async ({ loggedInPage: page }) => {
+  let boardId;
+  try {
+    await navigateInApp(page, '/import');
+    await page.locator('.js-select-import-source[data-source="mondayapi"]').click();
+    await expect(page.locator('#api-import-token')).toBeVisible();
+    await page.locator('#import-textarea').fill(JSON.stringify({
+      board: { id: '90', name: 'Monday release', groups: [{ id: 'work', title: 'Work' }],
+        columns: [{ id: 'due', title: 'Due Date', type: 'date' }] },
+      items: [{ id: '901', name: 'Prepare release', group: { id: 'work' }, column_values: [{ id: 'due', date: '2026-12-03' }],
+        subitems: [{ id: '902', name: 'Publish', parent_item: { id: '901' } }] }],
+    }));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    await expect(page.locator('.minicard-title', { hasText: 'Prepare release' })).toBeVisible();
+    const card = db.findOne('cards', { boardId, title: 'Prepare release' });
+    expect(db.findOne('lists', { _id: card.listId }).title).toBe('Work');
+    expect(new Date(card.dueAt).toISOString().slice(0, 10)).toBe('2026-12-03');
+    expect(db.findOne('cards', { boardId, title: 'Publish' }).parentId).toBe(card._id);
+  } finally {
+    if (boardId) db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('Notion API fetch combines page bodies across import batches', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import/notionapi');
+  await page.evaluate(() => {
+    const sourceId = '00aa1234-1234-1234-1234-123456789ab1';
+    const pageId = '00aa1234-1234-1234-1234-123456789ab2';
+    const nextId = '00aa1234-1234-1234-1234-123456789ab3';
+    const lastEdited = '2026-12-01T10:00:00Z';
+    let batch = 0;
+    const calls = Meteor.call;
+    const apply = Meteor.applyAsync;
+    Meteor.call = function (method, ...args) {
+      if (method === 'apiImportList') return args.at(-1)(null, [{ id: sourceId, name: 'Notion project' }]);
+      return calls.call(this, method, ...args);
+    };
+    Meteor.applyAsync = function (method, args, ...rest) {
+      if (method !== 'apiImportFetch') return apply.call(this, method, args, ...rest);
+      const cursor = args[4];
+      batch += 1;
+      const edited = batch >= 2 ? '2026-12-01T11:00:00Z' : lastEdited;
+      if (cursor !== '' && cursor !== pageId) throw new Error('Unexpected cursor');
+      return Promise.resolve({
+        source: { name: 'Notion project' },
+        pages: [
+          { id: pageId, title: 'First', lastEdited: edited, ...(cursor ? { bodyOmitted: 'limit' } : { body: batch === 1 ? 'First body' : 'Edited body' }) },
+          { id: nextId, title: 'Second', lastEdited, ...(cursor ? { body: 'Second body' } : { bodyOmitted: 'limit' }) },
+        ],
+        nextImportBodyAfter: cursor ? null : pageId,
+      });
+    };
+  });
+  const token = page.locator('#api-import-token');
+  await token.fill('fixture-token');
+  await page.locator('.js-api-import-list').click();
+  await page.locator('.js-api-import-item').selectOption({ label: 'Notion project' });
+  await page.locator('.js-api-import-fetch').click();
+  await expect(page.locator('#import-textarea')).toHaveValue(/Edited body.*Second body/s);
+  await expect(token).toHaveValue('');
+});
+
+test('Notion API fetch restores encrypted progress after reload', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import/notionapi');
+  const fetch = async resume => {
+    await page.evaluate(resume => {
+      const first = '00aa1234-1234-1234-1234-123456789ab2';
+      const second = '00aa1234-1234-1234-1234-123456789ab3';
+      const lastEdited = '2026-12-01T10:00:00Z';
+      const call = Meteor.call;
+      const apply = Meteor.applyAsync;
+      Meteor.call = function (method, ...args) {
+        if (method === 'apiImportList') return args.at(-1)(null, [{ id: 'my-source', name: 'Notion project' }]);
+        return call.call(this, method, ...args);
+      };
+      Meteor.applyAsync = function (method, args, ...rest) {
+        if (method !== 'apiImportFetch') return apply.call(this, method, args, ...rest);
+        const cursor = args[4];
+        if (resume && cursor !== first) throw new Error('Stored cursor was not restored');
+        return Promise.resolve({
+          source: { name: 'Notion project' },
+          pages: [
+            { id: first, title: 'First', lastEdited, ...(cursor ? { bodyOmitted: 'limit' } : { body: 'Private first body '.repeat(250000) }) },
+            { id: second, title: 'Second', lastEdited, ...(resume ? { body: 'Second body' } : { bodyOmitted: 'limit' }) },
+          ],
+          nextImportBodyAfter: resume ? null : first,
+        });
+      };
+    }, resume);
+    await page.locator('#api-import-token').fill('fixture-secret');
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-item').selectOption({ label: 'Notion project' });
+    await page.locator('.js-api-import-fetch').click();
+  };
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'wekan.notionImportProgress' && value.length > 1024) {
+        throw new DOMException('Test quota exceeded', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await fetch(false);
+  await expect(page.locator('#import-textarea')).toHaveValue(/Private first body/);
+  const stored = await page.evaluate(() => sessionStorage.getItem('wekan.notionImportProgress'));
+  expect(JSON.parse(stored).id).toBeTruthy();
+  expect(stored.length).toBeLessThan(1024 * 1024);
+  expect(stored).not.toMatch(/Private first body|fixture-secret/);
+  await page.evaluate(() => {
+    const apply = Meteor.applyAsync;
+    Meteor.applyAsync = function (method, args, ...rest) {
+      if (method !== 'apiImportFetch') return apply.call(this, method, args, ...rest);
+      if (args[4] !== '') throw new Error('Wrong token reused the previous cursor');
+      throw new Error('Fresh fetch with a different token');
+    };
+  });
+  await page.locator('#api-import-token').fill('other-token');
+  await page.locator('.js-api-import-fetch').click();
+  await expect(page.locator('.js-api-import-message')).toContainText('Fresh fetch with a different token');
+  expect(await page.evaluate(() => sessionStorage.getItem('wekan.notionImportProgress'))).toBe(stored);
+  await page.reload();
+  await expect(page.locator('#api-import-token')).toBeVisible();
+  await fetch(true);
+  await expect(page.locator('#import-textarea')).toHaveValue(/Private first body[\s\S]*Second body/);
+  expect(await page.evaluate(() => sessionStorage.getItem('wekan.notionImportProgress'))).toBeNull();
+});
+
+test('Notion API documents become cards in lists with their dates and labels', async ({ loggedInPage: page }) => {
+  let boardId;
+  try {
+    await navigateInApp(page, '/import');
+    const notion = page.locator('.js-select-import-source[data-source="notion"]');
+    const notionApi = page.locator('.js-select-import-source[data-source="notionapi"]');
+    const group = 'xpath=../preceding-sibling::li[contains(@class, "import-source-group")][1]';
+    await expect(notion.locator(group)).toBeVisible();
+    await expect(notionApi.locator(group)).toHaveText(await notion.locator(group).textContent());
+    await notionApi.click();
+    await page.locator('#import-textarea').fill(JSON.stringify({
+      source: { name: 'Notion project', statuses: ['Doing', 'Done'] },
+      pages: [{ id: '00aa1234-1234-1234-1234-123456789abc', title: 'Inspect pump', description: 'Computed summary',
+        body: '## Checklist\n- Read pressure\n  - Recovered detail', status: 'Doing', tags: ['Maintenance', 'Urgent'], start: '2026-11-29', due: '2026-12-03' }],
+    }));
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    await expect(page.locator('.minicard-title', { hasText: 'Inspect pump' })).toBeVisible();
+    const board = db.findOne('boards', { _id: boardId });
+    const card = db.findOne('cards', { boardId, title: 'Inspect pump' });
+    expect(board.title).toBe('Notion project');
+    expect(card.description).toBe('Computed summary\n\n## Checklist\n- Read pressure\n  - Recovered detail');
+    expect(db.findOne('lists', { _id: card.listId }).title).toBe('Doing');
+    expect(card.labelIds).toEqual(expect.arrayContaining(
+      ['Maintenance', 'Urgent'].map(name => board.labels.find(label => label.name === name)._id)));
+    expect(new Date(card.dueAt).toISOString().slice(0, 10)).toBe('2026-12-03');
+  } finally {
+    if (boardId) db.cleanup({ boardIds: [boardId] });
   }
 });

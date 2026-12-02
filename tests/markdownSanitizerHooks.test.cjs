@@ -91,6 +91,27 @@ async function main() {
   checkCheckboxRules(html => viewer.sanitizeHTML(html), 'viewer pass');
   checkCheckboxRules(html => viewer.sanitizeHTML(html, { stripLinks: true }), 'viewer pass, links stripped');
   checkHighlightRules(html => viewer.sanitizeHTML(html), 'viewer pass');
+  const date = '<time datetime="2023-07-26T04:14:39.000Z">2023-07-26</time>';
+  const dateWithHandler = date.replace('<time ', '<time onclick="alert(1)" ');
+  assert.equal(secureSanitize(markdownPurifier, dateWithHandler), date);
+  assert.equal(viewer.sanitizeHTML(dateWithHandler), date);
+  const status = '<span data-jira-status="yellow/%7B%7D">Review</span>';
+  const unsafeStatus = status.replace('<span ', '<span onclick="alert(1)" data-unrelated="ignored" ');
+  assert.equal(secureSanitize(markdownPurifier, unsafeStatus), status);
+  assert.equal(viewer.sanitizeHTML(unsafeStatus), status);
+  const mention = '<span data-jira-mention="%7B%22id%22%3A%22jira%3A123%22%7D">@Alex</span>';
+  const unsafeMention = mention.replace('<span ', '<span onclick="alert(1)" data-unrelated="ignored" ');
+  assert.equal(secureSanitize(markdownPurifier, unsafeMention), mention);
+  assert.equal(viewer.sanitizeHTML(unsafeMention), mention);
+  const emoji = '<span data-jira-emoji="%7B%22shortName%22%3A%22%3Awave%3A%22%7D">👋</span>';
+  const unsafeEmoji = emoji.replace('<span ', '<span onclick="alert(1)" data-unrelated="ignored" ');
+  assert.equal(secureSanitize(markdownPurifier, unsafeEmoji), emoji);
+  assert.equal(viewer.sanitizeHTML(unsafeEmoji), emoji);
+  const details = '<details><summary>Notes</summary><p>Ready</p></details>';
+  const unsafeDetails = details.replace('<details>', '<details ontoggle="alert(1)">');
+  assert.equal(secureSanitize(markdownPurifier, unsafeDetails), details);
+  assert.equal(viewer.sanitizeHTML(unsafeDetails), details);
+
 
   // Real highlight.js output passes both passes intact and still escaped.
   const hljs = require('highlight.js/lib/common');

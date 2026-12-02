@@ -28,12 +28,15 @@ import { parseClickUpApi } from './clickupApiFormat.js';
 import { parseRedmineApi } from './redmineApiFormat.js';
 import { parseRedmineCsv } from './redmineCsvFormat.js';
 import { parseTasksOrgBackup } from './tasksorgFormat.js';
+import { parseMondayApi } from './mondayApiFormat.js';
 import { parseMondaySheets } from './mondayFormat.js';
 import { parseBusinessmapSheets } from './businessmapFormat.js';
 import { parseSuperProductivity } from './superProductivityFormat.js';
+import { parseNotionApi } from './notionApiFormat.js';
 import { parseTaiga } from './taigaFormat.js';
 import { parseVikunjaExport } from './vikunjaFormat.js';
 import { parseFizzyExport } from './fizzyFormat.js';
+import { parseWrikeApi } from './wrikeApiFormat.js';
 import { parseWrikeRows } from './wrikeFormat.js';
 import { parseTeamworkSheet } from './teamworkFormat.js';
 import { parseQuireCsv } from './quireCsvFormat.js';
@@ -69,7 +72,7 @@ export function adfPlainText(value) {
     if (!node || typeof node !== 'object') return '';
     if (node.type === 'text') return typeof node.text === 'string' ? node.text : '';
     if (node.type === 'hardBreak') return '\n';
-    if (node.type === 'mention' || node.type === 'emoji') return node.attrs?.text || '';
+    if (node.type === 'mention' || node.type === 'emoji' || node.type === 'status') return node.attrs?.text || '';
     if (node.type === 'inlineCard') return node.attrs?.url || '';
     const text = (Array.isArray(node.content) ? node.content : []).map(walk).join('');
     return ['paragraph', 'heading', 'listItem', 'codeBlock', 'tableRow'].includes(node.type)
@@ -359,7 +362,7 @@ export function parseNextcloudDeck(data) {
     unsupported.push({ path: '/acl', reason: `${board.acl.length} sharing rule(s): board access is granted in WeKan, not by an import` });
   }
   const tasks = [];
-  stacks.forEach(stack => {
+  stacks.forEach((stack, columnIndex) => {
     const stackIndex = allStacks.indexOf(stack);
     const cards = (Array.isArray(stack.cards) ? stack.cards : []);
     const live = cards.filter(deckLive).sort(byOrder);
@@ -386,7 +389,8 @@ export function parseNextcloudDeck(data) {
         ...(files.length ? { attachments: files } : {}),
         title: card.title || 'Imported card',
         description: card.description || '',
-        column_name: stack.title,
+        column_name: stack.title || 'Imported',
+        column_index: columnIndex,
         swimlane_name: 'Default',
         date_due: card.duedate || card.dueDate,
         date_creation: card.createdAt,
@@ -412,7 +416,7 @@ export function parseNextcloudDeck(data) {
   });
   return {
     board: { name: board.title || 'Imported NextCloud Deck board' },
-    columns: stacks.map(s => ({ title: s.title })),
+    columns: stacks.map(stack => ({ title: stack.title || 'Imported' })),
     swimlanes: [{ name: 'Default' }],
     tasks,
     warnings,
@@ -1547,6 +1551,21 @@ export function parseMarkdownKanban(text) {
 // (server/listSync.js), which is why `externalId` (the issue key, e.g.
 // "PROJ-1") is included here - JiraCreator does not need it, sync does, to
 // match a re-fetched issue back to the card it already created.
+function jiraSyncFieldLabels(fields) {
+  const values = {};
+  if (fields.priority === null) values['priority:'] = [];
+  else if (typeof fields.priority?.name === 'string' && fields.priority.name.trim()) {
+    values['priority:'] = [fields.priority.name.trim()];
+  }
+  for (const [field, prefix] of Object.entries({ components: 'component:', fixVersions: 'version:', versions: 'affects:' })) {
+    const rows = fields[field];
+    if (Array.isArray(rows) && rows.every(row => typeof row?.name === 'string' && row.name.trim())) {
+      values[prefix] = rows.map(row => row.name.trim());
+    }
+  }
+  return values;
+}
+
 export function parseJira(data) {
   const issues = Array.isArray(data) ? data : data.issues || [];
   // Server and Data Center (REST v2) give wiki markup; Cloud v3 gives ADF.
@@ -1583,6 +1602,9 @@ export function parseJira(data) {
         (fields.assignee.accountId || fields.assignee.name || fields.assignee.emailAddress),
       requested_by: reporter && (reporter.displayName || reporter.name || reporter.emailAddress),
       tags: fields.labels || [],
+      jiraFieldLabels: jiraSyncFieldLabels(fields),
+      jiraPriority: fields.priority,
+      jiraOptionValues: { components: fields.components, fixVersions: fields.fixVersions, versions: fields.versions },
     };
   });
   return {
@@ -1630,18 +1652,21 @@ export const EXTERNAL_PARSERS = {
   // Redmine's issues CSV, English column names (redmineCsvFormat.js).
   redmine: parseRedmineCsv,
   redmineapi: parseRedmineApi,
+  wrikeapi: parseWrikeApi,
   clickupapi: parseClickUpApi,
   linearapi: parseLinearApi,
   // A Tasks.org backup JSON (tasksorgFormat.js).
   tasksorg: parseTasksOrgBackup,
   // monday.com's Excel export, as sheets of rows (server/lib/mondayWorkbook.js).
   monday: parseMondaySheets,
+  mondayapi: parseMondayApi,
   // A Businessmap (Kanbanize) Excel workbook, as sheets of rows (server/lib/businessmapWorkbook.js).
   businessmap: parseBusinessmapSheets,
   // A Super Productivity backup, as JSON text (superProductivityFormat.js).
   superproductivity: parseSuperProductivity,
   // A Taiga project dump (JSON), see taigaFormat.js.
   taiga: parseTaiga,
+  notionapi: parseNotionApi,
   // Vikunja's data export: data.json, as server/lib/vikunjaArchive.js reads it from the zip.
   vikunja: parseVikunjaExport,
   fizzy: parseFizzyExport,

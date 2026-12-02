@@ -19,6 +19,8 @@ import { fetch as fetchMicrosoftToDo, patchTask as patchMicrosoftTask, fetchCate
 import { parseMicrosoftTodoApi, mstodoLinkedResources, mstodoDate, mstodoReminderDate, microsoftTodoSyncDates, addMicrosoftTodoSyncDates } from '/models/lib/mstodoApiFormat';
 import { planMicrosoftTodoLabelPatch } from '/models/lib/mstodoLabelWriteBack';
 import { fetch as fetchTrelloList, updateCard as updateTrelloCard } from '/models/lib/apiImport/trellolist';
+import { writePlankaChecklistEdits } from '/server/lib/plankaSyncChecklists';
+import { PlankaCommentDeletes, plankaCommentTextHash } from '/server/lib/plankaCommentDeletes';
 import { writeCardChanges } from '/models/lib/apiImport/planka';
 import { addPlankaSyncDueComplete, addPlankaSyncDueDates, addPlankaSyncSpentTime, plankaSyncLabelState, plankaStopwatchForHours, parsePlankaApi, plankaDueCompleteField } from '/models/lib/plankaApiFormat';
 import { addTrelloSyncDates, parseTrelloListApi } from '/models/lib/trelloListApiFormat';
@@ -30,7 +32,7 @@ import Cards from '/models/cards';
 import Boards from '/models/boards';
 import CardComments from '/models/cardComments';
 import TimeEntries from '/models/timeEntries';
-import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, updateJiraIssueLabels, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
+import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, updateJiraIssueLabels, updateJiraIssuePriority, updateJiraIssueOptions, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
 
 const { createHash, randomUUID } = require('node:crypto');
 const { todoistDiscussionId } = require('/models/lib/apiSyncSources');
@@ -736,22 +738,28 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
     transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, dueAt: 1, syncLastSource: 1, customFields: 1, ...(sendLabels ? { labelIds: 1, jiraLabelBaseline: 1 } : {}) },
   }).fetchAsync();
   if (sendLabels) {
-    const { planJiraLabelWriteBack } = require('/models/lib/jiraLabelWriteBack');
+    const { planJiraLabelWriteBack, planJiraPriorityWriteBack, planJiraOptionWriteBack } = require('/models/lib/jiraLabelWriteBack');
     const board = await Boards.findOneAsync(list.boardId);
     for (const card of cards) {
       if (card.archived || card.jiraLabelBaseline?.since?.getTime() !== source.jiraLabelWriteBackSince.getTime()) continue;
       const issue = byKey.get(card.syncExternalId);
       const operations = planJiraLabelWriteBack(card, board?.labels || [], card.jiraLabelBaseline.remote.map(label => label.name));
+      const assertCard = async () => {
+        await assertCurrent();
+        return !!await Cards.findOneAsync({ ...scope, _id: card._id, archived: false, deletedAt: null,
+          ...exactFieldSelector(card, ['syncExternalId', 'labelIds', 'jiraLabelBaseline']),
+        }, { fields: { _id: 1 } });
+      };
       if (operations.length) {
-        const updated = await updateJiraIssueLabels(source, credential, issue, operations, async () => {
-          await assertCurrent();
-          return !!await Cards.findOneAsync({ ...scope, _id: card._id, archived: false, deletedAt: null,
-            ...exactFieldSelector(card, ['syncExternalId', 'labelIds', 'jiraLabelBaseline']),
-          }, { fields: { _id: 1 } });
-        });
+        const updated = await updateJiraIssueLabels(source, credential, issue, operations, assertCard);
         if (!updated) throw new Error('Jira labels changed during write-back. Sync will retry.');
       }
-      jiraLabelSnapshots.set(card._id, { localIds: card.labelIds || [], operations });
+      const priority = planJiraPriorityWriteBack(card, board?.labels || [], issue.fields?.priority);
+      const priorityId = priority !== undefined ? await updateJiraIssuePriority(source, credential, issue, priority, assertCard) : undefined;
+      const optionChanges = planJiraOptionWriteBack(card, board?.labels || [], issue.fields);
+      const optionIds = Object.keys(optionChanges).length
+        ? await updateJiraIssueOptions(source, credential, issue, optionChanges, assertCard) : {};
+      jiraLabelSnapshots.set(card._id, { localIds: card.labelIds || [], operations, priorityId, optionIds });
     }
   }
   const datedCards = cards.map(card => ({ ...card, ...cardSyncTimes(card, writableTimes), estimate: cardSyncEstimate(card, estimateMapping),
@@ -889,16 +897,20 @@ async function writeJiraCommentEdits({ scope, cards, targets, assertCurrent, pre
 }
 
 async function writeNewSyncComments({ source, assertCurrent, scope, cards, targets, prepareBody, send, trackDelivery, trackJiraEdit, serviceRequest }) {
-  const jira = source.type === 'jira';
-  const provider = jira ? 'Jira' : 'OpenProject';
-  const pendingField = jira ? 'jiraCommentSendStartedAt' : 'openProjectCommentSendStartedAt';
-  const sentField = jira ? 'jiraSentCommentId' : 'openProjectSentCommentId';
+  const providers = {
+    jira: ['Jira', 'jiraCommentSendStartedAt', 'jiraSentCommentId'],
+    openproject: ['OpenProject', 'openProjectCommentSendStartedAt', 'openProjectSentCommentId'],
+    planka: ['Planka', 'plankaCommentSendStartedAt', 'plankaSentCommentId'],
+  };
+  const [provider, pendingField, sentField] = providers[source.type];
+  const otherPending = Object.values(providers).filter(([, field]) => field !== pendingField)
+    .map(([, field]) => [field, { $exists: false }]);
+  const sentFields = Object.values(providers).map(([, , field]) => [field, { $exists: false }]);
   const activeCards = new Map(cards.filter(card => !card.archived && targets.has(card.syncExternalId))
     .map(card => [card._id, card]));
   if (!activeCards.size) return;
   const unsent = { boardId: scope.boardId, cardId: { $in: [...activeCards.keys()] },
-    syncCommentId: { $exists: false }, jiraSentCommentId: { $exists: false }, openProjectSentCommentId: { $exists: false },
-    [jira ? 'openProjectCommentSendStartedAt' : 'jiraCommentSendStartedAt']: { $exists: false },
+    syncCommentId: { $exists: false }, ...Object.fromEntries([...sentFields, ...otherPending]),
     todoistSendStartedAt: { $exists: false },
     parentId: null, createdAt: { $gte: new Date(source.writeBackSince) } };
   const comments = await CardComments.find({ ...unsent, [pendingField]: { $exists: false } },
@@ -919,6 +931,8 @@ async function writeNewSyncComments({ source, assertCurrent, scope, cards, targe
       // whose delivery is unconfirmed must never be sent automatically again.
       return !!await CardComments.updateAsync(filter, { $set: { [pendingField]: attemptedAt,
         ...(deliveryId ? { jiraCommentDeliveryId: deliveryId } : {}),
+        ...(source.type === 'planka' ? { plankaCommentSentBaseline: { sourceKey: scope.syncSourceKey,
+          cardId: card.syncExternalId, text: comment.text } } : {}),
         ...(trackJiraEdit ? { jiraCommentSentBaseline: { sourceKey: scope.syncSourceKey, issueKey: card.syncExternalId,
           text: comment.text, ...(serviceRequest ? { serviceRequest: true } : {}) } } : {}) } });
     }, deliveryId);
@@ -934,16 +948,72 @@ async function writeNewSyncComments({ source, assertCurrent, scope, cards, targe
   }
 }
 
+async function writePlankaCommentEdits({ scope, cards, assertCurrent, edit }) {
+  const active = new Map(cards.filter(card => !card.archived).map(card => [card._id, card]));
+  if (!active.size) return;
+  const collection = CardComments.rawCollection();
+  const candidates = collection.find({
+    boardId: scope.boardId, cardId: { $in: [...active.keys()] },
+    'plankaCommentSentBaseline.sourceKey': scope.syncSourceKey, plankaSentCommentId: { $exists: true },
+    deletedAt: null, parentId: null,
+  }, { projection: { cardId: 1, text: 1, plankaSentCommentId: 1, plankaCommentSentBaseline: 1 } });
+  let writes = 0;
+  try {
+    for await (const comment of candidates) {
+      const card = active.get(comment.cardId);
+      const baseline = comment.plankaCommentSentBaseline;
+      if (baseline.cardId !== card.syncExternalId || baseline.text === comment.text || !comment.text?.trim()) continue;
+      const identity = { _id: comment._id, boardId: scope.boardId, cardId: card._id, deletedAt: null,
+        ...exactFieldSelector(comment, ['plankaSentCommentId', 'plankaCommentSentBaseline']) };
+      const updated = await edit(card.syncExternalId, comment.plankaSentCommentId, baseline.text, comment.text, async () => {
+        await assertCurrent();
+        return !!await Cards.findOneAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId,
+          archived: { $ne: true }, deletedAt: null }, { fields: { _id: 1 } })
+          && !!await collection.findOne({ ...identity, text: comment.text }, { projection: { _id: 1 } });
+      });
+      if (!updated) throw new Error('A Planka comment changed or is unavailable for editing.');
+      await collection.updateOne(identity, { $set: { 'plankaCommentSentBaseline.text': comment.text } });
+      if (++writes >= MAX_WRITES_PER_RUN) break;
+    }
+  } finally {
+    await candidates.close();
+  }
+}
+
+async function writePlankaCommentDeletes({ scope, cards, assertCurrent, remove }) {
+  const active = new Map(cards.filter(card => !card.archived).map(card => [card._id, card]));
+  if (!active.size) return;
+  const pending = await PlankaCommentDeletes.find({
+    boardId: scope.boardId, listId: scope.listId, sourceKey: scope.syncSourceKey, cardId: { $in: [...active.keys()] },
+  }, { limit: MAX_WRITES_PER_RUN }).fetchAsync();
+  for (const deletion of pending) {
+    const card = active.get(deletion.cardId);
+    if (card.syncExternalId !== deletion.externalCardId) continue;
+    const deleted = await remove(deletion.externalCardId, deletion.remoteId,
+      text => plankaCommentTextHash(text) === deletion.previousHash, async () => {
+      await assertCurrent();
+      return !!await Cards.findOneAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId,
+        archived: { $ne: true }, deletedAt: null }, { fields: { _id: 1 } })
+        && !await CardComments.findOneAsync({ _id: deletion._id }, { fields: { _id: 1 } });
+    });
+    if (!deleted) throw new Error('A Planka comment changed or is unavailable for deletion.');
+    await PlankaCommentDeletes.removeAsync(deletion._id);
+  }
+}
+
 export async function writeBackToPlanka({ list, source, sourceKey, credential, assertCurrent, plankaLabelSnapshots, request = apiImportRequest }) {
   if (source.type !== 'planka' || !source.writeBack || !source.writeBackSince) return;
   if (isSandstormServer()) throw new Error('Writing back to Planka is not available in Sandstorm.');
   const fields = (source.fields || ['title', 'description']).filter(field => ['title', 'description', 'dueDate', 'dueComplete', 'spentTime'].includes(field));
   const since = source.plankaLabelWriteBackSince;
   const sendLabels = plankaLabelSnapshots && since instanceof Date && source.fields?.includes('labels');
-  if (!fields.length && !sendLabels) return;
+  const sendComments = source.fields?.includes('comments');
+  const sendChecklists = source.fields?.includes('checklists');
+  if (!fields.length && !sendLabels && !sendComments && !sendChecklists) return;
   const sign = apiSyncCredentials(source.type, source, credential);
   const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey };
   await assertCurrent();
+  let eligibleCards;
   await writeCardChanges(sign, source.projectKey, request, async planka => {
     let tasks = parsePlankaApi({ planka }).tasks.filter(task => task.externalId && !task.archived);
     if (fields.includes('dueDate')) tasks = addPlankaSyncDueDates(planka, tasks);
@@ -955,6 +1025,7 @@ export async function writeBackToPlanka({ list, source, sourceKey, credential, a
     const cards = await Cards.find({ ...scope, syncExternalId: { $in: tasks.map(task => task.externalId) } }, {
       transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, dueAt: 1, dueComplete: 1, spentTime: 1, syncLastSource: 1, ...(labelState ? { labelIds: 1, plankaLabelBaseline: 1 } : {}) },
     }).fetchAsync();
+    eligibleCards = cards;
     const datedCards = cards.map(card => ({ ...card, dueDate: card.dueAt?.toISOString() || '' }));
     const textChanges = new Map(planTaskTextWriteBack({ tasks, cards: datedCards, fields })
       .map(({ card, body }) => [card._id, body]));
@@ -993,7 +1064,16 @@ export async function writeBackToPlanka({ list, source, sourceKey, credential, a
         },
       }];
     });
-  });
+  }, sendComments ? async (targets, send, edit, remove) => {
+    await writePlankaCommentDeletes({ scope, cards: eligibleCards, assertCurrent, remove });
+    await writePlankaCommentEdits({ scope, cards: eligibleCards, assertCurrent, edit });
+    await writeNewSyncComments({
+      source, assertCurrent, scope, cards: eligibleCards, targets: new Map([...targets.keys()].map(id => [id, id])),
+      prepareBody: text => ({ text }), send,
+    });
+  } : undefined, sendChecklists ? (board, patch, create, remove) => writePlankaChecklistEdits({
+    board, scope, cards: eligibleCards, assertCurrent, patch, create, remove, since: source.writeBackSince, limit: MAX_WRITES_PER_RUN,
+  }) : undefined);
 }
 
 export default writeBackToGitlab;

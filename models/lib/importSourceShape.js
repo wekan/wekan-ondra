@@ -8,6 +8,8 @@ export function validateImportSourceShape(source, value) {
     case 'kanboard': valid = arrayAt(value, 'tasks'); break;
     case 'linearapi': valid = typeof value?.team?.name === 'string' && arrayAt(value, 'issues'); break;
     case 'clickupapi': valid = typeof value?.list?.name === 'string' && arrayAt(value, 'tasks'); break;
+    case 'mondayapi': valid = typeof value?.board?.name === 'string' && arrayAt(value.board, 'groups') && arrayAt(value, 'items'); break;
+    case 'wrikeapi': valid = typeof value?.folder?.name === 'string' && arrayAt(value, 'tasks'); break;
     case 'redmineapi': valid = typeof value?.project?.name === 'string' && arrayAt(value, 'issues'); break;
     case 'jira': valid = arrayAt(value, 'issues'); break;
     case 'github': case 'gitlab': case 'gitea': case 'forgejo':
@@ -19,6 +21,7 @@ export function validateImportSourceShape(source, value) {
       || (arrayAt(value, 'elements') && (arrayAt(value, 'entries') || arrayAt(value, 'listEntries'))); break;
     case 'tasksorg': valid = arrayAt(value?.data, 'tasks'); break;
     case 'csv': valid = Array.isArray(value) && value.length > 0 && value.every(Array.isArray); break;
+    case 'notionapi': valid = typeof value?.source?.name === 'string' && arrayAt(value, 'pages'); break;
     case 'taiga': valid = arrayAt(value, 'user_stories'); break;
     case 'kanri': valid = arrayAt(value, 'columns') || arrayAt(value, 'boards'); break;
     // What server/apiImport.js fetches (models/lib/apiImport/<key>.js).

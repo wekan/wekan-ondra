@@ -27,6 +27,11 @@ let openProjectTimeMode;
 let openProjectTimePatch, openProjectTimePatchCount, openProjectTimePosts, loseOpenProjectTimeResponse, removedOpenProjectTimeEntries, changedOpenProjectTimeNote;
 let plankaCard, plankaWrites, movePlankaBeforeWrite;
 let plankaLabelFixture;
+let plankaChecklistFixture;
+let plankaComments;
+let plankaCommentWrites;
+let failPlankaComment;
+let taigaStoryTitle, taigaTaskParent, taigaHistory, taigaFile, taigaFileError;
 test.beforeAll(async () => {
   requests = [];
   dueDates = new Map();
@@ -44,6 +49,38 @@ test.beforeAll(async () => {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ total: 1, _embedded: { elements: [{ id: 10, name: 'Imported demo' }] } }));
       return;
     }
+    if (url.pathname === '/taiga/media/seal.txt' && url.searchParams.has('token') && !req.headers.authorization) {
+      res.writeHead(taigaFileError ? 503 : 200, { 'Content-Type': 'text/plain' }).end('Test attachment contents');
+      return;
+    }
+    if (url.pathname.startsWith('/taiga/api/v1/')) {
+      if (req.headers.authorization !== 'Bearer taiga-fixture') {
+        res.writeHead(401).end();
+        return;
+      }
+      const resource = url.pathname.slice('/taiga/api/v1/'.length);
+      const project = { id: 7, name: 'Taiga fixture', us_statuses: [] };
+      const replies = {
+        'users/me': { id: 2 },
+        projects: [project],
+        'projects/7': project,
+        'history/userstory/11': taigaHistory,
+        'history/task/12': [],
+        'userstories/attachments': taigaFile ? [taigaFile] : [],
+        'tasks/attachments': [],
+        'userstories/attachments/8': { id: 8, url: '/taiga/media/seal.txt?token=sync-fixture' },
+        userstories: [{ id: 11, ref: 1, project: 7, subject: taigaStoryTitle, description: 'Story details' }],
+        tasks: [{ id: 12, ref: 2, project: 7, subject: 'Taiga child', description: '', user_story: taigaTaskParent }],
+        issues: [],
+        epics: [],
+      };
+      if (!Object.hasOwn(replies, resource)) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(replies[resource]));
+      return;
+    }
     if (url.pathname === '/planka/api/access-tokens') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item: 'session-token' }));
       return;
@@ -55,8 +92,84 @@ test.beforeAll(async () => {
     if (url.pathname === '/planka/api/boards/77') {
       const lists = [{ id: '81', name: 'Planka list', type: 'active' }, { id: '82', type: 'archive' }];
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-        item: { id: '77', name: 'Planka fixture' }, included: { cards: [plankaCard], lists, ...plankaLabelFixture?.included },
+        item: { id: '77', name: 'Planka fixture' }, included: { cards: [plankaCard], lists, ...plankaLabelFixture?.included, ...plankaChecklistFixture },
       }));
+      return;
+    }
+    if (url.pathname === '/planka/api/comments/201' && req.method === 'DELETE' && plankaComments) {
+      const index = plankaComments.items.findIndex(comment => comment.id === '201');
+      const [item] = plankaComments.items.splice(index, 1);
+      plankaCard.commentsTotal = plankaComments.items.length;
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      return;
+    }
+    if (url.pathname === '/planka/api/comments/201' && req.method === 'PATCH' && plankaComments) {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const { text } = JSON.parse(raw);
+        const item = plankaComments.items.find(comment => comment.id === '201');
+        item.text = text;
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      });
+      return;
+    }
+    const plankaChecklistPost = /^\/planka\/api\/(cards|task-lists)\/([^/]+)\/(task-lists|tasks)$/.exec(url.pathname);
+    if (req.method === 'POST' && plankaChecklistPost && plankaChecklistFixture) {
+      const [, parentRoute, parentId, childRoute] = plankaChecklistPost;
+      const isItem = parentRoute === 'task-lists';
+      const rows = isItem ? plankaChecklistFixture.tasks : plankaChecklistFixture.taskLists;
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const payload = JSON.parse(raw);
+        const item = { ...payload, id: `created-${childRoute}-${rows.length}`,
+          [isItem ? 'taskListId' : 'cardId']: parentId };
+        rows.push(item);
+        if (payload.name === 'Unconfirmed list') { res.writeHead(500).end(); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      });
+      return;
+    }
+    const plankaChecklistPatch = /^\/planka\/api\/(task-lists|tasks)\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'DELETE' && plankaChecklistPatch && plankaChecklistFixture) {
+      const isList = plankaChecklistPatch[1] === 'task-lists';
+      const rows = isList ? plankaChecklistFixture.taskLists : plankaChecklistFixture.tasks;
+      const index = rows.findIndex(row => row.id === plankaChecklistPatch[2]);
+      if (index < 0) { res.writeHead(404).end(); return; }
+      const [item] = rows.splice(index, 1);
+      if (isList) plankaChecklistFixture.tasks = plankaChecklistFixture.tasks.filter(row => row.taskListId !== item.id);
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      return;
+    }
+    if (req.method === 'PATCH' && plankaChecklistPatch && plankaChecklistFixture) {
+      const rows = plankaChecklistPatch[1] === 'task-lists' ? plankaChecklistFixture.taskLists : plankaChecklistFixture.tasks;
+      const item = rows.find(row => row.id === plankaChecklistPatch[2]);
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        if (!item) { res.writeHead(404).end(); return; }
+        Object.assign(item, JSON.parse(raw));
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      });
+      return;
+    }
+    if (url.pathname === '/planka/api/cards/90/comments' && req.method === 'POST' && plankaCommentWrites) {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const { text } = JSON.parse(raw);
+        plankaCommentWrites.push(text);
+        const item = { id: String(200 + plankaCommentWrites.length), text, createdAt: new Date().toISOString() };
+        plankaComments.items.push(item);
+        plankaCard.commentsTotal = plankaComments.items.length;
+        if (failPlankaComment) res.writeHead(500).end();
+        else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item }));
+      });
+      return;
+    }
+    if (url.pathname === '/planka/api/cards/90/comments' && plankaComments) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(plankaComments));
       return;
     }
     if (url.pathname === '/planka/api/cards/90' && req.method === 'GET') {
@@ -316,11 +429,22 @@ test.beforeAll(async () => {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(jiraVoters));
       return;
     }
+    if (url.pathname === '/rest/api/2/issue/902/editmeta' && jiraLabelWriteFixture) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        fields: {
+          priority: { required: jiraLabelWriteFixture.priorityRequired !== false, operations: ['set'], allowedValues: [{ id: '2', name: 'Low' }] },
+          components: { required: false, operations: ['set'], allowedValues: [{ id: '4', name: 'Frontend' }] },
+          fixVersions: { required: false, operations: ['set'], allowedValues: [{ id: '6', name: 'Later' }] },
+          versions: { required: false, operations: ['set'], allowedValues: [{ id: '8', name: '2.0' }] },
+        },
+      }));
+      return;
+    }
     if (url.pathname === '/rest/api/2/issue/902' && jiraLabelWriteFixture) {
       const fixture = jiraLabelWriteFixture;
       if (req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-          id: '902', key: 'LABELWRITE-1', fields: { project: { key: 'LABELWRITE' }, labels: fixture.remote },
+          id: '902', key: 'LABELWRITE-1', fields: { project: { key: 'LABELWRITE' }, labels: fixture.remote, priority: fixture.priority, ...fixture.options },
         }));
         return;
       }
@@ -331,8 +455,16 @@ test.beforeAll(async () => {
           const body = JSON.parse(raw);
           fixture.writes.push(body);
           if (fixture.reject) return res.writeHead(409).end();
+          if (body.fields?.priority?.id === '2') fixture.priority = { id: '2', name: 'Low' };
+          if (body.fields?.priority === null) fixture.priority = null;
+          for (const [field, name] of Object.entries({ components: 'Frontend', fixVersions: 'Later', versions: '2.0' })) {
+            if (body.fields?.[field]) {
+              fixture.options[field] = body.fields[field].map(({ id }) =>
+                fixture.options[field].find(option => option.id === id) || { id, name });
+            }
+          }
           const labels = new Set(fixture.remote);
-          for (const op of body.update.labels) {
+          for (const op of body.update?.labels || []) {
             if (op.add) labels.add(op.add);
             else labels.delete(op.remove);
           }
@@ -518,7 +650,8 @@ test.beforeAll(async () => {
     if (project === 'LABELWRITE' && jiraLabelWriteFixture) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         startAt: 0, total: 1, issues: [{ id: '902', key: 'LABELWRITE-1',
-          fields: { summary: 'Labels', labels: jiraLabelWriteFixture.search } }],
+          fields: { summary: 'Labels', labels: jiraLabelWriteFixture.search, priority: jiraLabelWriteFixture.priority,
+            ...jiraLabelWriteFixture.options } }],
       }));
       return;
     }
@@ -729,6 +862,63 @@ test('Jira List Sync mirrors dependencies and subtasks', async ({ page, user, bo
   }
 });
 
+test('Wrike List Sync uses stable task IDs and updates dates and completion', async ({ page, user, board }) => {
+  let records = [
+    { id: 'Task1', title: 'Prepare release', status: 'Active', dates: { type: 'Planned', start: '2026-12-02', due: '2026-12-03' } },
+    { id: 'Task2', title: 'Publish', status: 'Active', superTaskIds: ['Task1'] },
+  ];
+  const fixture = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    const folder = { id: 'Folder1', title: 'Release project' };
+    const catalog = url.pathname === '/api/v4/folders' || url.pathname === '/api/v4/folders/Folder1';
+    if (request.headers.authorization !== 'Bearer wrike-test' ||
+        (!catalog && url.pathname !== '/api/v4/folders/Folder1/tasks')) {
+      response.writeHead(404).end();
+      return;
+    }
+    const tasks = url.searchParams.get('subTasks') === 'true'
+      ? records : records.filter(row => !row.superTaskIds?.length);
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(
+      catalog ? { kind: 'folders', data: [folder] } : { kind: 'tasks', data: tasks }));
+  });
+  const url = await listenReachable(fixture);
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  let importedBoardId;
+  try {
+    expect(await call(page, 'apiImportList', 'wrikeapi', { url, token: 'wrike-test' }))
+      .toEqual([{ id: 'Folder1', name: 'Release project' }]);
+    const [imported] = await call(page, 'apiImportProjects', 'wrikeapi', { url, token: 'wrike-test' }, ['Folder1'], [], 'me');
+    importedBoardId = imported.boardId;
+    expect(imported).toMatchObject({ id: 'Folder1', ok: true });
+    expect(db.findOne('boards', { _id: importedBoardId }).title).toBe('Release project');
+    expect(db.find('cards', { boardId: importedBoardId }).map(card => card.title).sort()).toEqual(['Prepare release', 'Publish']);
+    await call(page, 'setListSyncSource', listId, { type: 'wrikeapi', url, projectKey: 'Folder1',
+      token: 'wrike-test', fields: ['title', 'startDate', 'dueDate', 'dueComplete', 'subtasks'] });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="dueComplete"] .materialCheckBox')).toHaveClass(/is-checked/);
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 2 });
+    const card = db.findOne('cards', { listId, syncExternalId: 'Task1' });
+    const child = db.findOne('cards', { listId, syncExternalId: 'Task2' });
+    expect(child.parentId).toBe(card._id);
+    await call(page, 'setListSyncSource', listId, { type: 'wrikeapi', url, projectKey: 'Folder1',
+      token: 'wrike-test', fields: ['title', 'startDate', 'dueDate', 'dueComplete'] });
+    records = [{ ...records[0], title: 'Release ready', status: 'Completed', dates: { type: 'Backlog' } }, { ...records[1], title: 'Updated child' }];
+    await call(page, 'syncListNow', listId);
+    const updated = db.findOne('cards', { _id: card._id });
+    expect(updated).toMatchObject({ title: 'Release ready', dueComplete: true });
+    expect(updated.dueAt ?? null).toBeNull();
+    expect(updated.startAt ?? null).toBeNull();
+    expect(db.findOne('cards', { _id: child._id })).toMatchObject({ archived: false, parentId: card._id, title: 'Publish' });
+    await expect(page.getByText('Release ready', { exact: true })).toBeVisible();
+  } finally {
+    db.deleteMany('listSyncCredentials', { listId });
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+    await new Promise(resolve => fixture.close(resolve));
+  }
+});
+
 test('Planka List Sync confirms an already applied label and mirrors its later removal', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
@@ -767,30 +957,348 @@ test('Planka List Sync confirms an already applied label and mirrors its later r
   }
 });
 
+test('Planka List Sync mirrors complete comment sets and preserves comments after an incomplete fetch', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 1 };
+  const remote = { id: '182', text: 'Original comment', userId: '8', createdAt: '2028-02-29T10:00:00Z' };
+  const included = { users: [{ id: '8', username: 'reviewer', name: 'Reviewer' }] };
+  plankaComments = { items: [remote], included };
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'comments'] });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="comments"] .materialCheckBox')).toHaveClass(/is-checked/);
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const comments = () => db.find('card_comments', { cardId: card._id, syncCommentId: 'planka:182' });
+    expect(comments().map(comment => comment.text)).toEqual(['Reviewer: Original comment']);
+    plankaComments = { items: [{ ...remote, text: 'Edited comment' }], included };
+    await call(page, 'syncListNow', listId);
+    expect(comments().map(comment => comment.text)).toEqual(['Reviewer: Edited comment']);
+    plankaComments = { unexpected: true };
+    await call(page, 'syncListNow', listId);
+    expect(comments()).toHaveLength(1);
+    plankaCard.commentsTotal = 0;
+    await call(page, 'syncListNow', listId);
+    expect(comments()).toHaveLength(0);
+  } finally {
+    plankaComments = null;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync sends a new comment once and stops retrying after uncertain delivery', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaComments = { items: [] };
+  plankaCommentWrites = [];
+  failPlankaComment = false;
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'comments'], writeBack: true });
+    await openSync(page, listId);
+    await expect(page.locator('[data-operation="writeBack"]')).toContainText('Comments');
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const add = text => {
+      const _id = db.uid('comment');
+      db.insertOne('card_comments', { _id, boardId: board.boardId, cardId: card._id,
+        userId: user.id, text, createdAt: new Date() });
+      return _id;
+    };
+    const first = add('Checked the pump');
+    await call(page, 'syncListNow', listId);
+    await call(page, 'syncListNow', listId);
+    expect(plankaCommentWrites).toEqual(['Checked the pump']);
+    expect(db.find('card_comments', { cardId: card._id })).toMatchObject([
+      { _id: first, text: 'Checked the pump', plankaSentCommentId: 'planka:201' },
+    ]);
+    const edit = text => db.updateOne('card_comments', { _id: first }, { $set: { text } });
+    edit('Updated in WeKan');
+    await call(page, 'syncListNow', listId);
+    expect(plankaComments.items[0].text).toBe('Updated in WeKan');
+    expect(db.findOne('card_comments', { _id: first }).plankaCommentSentBaseline.text).toBe('Updated in WeKan');
+    plankaComments.items[0].text = 'Changed in Planka';
+    edit('Concurrent WeKan edit');
+    await call(page, 'syncListNow', listId);
+    expect(plankaComments.items[0].text).toBe('Changed in Planka');
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('Planka comment changed');
+    edit('Updated in WeKan');
+    const second = add('Delivery unconfirmed');
+    failPlankaComment = true;
+    await call(page, 'syncListNow', listId);
+    failPlankaComment = false;
+    await call(page, 'syncListNow', listId);
+    expect(plankaCommentWrites).toEqual(['Checked the pump', 'Delivery unconfirmed']);
+    expect(db.findOne('card_comments', { _id: second }).plankaCommentSendStartedAt).toBeTruthy();
+    expect(db.find('card_comments', { cardId: card._id })).toHaveLength(2);
+  } finally {
+    failPlankaComment = false;
+    plankaComments = plankaCommentWrites = null;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync deletes a previously sent comment only while the remote text matches', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaComments = { items: [] };
+  plankaCommentWrites = [];
+  failPlankaComment = false;
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'comments'], writeBack: true });
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const commentId = db.uid('comment');
+    const text = 'Checked the pump';
+    db.insertOne('card_comments', { _id: commentId, boardId: board.boardId, cardId: card._id,
+      userId: user.id, text, createdAt: new Date() });
+    await call(page, 'syncListNow', listId);
+    expect(plankaCommentWrites).toEqual([text]);
+    const deletion = await page.request.delete(`/api/boards/${board.boardId}/cards/${card._id}/comments/${commentId}`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+    });
+    expect(deletion.status()).toBe(200);
+    expect(db.findOne('plankaCommentDeletes', { _id: commentId })).toMatchObject({ remoteId: 'planka:201' });
+    plankaComments.items[0].text = 'Changed in Planka';
+    await call(page, 'syncListNow', listId);
+    expect(plankaComments.items[0].text).toBe('Changed in Planka');
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('unavailable for deletion');
+    plankaComments.items[0].text = text;
+    await call(page, 'syncListNow', listId);
+    await call(page, 'syncListNow', listId);
+    expect(plankaComments.items).toEqual([]);
+    expect(db.findOne('plankaCommentDeletes', { _id: commentId })).toBeNull();
+    expect(db.find('card_comments', { cardId: card._id })).toHaveLength(0);
+  } finally {
+    plankaComments = plankaCommentWrites = null;
+    db.deleteMany('plankaCommentDeletes', { boardId: board.boardId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync mirrors checklist items by source identity and keeps local edits', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaChecklistFixture = {
+    taskLists: [
+      { id: 'list-11', cardId: '90', name: 'Review', position: 1 },
+      { id: 'list-12', cardId: '90', name: 'Removed in Planka', position: 2 },
+      { id: 'list-13', cardId: '90', name: 'Empty in Planka', position: 3 },
+    ],
+    tasks: [
+      { id: 'task-22', taskListId: 'list-11', name: 'Check the pump', isCompleted: false, position: 1 },
+      { id: 'task-24', taskListId: 'list-12', name: 'Remove with list', isCompleted: false, position: 1 },
+      { id: 'task-23', taskListId: 'list-11', name: 'Remove from source', isCompleted: false, position: 2 },
+    ],
+  };
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'checklists'] });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="checklists"] .materialCheckBox')).toHaveClass(/is-checked/);
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const checklist = db.findOne('checklists', { cardId: card._id, title: 'Review' });
+    const removedList = db.findOne('checklists', { cardId: card._id, title: 'Removed in Planka' });
+    const emptyList = db.findOne('checklists', { cardId: card._id, title: 'Empty in Planka' });
+    const removedChild = db.findOne('checklistItems', { checklistId: removedList._id });
+    const item = db.findOne('checklistItems', { checklistId: checklist._id, title: 'Check the pump' });
+    const removed = db.findOne('checklistItems', { checklistId: checklist._id, title: 'Remove from source' });
+    expect(checklist.title).toBe('Review');
+    expect(item).toMatchObject({ title: 'Check the pump', isFinished: false });
+    db.updateOne('checklistItems', { _id: item._id }, { $set: { title: 'Local note' } });
+    plankaChecklistFixture.taskLists[0].name = 'Review renamed';
+    plankaChecklistFixture.tasks[0] = { ...plankaChecklistFixture.tasks[0], name: 'Remote note', isCompleted: true };
+    await call(page, 'syncListNow', listId);
+    expect(db.findOne('checklists', { _id: checklist._id }).title).toBe('Review renamed');
+    expect(db.findOne('checklistItems', { _id: item._id })).toMatchObject({ title: 'Local note', isFinished: true });
+    plankaChecklistFixture.taskLists = [];
+    plankaChecklistFixture.tasks = [null];
+    await call(page, 'syncListNow', listId);
+    expect(db.findOne('checklistItems', { _id: removed._id })).toBeTruthy();
+    expect(db.findOne('checklists', { _id: removedList._id })).toBeTruthy();
+    plankaChecklistFixture.taskLists = [{ id: 'list-11', cardId: '90', name: 'Review renamed', position: 1 }];
+    plankaChecklistFixture.tasks = [];
+    await call(page, 'syncListNow', listId);
+    expect(db.find('checklistItems', { checklistId: checklist._id })).toMatchObject([
+      { _id: item._id, title: 'Local note', isFinished: true },
+    ]);
+    expect(db.findOne('checklists', { _id: removedList._id })).toBeFalsy();
+    expect(db.findOne('checklists', { _id: emptyList._id })).toBeFalsy();
+    expect(db.findOne('checklistItems', { _id: removedChild._id })).toBeFalsy();
+    plankaChecklistFixture.taskLists = [];
+    await call(page, 'syncListNow', listId);
+    expect(db.findOne('checklists', { _id: checklist._id })).toBeTruthy();
+    await page.goto(`/b/${board.boardId}/${board.slug}/${card._id}`);
+    await expect(page.locator('.js-checklist-item').filter({ hasText: 'Local note' })).toBeVisible();
+    await expect(page.getByText('Removed in Planka', { exact: true })).toHaveCount(0);
+  } finally {
+    plankaChecklistFixture = null;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync writes checklist edits and preserves remote conflicts', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaChecklistFixture = {
+    taskLists: [{ id: 'list-11', cardId: '90', name: 'Review', position: 1 }],
+    tasks: [{ id: 'task-22', taskListId: 'list-11', name: 'Inspect', isCompleted: false, position: 1 }],
+  };
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'checklists'], writeBack: true });
+    await openSync(page, listId);
+    await expect(page.locator('[data-operation="writeBack"]')).toContainText('Checklists');
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const [checklist] = db.find('checklists', { cardId: card._id });
+    const [item] = db.find('checklistItems', { checklistId: checklist._id });
+    db.updateOne('checklists', { _id: checklist._id }, { $set: { title: 'Reviewed' } });
+    db.updateOne('checklistItems', { _id: item._id }, { $set: { title: 'Inspected', isFinished: true } });
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.taskLists[0].name).toBe('Reviewed');
+    expect(plankaChecklistFixture.tasks[0]).toMatchObject({ name: 'Inspected', isCompleted: true });
+    expect(db.findOne('checklistItems', { _id: item._id })).toMatchObject({ plankaSyncTitle: 'Inspected', plankaSyncFinished: true });
+    plankaChecklistFixture.tasks[0].name = 'Remote edit';
+    db.updateOne('checklistItems', { _id: item._id }, { $set: { title: 'Local edit' } });
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.tasks[0].name).toBe('Remote edit');
+    expect(db.findOne('checklistItems', { _id: item._id }).title).toBe('Local edit');
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('Planka checklist or task changed');
+  } finally {
+    plankaChecklistFixture = null;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync writes new checklists and tasks once and keeps their WeKan IDs', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaChecklistFixture = { taskLists: [], tasks: [] };
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'checklists'], writeBack: true });
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const shared = { boardId: board.boardId, cardId: card._id, createdAt: new Date(), sort: 0 };
+    const checklistId = db.uid('checklist');
+    const itemId = db.uid('item');
+    db.insertOne('checklists', { ...shared, _id: checklistId, title: 'New checklist' });
+    db.insertOne('checklistItems', { ...shared, _id: itemId, checklistId, title: 'New task', isFinished: true });
+    await call(page, 'syncListNow', listId);
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.taskLists).toMatchObject([{ cardId: '90', name: 'New checklist' }]);
+    const [remoteList] = plankaChecklistFixture.taskLists;
+    expect(plankaChecklistFixture.tasks).toMatchObject([
+      { taskListId: remoteList.id, name: 'New task', isCompleted: true },
+    ]);
+    expect(db.find('checklists', { cardId: card._id })).toMatchObject([{ _id: checklistId, plankaRemoteId: remoteList.id }]);
+    expect(db.find('checklistItems', { checklistId })).toMatchObject([{ _id: itemId }]);
+    const pending = db.uid('checklist');
+    db.insertOne('checklists', { ...shared, _id: pending, title: 'Unconfirmed list' });
+    await call(page, 'syncListNow', listId);
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.taskLists.filter(list => list.name === 'Unconfirmed list')).toHaveLength(1);
+    expect(db.find('checklists', { cardId: card._id }).map(list => list._id).sort()).toEqual([checklistId, pending].sort());
+    await page.goto(`/b/${board.boardId}/${board.slug}/${card._id}`);
+    await expect(page.locator('.js-checklist-item').filter({ hasText: 'New task' })).toHaveCount(1);
+  } finally {
+    plankaChecklistFixture = null;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Planka List Sync writes checklist deletions and preserves remote additions', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Planka card', commentsTotal: 0 };
+  plankaChecklistFixture = {
+    taskLists: [{ id: 'list-11', cardId: '90', name: 'Review', position: 1 }],
+    tasks: [{ id: 'task-22', taskListId: 'list-11', name: 'Inspect', isCompleted: false, position: 1 }],
+  };
+  await loginWithToken(page, user.id, user.token);
+  await openBoard(page, board.boardId, board.slug);
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
+      username: 'user', token: 'fixture-password', fields: ['title', 'checklists'], writeBack: true });
+    await call(page, 'syncListNow', listId);
+    const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    const [checklist] = db.find('checklists', { cardId: card._id });
+    const [item] = db.find('checklistItems', { checklistId: checklist._id });
+    const path = `/api/boards/${board.boardId}/cards/${card._id}/checklists/${checklist._id}`;
+    const auth = { headers: { Authorization: `Bearer ${user.token}` } };
+    expect((await page.request.delete(`${path}/items/${item._id}`, auth)).status()).toBe(200);
+    expect(db.findOne('plankaChecklistDeletes', { localId: item._id })).toMatchObject({ remoteTaskId: 'task-22' });
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.tasks).toEqual([]);
+
+    expect((await page.request.delete(path, auth)).status()).toBe(200);
+    plankaChecklistFixture.tasks.push({ id: 'task-23', taskListId: 'list-11', name: 'Remote addition',
+      isCompleted: true, position: 1 });
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.taskLists).toHaveLength(1);
+    expect(plankaChecklistFixture.tasks).toHaveLength(1);
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('unavailable for deletion');
+    expect(db.find('checklists', { cardId: card._id })).toEqual([]);
+    plankaChecklistFixture.tasks = [];
+    await call(page, 'syncListNow', listId);
+    expect(plankaChecklistFixture.taskLists).toEqual([]);
+    expect(db.find('plankaChecklistDeletes', { cardId: card._id })).toEqual([]);
+    await page.goto(`/b/${board.boardId}/${board.slug}/${card._id}`);
+    await expect(page.getByText('Review', { exact: true })).toHaveCount(0);
+  } finally {
+    plankaChecklistFixture = null;
+    db.deleteMany('plankaChecklistDeletes', { boardId: board.boardId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
 test('Planka List Sync writes selected card text and due dates and skips a moved card', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
-  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Original title', description: null, dueDate: '2028-02-29T06:45:00-03:00', isDueCompleted: true, commentsTotal: 0 };
+  plankaCard = { id: '90', boardId: '77', listId: '81', name: 'Original title', description: null, dueDate: '2028-02-29T06:45:00-03:00', isDueCompleted: true, stopwatch: { startedAt: null, total: 1800 }, commentsTotal: 0 };
   plankaWrites = [];
   movePlankaBeforeWrite = false;
   await loginWithToken(page, user.id, user.token);
   await openBoard(page, board.boardId, board.slug);
   await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
-    username: 'user', token: 'fixture-password', fields: ['title', 'description', 'dueDate', 'dueComplete'], writeBack: true });
+    username: 'user', token: 'fixture-password', fields: ['title', 'description', 'dueDate', 'dueComplete', 'spentTime'], writeBack: true });
   await openSync(page, listId);
-  await expect(page.locator('[data-operation="writeBack"]')).toContainText('WeKan → Planka');
+  const writeBack = page.locator('[data-operation="writeBack"]');
+  await expect(writeBack).toContainText('WeKan → Planka');
+  await expect(writeBack).toContainText(/spent time/i);
+  await expect(writeBack).toContainText('Labels');
   await expect(page.locator('[data-field="dueComplete"] .materialCheckBox')).toHaveClass(/is-checked/);
   try {
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
     const card = db.findOne('cards', { listId, syncExternalId: '90' });
-    expect(card).toMatchObject({ dueComplete: true, syncLastSource: { dueComplete: true } });
+    expect(card).toMatchObject({ dueComplete: true, spentTime: 0.5, syncLastSource: { dueComplete: true, spentTime: 0.5 } });
     expect(new Date(card.dueAt).toISOString()).toBe('2028-02-29T09:45:00.000Z');
     db.updateOne('cards', { _id: card._id }, { $set: {
-      title: 'Edited title', description: '**Markdown**', dueAt: new Date('2028-03-02T12:34:56Z'), dueComplete: false,
+      title: 'Edited title', description: '**Markdown**', dueAt: new Date('2028-03-02T12:34:56Z'), dueComplete: false, spentTime: 1.25,
     } });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: expect.any(Number) });
     expect(plankaWrites).toEqual([{
-      body: { name: 'Edited title', description: '**Markdown**', dueDate: '2028-03-02T12:34:56.000Z', isDueCompleted: false }, authorization: 'Bearer session-token',
+      body: { name: 'Edited title', description: '**Markdown**', dueDate: '2028-03-02T12:34:56.000Z', isDueCompleted: false, stopwatch: { startedAt: null, total: 4500 } }, authorization: 'Bearer session-token',
     }]);
     plankaCard.isDueCompleted = true;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
@@ -827,9 +1335,9 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
   try {
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
     const card = db.findOne('cards', { listId, syncExternalId: 'JIRAWB-1' });
-    db.updateOne('cards', { _id: card._id }, { $set: { title: 'Edited title', customFields: [{ _id: fieldId, value: 0 }], description: '## Notes\n\nUse \\[~reviewer\\].\n\nH<sub>2</sub>O and x<sup>2</sup>.\n\n1. Edited **description**\n   - Nested item\n2. Verify\n\n---\n\n> ## Review\n>\n> Bring **notes**.\n>\n> ---\n>\n> | Result |\n> | --- |\n> | Pass |\n>\n> - Check the build\n>\n> ```js\n> const ready = true;\n> ```\n\n| Item | State |\n| --- | --- |\n| Build | [Guide](<https://example.org/guide)>) |' }, $unset: { dueAt: '' } });
+    db.updateOne('cards', { _id: card._id }, { $set: { title: 'Edited title', customFields: [{ _id: fieldId, value: 0 }], description: '## Notes\n\nUse \\[~reviewer\\].\n\nH<sub>2</sub>O and x<sup>2</sup>.\n\nGrade **A**, ~~B~~, <u>C</u>. Path C:\\\\Build\\\\Logs. Use **`--help`**.\n\n1. Edited **description**\n   - Nested item\n2. Verify\n\n---\n\n> ## Review\n>\n> Bring **notes**.\n>\n> ---\n>\n> | Result |\n> | --- |\n> | Pass |\n>\n> - Check the build\n>\n> ```js\n> const ready = true;\n> ```\n\n| Item | State |\n| --- | --- |\n| Build | [**Guide**](<https://example.org/guide)>) |\n\n![Build diagram](https://example.org/build.png)' }, $unset: { dueAt: '' } });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: expect.any(Number) });
-    expect(jiraWrites).toEqual([{ body: { fields: { summary: 'Edited title', description: 'h2. Notes\n\nUse \\[~reviewer\\].\n\nH~2~O and x^2^.\n\n# Edited *description*\n#* Nested item\n# Verify\n\n----\n\n{quote}\nh2. Review\n\nBring *notes*.\n\n----\n\n||Result||\n|Pass|\n\n* Check the build\n\n{code:js}\nconst ready = true;\n{code}\n{quote}\n\n||Item||State||\n|Build|[Guide|https://example.org/guide)]|', duedate: null, customfield_100: 0 } }, authorization: 'Bearer fixture' }]);
+    expect(jiraWrites).toEqual([{ body: { fields: { summary: 'Edited title', description: 'h2. Notes\n\nUse \\[~reviewer\\].\n\nH~2~O and x^2^.\n\nGrade *A*, -B-, +C+. Path C:&#92;Build&#92;Logs. Use *{{--help}}*.\n\n# Edited *description*\n#* Nested item\n# Verify\n\n----\n\n{quote}\nh2. Review\n\nBring *notes*.\n\n----\n\n||Result||\n|Pass|\n\n* Check the build\n\n{code:js}\nconst ready = true;\n{code}\n{quote}\n\n||Item||State||\n|Build|[*Guide*|https://example.org/guide)]|\n\n!https://example.org/build.png|alt=Build diagram!', duedate: null, customfield_100: 0 } }, authorization: 'Bearer fixture' }]);
     expect(db.findOne('cards', { _id: card._id })).toMatchObject({
       title: '[JIRAWB-1] Edited title', syncLastSource: { title: '[JIRAWB-1] Edited title', dueDate: '', estimate: 0 },
     });
@@ -1476,9 +1984,12 @@ test('OpenProject List Sync mirrors observed versions and OpenProject labels', a
 test('Jira List Sync writes label deltas and preserves edits through retries', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   const local = { _id: db.uid('jira-write-label'), name: 'local-addition', color: 'blue' };
-  db.updateOne('boards', { _id: board.boardId }, { $push: { labels: local } });
+  const marker = { _id: db.uid('jira-field-marker'), name: 'component:UI', color: 'red' };
+  db.updateOne('boards', { _id: board.boardId }, { $push: { labels: { $each: [local, marker] } } });
   const card = () => db.findOne('cards', { listId, syncExternalId: 'LABELWRITE-1' });
-  const fixture = { remote: ['remove-me'], search: ['remove-me'], writes: [], reject: false };
+  const fixture = { remote: ['remove-me'], search: ['remove-me'], writes: [], reject: false, priority: { id: '1', name: 'High' }, options: {
+    components: [{ id: '3', name: 'Backend' }], fixVersions: [{ id: '5', name: 'Next', archived: true }], versions: [{ id: '7', name: '1.0' }],
+  } };
   jiraLabelWriteFixture = fixture;
   try {
     await loginWithToken(page, user.id, user.token);
@@ -1488,14 +1999,19 @@ test('Jira List Sync writes label deltas and preserves edits through retries', a
     await call(page, 'setListSyncSource', listId, config);
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
     const baseline = card().jiraLabelBaseline;
-    expect(baseline.remote).toEqual([{ id: card().labelIds[0], name: 'remove-me' }]);
-    db.updateOne('cards', { _id: card()._id }, { $set: { labelIds: [local._id] } });
+    const boardLabels = db.findOne('boards', { _id: board.boardId }).labels;
+    expect(boardLabels.filter(label => card().labelIds.includes(label._id)).map(label => label.name)).toEqual(
+      expect.arrayContaining(['remove-me', 'priority:High', 'component:Backend', 'version:Next', 'affects:1.0']));
+    expect(baseline.remote).toEqual([{ id: boardLabels.find(label => label.name === 'remove-me')._id, name: 'remove-me' }]);
+    const ordinaryId = baseline.remote[0].id;
+    const localIds = [...card().labelIds.filter(id => id !== ordinaryId), local._id, marker._id];
+    db.updateOne('cards', { _id: card()._id }, { $set: { labelIds: localIds } });
     fixture.remote.push('independent-remote');
 
     fixture.reject = true;
     await call(page, 'syncListNow', listId);
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('HTTP 409');
-    expect(card().labelIds).toEqual([local._id]);
+    expect(card().labelIds).toEqual(localIds);
     expect(card().jiraLabelBaseline).toEqual(baseline);
 
     fixture.reject = false;
@@ -1516,6 +2032,37 @@ test('Jira List Sync writes label deltas and preserves edits through retries', a
     expect(fixture.writes).toHaveLength(2);
     expect(card().jiraLabelBaseline.since).not.toEqual(firstWindow);
     expect(card().jiraLabelBaseline.remote.map(label => label.name)).toEqual(fixture.remote);
+    const low = { _id: db.uid('jira-low-priority'), name: 'priority:Low', color: 'blue' };
+    db.updateOne('boards', { _id: board.boardId }, { $push: { labels: low } });
+    const highId = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === 'priority:High')._id;
+    db.updateOne('cards', { _id: card()._id }, { $set: { labelIds: [...card().labelIds.filter(id => id !== highId), low._id] } });
+    await call(page, 'syncListNow', listId);
+    expect(fixture.writes.at(-1)).toEqual({ fields: { priority: { id: '2' } } });
+    expect(card().jiraLabelBaseline.priorityId).toBe('2');
+    fixture.priorityRequired = false;
+    db.updateOne('cards', { _id: card()._id }, { $pull: { labelIds: low._id } });
+    await call(page, 'syncListNow', listId);
+    expect(fixture.writes.at(-1)).toEqual({ fields: { priority: null } });
+    expect(card().jiraLabelBaseline.priorityId).toBe('none');
+    db.updateOne('cards', { _id: card()._id }, { $addToSet: { labelIds: marker._id } });
+    await call(page, 'setListSyncSource', listId, { ...config, fields: ['title'] });
+    await call(page, 'setListSyncSource', listId, config);
+    await call(page, 'syncListNow', listId);
+    expect(card().jiraLabelBaseline.localIds).toContain(marker._id);
+    const replacements = ['component:Frontend', 'version:Later', 'affects:2.0'].map(name =>
+      ({ _id: db.uid('jira-option-marker'), name, color: 'blue' }));
+    db.updateOne('boards', { _id: board.boardId }, { $push: { labels: { $each: replacements } } });
+    const replaced = new Set(db.findOne('boards', { _id: board.boardId }).labels
+      .filter(label => ['component:Backend', 'affects:1.0'].includes(label.name)).map(label => label._id));
+    db.updateOne('cards', { _id: card()._id }, { $set: { labelIds: [
+      ...card().labelIds.filter(id => !replaced.has(id)), ...replacements.map(label => label._id),
+    ] } });
+    await call(page, 'syncListNow', listId);
+    expect(fixture.writes.at(-1)).toEqual({ fields: {
+      components: [{ id: '4' }], fixVersions: [{ id: '5' }, { id: '6' }], versions: [{ id: '8' }],
+    } });
+    expect(card().jiraLabelBaseline.optionIds).toEqual({ components: ['4'], fixVersions: ['5', '6'], versions: ['8'] });
+    expect(card().labelIds).toContain(marker._id);
   } finally {
     jiraLabelWriteFixture = undefined;
     db.deleteMany('listSyncCredentials', { listId });
@@ -2969,6 +3516,29 @@ test('List Sync provider capabilities control project lookup and write-back choi
   const writeBack = page.locator('[data-operation="writeBack"]');
   const url = page.locator('.js-list-sync-url');
 
+  await provider.selectOption('notionapi');
+  const notionDependencies = page.locator('.js-toggle-sync-field[data-field="dependencies"]');
+  await notionDependencies.click();
+  await expect(notionDependencies.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  const notionLabels = page.locator('.js-toggle-sync-field[data-field="labels"]');
+  await notionLabels.click();
+  await expect(notionLabels.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  await page.locator('.js-toggle-sync-field[data-field="estimate"]').click();
+  await expect(page.locator('.js-list-sync-estimate-field')).toBeVisible();
+  const notionSpent = page.locator('.js-toggle-sync-field[data-field="spentTime"]');
+  await expect(notionSpent).toBeVisible();
+  await notionSpent.click();
+  await expect(notionSpent.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  await expect(page.locator('[data-field="notionPeople"]')).toContainText('Members');
+  const notionCompletion = page.locator('.js-toggle-sync-field[data-field="dueComplete"]');
+  await expect(notionCompletion).toBeVisible();
+  await notionCompletion.click();
+  await expect(notionCompletion.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  await expect(page.locator('.js-toggle-sync-field[data-field="startDate"]')).toBeVisible();
+  const notionDue = page.locator('.js-toggle-sync-field[data-field="dueDate"]');
+  await notionDue.click();
+  await expect(notionDue.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+
   await provider.selectOption({ label: 'GitHub' });
   await expect(lookup).toHaveCount(0);
   await expect(writeBack).toHaveCount(0);
@@ -2987,4 +3557,93 @@ test('List Sync provider capabilities control project lookup and write-back choi
   await provider.selectOption({ label: 'KanbanFlow' });
   await expect(lookup).toBeVisible();
   await expect(writeBack).toHaveCount(0);
+
+  await provider.selectOption({ label: 'Notion (API)' });
+  await expect(lookup).toBeVisible();
+  const description = page.locator('.js-toggle-sync-field[data-field="description"]');
+  await expect(description).toBeVisible();
+  const checkbox = description.locator('.materialCheckBox');
+  const wasChecked = (await checkbox.getAttribute('class')).includes('is-checked');
+  await description.click();
+  if (wasChecked) await expect(checkbox).not.toHaveClass(/is-checked/);
+  else await expect(checkbox).toHaveClass(/is-checked/);
+  await expect(url).toHaveCount(0);
+  const labels = page.locator('.js-toggle-sync-field[data-field="labels"]');
+  await expect(labels).toBeVisible();
+  await labels.click();
+  await expect(labels.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  await expect(page.locator('.js-toggle-sync-field[data-field="startDate"]')).toBeVisible();
+  await expect(page.locator('.js-toggle-sync-field[data-field="dueDate"]')).toBeVisible();
+  const dependencies = page.locator('.js-toggle-sync-field[data-field="dependencies"]');
+  await expect(dependencies).toBeVisible();
+  await dependencies.click();
+  await expect(dependencies.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  const completion = page.locator('.js-toggle-sync-field[data-field="dueComplete"]');
+  await expect(completion).toBeVisible();
+  await completion.click();
+  await expect(completion.locator('.materialCheckBox')).toHaveClass(/is-checked/);
+  await expect(writeBack).toHaveCount(0);
+});
+
+test('Taiga List Sync looks up a project and updates cards and their parent links', async ({ boardPage: page, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  taigaStoryTitle = 'Taiga story';
+  taigaTaskParent = 11;
+  taigaFile = { id: 8, project: 7, object_id: 11, name: 'seal.txt', modified_date: '2026-11-30T12:00:00Z' };
+  taigaFileError = false;
+  taigaHistory = [{ id: '00aa1234-1234-1234-1234-123456789abc', comment: 'Synced Taiga note',
+    user: { username: 'ann', name: 'Ann' }, created_at: '2026-11-30T12:00:00Z' }];
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  await openSync(page, listId);
+  await page.locator('.js-list-sync-type').selectOption({ label: 'Taiga' });
+  await page.locator('.js-list-sync-url').fill(`${base}/taiga`);
+  await page.locator('.js-list-sync-token').fill('taiga-fixture');
+  await page.locator('.js-list-sync-find').click();
+  await expect(page.locator('.js-list-sync-found option', { hasText: 'Taiga fixture' })).toHaveCount(1);
+  await page.locator('.js-list-sync-found').selectOption('7');
+  const subtasks = page.locator('.js-toggle-sync-field[data-field="subtasks"]');
+  if (await subtasks.locator('.is-checked').count() === 0) await subtasks.click();
+  await page.locator('.js-toggle-sync-field[data-field="comments"]').click();
+  await page.locator('.js-toggle-sync-field[data-field="attachments"]').click();
+  await page.locator('.js-list-sync-save').click();
+  await expect.poll(() => db.findOne('lists', { _id: listId })?.syncSource?.projectKey).toBe('7');
+  expect(JSON.stringify(db.findOne('lists', { _id: listId }))).not.toContain('taiga-fixture');
+
+  expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 2 });
+  await expect(page.locator('.minicard-title', { hasText: 'Taiga story' })).toBeVisible();
+  const story = db.findOne('cards', { listId, syncExternalId: 'us-1' });
+  const task = db.findOne('cards', { listId, syncExternalId: 'task-2' });
+  expect(task.parentId).toBe(story._id);
+  const comments = () => db.find('card_comments', { cardId: story._id });
+  expect(comments().map(comment => comment.text)).toEqual(['Ann: Synced Taiga note']);
+  const commentId = comments()[0]._id;
+  const attachments = () => db.find('attachments', { 'meta.cardId': story._id, deletedAt: { $exists: false } });
+  expect(attachments()).toMatchObject([{ name: 'seal.txt', meta: { syncUrl: 'userstories/attachments/8' } }]);
+  taigaHistory[0].comment = 'Edited Taiga note';
+
+  taigaStoryTitle = 'Revised Taiga story';
+  taigaTaskParent = null;
+  expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 0, updated: 1 });
+  await expect(page.locator('.minicard-title', { hasText: 'Revised Taiga story' })).toBeVisible();
+  expect(db.findOne('cards', { _id: task._id }).parentId).toBeFalsy();
+  expect(comments()).toMatchObject([{ _id: commentId, text: 'Ann: Edited Taiga note' }]);
+  taigaHistory[0].delete_comment_date = '2026-11-30T14:00:00Z';
+  await call(page, 'syncListNow', listId);
+  expect(comments()).toEqual([]);
+  expect(attachments()).toHaveLength(1);
+  const old = attachments()[0];
+  const localId = 'taiga-local-attachment';
+  db.insertOne('attachments', { _id: localId, name: 'local.txt', meta: { cardId: story._id, boardId: board.boardId } });
+  taigaFile.name = 'revised-seal.txt';
+  taigaFile.modified_date = '2026-11-30T13:00:00Z';
+  taigaFileError = true;
+  await call(page, 'syncListNow', listId);
+  expect(attachments().map(file => file.name).sort()).toEqual(['local.txt', 'seal.txt']);
+  taigaFileError = false;
+  await call(page, 'syncListNow', listId);
+  expect(attachments().map(file => file.name).sort()).toEqual(['local.txt', 'revised-seal.txt']);
+  expect(db.findOne('attachments', { _id: old._id }).deletedAt).toBeTruthy();
+  taigaFile = null;
+  await call(page, 'syncListNow', listId);
+  expect(attachments().map(file => file._id)).toEqual([localId]);
 });

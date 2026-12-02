@@ -103,6 +103,9 @@ WebApp.handlers.use(function parseBearerToken(req, res, next) {
 // 4. User authentication (replaces communitypackages:authenticate-user-by-token)
 // ---------------------------------------------------------------------------
 WebApp.handlers.use(async function authenticateByToken(req, res, next) {
+  if (isApiPath(req.url) && typeof req.authToken === 'string' && req.authToken.startsWith('wkp_')) {
+    return require('/server/personalApiTokens').authenticatePersonalApiToken(req, res, next);
+  }
   if (req.authToken) {
     try {
       const user = await require('/server/lib/activeUser').activeUserByToken(req.authToken, 'apiMiddleware', req);
@@ -249,7 +252,7 @@ function writeJsonResult(res, options) {
 // promise rejection. This app turns one of those into a full process crash - the
 // note in server/ldapGroupSync.js explains why - so a single crafted request could
 // take the server down for everyone. Every route body wrapped in this answers with a
-// 500 instead. Only the registered route pattern and a fixed error category
+// 500 for unexpected failures. Only the registered route pattern and a fixed error category
 // are folded into API Problems; concrete requests and exception text are secret.
 //
 // The guards inside the handlers are still the real fix; this is the net under them,
@@ -259,6 +262,17 @@ function safeRoute(handler) {
     try {
       return await handler.call(this, req, res, ...rest);
     } catch (error) {
+      let forbidden = false;
+      try { forbidden = error instanceof Meteor.Error && error.error === 'not-authorized'; }
+      catch (_) { /* A thrown value need not be a normal Error object. */ }
+      if (forbidden && !res.headersSent) {
+        try {
+          sendJsonResult(res, { code: 403, data: { error: 'Forbidden' } });
+        } catch (_) {
+          // The client may have closed the connection.
+        }
+        return undefined;
+      }
       try { require('/server/lib/apiFailureLog').recordApiFailure(req, error); }
       catch (_) { /* Logging is best effort and must never prevent the response. */ }
       try {

@@ -300,7 +300,7 @@ Settings.attachSchema(
       blackbox: true,
     },
     // #6837: feature profiles - [{ _id, name, hidden: [featureKey], teamIds,
-    // orgIds }], written only by saveFeatureProfiles (models/lib/featureProfiles.js).
+    // orgIds, boardTemplateId? }], written only by saveFeatureProfiles.
     featureProfiles: {
       type: Array,
       optional: true,
@@ -426,6 +426,8 @@ Settings.attachSchema(
       allowedValues: ['YYYY-MM-DD', 'DD-MM-YYYY', 'MM-DD-YYYY',
       'YYYY-MM-DD-date-only', 'DD-MM-YYYY-date-only', 'MM-DD-YYYY-date-only'],
     },
+    showCardAvatarFullNames: { type: Boolean, optional: true },
+    showMinicardAvatarFullNames: { type: Boolean, optional: true },
     hideBoardMemberList: {
       type: Boolean,
       optional: true,
@@ -502,6 +504,7 @@ Settings.attachSchema(
     // imports/i18n/lib/visibilityDesc.js. Set by an admin who wants "Public" to
     // mean something else on their instance, e.g. "public within our
     // organization" rather than public on the internet (issue #4421).
+    commentEditorHints: { type: Object, optional: true, blackbox: true },
     customPrivateBoardDesc: {
       type: String,
       optional: true,

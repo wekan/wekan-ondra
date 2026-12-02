@@ -157,6 +157,8 @@ Lists.attachSchema(
        */
       type: String,
     },
+    entryRequirements: { type: Array, optional: true, maxCount: 100 },
+    'entryRequirements.$': { type: String },
     swimlaneId: {
       /**
        * the swimlane associated to this list. Optional for backward compatibility
@@ -412,6 +414,7 @@ Lists.attachSchema(
       optional: true,
       defaultValue: true,
     },
+    'syncSource.notionBodyAfter': { type: String, optional: true, max: 36 },
     'syncSource.lastSyncedAt': {
       type: Date,
       optional: true,

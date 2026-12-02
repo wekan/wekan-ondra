@@ -1,3 +1,4 @@
+import { notionBulkCheckpointId, readNotionBulkCheckpoint, writeNotionBulkCheckpoint } from '/server/lib/notionBodyCheckpoints';
 // Import from a service's API (models/lib/apiImportServices.js): the import
 // page asks what can be imported, then fetches the chosen one; the JSON it
 // gets back is imported like a pasted export, through importBoard. The
@@ -7,13 +8,15 @@ import { Meteor } from 'meteor/meteor';
 import { check, Match } from 'meteor/check';
 import { DDPRateLimiter } from 'meteor/ddp-rate-limiter';
 import { assertImportEnabled } from '/models/lib/importExportSecurity';
+import { fetchNotionImportBatches } from '/models/lib/notionImportBatches';
 import { pruneImportDocument } from '/models/lib/importParts';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { Exporter } from '/models/exporter';
 import { externalExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled } from '/models/lib/importExportSecurity';
-import { createOpenProjectWorkPackages } from '/models/lib/openProjectApiExport';
+import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } from '/models/lib/openProjectApiExport';
+import { createJiraIssues } from '/models/lib/jiraApiExport';
 import { secureTransfer } from '/server/lib/secureTransfer';
 import * as planka from '/models/lib/apiImport/planka';
 import * as mstodo from '/models/lib/apiImport/mstodo';
@@ -31,11 +34,15 @@ import * as todoistapi from '/models/lib/apiImport/todoistapi';
 import * as linearapi from '/models/lib/apiImport/linearapi';
 import * as clickupapi from '/models/lib/apiImport/clickupapi';
 import * as asana from '/models/lib/apiImport/asana';
+import * as mondayapi from '/models/lib/apiImport/mondayapi';
+import * as wrikeapi from '/models/lib/apiImport/wrikeapi';
 import * as redmineapi from '/models/lib/apiImport/redmineapi';
+import * as notionapi from '/models/lib/apiImport/notionapi';
+import * as taiga from '/models/lib/apiImport/taiga';
 
-const { apiImportService, boardApiImportService, cleanApiImportCredentials } = require('/models/lib/apiImportServices');
+const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, asana, clickupapi, linearapi, jira };
+const CLIENTS = { planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -51,11 +58,11 @@ async function prepare(userId, service, credentials) {
 // Only the message - origin and status - reaches the page.
 const failure = error => new Meteor.Error('api-import-failed', String((error && error.message) || error).slice(0, 300));
 
-async function prepareOpenProjectExport(userId, boardId, scope, credentials) {
+async function prepareScopedApiExport(userId, service, boardId, scope, credentials) {
   if (!userId) throw new Meteor.Error('error-notAuthorized');
   if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
-  await assertExportEnabled('export:openproject-api');
-  const cardScope = externalExportScope('openproject', scope);
+  await assertExportEnabled(`export:${service}-api`);
+  const cardScope = externalExportScope(service, scope);
   if (!cardScope || Object.keys(cardScope).length !== Object.keys(scope).length) {
     throw new Meteor.Error('invalid-export-scope');
   }
@@ -63,7 +70,7 @@ async function prepareOpenProjectExport(userId, boardId, scope, credentials) {
   const user = await ReactiveCache.getUser(userId);
   if (!user || !(await exporter.canExport(user))) throw new Meteor.Error('error-notAuthorized');
   try {
-    return { exporter, user, clean: cleanApiImportCredentials('openproject', credentials) };
+    return { exporter, user, clean: cleanApiImportCredentials(service, credentials) };
   } catch (error) {
     throw new Meteor.Error('api-import-credentials', error.message);
   }
@@ -101,10 +108,39 @@ Meteor.methods({
     const result = [];
     for (const id of new Set(ids)) {
       try {
-        const document = await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
+        let document;
+        let checkpointId;
+        if (service === 'notionapi') {
+          checkpointId = notionBulkCheckpointId(this.userId, id, fields, clean.token);
+          const progress = await readNotionBulkCheckpoint(checkpointId);
+          let lastCursor = progress?.cursor || '';
+          let complete = false;
+          let stalled = false;
+          let saved = false;
+          document = await fetchNotionImportBatches(cursor => CLIENTS[service].fetch(clean, id, apiImportRequest, fields,
+            { importBodyAfter: cursor }), 8, {
+            progress,
+            onProgress: async checkpoint => {
+              complete = checkpoint.cursor === null;
+              stalled = !complete && checkpoint.cursor === lastCursor;
+              lastCursor = checkpoint.cursor;
+              if (!complete) saved = await writeNotionBulkCheckpoint(checkpointId, checkpoint);
+            },
+          });
+          if (stalled || (!complete && saved)) {
+            result.push({ id, ok: false, error: 'history-request-retry' });
+            continue;
+          }
+        } else {
+          document = await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
+        }
         const boardId = await Meteor.callAsync('importBoard', pruneImportDocument(document, fields),
           { membersMapping: {}, membersMode, importFields: fields, attachmentAuth: clean, apiImportProject: id,
             ...(rememberSyncCredential ? { rememberSyncCredential } : {}) }, service, null);
+        if (boardId && checkpointId) {
+          // A cleanup error must not tell the client to retry a created board.
+          await writeNotionBulkCheckpoint(checkpointId, null).catch(() => undefined);
+        }
         result.push({ id, ok: Boolean(boardId), ...(boardId ? { boardId } : {}) });
       } catch (error) {
         // Return only an error code; request details can contain private data.
@@ -118,9 +154,25 @@ Meteor.methods({
     check(boardId, String);
     check(scope, Object);
     check(credentials, Match.Any);
-    const { clean } = await prepareOpenProjectExport(this.userId, boardId, scope, credentials);
+    const { clean } = await prepareScopedApiExport(this.userId, 'openproject', boardId, scope, credentials);
     try {
       return apiProjectChoices(await openproject.list(clean, apiImportRequest));
+    } catch (error) {
+      throw failure(error);
+    }
+  },
+
+  async apiExportListJira(boardId, scope, credentials, projectKey) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(projectKey, Match.Optional(String));
+    const { clean } = await prepareScopedApiExport(this.userId, 'jira', boardId, scope, credentials);
+    try {
+      const items = projectKey === undefined
+        ? await jira.list(clean, apiImportRequest)
+        : await jira.listCreateIssueTypes(clean, projectKey, apiImportRequest, true);
+      return apiProjectChoices(items).map((item, index) => items[index].subtask ? { ...item, subtask: true } : item);
     } catch (error) {
       throw failure(error);
     }
@@ -132,16 +184,25 @@ Meteor.methods({
     check(credentials, Match.Any);
     check(projectId, String);
     check(fields, Match.Optional([String]));
-    const { exporter, user, clean } = await prepareOpenProjectExport(this.userId, boardId, scope, credentials);
+    const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'openproject', boardId, scope, credentials);
     const includeDescription = !fields?.length || fields.includes('description');
     const includeDates = !fields?.length || fields.includes('dates');
+    const includeSubtasks = !fields?.length || fields.includes('subtasks');
+    const includeDependencies = !fields?.length || fields.includes('dependencies');
+    const workMappings = fields?.includes('custom-fields')
+      ? openProjectExportWorkFields(await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number' })) : new Map();
     const selector = await exporter._scopedCardSelector(boardId);
     const cards = await ReactiveCache.getCards(selector, {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
-        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}) },
+        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
+        ...(includeDependencies ? { cardDependencies: 1 } : {}), ...(workMappings.size ? { customFields: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
-    const records = cards.map(({ _id, title, description, startAt, dueAt }) => ({ cardId: _id, title, description, startAt, dueAt }));
+    const records = cards.map(card => ({
+      cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt,
+      parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
+      ...(workMappings.size ? { workFields: openProjectExportWorkValues(card, workMappings) } : {}),
+    }));
     await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
     const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:openproject-api' });
     try {
@@ -151,7 +212,51 @@ Meteor.methods({
     }
   },
 
-  async apiImportFetch(service, credentials, id, fields) {
+  async apiExportJira(boardId, scope, credentials, projectKey, issueTypeId, fields, subtaskTypeId) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(projectKey, String);
+    check(issueTypeId, String);
+    check(fields, Match.Optional([String]));
+    check(subtaskTypeId, Match.Optional(String));
+    const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'jira', boardId, scope, credentials);
+    const includeDescription = !fields?.length || fields.includes('description');
+    const includeDates = fields?.includes('dates');
+    const includeLabels = fields?.includes('labels');
+    const includeEstimates = fields?.includes('custom-fields');
+    const { jiraTimeTrackingExport } = require('/models/lib/jiraTimeTracking');
+    const timeFields = includeEstimates ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number', adminOnly: { $ne: true } }) : [];
+    const estimateSelection = new Set(['custom-fields']);
+    const includeDependencies = fields?.includes('dependencies');
+    const includeSubtasks = fields?.includes('subtasks');
+    const board = includeLabels ? await ReactiveCache.getBoard(boardId) : null;
+    const labelsById = new Map((board?.labels || []).map(({ _id, name }) => [_id, name]));
+    const cards = await ReactiveCache.getCards(await exporter._scopedCardSelector(boardId), {
+      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
+        ...(includeEstimates ? { customFields: 1 } : {}),
+        ...(includeDependencies ? { cardDependencies: 1 } : {}),
+        ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}) },
+      sort: { sort: 1, _id: 1 },
+    });
+    const records = cards.map(({ _id, title, description, startAt, dueAt, labelIds, customFields, cardDependencies, parentId, parentIds }) => ({
+      cardId: _id, title, description, startAt, dueAt, cardDependencies, parentId, parentIds,
+      ...(includeEstimates ? { timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection) } : {}),
+      labelNames: labelIds?.map(id => labelsById.get(id)).filter(name => typeof name === 'string'),
+    }));
+    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const safeRecords = secureTransfer(records, {
+      direction: 'export', source: 'export:jira-api', jiraCloud: jira.jiraApiClient(clean, apiImportRequest).cloud,
+    });
+    try {
+      return await createJiraIssues(clean, projectKey, issueTypeId, safeRecords, apiImportRequest, includeSubtasks ? subtaskTypeId : undefined);
+    } catch (error) {
+      throw new Meteor.Error('api-export-failed', error.message);
+    }
+  },
+
+  async apiImportFetch(service, credentials, id, fields, notionBodyAfter) {
     check(service, String);
     check(credentials, Match.Any);
     check(id, String);
@@ -159,9 +264,14 @@ Meteor.methods({
     const clean = await prepare(this.userId, service, credentials);
     // A List Sync source only (a Trello list): synced, never imported from here.
     if (!boardApiImportService(service)) throw new Meteor.Error('api-import-unknown-service');
+    check(notionBodyAfter, Match.Optional(String));
+    if (notionBodyAfter !== undefined && (service !== 'notionapi' ||
+        (notionBodyAfter !== '' && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(notionBodyAfter)))) {
+      throw new Meteor.Error('api-import-failed', 'Invalid Notion import cursor.');
+    }
     if (!id || id.length > MAX_ID_LENGTH) throw new Meteor.Error('api-import-failed', 'Choose what to import.');
     try {
-      return await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
+      return await CLIENTS[service].fetch(clean, id, apiImportRequest, fields, { importBodyAfter: notionBodyAfter });
     } catch (error) { throw failure(error); }
   },
 });
@@ -172,6 +282,6 @@ DDPRateLimiter.addRule({ type: 'method', name: name => ['apiImportList', 'apiImp
 
 DDPRateLimiter.addRule({ type: 'method', name: 'apiImportProjects', userId: id => Boolean(id) }, 2, 60000);
 
-DDPRateLimiter.addRule({ type: 'method', name: 'apiExportOpenProject', userId: id => Boolean(id) }, 2, 60000);
+DDPRateLimiter.addRule({ type: 'method', name: name => DIRECT_API_EXPORT_SERVICES.some(service => service.directExport.writeMethod === name), userId: id => Boolean(id) }, 2, 60000);
 
-DDPRateLimiter.addRule({ type: 'method', name: 'apiExportListOpenProject', userId: id => Boolean(id) }, 10, 60000);
+DDPRateLimiter.addRule({ type: 'method', name: name => DIRECT_API_EXPORT_SERVICES.some(service => service.directExport.listMethod === name), userId: id => Boolean(id) }, 10, 60000);

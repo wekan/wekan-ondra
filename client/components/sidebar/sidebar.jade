@@ -358,6 +358,9 @@ template(name="cardSettingsInline")
         i.fa(class="{{#if paneCollapsed}}fa-caret-right{{else}}fa-caret-down{{/if}}" aria-hidden="true")
       h3.card-settings-pane-title {{paneTitle}}
     .card-settings-pane-body.js-card-settings-pane-body(hidden=paneCollapsed)
+      label.card-settings-board-option
+        input.js-board-avatar-full-names(type="checkbox" checked=avatarFullNamesEnabled disabled="{{#unless canModifyBoard}}disabled{{/unless}}")
+        |  {{_ 'avatars'}} — {{_ 'fullname'}}
       .card-settings-inline-sections.js-card-settings-sections-sortable(data-side="{{showSide}}")
         each section in inlineSections
           +cardSettingsInlineSection(section=section side=showSide)
@@ -644,6 +647,19 @@ template(name="outgoingWebhooksPopup")
       textarea.js-outgoing-webhooks-title(rows="2" placeholder="{{_ 'webhook-title'}}" name="title")= title
       input.js-outgoing-webhooks-url(type="text" name="url" value=url aria-label="{{_ 'settings-group-url'}}")
       input.js-outgoing-webhooks-token(placeholder="{{_ 'webhook-token' }}" type="text" value=token name="token")
+      label
+        span {{_ 'email-bounces-provider-key'}}
+        input(type="password" name="signingSecret" autocomplete="new-password" maxlength="1024")
+      p.quiet {{_ 'cloud-secret-keep-blank'}}
+      label
+        input(type="checkbox" name="clearSigningSecret")
+        span {{_ 'email-to-card-clear-secret'}}
+      fieldset
+        legend {{_ 'filter'}}
+        each webhookChangedFieldOptions
+          label
+            input(type="checkbox" name="changedField" value=field checked=checked)
+            span {{_ labelKey}}
       select.js-outgoing-webhooks-type(name="type" aria-label="{{_ 'type'}}")
           each _type in types
               if($eq _type this.type)
@@ -673,6 +689,15 @@ template(name="outgoingWebhooksPopup")
     textarea.js-outgoing-webhooks-title(rows="2" placeholder="{{_ 'webhook-title'}}" name="title")
     input.js-outgoing-webhooks-url(placeholder="{{_ 'settings-group-url' }}" type="text" name="url")
     input.js-outgoing-webhooks-token(placeholder="{{_ 'webhook-token' }}" type="text" name="token")
+    label
+      span {{_ 'email-bounces-provider-key'}}
+      input(type="password" name="signingSecret" autocomplete="new-password" maxlength="1024")
+    fieldset
+      legend {{_ 'filter'}}
+      each webhookChangedFieldOptions
+        label
+          input(type="checkbox" name="changedField" value=field checked=checked)
+          span {{_ labelKey}}
     select.js-outgoing-webhooks-type(name="type" aria-label="{{_ 'type'}}")
         each _type in types
             option(value=_type) {{_ _type}}

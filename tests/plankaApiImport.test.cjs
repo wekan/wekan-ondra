@@ -314,6 +314,179 @@ async function main() {
     assert.doesNotMatch(reasons, /stopwatch/);
   });
 
+  await test('List Sync keeps stable comment IDs and only requests comments when selected', async () => {
+    const { fetchForSync } = await import('../models/lib/apiImport/planka.js');
+    const { parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+    const { calls, request } = fakePlanka();
+    const base = await fetchForSync(credentials, '1', request, ['title']);
+    assert.equal(base.comments, undefined);
+    assert.ok(!calls.some(call => call.url.includes('/comments')));
+    const raw = await fetchForSync(credentials, '1', request, ['comments']);
+    assert.deepEqual(raw.comments.c2, []);
+    const task = parsePlankaApi(raw).tasks.find(item => item.externalId === 'c1');
+    assert.equal(task.comments.length, 51);
+    assert.equal(task.comments[0].externalId, 'planka:k100');
+    const incomplete = await fetchForSync(credentials, '1', async (url, opts) =>
+      url.includes('/comments?') ? {} : request(url, opts), ['comments']);
+    assert.equal(Object.hasOwn(incomplete.comments, 'c1'), false);
+  });
+
+  await test('Planka sends comments only after checking the current remote card and local edit', async () => {
+    const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+    const card = { id: '90', boardId: '77', listId: 'list' };
+    const seen = [];
+    let comment = { id: '121', text: 'Ready' };
+    const request = async (url, opts) => {
+      const path = new URL(url).pathname.replace('/planka', '');
+      seen.push([path, opts.method]);
+      if (path === '/api/access-tokens') return { item: 'token' };
+      if (path === '/api/access-tokens/me') return {};
+      if (path === '/api/boards/77') return { item: { id: '77' }, included: { cards: [card] } };
+      if (path === '/api/cards/90') return { item: card };
+      if (path === '/api/comments/121' && opts.method === 'DELETE') {
+        const removed = comment;
+        comment = null;
+        return { item: removed };
+      }
+      if (path === '/api/comments/121') {
+        assert.equal(opts.method, 'PATCH');
+        assert.deepEqual(opts.body, { text: 'Updated' });
+        comment = { ...comment, text: opts.body.text };
+        return { item: comment };
+      }
+      if (path === '/api/cards/90/comments' && opts.method === 'GET') return { items: comment ? [comment] : [] };
+      assert.equal(path, '/api/cards/90/comments');
+      assert.deepEqual(opts.body, { text: 'Ready' });
+      return { item: { id: '121' } };
+    };
+    await writeCardChanges(credentials, '77', request, () => [], async (targets, send, edit, remove) => {
+      assert.ok(targets.has('90'));
+      assert.equal(await send('90', { text: 'Stale' }, async () => false), null);
+      assert.equal(await send('90', { text: 'Ready' }, async () => true), 'planka:121');
+      assert.equal(await edit('90', 'planka:121', 'Another baseline', 'Must not write', async () => true), false);
+      assert.equal(await edit('90', 'planka:121', 'Ready', 'Updated', async () => true), true);
+      assert.equal(await edit('90', 'planka:121', 'Ready', 'Updated', async () => true), true);
+      assert.equal(await remove('90', 'planka:121', text => text === 'Ready', async () => true), false);
+      assert.equal(await remove('90', 'planka:121', text => text === 'Updated', async () => false), false);
+      assert.equal(await remove('90', 'planka:121', text => text === 'Updated', async () => true), true);
+      assert.equal(await remove('90', 'planka:121', () => false, async () => true), true);
+    });
+    assert.equal(seen.filter(([path, method]) => path.endsWith('/comments') && method === 'POST').length, 1);
+    assert.equal(seen.filter(([, method]) => method === 'PATCH').length, 1);
+    assert.equal(seen.filter(([path, method]) => path === '/api/comments/121' && method === 'DELETE').length, 1);
+  });
+
+  await test('Planka checklist identities survive renames, and v1 tasks have a stable group', async () => {
+    const { addPlankaSyncChecklists } = await import('../models/lib/plankaApiFormat.js');
+    const sync = board => addPlankaSyncChecklists(board, [{ externalId: 'c1' }])[0].plankaChecklists;
+    const board = v2Board();
+    assert.deepEqual(sync(board).map(list => [list.externalId, list.items.map(task => task.externalId)]),
+      [['tl0', ['t3']], ['tl1', ['t1', 't2']]]);
+    board.included.taskLists.find(list => list.id === 'tl1').name = 'Renamed';
+    assert.equal(sync(board)[1].externalId, 'tl1');
+    assert.equal(sync(board)[1].title, 'Renamed');
+    assert.equal(sync(v1Board())[0].externalId, 'legacy:tasks');
+    const complete = value => addPlankaSyncChecklists(value, [{ externalId: 'c1' }])[0].plankaChecklistsComplete;
+    assert.equal(complete(board), true);
+    assert.equal(complete(v1Board()), false);
+    board.included.tasks.push(null);
+    assert.equal(complete(board), false);
+    assert.deepEqual(sync({ included: { taskLists: [], tasks: [] } }), []);
+    assert.equal(complete({ included: { taskLists: [], tasks: [] } }), true);
+    assert.equal(complete({ included: { tasks: [] } }), false);
+  });
+
+  await test('Planka checklist updates check the current board and skip a duplicated or relinked task', async () => {
+    const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+    const card = { id: '90', listId: '81' };
+    const list = { id: '11', cardId: '90', name: 'Review' };
+    const task = { id: '22', taskListId: '11', name: 'Inspect', isCompleted: false };
+    let tasks = [task];
+    const patches = [];
+    const request = async (url, opts) => {
+      const path = new URL(url).pathname.replace('/planka', '');
+      if (path === '/api/access-tokens') return { item: 'token' };
+      if (path === '/api/access-tokens/me') return {};
+      if (path === '/api/boards/77') return { item: { id: '77' }, included: { cards: [card], taskLists: [list], tasks } };
+      patches.push([path, opts.method, opts.body]);
+      return { item: { ...task, ...opts.body } };
+    };
+    await writeCardChanges(credentials, '77', request, () => [], undefined, async (board, patch) => {
+      const change = { cardId: '90', listId: '11', taskId: '22', values: { isCompleted: true }, previous: { isCompleted: false } };
+      tasks = [task, { ...task }];
+      assert.equal(await patch(change, async () => true), false);
+      tasks = [{ ...task, taskListId: '12' }];
+      assert.equal(await patch(change, async () => true), false);
+      tasks = [task];
+      assert.equal(await patch(change, async () => false), false);
+      assert.equal(await patch(change, async () => true), true);
+    });
+    assert.deepEqual(patches, [['/api/tasks/22', 'PATCH', { isCompleted: true }]]);
+  });
+
+  await test('Planka checklist creation checks the current parent and acknowledges the created ID', async () => {
+    const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+    const card = { id: '90', listId: '81' };
+    const list = { id: '11', cardId: '90', name: 'Existing', position: 100 };
+    const posts = [];
+    let listId = '81';
+    let validParent = true;
+    const request = async (url, opts) => {
+      const path = new URL(url).pathname.replace('/planka', '');
+      if (path === '/api/access-tokens') return { item: 'token' };
+      if (path === '/api/access-tokens/me') return {};
+      if (path === '/api/boards/77') return { item: { id: '77' },
+        included: { cards: [{ ...card, listId }], taskLists: [list], tasks: [] } };
+      posts.push([path, opts.method, opts.body]);
+      return { item: { id: '22', taskListId: validParent ? '11' : '12', ...opts.body } };
+    };
+    await writeCardChanges(credentials, '77', request, () => [], undefined, async (board, patch, create) => {
+      const change = { cardId: '90', listId: '11', values: { name: 'New task', isCompleted: true } };
+      const mustNotReserve = () => assert.fail('must not reserve a POST on a moved card');
+      listId = '82';
+      assert.equal(await create(change, mustNotReserve), undefined);
+      listId = '81';
+      assert.equal(await create(change, () => false), undefined);
+      assert.equal(await create(change, () => true), '22');
+      validParent = false;
+      await assert.rejects(() => create(change, () => true), /did not confirm the checklist creation/);
+    });
+    const post = ['/api/task-lists/11/tasks', 'POST', { name: 'New task', isCompleted: true, position: 65536 }];
+    assert.deepEqual(posts, [post, post]);
+  });
+
+  await test('Planka checklist deletion compares the full list and respects a moved or linked task', async () => {
+    const { writeCardChanges } = await import('../models/lib/apiImport/planka.js');
+    const card = { id: '90', listId: '81' };
+    const list = { id: '11', cardId: '90', name: 'Existing', position: 100 };
+    const task = { id: '22', taskListId: '11', name: 'Check', isCompleted: false };
+    const deletions = [];
+    let tasks = [task];
+    const request = async (url, opts) => {
+      const path = new URL(url).pathname.replace('/planka', '');
+      if (path === '/api/access-tokens') return { item: 'token' };
+      if (path === '/api/access-tokens/me') return {};
+      if (path === '/api/boards/77') return { item: { id: '77' },
+        included: { cards: [card], taskLists: [list], tasks } };
+      deletions.push([path, opts.method]);
+      return { item: list };
+    };
+    await writeCardChanges(credentials, '77', request, () => [], undefined, async (board, patch, create, remove) => {
+      const target = { cardId: '90', listId: '11' };
+      const unchanged = (title, items) => JSON.stringify([title, items]) === JSON.stringify(['Existing', [['22', 'Check', false]]]);
+      assert.equal(await remove(target, unchanged, () => false), false);
+      tasks = [task, { ...task, id: '23' }];
+      assert.equal(await remove(target, unchanged, () => true), false);
+      tasks = [{ ...task, linkedCardId: '91' }];
+      assert.equal(await remove(target, unchanged, () => true), false);
+      tasks = [{ ...task, taskListId: '12' }];
+      assert.equal(await remove({ ...target, taskId: '22' }, () => true, () => true), false);
+      tasks = [task];
+      assert.equal(await remove(target, unchanged, () => true), true);
+    });
+    assert.deepEqual(deletions, [['/api/task-lists/11', 'DELETE']]);
+  });
+
   console.log(`\nplankaApiImport: ${passed} checks passed`);
 }
 

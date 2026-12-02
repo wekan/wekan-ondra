@@ -1,12 +1,15 @@
 'use strict';
 
+const { jiraAdfDateIso, jiraAdfStatusAttributes, jiraAdfMentionAttributes, jiraAdfMentionFallback, jiraAdfEmojiAttributes, jiraAdfExpandTitle } = require('./jiraWikiMarkup');
 const MarkdownItModule = require('markdown-it');
 const MarkdownIt = MarkdownItModule.default || MarkdownItModule;
 const parser = new MarkdownIt({ html: true, breaks: true });
 const markTypes = { strong: 'strong', em: 'em', s: 'strike', link: 'link' };
 const quoteBlocks = ['paragraph', 'bulletList', 'orderedList', 'codeBlock'];
+const expandBlocks = [...quoteBlocks, 'heading', 'rule', 'table'];
 const wikiQuoteBlocks = [...quoteBlocks, 'heading', 'rule', 'table'];
 const listItemBlocks = ['paragraph', 'bulletList', 'orderedList', 'codeBlock'];
+const textColorHex = /^#[a-f0-9]{6}$/i;
 const safeLanguage = /^[a-z0-9_+.#-]{1,32}$/i;
 
 function supportedListItem(blocks, wiki = false) {
@@ -29,13 +32,24 @@ function supportedLinkTitle(title) {
 
 // Replacing a structured description with only its readable text would lose
 // information from Jira, even when the readable text matches the baseline.
-function assertEditableAdf(value) {
+function assertEditableAdf(value, inlineCards) {
   if (value === null) return;
   if (value?.type !== 'doc' || value.version !== 1 || !Array.isArray(value.content)) unsupported();
-  for (const block of value.content) assertEditableBlock(block);
+  for (const block of value.content) {
+    if (block?.type !== 'expand') {
+      assertEditableBlock(block, inlineCards);
+      continue;
+    }
+    const attrs = block.attrs;
+    if (!attrs || block.marks?.length || Object.keys(attrs).some(key => key !== 'title') ||
+        (Object.hasOwn(attrs, 'title') && jiraAdfExpandTitle(attrs) === undefined) ||
+        !Array.isArray(block.content) || !block.content.length ||
+        block.content.some(child => !expandBlocks.includes(child?.type))) unsupported();
+    for (const child of block.content) assertEditableBlock(child, inlineCards);
+  }
 }
 
-function assertEditableTable(table) {
+function assertEditableTable(table, inlineCards) {
   const defaults = { isNumberColumnEnabled: false, layout: 'default', displayMode: 'default' };
   if (table.marks || !Array.isArray(table.content) || !table.content.length ||
       Object.entries(table.attrs || {}).some(([key, value]) => defaults[key] !== value)) unsupported();
@@ -48,21 +62,34 @@ function assertEditableTable(table) {
       if (cell?.type !== (index === 0 ? 'tableHeader' : 'tableCell') || cell.marks ||
           Object.entries(cell.attrs || {}).some(([key, value]) =>
             !(['rowspan', 'colspan'].includes(key) && value === 1)) ||
-          !Array.isArray(cell.content) || cell.content.length !== 1 || cell.content[0]?.type !== 'paragraph') unsupported();
-      assertEditableBlock(cell.content[0]);
+          !Array.isArray(cell.content) || !cell.content.length) unsupported();
+      const hasExpand = cell.content.some(block => block?.type === 'nestedExpand');
+      if (!hasExpand && (cell.content.length !== 1 || cell.content[0]?.type !== 'paragraph')) unsupported();
+      for (const block of cell.content) {
+        if (block?.type === 'nestedExpand') {
+          if (!block.attrs || block.marks?.length || Object.keys(block.attrs).some(key => key !== 'title') ||
+              (Object.hasOwn(block.attrs, 'title') && jiraAdfExpandTitle(block.attrs) === undefined) ||
+              !Array.isArray(block.content) || !block.content.length ||
+              block.content.some(child => !['paragraph', 'heading'].includes(child?.type))) unsupported();
+          for (const child of block.content) assertEditableBlock(child, inlineCards);
+        } else {
+          if (block?.type !== 'paragraph') unsupported();
+          assertEditableBlock(block, inlineCards);
+        }
+      }
     }
   });
 }
 
-function assertEditableBlock(block) {
+function assertEditableBlock(block, inlineCards) {
   if (block?.type === 'table') {
-    assertEditableTable(block);
+    assertEditableTable(block, inlineCards);
   } else if (block?.type === 'rule') {
     if (block.attrs || block.marks || block.content) unsupported();
   } else if (block?.type === 'blockquote') {
     if (!Array.isArray(block.content) || !block.content.length || block.attrs || block.marks?.length ||
         block.content.some(child => !quoteBlocks.includes(child?.type))) unsupported();
-    for (const child of block.content) assertEditableBlock(child);
+    for (const child of block.content) assertEditableBlock(child, inlineCards);
   } else if (['bulletList', 'orderedList'].includes(block?.type)) {
     if (!Array.isArray(block.content) || !block.content.length || block.marks?.length ||
         Object.keys(block.attrs || {}).some(attr => block.type !== 'orderedList' || attr !== 'order') ||
@@ -70,7 +97,7 @@ function assertEditableBlock(block) {
     for (const item of block.content) {
       if (item?.type !== 'listItem' || item.attrs || item.marks?.length ||
           !supportedListItem(item.content)) unsupported();
-      for (const child of item.content) assertEditableBlock(child);
+      for (const child of item.content) assertEditableBlock(child, inlineCards);
     }
   } else {
     if (!['paragraph', 'heading', 'codeBlock'].includes(block?.type) ||
@@ -80,10 +107,40 @@ function assertEditableBlock(block) {
     if (block.type === 'heading' && (!Number.isInteger(block.attrs?.level) || block.attrs.level < 1 || block.attrs.level > 6)) unsupported();
     if (block.type === 'codeBlock' && block.attrs?.language && !safeLanguage.test(block.attrs.language)) unsupported();
     for (const node of block.content || []) {
+      if (node?.type === 'emoji') {
+        if (block.type === 'codeBlock' || node.marks || node.content || !jiraAdfEmojiAttributes(node.attrs)) unsupported();
+        continue;
+      }
+      if (node?.type === 'mention') {
+        if (block.type === 'codeBlock' || node.marks || node.content || !jiraAdfMentionAttributes(node.attrs)) unsupported();
+        continue;
+      }
+      if (node?.type === 'status') {
+        if (block.type === 'codeBlock' || node.marks || node.content || !jiraAdfStatusAttributes(node.attrs)) unsupported();
+        continue;
+      }
+      if (node?.type === 'date') {
+        if (block.type === 'codeBlock' || node.marks || node.content ||
+            !jiraAdfDateIso(node.attrs?.timestamp) || Object.keys(node.attrs).length !== 1) unsupported();
+        continue;
+      }
+      if (node?.type === 'inlineCard') {
+        const url = node.attrs?.url;
+        if (!inlineCards || block.type === 'codeBlock' || node.marks || node.content ||
+            !supportedLink(url) || !/^https?:/i.test(url) || /[\x00-\x1f\x7f]/.test(url) ||
+            Object.keys(node.attrs).length !== 1) unsupported();
+        const href = parser.normalizeLink(url);
+        if (inlineCards.has(href) && inlineCards.get(href) !== url) unsupported();
+        inlineCards.set(href, url);
+        continue;
+      }
       if (!['text', 'hardBreak'].includes(node?.type)) unsupported();
       if (node.marks !== undefined && !Array.isArray(node.marks)) unsupported();
       for (const mark of node.marks || []) {
-        if (!['strong', 'em', 'strike', 'link', 'code', 'subsup', 'underline'].includes(mark?.type) ||
+        if (!['strong', 'em', 'strike', 'link', 'code', 'subsup', 'underline', 'textColor', 'backgroundColor'].includes(mark?.type) ||
+            (['textColor', 'backgroundColor'].includes(mark.type) && (!textColorHex.test(mark.attrs?.color) ||
+              Object.keys(mark.attrs).length !== 1 ||
+              node.marks.some(other => other?.type === 'code' || (mark.type === 'textColor' && other?.type === 'link')))) ||
             (mark.type === 'underline' && mark.attrs !== undefined) ||
             (mark.type === 'subsup' && (!['sub', 'sup'].includes(mark.attrs?.type) || Object.keys(mark.attrs).length !== 1)) ||
             (mark.type === 'link' && (!supportedLink(mark.attrs?.href) || Object.keys(mark.attrs).some(attr => !['href', 'title'].includes(attr)) ||
@@ -93,13 +150,81 @@ function assertEditableBlock(block) {
   }
 }
 
-function inlineContent(tokens, wiki) {
+function inlineContent(tokens, wiki, inlineCards) {
   const active = [];
   const content = [];
-  for (const token of tokens) {
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.type === 'link_open' && token.markup === 'autolink' && !active.length) {
+      const url = inlineCards?.get(token.attrGet('href'));
+      if (url && tokens[index + 1]?.type === 'text' && tokens[index + 2]?.type === 'link_close') {
+        content.push({ type: 'inlineCard', attrs: { url } });
+        index += 2;
+        continue;
+      }
+    }
+    const statusTag = !wiki && token.type === 'html_inline' &&
+      /^<span data-jira-status="([^/"<>]+)\/([^"<>]+)">$/.exec(token.content);
+    const inlineLabelTag = !wiki && token.type === 'html_inline' &&
+      /^<span data-jira-(mention|emoji)="([^"<>]+)">$/.exec(token.content);
+    if (statusTag || inlineLabelTag) {
+      const encoded = statusTag ? statusTag[2] : inlineLabelTag[2];
+      let metadata;
+      try {
+        metadata = JSON.parse(decodeURIComponent(encoded));
+      } catch {
+        unsupported();
+      }
+      const [text, close] = tokens.slice(index + 1, index + 3);
+      if (active.length || text?.type !== 'text' || close?.type !== 'html_inline' ||
+          close.content !== '</span>' || !metadata || typeof metadata !== 'object' || Array.isArray(metadata)) unsupported();
+      if (statusTag) {
+        if (Object.keys(metadata).some(key => !['localId', 'style'].includes(key))) unsupported();
+        const attrs = jiraAdfStatusAttributes({ ...metadata, color: statusTag[1], text: text.content });
+        if (!attrs) unsupported();
+        content.push({ type: 'status', attrs });
+      } else {
+        const type = inlineLabelTag[1];
+        const { emptyText, explicitText, ...attrs } = metadata;
+        if ((emptyText !== undefined && emptyText !== true) ||
+            (explicitText !== undefined && explicitText !== true) || (emptyText && explicitText) || Object.hasOwn(attrs, 'text')) unsupported();
+        const fallback = type === 'mention' ? jiraAdfMentionFallback(attrs.id) : attrs.shortName;
+        if (explicitText || text.content !== fallback) attrs.text = text.content;
+        else if (emptyText) attrs.text = '';
+        const valid = type === 'mention' ? jiraAdfMentionAttributes(attrs) : jiraAdfEmojiAttributes(attrs);
+        if (!valid) unsupported();
+        content.push({ type, attrs: valid });
+      }
+      index += 2;
+      continue;
+    }
+    const dateTag = !wiki && token.type === 'html_inline' &&
+      /^<time datetime="(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)">$/.exec(token.content);
+    if (dateTag) {
+      const [, iso] = dateTag;
+      const timestamp = String(Date.parse(iso));
+      const [text, close] = tokens.slice(index + 1, index + 3);
+      if (active.length || jiraAdfDateIso(timestamp) !== iso ||
+          text?.type !== 'text' || text.content !== iso.slice(0, 10) ||
+          close?.type !== 'html_inline' || close.content !== '</time>') unsupported();
+      content.push({ type: 'date', attrs: { timestamp } });
+      index += 2;
+      continue;
+    }
     const type = markTypes[token.type.replace(/_(?:open|close)$/, '')];
     const inlineTag = token.type === 'html_inline' && /^<(\/?)(su[bp]|u|cite)>$/i.exec(token.content);
-    if (inlineTag) {
+    const colorOpen = token.type === 'html_inline' && /^<span style="(color|background-color):(#[a-f0-9]{6}|red|green|blue|black|white|yellow|gray|grey|orange|purple)">$/i.exec(token.content);
+    const colorClose = token.type === 'html_inline' && /^<\/span>$/i.test(token.content);
+    if (colorOpen || colorClose) {
+      if (colorOpen) {
+        const background = colorOpen[1].toLowerCase() === 'background-color';
+        const type = background ? 'backgroundColor' : 'textColor';
+        const color = colorOpen[2];
+        if ((wiki && background) || (!wiki && !textColorHex.test(color)) ||
+            active.some(mark => mark.type === type || mark.type === 'code' || (!background && mark.type === 'link'))) unsupported();
+        active.push({ type, attrs: { color: wiki ? color : color.toLowerCase() } });
+      } else if (!['textColor', 'backgroundColor'].includes(active.pop()?.type)) unsupported();
+    } else if (inlineTag) {
       const tag = inlineTag[2].toLowerCase();
       if (tag === 'cite' && !wiki) unsupported();
       const markType = tag === 'cite' ? 'citation' : tag === 'u' ? 'underline' : 'subsup';
@@ -114,18 +239,28 @@ function inlineContent(tokens, wiki) {
       if (type === 'link') {
         const href = token.attrGet('href');
         const title = token.attrGet('title');
-        if (!supportedLink(href) || (title !== null && (wiki || !supportedLinkTitle(title)))) unsupported();
+        if ((!wiki && active.some(mark => mark.type === 'textColor')) || !supportedLink(href) || (title !== null && (wiki || !supportedLinkTitle(title)))) unsupported();
         active.push({ type, attrs: { href, ...(title !== null ? { title } : {}) } });
       } else active.push({ type });
     } else if (type && token.nesting === -1) {
       if (active.pop()?.type !== type) unsupported();
+    } else if (wiki && token.type === 'image' && !active.length) {
+      const src = token.attrGet('src');
+      const children = token.children || [];
+      const alt = children.map(child => child.content).join('');
+      if (!/^(?:https?:\/\/[^\s!|{}<>\\]+|[\w.-]+\.(?:png|jpe?g|gif|bmp|webp|svg))$/i.test(src || '') ||
+          children.some(child => child.type !== 'text') || !/^[\p{L}\p{N} ._()'-]+$/u.test(alt) || token.attrGet('title') !== null) unsupported();
+      content.push({ type: 'wikiImage', src, alt });
     } else if (token.type === 'text' || token.type === 'code_inline') {
       if (!token.content) continue;
       const marks = token.type === 'code_inline' ? [...active, { type: 'code' }] : [...active];
-      if (token.type === 'code_inline' && active.some(mark => mark.type !== 'link')) unsupported();
+      if (!wiki && token.type === 'code_inline' && active.some(mark => mark.type !== 'link')) unsupported();
       content.push({ type: 'text', text: token.content, ...(marks.length ? { marks } : {}) });
+    } else if (!wiki && token.type === 'html_inline' && token.content === '<br>') {
+      if (active.length) unsupported();
+      content.push({ type: 'hardBreak' });
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
-      if (active.some(mark => ['subsup', 'underline', 'citation'].includes(mark.type))) unsupported();
+      if (active.some(mark => ['subsup', 'underline', 'citation', 'textColor', 'backgroundColor'].includes(mark.type))) unsupported();
       content.push({ type: wiki && token.type === 'hardbreak' ? 'wikiHardBreak' : 'hardBreak' });
     } else unsupported();
   }
@@ -133,7 +268,51 @@ function inlineContent(tokens, wiki) {
   return content;
 }
 
-function markdownToAdf(markdown, { wiki = false } = {}) {
+const nestedExpandStart = '<details data-jira-expand="nested">';
+
+function readJiraTableCell(tokens, inlineCards) {
+  let index = 0;
+  const isHtml = (token, source) => token?.type === 'html_inline' && token.content === source;
+  function readCellBlock() {
+    const opener = tokens[index++];
+    const kind = opener?.type === 'html_inline' && /^<span data-jira-cell-block="(p|h[1-6])">$/.exec(opener.content)?.[1];
+    if (!kind) unsupported();
+    const start = index;
+    let depth = 1;
+    while (index < tokens.length) {
+      const token = tokens[index++];
+      if (token.type !== 'html_inline') continue;
+      if (/^<span(?:\s|>)/i.test(token.content)) depth++;
+      if (token.content === '</span>' && --depth === 0) {
+        const content = inlineContent(tokens.slice(start, index - 1), false, inlineCards);
+        return kind === 'p' ? { type: 'paragraph', ...(content.length ? { content } : {}) }
+          : { type: 'heading', attrs: { level: Number(kind[1]) }, content };
+      }
+    }
+    unsupported();
+  }
+  const blocks = [];
+  while (index < tokens.length) {
+    if (!isHtml(tokens[index], nestedExpandStart)) {
+      blocks.push(readCellBlock());
+      continue;
+    }
+    index++;
+    const attrs = {};
+    if (isHtml(tokens[index], '<summary>')) {
+      index++;
+      attrs.title = tokens[index]?.type === 'text' ? tokens[index++].content : '';
+      if (!isHtml(tokens[index++], '</summary>') || jiraAdfExpandTitle(attrs) === undefined) unsupported();
+    }
+    const content = [];
+    while (index < tokens.length && !isHtml(tokens[index], '</details>')) content.push(readCellBlock());
+    if (!content.length || !isHtml(tokens[index++], '</details>')) unsupported();
+    blocks.push({ type: 'nestedExpand', attrs, content });
+  }
+  return blocks;
+}
+
+function markdownToAdf(markdown, { wiki = false, inlineCards } = {}) {
   if (!markdown.trim()) return null;
   const tokens = parser.parse(markdown, {});
   let index = 0;
@@ -151,8 +330,12 @@ function markdownToAdf(markdown, { wiki = false } = {}) {
           if (tokens[index++].attrs?.length) unsupported();
           const inline = tokens[index++];
           if (inline?.type !== 'inline' || tokens[index++]?.type !== tag + '_close') unsupported();
-          const content = inlineContent(inline.children, wiki);
-          cells.push({ type, content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] });
+          if (!wiki && inline.children.some(child => child.type === 'html_inline' && child.content === nestedExpandStart)) {
+            cells.push({ type, content: readJiraTableCell(inline.children, inlineCards) });
+          } else {
+            const content = inlineContent(inline.children, wiki, inlineCards);
+            cells.push({ type, content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] });
+          }
         }
         if (tokens[index++]?.type !== 'tr_close') unsupported();
         rows.push({ type: 'tableRow', content: cells });
@@ -161,23 +344,38 @@ function markdownToAdf(markdown, { wiki = false } = {}) {
     }
     if (tokens[index++]?.type !== 'table_close') unsupported();
     const table = { type: 'table', content: rows };
-    assertEditableTable(table);
+    assertEditableTable(table, inlineCards);
     return table;
   }
 
-  function readBlocks(endType) {
+  function readBlocks(endType, inExpand = false) {
     const content = [];
     while (index < tokens.length && tokens[index].type !== endType) {
       const token = tokens[index++];
-      if (token.type === 'paragraph_open' || token.type === 'heading_open') {
+      const expand = !wiki && !endType && !inExpand && token.type === 'html_block' &&
+        /^<details data-jira-expand="true">(?:<summary>([^<]*)<\/summary>)?$/.exec(token.content.trim());
+      if (expand) {
+        const attrs = {};
+        if (expand[1] !== undefined) {
+          attrs.title = expand[1].replace(/&(?:amp|lt|gt);/g, entity => parser.utils.unescapeAll(entity));
+          if (jiraAdfExpandTitle(attrs) === undefined) unsupported();
+        }
+        const body = readBlocks(undefined, true);
+        if (body.some(child => !expandBlocks.includes(child.type))) unsupported();
+        content.push({ type: 'expand', attrs, content: body.length ? body : [{ type: 'paragraph' }] });
+      } else if (inExpand && token.type === 'html_block' && token.content.trim() === '</details>') {
+        return content;
+      } else if (token.type === 'paragraph_open' || token.type === 'heading_open') {
         const type = token.type === 'heading_open' ? 'heading' : 'paragraph';
         const inline = tokens[index++];
         if (inline?.type !== 'inline' || tokens[index++]?.type !== type + '_close') unsupported();
         content.push({
           type,
           ...(type === 'heading' ? { attrs: { level: Number(token.tag.slice(1)) } } : {}),
-          content: inlineContent(inline.children, wiki),
+          content: inlineContent(inline.children, wiki, inlineCards),
         });
+      } else if (!wiki && token.type === 'html_block' && token.content.trim() === '<br>') {
+        content.push({ type: 'paragraph', content: [{ type: 'hardBreak' }] });
       } else if (token.type === 'fence' || token.type === 'code_block') {
         const language = token.info?.trim();
         if (language && !safeLanguage.test(language)) unsupported();
@@ -215,6 +413,7 @@ function markdownToAdf(markdown, { wiki = false } = {}) {
           ...(ordered ? { attrs: { order } } : {}), content: items });
       } else unsupported();
     }
+    if (inExpand) unsupported();
     if (endType && tokens[index++]?.type !== endType) unsupported();
     return content;
   }
@@ -222,23 +421,34 @@ function markdownToAdf(markdown, { wiki = false } = {}) {
 }
 
 function jiraCloudDescription(markdown, previous) {
-  assertEditableAdf(previous);
-  return markdownToAdf(markdown);
+  const inlineCards = new Map();
+  assertEditableAdf(previous, inlineCards);
+  return markdownToAdf(markdown, { inlineCards });
 }
 
 function wikiInline(nodes, { table = false } = {}) {
-  return nodes.map(node => {
+  function render(node) {
+    if (node.type === 'wikiImage') {
+      if (table) unsupported();
+      const attributes = node.alt === node.src.split('/').pop() ? '' : `|alt=${node.alt}`;
+      return `!${node.src}${attributes}!`;
+    }
     if (node.type === 'hardBreak') return '\n';
     if (node.type === 'wikiHardBreak') return '\\\\';
     let text = node.text;
     if (table && text.includes('|')) unsupported();
-    if (!node.marks?.some(mark => mark.type === 'code')) {
-      if (/[{}\\]/.test(text)) unsupported();
-      text = text.replace(/[\[\]\\]/g, '\\$&');
+    if (node.marks?.some(mark => mark.type === 'code')) {
+      if (text.includes('}}') || text.includes('\n')) unsupported();
+      text = `{{${text}}}`;
+    } else {
+      if (/[{}]/.test(text)) unsupported();
+      // Jira's wiki renderer treats two backslashes as a forced line break.
+      text = text.replace(/[\\\[\]]/g, character => character === '\\' ? '&#92;' : '\\' + character);
     }
     let link;
     for (const mark of node.marks || []) {
       if (mark.type === 'link') link = mark.attrs.href;
+      else if (mark.type === 'textColor' || mark.type === 'code') continue;
       else if (mark.type === 'subsup') {
         if (!/^[\p{L}\p{N}+-]+$/u.test(text)) unsupported();
         const delimiter = mark.attrs.type === 'sup' ? '^' : '~';
@@ -249,9 +459,6 @@ function wikiInline(nodes, { table = false } = {}) {
       } else if (mark.type === 'underline') {
         if (!text.trim() || text !== text.trim() || /[+\n]/.test(text)) unsupported();
         text = `+${text}+`;
-      } else if (mark.type === 'code') {
-        if (text.includes('}}') || text.includes('\n')) unsupported();
-        text = `{{${text}}}`;
       } else {
         const delimiter = { strong: '*', em: '_', strike: '-' }[mark.type];
         text = `${delimiter}${text}${delimiter}`;
@@ -260,7 +467,20 @@ function wikiInline(nodes, { table = false } = {}) {
     if (!link) return text;
     if (/[\[\]|\n]/.test(text) || /[\[\]|]/.test(link)) unsupported();
     return `[${text}|${link}]`;
-  }).join('');
+  }
+
+  let out = '';
+  let activeColor;
+  for (const node of nodes) {
+    const color = node.marks?.find(mark => mark.type === 'textColor');
+    if (color !== activeColor) {
+      if (activeColor) out += '{color}';
+      if (color) out += `{color:${color.attrs.color}}`;
+      activeColor = color;
+    }
+    out += render(node);
+  }
+  return out + (activeColor ? '{color}' : '');
 }
 
 function wikiList(block, parents = '') {

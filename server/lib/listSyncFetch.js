@@ -31,10 +31,14 @@ import * as googletasksClient from '/models/lib/apiImport/googletasks';
 import * as linearapiClient from '/models/lib/apiImport/linearapi';
 import * as clickupapiClient from '/models/lib/apiImport/clickupapi';
 import * as asanaClient from '/models/lib/apiImport/asana';
+import * as mondayapiClient from '/models/lib/apiImport/mondayapi';
+import * as wrikeapiClient from '/models/lib/apiImport/wrikeapi';
 import * as redmineapiClient from '/models/lib/apiImport/redmineapi';
 import * as todoistapiClient from '/models/lib/apiImport/todoistapi';
 import * as kanbanflowClient from '/models/lib/apiImport/kanbanflow';
 import * as plankaClient from '/models/lib/apiImport/planka';
+import * as notionapiClient from '/models/lib/apiImport/notionapi';
+import * as taigaClient from '/models/lib/apiImport/taiga';
 import * as trellolistClient from '/models/lib/apiImport/trellolist';
 // Jira's Sprint field schema, as models/lib/jiraScrumPlanning.js
 // JIRA_PLANNING_SCHEMA.sprint names it (tests/listSyncPlanning.test.cjs keeps
@@ -221,7 +225,8 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
     fields.push(estimateFieldId);
   }
   if (planning.sprintField) fields.push(planning.sprintField);
-  if (planning.releases) fields.push('fixVersions');
+  if (planning.labels) fields.push('priority', 'components', 'versions');
+  if (planning.releases || planning.labels) fields.push('fixVersions');
   if (planning.dependencies) fields.push('issuelinks');
   if (planning.subtasks) fields.push('parent');
   if (planning.comments || planning.voterIdentities || planning.history) fields.push('security');
@@ -305,7 +310,7 @@ export async function fetchJiraIssues(syncSource, credential) {
       ...(voterIdentities ? { jiraVoterSnapshots: await readJiraSyncVoters(get, apiVersion, syncSource.projectKey, result.issues) } : {}),
     };
   };
-  const planning = { releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
+  const planning = { labels, releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
     subtasks: fields.includes('subtasks'), votes: fields.includes('jiraVotes'),
     sprintField: fields.includes('sprint') ? await fetchJiraSprintField(base, headers) : null };
   if (cloud) {
@@ -313,7 +318,7 @@ export async function fetchJiraIssues(syncSource, credential) {
   }
   const estimateFieldId = syncSource.estimateFieldId;
   if (estimateFieldId !== undefined && !/^customfield_\d{1,20}$/.test(estimateFieldId)) throw new Error('Invalid Jira estimate field');
-  const extraFields = [...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels'] : []), ...(planning.votes ? ['votes'] : [])];
+  const extraFields = [...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'fixVersions', 'versions'] : []), ...(planning.votes ? ['votes'] : [])];
   const selectedFields = extraFields.length ? `&fields=*navigable,${extraFields.join(',')}` : '';
   const issues = []; let total;
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
@@ -472,6 +477,68 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
     ...(timetracking ? { update: { timetracking: [{ edit: timetracking }] } } : {}),
   }, true);
   return true;
+}
+
+export async function updateJiraIssuePriority(source, credential, issue, name, assertCurrent) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
+  const base = source.url.replace(/\/+$/, '');
+  const url = `${base}/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${issue.id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const headers = { ...auth, Accept: 'application/json' };
+  const { body: metadata } = await fetchJson(`${url}/editmeta`, headers);
+  const priority = metadata?.fields?.priority;
+  if (!Array.isArray(priority?.operations) || !priority.operations.includes('set')) return undefined;
+  let id;
+  if (name === null) {
+    if (priority.required !== false) return undefined;
+  } else {
+    if (!Array.isArray(priority.allowedValues)) return undefined;
+    const matches = new Set(priority.allowedValues.filter(option => typeof option?.id === 'string' &&
+      /^[1-9]\d{0,15}$/.test(option.id) && typeof option.name === 'string' && option.name.trim().toLowerCase() === name).map(option => option.id));
+    if (matches.size !== 1) return undefined;
+    [id] = matches;
+  }
+  const { jiraPriorityId } = require('/models/lib/jiraLabelWriteBack');
+  const { body: current } = await fetchJson(`${url}?fields=priority,project`, headers);
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
+      jiraPriorityId(current.fields?.priority) !== jiraPriorityId(issue.fields?.priority) ||
+      !await assertCurrent()) return undefined;
+  await writeSyncJson(url, 'PUT', auth, { fields: { priority: id ? { id } : null } }, true);
+  return jiraPriorityId(id ? { id } : null);
+}
+
+export async function updateJiraIssueOptions(source, credential, issue, optionChanges, assertCurrent) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
+  const base = source.url.replace(/\/+$/, '');
+  const url = `${base}/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${issue.id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential) };
+  const headers = { ...auth, Accept: 'application/json' };
+  const { body: metadata } = await fetchJson(`${url}/editmeta`, headers);
+  const { JIRA_OPTION_MARKERS, jiraOptionIds, jiraOptionWriteBackIds } = require('/models/lib/jiraLabelWriteBack');
+  const idsByField = {};
+  for (const [field, names] of Object.entries(optionChanges)) {
+    if (!Object.hasOwn(JIRA_OPTION_MARKERS, field)) continue;
+    const spec = metadata?.fields?.[field];
+    if (!Array.isArray(spec?.operations) || !spec.operations.includes('set')) continue;
+    if (!names.length && spec.required !== false) continue;
+    const ids = jiraOptionWriteBackIds(names, spec.allowedValues, issue.fields[field]);
+    if (ids) idsByField[field] = ids;
+  }
+  const candidateFields = Object.keys(idsByField);
+  if (!candidateFields.length) return {};
+  const { body: current } = await fetchJson(`${url}?fields=${['project', ...candidateFields].join(',')}`, headers);
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase()) return {};
+  for (const field of candidateFields) {
+    if (JSON.stringify(jiraOptionIds(current.fields[field])) !== JSON.stringify(jiraOptionIds(issue.fields[field]))) delete idsByField[field];
+  }
+  const fields = Object.fromEntries(Object.entries(idsByField).map(([field, ids]) => [field, ids.map(id => ({ id }))]));
+  if (!Object.keys(fields).length || !await assertCurrent()) return {};
+  await writeSyncJson(url, 'PUT', auth, { fields }, true);
+  return idsByField;
 }
 
 export async function updateJiraIssueLabels(source, credential, issue, operations, assertCurrent) {
@@ -881,15 +948,16 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
 function apiSyncFetcher(type, client, request = () => apiImportRequest) {
   // `client` and `request` are functions, read at the call: the module's
   // imports are not there yet when the table below is built in a test.
-  return async (syncSource, credential) => {
+  return async (syncSource, credential, { notionBodyResume } = {}) => {
     if (inGrain()) throw new Error('Sync from this service is not available in Sandstorm.');
     const { apiSyncCredentials, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES } = require('/models/lib/apiSyncSources');
     const { cleanApiImportCredentials } = require('/models/lib/apiImportServices');
     const sign = cleanApiImportCredentials(type, apiSyncCredentials(type, syncSource, credential));
     try {
       const api = client();
-      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || type === 'todoistapi'
+      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['todoistapi', 'notionapi', 'planka'].includes(type)
         ? [syncSource.fields] : [];
+      if (type === 'notionapi') fields.push(syncSource.notionBodyAfter, notionBodyResume);
       return await (api.fetchForSync || api.fetch)(sign, String(syncSource.projectKey || ''), request(), ...fields);
     } catch (error) {
       throw syncFetchError(error);
@@ -903,10 +971,14 @@ export const LIST_SYNC_FETCHERS = {
   linearapi: apiSyncFetcher('linearapi', () => linearapiClient),
   clickupapi: apiSyncFetcher('clickupapi', () => clickupapiClient),
   asana: apiSyncFetcher('asana', () => asanaClient),
+  mondayapi: apiSyncFetcher('mondayapi', () => mondayapiClient),
+  wrikeapi: apiSyncFetcher('wrikeapi', () => wrikeapiClient),
   redmineapi: apiSyncFetcher('redmineapi', () => redmineapiClient),
   todoistapi: apiSyncFetcher('todoistapi', () => todoistapiClient),
   kanbanflow: apiSyncFetcher('kanbanflow', () => kanbanflowClient),
   planka: apiSyncFetcher('planka', () => plankaClient),
+  notionapi: apiSyncFetcher('notionapi', () => notionapiClient),
+  taiga: apiSyncFetcher('taiga', () => taigaClient),
   trellolist: apiSyncFetcher('trellolist', () => trellolistClient),
   jira: fetchJiraIssues,
   openproject: fetchOpenProjectWorkPackages,

@@ -104,21 +104,34 @@ Completed import, export and sync changes are recorded in the
   should drive the available operations and directions. The scoped file
   catalog now supplies import formats and export scope and extensions.
   List Sync and its settings share provider directions and API project
-  lookup. Scoped import menus use all existing board API import providers.
-  Direct API exports, new API providers and additional Sync targets
-  still need to use the provider definitions.
-  - **monday.com, Notion, Wrike, Taiga** and the other file-only providers
-    still need API import and Sync using stable external task IDs. See
+  lookup. Scoped API import and direct Jira and OpenProject export use the
+  provider catalog. New API providers and additional Sync targets still
+  need to use the shared definitions.
+  - **Other file-only providers** still need API import and Sync using
+    stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
-  - **Jira Cloud and Data Center** still need additional Markdown formatting
-    in write-back and more writable fields. Planka still needs more writable
-    fields.
+  - **Notion** still needs durable resumption for bulk imports above the 64 MiB server
+    checkpoint budget, and support for assembled Markdown above the
+    5 MiB single-page limit, and verification of relation rollups beyond
+    the 25 external page lookups available in one List Sync run when
+    the targets have no verified direct relations anywhere in the source.
+  - **Jira Cloud and Data Center** still need additional rich formatting
+    in write-back, including Jira Cloud media inside expandable sections,
+    additional marks, and Data Center macro combinations. More writable
+    fields in List Sync also remain open.
 - **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
   and preserve other project-wide records.
 - **Export to the service**: the OpenProject export menu creates work
-  packages with their title, optional description, start date and due date. Support more fields
-  and relationships and implement direct Jira issue creation from a WeKan
-  board, swimlane, list or card.
+  packages with their title, optional description, start and due dates,
+  writable work estimates and progress, parent relationships, and supported
+  dependencies between selected cards.
+  The Jira export menu creates issues with a title, optional description,
+  due dates, supported start dates, labels, matching priorities and versions, Jira component assignments,
+  and mapped time estimates in the
+  selected project and issue type.
+  It creates supported dependency links and exports first-level children
+  using the selected Jira subtask type. Support more fields in both services
+  and deeper Jira hierarchies where the target project supports them.
 - **Sync more than a list**: add swimlane and single-card Sync targets,
   each with Sync Settings and History in its own menu. Support additional
   custom fields and people mappings.

@@ -1,9 +1,80 @@
 import { openProjectApiHeaders } from './apiImport/openproject.js';
+import { planImportedLinks } from './importedTaskPlan.js';
+import { cardParentIds } from './cardParents.js';
 
-function exportDay(value) {
-  if (!value) return undefined;
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : undefined;
+import { exportDay, planExportDependencies } from './exportFields.js';
+import openProjectDurations from './openProjectDurations.js';
+
+const { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD } = openProjectDurations;
+
+const workFields = [...Object.values(OPENPROJECT_TIME_FIELDS), OPENPROJECT_PROGRESS_FIELD];
+
+export function openProjectExportWorkFields(definitions) {
+  const mappings = new Map();
+  for (const { name, remote } of workFields) {
+    const matches = definitions.filter(field => field.type === 'number' && field.name === name);
+    if (matches.length === 1 && !matches[0].adminOnly) mappings.set(remote, matches[0]._id);
+  }
+  return mappings;
+}
+
+export function openProjectExportWorkValues(card, mappings) {
+  const values = {};
+  for (const [remote, id] of mappings) {
+    const entries = (card.customFields || []).filter(entry => entry._id === id);
+    if (entries.length === 1 && typeof entries[0].value === 'number') values[remote] = entries[0].value;
+  }
+  return values;
+}
+
+function exportWorkPayload(values = {}) {
+  const payload = {};
+  let skipped = 0;
+  for (const { remote } of workFields) {
+    if (!Object.hasOwn(values, remote)) continue;
+    const value = values[remote];
+    if (remote === OPENPROJECT_PROGRESS_FIELD.remote) {
+      if (Number.isInteger(value) && value >= 0 && value <= 100) payload[remote] = value;
+      else skipped += 1;
+    } else {
+      const seconds = Math.round(value * 3600);
+      if (typeof value === 'number' && value >= 0 && value <= 1e12 && Number.isSafeInteger(seconds) &&
+          Math.abs(seconds / 3600 - value) <= Number.EPSILON * Math.max(1, value)) payload[remote] = `PT${seconds}S`;
+      else skipped += 1;
+    }
+  }
+  return { payload, skipped };
+}
+
+
+function requestFailure(error) {
+  const status = Number.isSafeInteger(error?.status) ? error.status : 0;
+  return { outcome: status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'unknown', status };
+}
+
+async function createRelations(credentials, headers, cards, createdIds, request) {
+  const byCard = new Map(cards.map((card, index) => [card.cardId, createdIds.get(index)]));
+  const { links, skippedDependencies } = planExportDependencies(cards, byCard);
+  if (!links.size && !skippedDependencies) return {};
+
+  let createdDependencies = 0;
+  for (const { from, to, type } of links.values()) {
+    let result;
+    try {
+      result = await request(`${credentials.url}/api/v3/work_packages/${from}/relations`, {
+        method: 'POST', headers, body: { type, _links: { to: { href: `/api/v3/work_packages/${to}` } } },
+      });
+    } catch (error) {
+      return { createdDependencies, skippedDependencies,
+        dependencyFailure: { ...requestFailure(error), remaining: links.size - createdDependencies - 1 } };
+    }
+    if (result?._type !== 'Relation' || !Number.isSafeInteger(result.id) || result.id < 1) {
+      return { createdDependencies, skippedDependencies,
+        dependencyFailure: { ...requestFailure(), remaining: links.size - createdDependencies - 1 } };
+    }
+    createdDependencies++;
+  }
+  return { createdDependencies, skippedDependencies };
 }
 
 // The selected project comes from the API import client's project listing.
@@ -20,6 +91,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     const dueDate = exportDay(card.dueAt);
     return {
       cardId: card.cardId,
+      work: exportWorkPayload(card.workFields),
       body: {
         subject,
         ...(startDate ? { startDate } : {}),
@@ -30,25 +102,66 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     };
   });
 
+  const selectedIds = new Set(cards.map(card => card.cardId));
+  const parentIds = cards.map(cardParentIds);
+  const { parents } = planImportedLinks(cards.map(({ cardId }, index) => ({
+    ref: cardId, parent_ref: parentIds[index].find(id => id !== cardId && selectedIds.has(id)),
+  })));
+  const skippedParents = parentIds.reduce((count, ids) => count + ids.length, 0) - parents.length;
+  const parentOf = new Map(parents.map(({ index, parent }) => [index, parent]));
+  const order = new Set();
+  for (const index of requests.keys()) {
+    const chain = [];
+    for (let cursor = index; cursor !== undefined && !order.has(cursor); cursor = parentOf.get(cursor)) chain.push(cursor);
+    for (const ancestor of chain.reverse()) order.add(ancestor);
+  }
+  let skippedWorkFields = 0;
+  const omissions = () => ({
+    ...(skippedParents ? { skippedParents } : {}),
+    ...(skippedWorkFields ? { skippedWorkFields } : {}),
+  });
   const created = [];
-  for (const [index, { cardId, body }] of requests.entries()) {
+  const createdIds = new Map();
+  for (const [position, index] of [...order].entries()) {
+    const { cardId, body, work } = requests[index];
+    const parentId = createdIds.get(parentOf.get(index));
+    if (parentId !== undefined) body._links = { parent: { href: `/api/v3/work_packages/${parentId}` } };
+    let skipped = work.skipped;
+    const workKeys = Object.keys(work.payload);
+    if (workKeys.length) {
+      let form;
+      try {
+        form = await request(`${target}/form`, { method: 'POST', headers, body });
+      } catch (error) {
+        if (![404, 405].includes(error.status)) {
+          return { created, stoppedAt: cardId, outcome: 'rejected', status: requestFailure(error).status,
+            remaining: requests.length - position - 1, ...omissions() };
+        }
+      }
+      const schema = form?._type === 'Form' ? form._embedded?.schema : null;
+      for (const field of workKeys) {
+        if (schema?.[field]?.writable === true) body[field] = work.payload[field];
+        else skipped += 1;
+      }
+    }
     let result;
     try {
       result = await request(target, { method: 'POST', headers, body });
     } catch (error) {
       // A transport failure can happen after the work package was created.
       // Return the confirmed progress and never retry a creation automatically.
-      const status = Number.isSafeInteger(error?.status) ? error.status : 0;
-      const outcome = status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'unknown';
-      return { created, stoppedAt: cardId, outcome, status, remaining: requests.length - index - 1 };
+      return { created, stoppedAt: cardId, ...requestFailure(error), remaining: requests.length - position - 1, ...omissions() };
     }
     const projectPath = result?._links?.project?.href;
     if (result?._type !== 'WorkPackage' || !Number.isSafeInteger(result.id) || result.id < 1 ||
         (projectPath !== undefined && projectPath !== `/api/v3/projects/${projectId}` &&
           projectPath !== `/api/v3/workspaces/${projectId}`)) {
-      return { created, stoppedAt: cardId, outcome: 'unknown', status: 0, remaining: requests.length - index - 1 };
+      return { created, stoppedAt: cardId, outcome: 'unknown', status: 0, remaining: requests.length - position - 1, ...omissions() };
     }
+    skippedWorkFields += skipped;
     created.push({ cardId, id: result.id });
+    createdIds.set(index, result.id);
   }
-  return { created, remaining: 0 };
+  const relations = await createRelations(credentials, headers, cards, createdIds, request);
+  return { created, remaining: 0, ...omissions(), ...relations };
 }

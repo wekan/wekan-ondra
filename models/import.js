@@ -383,7 +383,6 @@ Meteor.methods({
         break;
       case 'taiga':
         // A Taiga project dump (one JSON object) - see models/lib/taigaFormat.js.
-        // The browser sends it without the attachment bytes it embeds.
         check(board, Object);
         try {
           importedBoard = EXTERNAL_PARSERS.taiga(importedBoard);
@@ -583,7 +582,10 @@ Meteor.methods({
       case 'todoistapi':
       case 'linearapi':
       case 'clickupapi':
+      case 'notionapi':
       case 'redmineapi':
+      case 'wrikeapi':
+      case 'mondayapi':
       case 'googlekeep':
         // What server/apiImport.js fetched from the service's API (or that JSON
         // pasted) - see models/lib/<key>ApiFormat.js.
@@ -726,6 +728,16 @@ Meteor.methods({
       const { importedPeople } = require('./lib/importMembersMode');
       return importedPeople(Array.isArray(importedBoard) ? importedBoard : importedBoard.tasks);
     }
+    const createWithProfile = async (target, input, replaceId) => {
+      const { featureProfileBoardTemplate, applyProfileDefaultsToExternalImport } = require('/server/lib/featureProfileBoardTemplate');
+      const template = await featureProfileBoardTemplate(this.userId);
+      if (template && target instanceof WekanCreator) target.featureProfileBoardTemplate = template;
+      const boardId = await target.create(input, replaceId);
+      if (template && boardId && !(target instanceof WekanCreator)) {
+        await applyProfileDefaultsToExternalImport(boardId, template);
+      }
+      return boardId;
+    };
     // "One board per project" (the import page's checkbox, or splitBy in the
     // REST body): a document of the generalized importer becomes one board per
     // swimlane (models/lib/importSplit.js) - a tool's export that holds several
@@ -743,7 +755,7 @@ Meteor.methods({
         const partData = { ...data, csvMapping: mappingForSheet(data.csvMapping, excelBoards, i) };
         const partCreator = new CsvCreator(partData, { title: part.title });
         const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource,
-          creator: partCreator, execute: () => partCreator.create(part.rows, null) });
+          creator: partCreator, execute: () => createWithProfile(partCreator, part.rows, null) });
         const boardId = await withDeadline(
           tracked.promise,
           importDeadlineFor(importDeadlineMs(), part.rows),
@@ -766,7 +778,7 @@ Meteor.methods({
         for (const part of parts) {
           const partCreator = new KanboardCreator(data, importSource);
           const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource,
-            creator: partCreator, execute: () => partCreator.create(part, null) });
+            creator: partCreator, execute: () => createWithProfile(partCreator, part, null) });
           const boardId = await withDeadline(
             tracked.promise,
             importDeadlineFor(importDeadlineMs(), part),
@@ -784,7 +796,7 @@ Meteor.methods({
       }
       const replaceId = await replaceableBoardId(this.userId, currentBoard);
       const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource, creator,
-        execute: () => creator.create(importedBoard, replaceId) });
+        execute: () => createWithProfile(creator, importedBoard, replaceId) });
       const boardId = await withDeadline(
         tracked.promise,
         importDeadlineFor(importDeadlineMs(), importedBoard),

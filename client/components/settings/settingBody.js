@@ -1,3 +1,5 @@
+import languages from '/imports/i18n/languages';
+import { cardAvatarNameField } from '/models/lib/cardAvatarNames';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { Session } from 'meteor/session';
 import { leftMenuData, paneTitle } from '/models/lib/leftMenu';
@@ -588,6 +590,7 @@ Template.setting.events({
 // #6736: the pilot users' usernames are not published (the flag is on each
 // user, visible only to that user), so the site admin's page asks for them.
 Template.tableVisibilityModeSettings.onCreated(function () {
+  this.commentHintLanguage = new ReactiveVar('default');
   this.featurePilotUsernames = new ReactiveVar('');
   // #6837: the feature profiles, with the names of what they apply to. The
   // page edits these rows; Save sends them all (saveFeatureProfiles).
@@ -610,6 +613,7 @@ function readFeatureProfiles(instance) {
     return {
       _id: row.dataset.profileId || undefined,
       name: $row.find('.js-feature-profile-name').val() || '',
+      boardTemplateId: $row.find('.js-feature-profile-board-template').val() || '',
       hidden: $row.find('.js-feature-profile-hide').toArray()
         .filter(a => $(a).find('.materialCheckBox').hasClass('is-checked')).map(a => a.dataset.feature),
       usernames: $row.find('.js-feature-profile-users').val() || '',
@@ -620,6 +624,12 @@ function readFeatureProfiles(instance) {
 }
 
 Template.tableVisibilityModeSettings.helpers({
+  commentHintValue() {
+    return ReactiveCache.getCurrentSetting()?.commentEditorHints?.[Template.instance().commentHintLanguage.get()] || '';
+  },
+  commentHintLanguages() {
+    return Object.values(languages).map(({ tag, name }) => ({ tag, name }));
+  },
   // Which of the three panes this is: 'appearance' (the default), 'features'
   // or 'profiles' (Template.setting renders it once per pane).
   isPart(part) {
@@ -706,6 +716,12 @@ function saveVisibilitySettings($set) {
 }
 
 Template.tableVisibilityModeSettings.events({
+  async 'change .js-admin-avatar-full-names'(event) {
+    const settings = ReactiveCache.getCurrentSetting();
+    const field = cardAvatarNameField(event.currentTarget.dataset.side);
+    if (!settings?._id) return;
+    await Settings.updateAsync(settings._id, { $set: { [field]: event.currentTarget.checked } });
+  },
   async 'change input.js-site-logo-upload'(event, tpl) {
     const input = event.currentTarget;
     const file = input.files?.[0];
@@ -825,7 +841,8 @@ Template.tableVisibilityModeSettings.events({
       const unknown = [...result.unknown.usernames, ...result.unknown.teams, ...result.unknown.orgs];
       status.text(unknown.length ? `${TAPi18n.__('feature-profile-unknown')} ${unknown.join(', ')}` : TAPi18n.__('feature-saved'));
     } catch (error) {
-      status.text(error.reason || error.error || error.message);
+      status.text(['board-not-found', 'invalid-board-template'].includes(error.error)
+        ? TAPi18n.__('board-not-found') : error.reason || error.error || error.message);
     }
   },
 
@@ -853,6 +870,22 @@ Template.tableVisibilityModeSettings.events({
       status.text(result.unknownUsernames.length
         ? `${TAPi18n.__('feature-pilot-users-unknown')} ${result.unknownUsernames.join(', ')}`
         : TAPi18n.__('feature-saved'));
+    } catch (error) {
+      status.text(error.reason || error.message);
+    }
+  },
+
+  'change #comment-editor-hint-language'(event, instance) {
+    instance.commentHintLanguage.set(event.currentTarget.value);
+    instance.$('.js-comment-editor-hint-status').text('');
+  },
+  async 'submit .js-comment-editor-hint-form'(event, instance) {
+    event.preventDefault();
+    const status = instance.$('.js-comment-editor-hint-status');
+    try {
+      await Meteor.callAsync('setCommentEditorHint',
+        instance.$('#comment-editor-hint-language').val(), instance.$('#comment-editor-hint').val());
+      status.text(TAPi18n.__('feature-saved'));
     } catch (error) {
       status.text(error.reason || error.message);
     }

@@ -22,7 +22,7 @@ const basic = (u, p) => `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
 const JIRA = { url: 'https://acme.atlassian.net', username: 'me@acme.test', token: 'jira-token' };
 
 test('the supported services and what each asks for; Zenkit publishes no download', () => {
-  assert.deepEqual(ATTACHMENT_AUTH_SOURCES, ['jira', 'deck', 'openproject', 'asana', 'gitlab', 'linearapi', 'redmineapi', 'slack']);
+  assert.deepEqual(ATTACHMENT_AUTH_SOURCES, ['jira', 'deck', 'openproject', 'asana', 'gitlab', 'linearapi', 'redmineapi', 'taiga', 'slack']);
   assert.deepEqual(attachmentAuthFields('slack'), { url: false, username: false }, 'Slack: a token, on its fixed file host');
   assert.deepEqual(attachmentAuthFields('jira'), { url: true, username: true });
   assert.deepEqual(attachmentAuthFields('deck'), { url: true, username: true });
@@ -86,6 +86,22 @@ require('node:test').test('Redmine downloads authenticated attachment bytes thro
     address: url, options: { maxRedirects: 0, headers: { 'X-Redmine-API-Key': 'test-key' } },
   }]);
   assert.deepEqual(result, { buffer: bytes, type: 'application/octet-stream' });
+});
+
+require('node:test').test('Taiga embedded files respect the attachment upload limit', async () => {
+  const source = read('models/lib/importAttachmentDownload.js')
+    .replace(/^import .*$/m, '')
+    .replace(/^export /gm, '');
+  let limit = 5;
+  const requireImportDependency = id => {
+    assert.equal(id, '/server/lib/importAttachmentStream');
+    return { importAttachmentLimit: async () => limit };
+  };
+  const download = new Function('require', `${source}\nreturn downloadImportAttachment;`)(requireImportDependency);
+  const attachment = { file: 'SGVsbG8=' };
+  assert.deepEqual(await download('taiga', attachment), { buffer: Buffer.from('Hello'), type: null });
+  limit = 4;
+  assert.match((await download('taiga', attachment)).lost, /upload limit/);
 });
 
 test('Linear authorizes only downloads from its exact upload origin', () => {

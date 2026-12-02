@@ -26,7 +26,7 @@ export const BOARD_COPIED = [
   'allowsBadgeAttachmentOnMinicard', 'allowsAttachmentCountOnCard', 'allowsChecklistCountBadgeOnCard',
   'allowsCardSortingByNumberOnMinicard', 'allowsCardNumber', 'notifyOverrideTray', 'notifyOverrideEmail',
   'dueReminderDays', 'dueReminderWebhook', 'allowsCardNumberOnMinicard', 'allowsActivities', 'allowsLabels',
-  'allowsLabelsOnMinicard', 'allowsCreator', 'allowsCreatorOnMinicard', 'showLabelText', 'allowsAssignee',
+  'allowsLabelsOnMinicard', 'allowsCreator', 'allowsCreatorOnMinicard', 'showLabelText', 'showCardAvatarFullNames', 'showMinicardAvatarFullNames', 'allowsAssignee',
   'allowsAssigneeOnMinicard', 'allowsMembers', 'allowsMembersOnMinicard', 'allowsRequestedBy',
   'allowsRequestedByOnMinicard', 'allowsCardSortingByNumber', 'allowsShowLists', 'allowsAssignedBy',
   'allowsAssignedByOnMinicard', 'allowsShowListsOnMinicard', 'allowsSwimlaneNameOnMinicard',
@@ -53,8 +53,8 @@ export const BOARD_COPIED = [
   'allowsAttachmentPreviewsOnCard', 'allowsAttachmentDetailsOnCard', 'allowsIssueTypeOnMinicard',
   'restrictCommentEditing', 'stickyListHeaders', 'listWidthResizeLocked', 'columnSets', 'sharedListHeaders',
   'swimlaneHeightResizeLocked', 'boardViewSettings', 'defaultPublicBoardView', 'defaultPrivateBoardView',
-  'boardViewOrder', 'sameWidthForAllLists', 'sameWidthForAllListsValue', 'allowsReceivedDateOnMinicard',
-  'dateFormatOverride', 'dateFormat', 'dueSoonHours', 'overdueAfterHours', 'allowsStartDate', 'allowsStartDateOnMinicard', 'allowsEndDate',
+  'boardViewOrder', 'autoWidth', 'defaultListWidth', 'sameWidthForAllLists', 'sameWidthForAllListsValue', 'allowsReceivedDateOnMinicard',
+  'dateFormatOverride', 'dateFormat', 'showMinicardDateTime', 'showMinicardDateRelative', 'dueSoonHours', 'overdueAfterHours', 'allowsStartDate', 'allowsStartDateOnMinicard', 'allowsEndDate',
   'allowsEndDateOnMinicard', 'allowsDueDate', 'allowsDueDateOnMinicard', 'allowsDueComplete',
   'allowsDueCompleteOnMinicard', 'showActivities', 'notificationDelivery', 'assigneeEffortSettings'
 ];

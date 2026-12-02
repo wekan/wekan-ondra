@@ -222,18 +222,14 @@ Blaze.Template.registerHelper(
         }
         return member;
       }), ...specialHandles])];
-    const mentionRegex = /\B@([\w.-]*)/gi;
+    // Jira Cloud mentions carry their own account ID and display label.
+    const mentionRegex = /<span\b[^>]*\bdata-jira-mention="[^"]*"[^>]*>[^<]*<\/span>|\B@([\w.-]*)/gi;
 
-    let currentMention;
-    while ((currentMention = mentionRegex.exec(content)) !== null) {
-      const [fullMention, quoteduser, simple] = currentMention;
-      const username = quoteduser || simple;
+    content = content.replace(mentionRegex, (fullMention, username) => {
+      if (!username) return fullMention;
       const knowedUser = findWhere(knowedUsers, { username });
-      if (!knowedUser) {
-        continue;
-      }
+      if (!knowedUser) return fullMention;
 
-      const linkValue = [' ', at, knowedUser.username];
       let linkClass = 'atMention js-open-member';
       if (knowedUser.userId === Meteor.userId()) {
         linkClass += ' me';
@@ -263,8 +259,8 @@ Blaze.Template.registerHelper(
         [' ', at, displayText],
       );
 
-      content = content.replace(fullMention, Blaze.toHTML(link));
-    }
+      return Blaze.toHTML(link);
+    });
 
     return HTML.Raw(sanitizeHTML(content, { stripLinks, urlSchemes }));
   }),
@@ -323,6 +319,10 @@ Template.viewer.onRendered(function () {
 });
 
 Template.viewer.events({
+  'click details > summary'(event) {
+    // Let the browser toggle the section without opening a surrounding editor.
+    event.stopPropagation();
+  },
   // Viewer sometimes have click-able wrapper around them (for instance to edit
   // the corresponding text). Clicking a link shouldn't fire these actions, stop
   // we stop these event at the viewer component level.
