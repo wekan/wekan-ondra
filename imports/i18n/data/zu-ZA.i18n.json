@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Inguqulo yokufuduswa kwesizindalwazi se-Gitea",
   "gitea-orphans-delete": "Susa zonke izintandane",
   "gitea-orphans-delete-confirm": "Lokhu kususa unomphela kufolda ye-Gitea amafayela ayizintandane okungekho lutho kusizindalwazi oluwasebenzisayo, kanye nemigqa yesizindalwazi elahlekelwe ifayela layo. Noma yini esetshenziswayo ngesikhathi isuswa iyagcinwa. Thayipha inani lezintandane ukuze uqhubeke:",
-  "gitea-orphans-delete-wrong-number": "Inombolo ethayiphiwe akulona inani lezintandane. Akukho okususiwe."
+  "gitea-orphans-delete-wrong-number": "Inombolo ethayiphiwe akulona inani lezintandane. Akukho okususiwe.",
+  "personal-api-tokens": "Amathokheni e-API omuntu siqu",
+  "personal-api-token-max-days": "Isikhathi esiphezulu sokusebenza (izinsuku)",
+  "personal-api-token-expiry": "Iphelelwa yisikhathi ngo",
+  "personal-api-token-scope": "Izimvume",
+  "personal-api-token-write": "Ukufunda nokubhala",
+  "personal-api-token-board-ids": "Omazisi bamabhodi (bahlukaniswe ngokhefana, akuphoqelekile)",
+  "personal-api-token-once": "Kopisha leli thokheni manje. Liboniswa kanye kuphela.",
+  "personal-api-token-revoke": "Hoxisa ithokheni"
 }

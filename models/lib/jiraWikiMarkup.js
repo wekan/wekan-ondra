@@ -148,19 +148,39 @@ export function jiraWikiToMarkdown(value) {
   text = text.replace(/\{\{([^\n]*?)\}\}/g, (all, body) => keep(inlineCode(body)));
   text = text.replace(/(?<!\\)\\([\[\]])/g, (escaped, bracket) => keep(`\\${bracket}`));
   const restore = text => text.replace(/\u0000(\d+)\u0000/g, (all, i) => kept[Number(i)]);
+  const preservePanels = value => value.replace(/\{panel(?::([^}]*))?\}([\s\S]*?)\{panel\}/g, (all, options, body) => {
+    if (body.includes('{quote}')) return all;
+    if (options !== undefined && !jiraCodeMacroLanguage(options, 'noformat')) return all;
+    const oneLine = !body.includes('\n') && /^([ \t]*)(\S(?:.*?\S)?)([ \t]*)$/.exec(body);
+    if (!oneLine && !(body.startsWith('\n') && body.endsWith('\n'))) return all;
+    const content = restore(wikiBlocks(oneLine ? oneLine[2] : body, keep)).trim();
+    if (!content) return all;
+    const encodedOptions = encodeURIComponent(options || '');
+    const marker = oneLine
+      ? `jira-panel-inline:${encodedOptions}:${encodeURIComponent(oneLine[1])}:${encodeURIComponent(oneLine[3])}`
+      : `jira-panel:${encodedOptions}`;
+    return `\n${keep(`<!-- ${marker} -->\n\n${content}\n\n<!-- /jira-panel -->`)}\n`;
+  });
+  // Protect panels inside quotes first. Panels containing quotes can be
+  // converted after the quote's body has been replaced by a placeholder.
+  text = preservePanels(text);
   // Convert the quote's blocks before adding Markdown quote prefixes. Code
   // placeholders must be expanded inside the quote so each line is prefixed.
   text = text.replace(/\{quote\}([\s\S]*?)\{quote\}/g, (all, body) => {
-    const quote = restore(wikiBlocks(body, keep)).replace(/^\n+|\n+$/g, '')
+    const compact = /^([ \t]*)(\S(?:.*?\S)?)([ \t]*)$/.exec(body);
+    const quote = restore(wikiBlocks(compact ? compact[2] : body, keep)).replace(/^\n+|\n+$/g, '')
       .split('\n').map(line => line ? `> ${line}` : '>').join('\n');
+    if (compact && !quote.includes('\n')) {
+      const before = encodeURIComponent(compact[1]);
+      const after = encodeURIComponent(compact[3]);
+      return `\n${keep(`> <!-- jira-quote:inline:${before}:${after} -->\n>\n${quote}`)}\n`;
+    }
+    if (/^\n[^\n]+\n$/.test(body) && !quote.includes('\n')) {
+      return `\n${keep(`> <!-- jira-quote:block -->\n>\n${quote}`)}\n`;
+    }
     return `\n${keep(quote)}\n`;
   });
-  text = text.replace(/\{panel(?::([^}]*))?\}\n([\s\S]*?)\n\{panel\}/g, (all, options, body) => {
-    if (options !== undefined && !jiraCodeMacroLanguage(options, 'noformat')) return all;
-    const content = restore(wikiBlocks(body, keep)).trim();
-    if (!content) return all;
-    return `\n${keep(`<!-- jira-panel:${encodeURIComponent(options || '')} -->\n\n${content}\n\n<!-- /jira-panel -->`)}\n`;
-  });
+  text = preservePanels(text);
   return restore(wikiBlocks(text, keep)).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
 }
 
@@ -426,7 +446,7 @@ export function jiraAdfExpandTitle(attrs) {
   return typeof attrs?.title === 'string' && !/[\x00-\x1f\x7f]/.test(attrs.title) ? attrs.title : undefined;
 }
 
-export function jiraAdfExpandMedia(node) {
+export function jiraAdfMediaBlock(node) {
   return ['mediaSingle', 'mediaGroup'].includes(node?.type) && Array.isArray(node.content) &&
     node.content.length > 0 && (node.type !== 'mediaSingle' || node.content.length === 1) &&
     node.content.every(child => child?.type === 'media' && typeof child.attrs?.id === 'string');
@@ -435,12 +455,12 @@ export function jiraAdfExpandMedia(node) {
 export const jiraAdfPanelTypes = Object.freeze(['info', 'note', 'warning', 'success', 'error']);
 export const jiraAdfPanelBlocks = Object.freeze(['paragraph', 'heading', 'bulletList', 'orderedList']);
 
-const expandMediaMarker = Symbol();
+const mediaMarker = Symbol();
 
 // Convert Markdown-capable nodes before the plain reader joins the document.
 function adfWithMarkdown(node, readText, alternateListMarker = false) {
   if (!node || typeof node !== 'object') return node;
-  if (node[expandMediaMarker]) return { type: 'text', text: node[expandMediaMarker] };
+  if (node[mediaMarker]) return { type: 'text', text: node[mediaMarker] };
   if (node.type === 'mention' || node.type === 'emoji') {
     const isMention = node.type === 'mention';
     const attrs = isMention ? jiraAdfMentionAttributes(node.attrs) : jiraAdfEmojiAttributes(node.attrs);
@@ -494,8 +514,11 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
     return { type: 'text', text: `\n${list}\n\n` };
   }
   let mediaIndex = 0;
-  const children = node.type === 'expand' ? node.content.map(child => jiraAdfExpandMedia(child)
-    ? { [expandMediaMarker]: '\x60[Jira media ' + (++mediaIndex) + ']\x60' } : child) : node.content;
+  const children = ['doc', 'expand'].includes(node.type) ? node.content.map(child => {
+    if (!jiraAdfMediaBlock(child)) return child;
+    const marker = '\x60[Jira media ' + (++mediaIndex) + ']\x60';
+    return { [mediaMarker]: node.type === 'doc' ? `\n${marker}\n\n` : marker };
+  }) : node.content;
   const content = adfMarkdownContent(children, readText);
   if (node.type === 'panel' && jiraAdfPanelTypes.includes(node.attrs?.panelType)) {
     const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');

@@ -119,7 +119,7 @@ test('the REST API honours a list\'s refusal on every per-list card route', () =
     const next = src.indexOf('WebApp.handlers.', match.index + 1);
     let body = src.slice(match.index, next < 0 ? undefined : next);
     // A route that hands the request to a shared function is checked there.
-    const delegate = /await (\w+)\(req, res\b/.exec(body);
+    const delegate = /await (\w+)\(req,/.exec(body);
     if (delegate) {
       const start = src.indexOf(`async function ${delegate[1]}(`);
       assert.ok(start >= 0, `${delegate[1]} is defined`);
@@ -136,9 +136,8 @@ test('the REST API honours a list\'s refusal on every per-list card route', () =
 // the tree that names a card must ask the list - or be named here, with why.
 test('negative: every REST write that names a card asks the list (ListLockBleed)', () => {
   const unrelated = {
-    // A comment's edit and deletion follow the comment's own rule (its author,
-    // or a board admin: assertCanMutateComment), on DDP as over REST; a list's
-    // comment refusal stops NEW comments, which the POST route asks.
+    // Comment edit and deletion use the shared model guard, which checks the
+    // current list's comment exception before checking authorship.
     'PUT /api/boards/:boardId/cards/:cardId/comments/:commentId': 'comment rule',
     'DELETE /api/boards/:boardId/cards/:cardId/comments/:commentId': 'comment rule',
     // (Dependency lines were listed here as following their own board-wide
@@ -211,8 +210,7 @@ test('the client offers what the list allows', () => {
   assert.match(read('client/config/blazeHelpers.js'), /registerHelper\('canComment', \(\) => Utils\.currentUserCanInList\('comment'\)\)/);
   // The popup is offered to board admins only, in the list menu.
   const header = read('client/components/lists/listHeader.jade');
-  const adminBlock = header.slice(header.indexOf('if currentUser.isBoardAdmin\n          ul.pop-over-list\n            li\n              a.js-set-wip-limit'));
-  assert.match(adminBlock.slice(0, 600), /a\.js-list-permissions/);
+  assert.match(header, /^        if currentUser\.isBoardAdmin\n(?: {10,}[^\n]*\n)*? {14}a\.js-list-permissions\b/m);
   assert.match(read('client/components/lists/listHeader.js'), /'click \.js-list-permissions': Popup\.open\('listPermissions'\)/);
 });
 

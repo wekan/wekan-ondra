@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "نسخه مهاجرت پایگاه داده Gitea",
   "gitea-orphans-delete": "حذف همه یتیم‌ها",
   "gitea-orphans-delete-confirm": "این کار فایل‌های یتیمی را که هیچ چیز در پایگاه داده از آن‌ها استفاده نمی‌کند، و ردیف‌هایی از پایگاه داده را که فایلشان از بین رفته است، برای همیشه از پوشه Gitea حذف می‌کند. هر چیزی که هنگام حذف در حال استفاده باشد نگه داشته می‌شود. برای ادامه تعداد یتیم‌ها را بنویسید:",
-  "gitea-orphans-delete-wrong-number": "عدد نوشته‌شده تعداد یتیم‌ها نیست. چیزی حذف نشد."
+  "gitea-orphans-delete-wrong-number": "عدد نوشته‌شده تعداد یتیم‌ها نیست. چیزی حذف نشد.",
+  "personal-api-tokens": "توکن‌های شخصی API",
+  "personal-api-token-max-days": "حداکثر مدت اعتبار (روز)",
+  "personal-api-token-expiry": "انقضا در",
+  "personal-api-token-scope": "مجوزها",
+  "personal-api-token-write": "خواندن و نوشتن",
+  "personal-api-token-board-ids": "شناسه‌های تخته (جداشده با ویرگول، اختیاری)",
+  "personal-api-token-once": "این توکن را همین حالا کپی کنید. فقط یک بار نمایش داده می‌شود.",
+  "personal-api-token-revoke": "لغو توکن"
 }

@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "A Gitea-adatbázis migrációs verziója",
   "gitea-orphans-delete": "Összes árva törlése",
   "gitea-orphans-delete-confirm": "Ez véglegesen törli a Gitea mappából azokat az árva fájlokat, amelyeket semmi sem használ az adatbázisban, és azokat az adatbázissorokat, amelyek fájlja eltűnt. Ami a törlés pillanatában használatban van, megmarad. A folytatáshoz írja be az árvák számát:",
-  "gitea-orphans-delete-wrong-number": "A beírt szám nem az árvák száma. Semmi sem lett törölve."
+  "gitea-orphans-delete-wrong-number": "A beírt szám nem az árvák száma. Semmi sem lett törölve.",
+  "personal-api-tokens": "Személyes API-tokenek",
+  "personal-api-token-max-days": "Maximális érvényességi idő (nap)",
+  "personal-api-token-expiry": "Lejárat",
+  "personal-api-token-scope": "Engedélyek",
+  "personal-api-token-write": "Olvasás és írás",
+  "personal-api-token-board-ids": "Táblák azonosítói (vesszővel elválasztva, nem kötelező)",
+  "personal-api-token-once": "Másolja ki most ezt a tokent. Csak egyszer jelenik meg.",
+  "personal-api-token-revoke": "Token visszavonása"
 }

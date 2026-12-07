@@ -40,7 +40,7 @@ test("the runner installs local browsers and falls back per browser", () => {
   assert.ok(build.includes("function ensure_playwright_test_dependencies()"));
   assert.ok(build.includes("function ensure_native_playwright_browser()"));
   assert.ok(build.includes("$WEKAN_DIR/.tools/ms-playwright"));
-  assert.ok(build.includes("! native_browser_can_launch \"$browser\" && docker_available"));
+  assert.match(build, /elif ! ensure_native_playwright_browser "\$browser" \|\| ! native_browser_can_launch "\$browser"/);
   const config = fs.readFileSync(path.join(__dirname, "playwright", "playwright.config.js"), "utf8");
   assert.ok(config.includes("LOCAL_BROWSER_CACHE"));
   assert.ok(config.includes("ms-playwright"));
@@ -50,6 +50,57 @@ test("the runner installs local browsers and falls back per browser", () => {
   assert.ok(/SELECTED_BROWSER[\s\S]*name: SELECTED_BROWSER/.test(config));
 });
 
+
+test('parallel browsers leave site-wide and SMTP fixtures for the serial browser pass', () => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || require('node:os').tmpdir(), 'wekan-playwright-scope-'));
+  const runner = build.slice(build.indexOf('function run_pw_all_browser'), build.indexOf('function run_playwright_parallel'));
+  try {
+    fs.mkdirSync(path.join(root, 'tests/playwright'), { recursive: true });
+    const result = spawnSync('bash', ['-c', `
+      ensure_test_results_writable() { :; }
+      ensure_playwright_test_dependencies() { :; }
+      browser_needs_docker() { :; }
+      run_playwright_docker() { printf '%s %s SMTP=%s\n' "$PLAYWRIGHT_JSON_OUTPUT_NAME" "$*" "$WEKAN_TEST_SMTP_PORT"; }
+      ${runner}
+      run_pw_all_browser firefox parallel
+      run_pw_all_browser firefox shared
+      run_pw_all_browser firefox
+    `], { env: { ...process.env, WEKAN_DIR: root, WEKAN_TEST_SMTP_PORT: '2525' }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split('\n'), [
+      'test-results/all-tests-firefox.json firefox --output=test-results/firefox --reporter=list,json --grep-invert @site-wide|@shared-smtp SMTP=',
+      'test-results/all-tests-firefox-shared.json firefox --output=test-results/firefox-shared --reporter=list,json --grep @site-wide|@shared-smtp --workers=1 SMTP=2525',
+      'test-results/all-tests-firefox.json firefox --output=test-results/firefox --reporter=list,json SMTP=2525',
+    ]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a Docker fallback failure cannot leave a previous browser report', () => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || require('node:os').tmpdir(), 'wekan-playwright-report-'));
+  try {
+    const results = path.join(root, 'tests/playwright/test-results');
+    fs.mkdirSync(results, { recursive: true });
+    const report = path.join(results, 'all-tests-firefox.json');
+    fs.writeFileSync(report, '{"stats":{"expected":20}}');
+    const runner = build.slice(build.indexOf('function run_pw_all_browser'), build.indexOf('function run_playwright_parallel'));
+    const result = spawnSync('bash', ['-c', `
+      ensure_test_results_writable() { :; }
+      ensure_playwright_test_dependencies() { :; }
+      browser_needs_docker() { return 1; }
+      ensure_native_playwright_browser() { :; }
+      native_browser_can_launch() { return 1; }
+      run_playwright_docker() { return 37; }
+      ${runner}
+      run_pw_all_browser firefox
+    `], { env: { ...process.env, WEKAN_DIR: root }, encoding: 'utf8' });
+    assert.equal(result.status, 37, result.stderr);
+    assert.equal(fs.existsSync(report), false);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
 
 test('browser retry policy preserves normal runs and stops immediately in bail mode', () => {
   const source = fs.readFileSync(path.join(__dirname, 'playwright', 'playwright.config.js'), 'utf8');
@@ -104,8 +155,15 @@ test('macOS Docker pins only gateway Mongo connections and preserves URI options
       ['mongodb://database.example/meteor', 'mongodb://database.example/meteor'],
     ]) {
       const output = execFileSync('bash', ['-c', script], { encoding: 'utf8',
-        env: { ...process.env, TMPDIR: temp, WEKAN_DIR: temp, WEKAN_FILES_PATH_HOST: temp, WEKAN_MONGO_URL: uri, WEKAN_TEST_SMTP_PORT: '' } });
-      assert.ok(output.split('\n').includes(`WEKAN_MONGO_URL=${expected}`), output);
+        env: { ...process.env, TMPDIR: temp, WEKAN_DIR: temp, WEKAN_FILES_PATH_HOST: temp, WEKAN_MONGO_URL: uri,
+          WEKAN_BASE_URL: 'http://localhost:3100/path/', WEKAN_TEST_SMTP_PORT: '',
+          BACKUP_PASSPHRASE: 'fixture-passphrase', WEKAN_TEST_BACKUP_PASSPHRASE: 'enabled' } });
+      const args = output.split('\n');
+      assert.ok(args.includes(`WEKAN_MONGO_URL=${expected}`), output);
+      assert.ok(args.includes('WEKAN_BASE_URL=http://localhost:3100/path'), output);
+      assert.ok(args.includes('WEKAN_DOCKER_HOST_PROXY_PORT=3100'), output);
+      assert.ok(args.includes('WEKAN_TEST_BACKUP_PASSPHRASE=1'), output);
+      assert.doesNotMatch(output, /fixture-passphrase/);
     }
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
@@ -213,9 +271,18 @@ test('on macOS the SMTP port and the mock-server pool are forwarded into the con
         run_playwright_docker firefox --list
       `;
       const env = { ...process.env, TMPDIR: temp, WEKAN_DIR: temp, WEKAN_FILES_PATH_HOST: temp, WEKAN_TEST_SMTP_PORT: smtp };
+      const mailFlags = {
+        WEKAN_TEST_MAIL_TIMEOUTS: smtp ? '1000' : '',
+        WEKAN_TEST_MAIL_TOTAL_TIMEOUT: smtp ? '1000' : '',
+        WEKAN_TEST_EMAIL_RETENTION: smtp ? '1' : '',
+      };
+      Object.assign(env, mailFlags);
       delete env.WEKAN_TEST_REVERSE_PORTS;
       if (pool) env.WEKAN_TEST_REVERSE_PORTS = pool;
       const out = execFileSync('bash', ['-c', script], { encoding: 'utf8', env }).split('\n');
+      for (const [name, value] of Object.entries(mailFlags)) {
+        assert.ok(out.includes(`${name}=${value}`), `${os}: forwards ${name} to the specs`);
+      }
       const file = path.join(temp, 'forwarded');
       const got = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : [];
       assert.deepStrictEqual(got, forwarded, `${os}: the ports forwarded from the host`);

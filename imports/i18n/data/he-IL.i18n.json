@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "גרסת ההגירה של מסד הנתונים של Gitea",
   "gitea-orphans-delete": "למחוק את כל היתומים",
   "gitea-orphans-delete-confirm": "פעולה זו מוחקת לצמיתות מתיקיית Gitea את קובצי היתומים ששום דבר במסד הנתונים אינו משתמש בהם, ואת השורות במסד הנתונים שהקובץ שלהן חסר. כל מה שנמצא בשימוש בעת המחיקה נשמר. יש להקליד את מספר היתומים כדי להמשיך:",
-  "gitea-orphans-delete-wrong-number": "המספר שהוקלד אינו מספר היתומים. דבר לא נמחק."
+  "gitea-orphans-delete-wrong-number": "המספר שהוקלד אינו מספר היתומים. דבר לא נמחק.",
+  "personal-api-tokens": "אסימוני API אישיים",
+  "personal-api-token-max-days": "משך תוקף מרבי (ימים)",
+  "personal-api-token-expiry": "תוקף עד",
+  "personal-api-token-scope": "הרשאות",
+  "personal-api-token-write": "קריאה וכתיבה",
+  "personal-api-token-board-ids": "מזהי לוחות (מופרדים בפסיקים, אופציונלי)",
+  "personal-api-token-once": "יש להעתיק את האסימון עכשיו. הוא יוצג פעם אחת בלבד.",
+  "personal-api-token-revoke": "ביטול האסימון"
 }

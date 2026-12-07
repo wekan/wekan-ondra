@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Migratieversie van de Gitea-database",
   "gitea-orphans-delete": "Alle wezen verwijderen",
   "gitea-orphans-delete-confirm": "Dit verwijdert definitief uit de Gitea-map de weesbestanden die niets in de database gebruikt, en de databaserijen waarvan het bestand weg is. Alles wat in gebruik is op het moment van verwijderen, blijft behouden. Typ het aantal wezen om door te gaan:",
-  "gitea-orphans-delete-wrong-number": "Het getypte getal is niet het aantal wezen. Er is niets verwijderd."
+  "gitea-orphans-delete-wrong-number": "Het getypte getal is niet het aantal wezen. Er is niets verwijderd.",
+  "personal-api-tokens": "Persoonlijke API-tokens",
+  "personal-api-token-max-days": "Maximale geldigheidsduur (dagen)",
+  "personal-api-token-expiry": "Verloopt op",
+  "personal-api-token-scope": "Machtigingen",
+  "personal-api-token-write": "Lezen en schrijven",
+  "personal-api-token-board-ids": "Bord-ID’s (kommagescheiden, optioneel)",
+  "personal-api-token-once": "Kopieer dit token nu. Het wordt slechts één keer getoond.",
+  "personal-api-token-revoke": "Token intrekken"
 }

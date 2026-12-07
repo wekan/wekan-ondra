@@ -797,6 +797,30 @@ require('node:test').test('editing a Jira Cloud disclosure preserves its media b
   assert.throws(() => jiraCloudDescription(markdown, null), /formatting/);
 });
 
+require('node:test').test('Jira Cloud write-back keeps top-level media separate from disclosure media', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const file = id => ({ type: 'media', attrs: { id, type: 'file', collection: 'jira' } });
+  const image = { type: 'mediaSingle', attrs: { layout: 'wide' }, content: [file('header')] };
+  const group = { type: 'mediaGroup', content: [file('report'), file('appendix')] };
+  const disclosure = { type: 'expand', attrs: { title: 'Checks' }, content: [
+    { type: 'mediaSingle', attrs: { layout: 'center' }, content: [file('disclosure')] },
+  ] };
+  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const doc = { type: 'doc', version: 1, content: [image, paragraph('Before'), disclosure, group] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /^`\[Jira media 1\]`\n\nBefore/);
+  assert.match(markdown, /<\/details>\n\n+`\[Jira media 2\]`/);
+  const edited = markdown.replace('Before', 'Reviewed');
+  const updated = jiraCloudDescription(edited, doc);
+  assert.deepEqual(updated.content, [image, paragraph('Reviewed'), disclosure, group]);
+  assertEquivalentDescription(edited, jiraTextToMarkdown(updated, adfPlainText));
+  assert.throws(() => jiraCloudDescription(markdown.replace(/`\[Jira media 2\]`/, ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription('', doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown, null), /formatting/);
+});
+
 require('node:test').test('editing a Jira Data Center quote preserves its code and noformat options', async () => {
   const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
   const { jiraDataCenterDescription } = require('../models/lib/jiraDescriptionWriteBack');
@@ -826,6 +850,66 @@ require('node:test').test('Jira Data Center preserves panel options and nested l
     /does not support this formatting/);
   assert.throws(() => jiraDataCenterDescription(updated.replace('<!-- /jira-panel -->', ''), previous, jiraWikiToMarkdown),
     /does not support this formatting/);
+});
+
+require('node:test').test('Jira Data Center preserves compact panels and their surrounding spaces', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  for (const previous of ['{panel}Before{panel}', '{panel:title=Notes|borderStyle=dashed}  Before *review* {panel}']) {
+    const imported = jiraWikiToMarkdown(previous);
+    assert.match(imported, /<!-- jira-panel-inline:/);
+    const edited = imported.replace('Before', 'After');
+    const written = jiraDataCenterDescription(edited, previous, jiraWikiToMarkdown);
+    assert.equal(written, previous.replace('Before', 'After'));
+    assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
+    assert.throws(() => jiraDataCenterDescription(edited.replace('After', 'After\n\nOutside'), previous, jiraWikiToMarkdown), /formatting/);
+  }
+  assert.throws(() => jiraDataCenterDescription('<!-- jira-panel-inline::%0A: -->\n\nBody\n\n<!-- /jira-panel -->',
+    null, jiraWikiToMarkdown), /formatting/);
+});
+
+require('node:test').test('Jira Data Center keeps panel formatting when panels and quotes are combined', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  for (const previous of [
+    '{quote}\n{panel:title=Notes|borderStyle=dashed} Before *review* {panel}\n{quote}',
+    '{quote}\n{panel:title=Notes|borderStyle=dashed}\nBefore *review*\n{panel}\n{quote}',
+    '{panel:title=Notes|borderStyle=dashed}\n{quote}\nBefore *review*\n\nKeep these details.\n{quote}\n{panel}',
+  ]) {
+    const imported = jiraWikiToMarkdown(previous);
+    assert.match(imported, /jira-panel(?:-inline)?:title%3DNotes%7CborderStyle%3Ddashed/);
+    const edited = imported.replace('Before', 'After');
+    const written = jiraDataCenterDescription(edited, previous, jiraWikiToMarkdown);
+    assert.equal(written, previous.replace('Before', 'After'));
+    assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
+    assert.throws(() => jiraDataCenterDescription(edited.replace('dashed', 'solid'), previous, jiraWikiToMarkdown), /formatting/);
+  }
+});
+
+require('node:test').test('Jira Data Center preserves single-line quote delimiters in description write-back', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  for (const previous of [
+    '{quote}Before *review*{quote}',
+    '{quote}  Before *review* \t{quote}',
+    '{quote}\nBefore *review*\n{quote}',
+    '{panel:title=Plan}\n{quote}Before *review*{quote}\n{panel}',
+  ]) {
+    const markdown = jiraWikiToMarkdown(previous).replace('Before', 'After');
+    const written = jiraDataCenterDescription(markdown, previous, jiraWikiToMarkdown);
+    assert.equal(written, previous.replace('Before', 'After'));
+    assertEquivalentDescription(markdown, jiraWikiToMarkdown(written));
+    const withoutMarker = markdown.replace(/^> <!-- jira-quote:.*\n>\n/m, '');
+    assert.throws(() => jiraDataCenterDescription(withoutMarker, previous, jiraWikiToMarkdown), /formatting/);
+  }
+  const previous = '{quote}\nBefore *review*\n{quote}';
+  const expanded = jiraWikiToMarkdown(previous).replace('Before', 'After') + '\n>\n> Another paragraph';
+  const written = jiraDataCenterDescription(expanded, previous, jiraWikiToMarkdown);
+  assert.equal(written, '{quote}\nAfter *review*\n\nAnother paragraph\n{quote}');
+  const canonical = jiraWikiToMarkdown(written);
+  assertEquivalentDescription(expanded, canonical);
+  assert.equal(jiraDataCenterDescription(canonical.replace('Another', 'Second'), written, jiraWikiToMarkdown),
+    written.replace('Another', 'Second'));
 });
 
 require('node:test').test('Jira Cloud panels retain their type and editable Markdown blocks', async () => {

@@ -62,7 +62,7 @@ FROM --platform=$BUILDPLATFORM debian:trixie AS bundle
 
 ARG TARGETARCH
 ARG TARGETVARIANT
-ARG VERSION=13.46
+ARG VERSION=13.47
 ARG DEBIAN_FRONTEND=noninteractive
 
 COPY --chmod=755 releases/check-telemetry.py /tmp/check-telemetry.py
@@ -294,7 +294,7 @@ ENV \
     DEBUG=false \
     DDP_TRANSPORT=sockjs \
     NODE_VERSION=v26.14.0 \
-    METEOR_RELEASE=METEOR@3.6.1 \
+    METEOR_RELEASE=METEOR@3.6.2 \
     USE_EDGE=false \
     NPM_VERSION=12.2.3 \
     SRC_PATH=./ \

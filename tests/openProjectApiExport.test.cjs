@@ -25,6 +25,158 @@ test('creates work packages in the chosen project in card order', async () => {
   assert.deepEqual(sent[1].body, { subject: 'Second' });
 });
 
+test('exports uniquely matched card watchers after creation and reports unconfirmed additions', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const workPackagePath = '/api/v3/work_packages/9';
+  const availablePath = `${workPackagePath}/available_watchers`;
+  const watcherPath = `${workPackagePath}/watchers`;
+  const user = (id, rest) => ({ _type: 'User', _links: { self: { href: `/api/v3/users/${id}` } }, ...rest });
+  const elements = [
+    user(1, { login: 'casey', firstName: 'Casey', lastName: 'Patel' }),
+    user(2, { login: 'different', name: 'Casey Patel' }),
+    user(3, { name: 'Terry Diaz' }),
+    user(4, { name: 'Terry Diaz' }),
+    user(5, { firstName: 'Morgan', lastName: 'Lee' }),
+  ];
+  const sent = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [{
+    ...cards[0],
+    watcherPeople: [{ login: 'casey', name: 'Casey Patel' }, { name: 'Terry Diaz' }, { name: 'Morgan Lee' }, {}],
+  }], async (url, options) => {
+    const path = url.slice(credentials.url.length);
+    sent.push({ path, method: options.method, body: options.body });
+    if (path === availablePath) return { _type: 'Collection', total: elements.length, count: elements.length, _embedded: { elements } };
+    if (path === watcherPath) {
+      if (options.body.user.href === '/api/v3/users/5') throw new Error('Unconfirmed watcher write');
+      return elements[0];
+    }
+    return { ...packageResponse(9), _links: {
+      ...packageResponse(9)._links,
+      addWatcher: { href: watcherPath }, availableWatchers: { href: availablePath },
+    } };
+  });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 9 }], remaining: 0, skippedWatchers: 3 });
+  assert.deepEqual(sent.map(row => [row.method, row.path]), [
+    ['POST', '/api/v3/projects/5/work_packages'], ['GET', availablePath], ['POST', watcherPath], ['POST', watcherPath],
+  ]);
+  assert.deepEqual(sent.slice(2).map(row => row.body), [
+    { user: { href: '/api/v3/users/1' } }, { user: { href: '/api/v3/users/5' } },
+  ]);
+  assert.equal(Object.hasOwn(sent[0].body, 'watcherPeople'), false);
+});
+
+test('preserves an existing watcher and searches the complete paginated eligibility list', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const watchers = '/api/v3/work_packages/9/watchers';
+  const available = '/api/v3/work_packages/9/available_watchers';
+  const existing = { _type: 'User', login: 'casey', _links: { self: { href: '/api/v3/users/1' } } };
+  const extra = { _type: 'User', login: 'morgan', _links: { self: { href: '/api/v3/users/2' } } };
+  const collection = (elements, total = elements.length, offset) => ({
+    _type: 'Collection', count: elements.length, total, offset, _embedded: { elements },
+  });
+  const sent = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [{
+    ...cards[0], watcherPeople: [{ login: 'casey' }, { login: 'morgan' }],
+  }], async (url, options) => {
+    const path = url.slice(credentials.url.length);
+    if (path === available) return collection([existing], 2, 1);
+    if (path === `${available}?offset=1&pageSize=100`) return collection([existing], 2, 1);
+    if (path === `${available}?offset=2&pageSize=100`) return collection([extra], 2, 2);
+    if (path === watchers && options.method === 'GET') return collection([existing]);
+    if (path === watchers && options.method === 'POST') {
+      sent.push(options.body);
+      return extra;
+    }
+    return { ...packageResponse(9), _links: {
+      ...packageResponse(9)._links, watchers: { href: watchers },
+      addWatcher: { href: watchers }, availableWatchers: { href: available },
+    } };
+  });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 9 }], remaining: 0 });
+  assert.deepEqual(sent, [{ user: { href: '/api/v3/users/2' } }]);
+});
+
+test('a watcher is omitted when the new work package offers no allowed add action', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const paths = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [{
+    ...cards[0], watcherPeople: [{ login: 'casey' }],
+  }], async url => {
+    paths.push(url);
+    return packageResponse(9);
+  });
+  assert.deepEqual(paths, [credentials.url + '/api/v3/projects/5/work_packages']);
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 9 }], remaining: 0, skippedWatchers: 1 });
+});
+
+test('exports imported user-valued fields using writable destination schemas and destination principal IDs', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportPrincipalFields } = await import('../models/lib/openProjectApiExport.js');
+  const option = (_id, name, openProjectHref) => ({ _id, name, openProjectHref });
+  const fields = [
+    { _id: 'reviewer', name: 'Reviewer', type: 'dropdown', settings: { dropdownItems: [
+      option('4', 'Casey Patel - casey', '/api/v3/users/100'),
+    ] } },
+    { _id: 'reviewers', name: 'Review team', type: 'dropdownMultiSelect', settings: { dropdownItems: [
+      option('7', 'Casey Patel - casey', '/api/v3/users/100'), option('8', 'QA', '/api/v3/groups/300'),
+    ] } },
+    { _id: 'hidden', name: 'Internal', type: 'dropdown', adminOnly: true, settings: { dropdownItems: [
+      option('1', 'Casey Patel - casey', '/api/v3/users/100'),
+    ] } },
+  ];
+  const values = [{ _id: 'reviewer', value: '4' }, { _id: 'reviewers', value: ['7', '8'] }, { _id: 'hidden', value: '1' }];
+  const principalFields = openProjectExportPrincipalFields({ customFields: values }, fields);
+  assert.deepEqual(principalFields.map(field => field.name), ['Reviewer', 'Review team']);
+  const principals = '/api/v3/principals?filters=%5B%5D&pageSize=-1';
+  const schema = {
+    customField40: { name: 'Reviewer', type: 'User', writable: true, _links: { allowedValues: { href: principals } } },
+    customField41: { name: 'Review team', type: '[]User', writable: true, _links: { allowedValues: { href: principals } } },
+  };
+  const sent = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', cards.slice(0, 2).map(card => ({
+    ...card, principalFields,
+  })), async (url, options) => {
+    const path = url.slice(credentials.url.length);
+    sent.push({ path, ...options });
+    if (path.endsWith('/form')) return { _type: 'Form', _embedded: { schema } };
+    if (path === principals) return { _type: 'Collection', total: 3, _embedded: { elements: [
+      { _links: { self: { href: '/api/v3/users/16', title: 'Casey Patel - casey' } } },
+      { _links: { self: { href: '/api/v3/groups/24', title: 'QA' } } },
+      { _links: { self: { href: '/api/v3/users/98', title: 'QA' } } },
+    ] } };
+    return packageResponse(sent.length);
+  });
+  assert.equal(result.skippedWorkFields, undefined);
+  assert.equal(sent.filter(row => row.path === principals).length, 1);
+  for (const { body } of sent.filter(row => row.path === '/api/v3/projects/5/work_packages')) {
+    assert.deepEqual(body._links, {
+      customField40: { href: '/api/v3/users/16' },
+      customField41: [{ href: '/api/v3/users/16' }, { href: '/api/v3/groups/24' }],
+    });
+  }
+});
+
+test('leaves unsafe, read-only, mismatched and ambiguous principal fields unset', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const names = ['Foreign', 'Read only', 'Wrong cardinality', 'Ambiguous choice', 'Partial', 'Duplicate schema'];
+  const principalFields = names.map(name => ({
+    name, multi: false, complete: name !== 'Partial', choices: [{ title: 'Alex', kind: 'users' }],
+  }));
+  const links = [{ href: '/api/v3/users/1', title: 'Alex' }, { href: '/api/v3/users/2', title: 'Alex' }];
+  const schema = Object.fromEntries([...names, 'Duplicate schema'].map((name, index) => [`customField${index + 1}`, {
+    name, type: name === 'Wrong cardinality' ? '[]User' : 'User', writable: name !== 'Read only',
+    _links: { allowedValues: name === 'Foreign' ? { href: 'https://other.invalid/api/v3/principals' } : links },
+  }]));
+  const sent = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [{ ...cards[0], principalFields }], async (url, options) => {
+    sent.push({ url, ...options });
+    if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema } };
+    return packageResponse(9);
+  });
+  assert.equal(result.skippedWorkFields, names.length);
+  assert.deepEqual(sent.map(row => row.method), ['POST', 'POST']);
+  assert.equal(sent[1].body._links, undefined);
+});
+
 test('rejects invalid input before the first write', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
   const request = () => assert.fail('must not send a request');
@@ -356,8 +508,8 @@ test('OpenProject assignment matches one destination user and rejects ambiguous 
   const path = '/api/v3/workspaces/5/available_assignees';
   const user = (name, href) => ({ name, _links: { self: { href } } });
   const result = await createOpenProjectWorkPackages(credentials, '5', [
-    { cardId: 'one', title: 'First', assigneeName: 'Alex' },
-    { cardId: 'two', title: 'Second', assigneeName: 'Taylor' },
+    { cardId: 'one', title: 'First', assigneeName: 'Alex', responsibleName: 'Jordan' },
+    { cardId: 'two', title: 'Second', assigneeName: 'Taylor', responsibleName: 'Taylor' },
     { cardId: 'three', title: 'Third', assigneeName: 'Group' },
     { cardId: 'four', title: 'Fourth', assigneeName: '' },
   ], async (url, { method, body }) => {
@@ -365,13 +517,14 @@ test('OpenProject assignment matches one destination user and rejects ambiguous 
       assert.equal(body.assigneeName, undefined);
       return { _type: 'Form', _embedded: { schema: {
         assignee: { writable: true, _links: { allowedValues: { href: path } } },
+        responsible: { writable: true, _links: { allowedValues: { href: path } } },
       } } };
     }
     if (method === 'GET') {
       reads += 1;
       assert.equal(url, credentials.url + path + '?offset=1&pageSize=100');
-      return { _type: 'Collection', offset: 1, total: 4, _embedded: { elements: [
-        user('Alex', '/api/v3/users/11'), user('Taylor', '/api/v3/users/12'),
+      return { _type: 'Collection', offset: 1, total: 5, _embedded: { elements: [
+        user('Jordan', '/api/v3/users/15'), user('Alex', '/api/v3/users/11'), user('Taylor', '/api/v3/users/12'),
         user('Taylor', '/api/v3/users/13'), user('Group', '/api/v3/groups/14'),
       ] } };
     }
@@ -380,10 +533,10 @@ test('OpenProject assignment matches one destination user and rejects ambiguous 
   });
   assert.equal(reads, 1);
   assert.deepEqual(sent, [
-    { subject: 'First', _links: { assignee: { href: '/api/v3/users/11' } } },
+    { subject: 'First', _links: { assignee: { href: '/api/v3/users/11' }, responsible: { href: '/api/v3/users/15' } } },
     { subject: 'Second' }, { subject: 'Third' }, { subject: 'Fourth' },
   ]);
-  assert.equal(result.skippedWorkFields, 3);
+  assert.equal(result.skippedWorkFields, 4);
 });
 
 test('exports a milestone date only when the selected type confirms the date field', async () => {

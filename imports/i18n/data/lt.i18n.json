@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Gitea duomenų bazės migracijos versija",
   "gitea-orphans-delete": "Ištrinti visus našlaičius",
   "gitea-orphans-delete-confirm": "Tai visam laikui ištrina iš Gitea aplanko našlaičių failus, kurių niekas duomenų bazėje nenaudoja, ir duomenų bazės eilutes, kurių failas dingo. Viskas, kas naudojama trynimo metu, išsaugoma. Įveskite našlaičių skaičių, kad tęstumėte:",
-  "gitea-orphans-delete-wrong-number": "Įvestas skaičius nėra našlaičių skaičius. Niekas neištrinta."
+  "gitea-orphans-delete-wrong-number": "Įvestas skaičius nėra našlaičių skaičius. Niekas neištrinta.",
+  "personal-api-tokens": "Asmeniniai API žetonai",
+  "personal-api-token-max-days": "Ilgiausias galiojimo laikas (dienomis)",
+  "personal-api-token-expiry": "Galioja iki",
+  "personal-api-token-scope": "Leidimai",
+  "personal-api-token-write": "Skaityti ir rašyti",
+  "personal-api-token-board-ids": "Lentų ID (atskirti kableliais, neprivaloma)",
+  "personal-api-token-once": "Nukopijuokite žetoną dabar. Jis rodomas tik vieną kartą.",
+  "personal-api-token-revoke": "Atšaukti žetoną"
 }

@@ -28,6 +28,8 @@ import { resolveRuleSwimlaneId, resolveRuleListId } from '/models/lib/ruleAction
 import { cardTitleMatchList, cardTitleFilterMatches } from '/models/lib/ruleCardTitleFilter';
 import { triggerMatchesWithVars } from '/models/lib/ruleTriggerVars';
 import { isTimingClear } from '/server/lib/timingChangeActivity';
+import { assignedOnlyAllowsCard } from '/models/lib/boardCardScope';
+import { canCommentInList } from '/server/lib/listPermissionGate';
 import { allowIsBoardMemberWithWriteAccess } from '/server/lib/utils';
 import { tripCanary } from '/server/lib/canary';
 import { substituteVars, recipientVars } from '/models/lib/ruleVarsSubstitute';
@@ -37,7 +39,7 @@ import { cardMatchesAdvancedFilter } from '/server/lib/advancedFilterMatch';
 import { cardTextContainsMatch } from '/models/lib/ruleTextContainsMatch';
 import { RULE_ACTING_USER_SENTINEL, resolveActingUserId } from '/models/lib/ruleActingUser';
 import { ruleActionIds, uniqueRules } from '/models/lib/ruleParts';
-const { memberCan } = require('/models/lib/boardRoleCapabilities');
+const { RULE_CARD_ACTIONS, realCardId } = require('/server/lib/syncRuleCardCommand');
 
 // #5536: robustly resolve a destination board's default swimlane, tolerating a
 // board that lacks a swimlane literally titled 'Default' (renamed/translated) or
@@ -755,11 +757,11 @@ export const RulesHelper = {
   // refusing the triggering user's role (#4527) is skipped - the caller returns
   // from that action, and the rest of the rule still runs. The skip shows in
   // Admin Panel -> Problems as ListLockRule (detected, low; summary row).
-  async ruleListRefuses(activity, action, boardId, listIds) {
+  async ruleListRefuses(activity, action, boardId, listIds, capability = 'write') {
     const { listException } = require('/server/lib/listPermissionGate');
     const board = await ReactiveCache.getBoard(boardId);
     for (const listId of listIds) {
-      if (!listId || (await listException(activity.userId, board, listId, 'write')) !== false) continue;
+      if (!listId || (await listException(activity.userId, board, listId, capability)) !== false) continue;
       try {
         require('/server/lib/securityLog').record({ key: 'authz.rule-list-locked', action: 'detected',
           source: `rule:${action.actionType}`, userId: activity.userId,
@@ -811,6 +813,15 @@ export const RulesHelper = {
       if (!allowIsBoardMemberWithWriteAccess(activity.userId, destination)) {
         tripCanary('rule.cross-board-write', { userId: activity.userId });
         return;
+      }
+    }
+    // Field setters can write through a linked card to its source. Both
+    // placements must honor the actor's list restrictions.
+    if (card && Object.hasOwn(RULE_CARD_ACTIONS, action.actionType)) {
+      if (await this.ruleListRefuses(activity, action, card.boardId, [card.listId])) return;
+      if (realCardId(card) !== card._id) {
+        const source = await ReactiveCache.getCard(realCardId(card));
+        if (!source || await this.ruleListRefuses(activity, action, source.boardId, [source.listId])) return;
       }
     }
     // #2475: variables available for substitution in action text fields.
@@ -1051,6 +1062,10 @@ export const RulesHelper = {
     // #5283: the checklist (and checklist item) may not exist on the card — guard
     // against undefined so the rule does not crash with "Cannot read property
     // 'uncheckAllItems' of undefined".
+    if (['checkAll', 'uncheckAll', 'checkItem', 'uncheckItem', 'addChecklist',
+      'removeChecklist', 'addChecklistWithItems'].includes(action.actionType)
+      && await this.ruleListRefuses({ userId: resolveActingUserId(activity) || activity.userId },
+        action, card.boardId, [card.listId])) return;
     if (action.actionType === 'checkAll') {
       const checkList = await ReactiveCache.getChecklist({
         title: action.checklistName,
@@ -1162,7 +1177,9 @@ export const RulesHelper = {
       const text = String(substituteVars(action.commentText || '', await buildRuleVars(activity, card)) || '').trim();
       const authorId = resolveActingUserId(activity) || activity.userId;
       const board = await ReactiveCache.getBoard(card.boardId);
-      if (text && authorId && board && memberCan(board, authorId, 'comment')) {
+      if (text && authorId && board && assignedOnlyAllowsCard(board, authorId, card)) {
+        if (await this.ruleListRefuses({ userId: authorId }, action, card.boardId, [card.listId], 'comment')) return;
+        if (!(await canCommentInList(authorId, board, card.listId))) return;
         await CardComments.insertAsync({ text: text.slice(0, 65536), boardId: card.boardId, cardId: card._id, userId: authorId });
       }
     }

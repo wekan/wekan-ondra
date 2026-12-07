@@ -1380,18 +1380,28 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
     db.updateOne('cards', { _id: card._id }, { $set: { description: panelCard.description.replace('Original note', '**Edited** note') } });
     await call(page, 'syncListNow', listId);
     expect(jiraWrites[2].body).toEqual({ fields: { description: panel.replace('Original note', '*Edited* note') } });
+    const compactMacros = '{quote}\n{panel:title=Compact|borderStyle=dashed} Original compact note {panel}\n{quote}\n\n' +
+      '{quote} Original quote {quote}';
+    writableJiraIssue.fields.description = compactMacros;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    const compactCard = db.findOne('cards', { _id: card._id });
+    expect(compactCard.description).toContain('<!-- jira-panel-inline:');
+    expect(compactCard.description).toContain('> <!-- jira-quote:inline:%20:%20 -->');
+    db.updateOne('cards', { _id: card._id }, { $set: { description: compactCard.description.replaceAll('Original', 'Edited') } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites[3].body).toEqual({ fields: { description: compactMacros.replaceAll('Original', 'Edited') } });
     writableJiraIssue.fields.description = '{include:original}';
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     db.updateOne('cards', { _id: card._id }, { $set: { description: 'Replacement' } });
     await call(page, 'syncListNow', listId);
-    expect(jiraWrites).toHaveLength(3);
+    expect(jiraWrites).toHaveLength(4);
     expect(writableJiraIssue.fields.description).toBe('{include:original}');
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('does not support this formatting');
     db.updateOne('cards', { _id: card._id }, { $set: { description: '{include:original}' } });
     db.updateOne('cards', { _id: card._id }, { $set: { title: 'Second local edit' } });
     changeJiraBeforeWrite = true;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ conflicts: [expect.objectContaining({ field: 'title' })] });
-    expect(jiraWrites).toHaveLength(3);
+    expect(jiraWrites).toHaveLength(4);
     expect(writableJiraIssue.fields.summary).toBe('New Jira title');
     changeJiraBeforeWrite = false;
     writableJiraIssue.fields.customfield_100 = 8;
@@ -1399,7 +1409,7 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
       customFields: [{ _id: fieldId, value: 2 }] } });
     const conflict = await call(page, 'syncListNow', listId);
     expect(conflict.conflicts).toContainEqual(expect.objectContaining({ field: 'estimate', local: 2, incoming: 8 }));
-    expect(jiraWrites).toHaveLength(3);
+    expect(jiraWrites).toHaveLength(4);
   } finally {
     db.deleteOne('customFields', { _id: fieldId });
     changeJiraBeforeWrite = false;
@@ -1695,7 +1705,7 @@ test('OpenProject List Sync sends new time entries once', async ({ page, user, b
   }
 });
 
-test('OpenProject List Sync mirrors visible time entries on the card', async ({ page, user, board }) => {
+test('OpenProject List Sync mirrors visible time entries on the card', { tag: '@site-wide' }, async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   openProjectTimeMode = 'scoped';
   await loginWithToken(page, user.id, user.token);
@@ -2001,6 +2011,15 @@ test('OpenProject List Sync mirrors observed versions and OpenProject labels', a
   const local = { _id: db.uid('op-local-label'), name: 'Local label', color: 'blue' };
   db.updateOne('boards', { _id: board.boardId }, { $push: { labels: local } });
   const card = () => db.findOne('cards', { listId, syncExternalId: '1' });
+  const sync = async () => {
+    let result;
+    // The background replay scan can briefly hold the lease after a manual sync.
+    await expect.poll(async () => {
+      result = await call(page, 'syncListNow', listId);
+      return result.error !== 'Sync is already running or its settings are being saved. Retry shortly.';
+    }).toBe(true);
+    return result;
+  };
   try {
     await loginWithToken(page, user.id, user.token);
     await openBoard(page, board.boardId, board.slug);
@@ -2012,7 +2031,7 @@ test('OpenProject List Sync mirrors observed versions and OpenProject labels', a
     const preview = await call(page, 'previewListSync', listId);
     expect(preview.preview.items).toContainEqual(expect.objectContaining({ action: 'create', fields: expect.arrayContaining(['labels']) }));
     expect(card()).toBeFalsy();
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ created: 1, details: { labels: 1 } });
     const remote = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === 'observed-in:Preview');
     const upstream = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === 'OpenProject label: Urgent');
     const categoryIds = db.findOne('boards', { _id: board.boardId }).labels
@@ -2022,46 +2041,46 @@ test('OpenProject List Sync mirrors observed versions and OpenProject labels', a
     db.updateOne('cards', { _id: card()._id }, { $push: { labelIds: local._id } });
     for (const unavailable of [undefined, [{ href: '/api/v3/versions/3' }]]) {
       openProjectObservedVersions = unavailable;
-      expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 0 } });
+      expect(await sync()).toMatchObject({ details: { labels: 0 } });
       expect(card().labelIds).toEqual(expect.arrayContaining([remote._id, upstream._id, local._id]));
     }
     openProjectCategories = undefined;
     openProjectObservedVersions = [];
     openProjectLabels = undefined;
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     expect(card().labelIds).toEqual(expect.arrayContaining([upstream._id, local._id]));
     expect(card().labelIds).not.toContain(remote._id);
     openProjectObservedVersions = undefined;
     openProjectLabels = [];
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     expect(card().labelIds).toEqual(expect.arrayContaining([local._id, ...categoryIds]));
     openProjectCategories = [];
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     expect(card().labelIds).toEqual([local._id]);
     openProjectCategories = undefined;
     openProjectLegacyCategory = { title: 'Legacy' };
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     const legacy = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === 'OpenProject category: Legacy');
     expect(card().labelIds).toContain(legacy._id);
     openProjectLegacyCategory = undefined;
-    await call(page, 'syncListNow', listId);
+    await sync();
     expect(card().labelIds).toContain(legacy._id);
     openProjectLegacyCategory = { href: null };
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     expect(card().labelIds).toEqual([local._id]);
     openProjectPhase = { title: 'Planning', href: '/api/v3/project_phases/9' };
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     const phase = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === 'OpenProject phase: Planning');
     expect(card().labelIds).toContain(phase._id);
     openProjectPhase = undefined;
     for (const title of ['High', 'Low']) {
       openProjectPriority = { title };
-      expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+      expect(await sync()).toMatchObject({ details: { labels: 1 } });
       const priority = db.findOne('boards', { _id: board.boardId }).labels.find(label => label.name === `priority:${title}`);
       expect(new Set(card().labelIds)).toEqual(new Set([local._id, priority._id, phase._id]));
     }
     openProjectPhase = { href: null };
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ details: { labels: 1 } });
+    expect(await sync()).toMatchObject({ details: { labels: 1 } });
     expect(card().labelIds).not.toContain(phase._id);
   } finally {
     openProjectPhase = undefined;

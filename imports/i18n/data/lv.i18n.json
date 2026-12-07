@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Gitea datubāzes migrācijas versija",
   "gitea-orphans-delete": "Dzēst visus bāreņus",
   "gitea-orphans-delete-confirm": "Šis neatgriezeniski dzēš no Gitea mapes bāreņu failus, kurus nekas datubāzē neizmanto, un datubāzes rindas, kuru fails ir pazudis. Viss, kas dzēšanas brīdī tiek izmantots, tiek saglabāts. Ierakstiet bāreņu skaitu, lai turpinātu:",
-  "gitea-orphans-delete-wrong-number": "Ierakstītais skaitlis nav bāreņu skaits. Nekas netika dzēsts."
+  "gitea-orphans-delete-wrong-number": "Ierakstītais skaitlis nav bāreņu skaits. Nekas netika dzēsts.",
+  "personal-api-tokens": "Personīgie API marķieri",
+  "personal-api-token-max-days": "Maksimālais derīguma termiņš (dienās)",
+  "personal-api-token-expiry": "Derīgs līdz",
+  "personal-api-token-scope": "Atļaujas",
+  "personal-api-token-write": "Lasīšana un rakstīšana",
+  "personal-api-token-board-ids": "Dēļu ID (atdalīti ar komatiem, neobligāti)",
+  "personal-api-token-once": "Kopējiet šo marķieri tagad. Tas tiek parādīts tikai vienreiz.",
+  "personal-api-token-revoke": "Atsaukt marķieri"
 }

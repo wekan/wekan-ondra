@@ -55,14 +55,26 @@ function receiveUpload(req, { userId, source, limit = 0, dir = uploadDir(), room
       const out = fs.createWriteStream(file, { flags: 'wx' });
       let total = 0;
       let nextCheck = Math.min(CHECK_EVERY, free);
+      let roomCheck = Promise.resolve();
       let done = false;
+      let ownsFile = false;
+      out.once('open', () => { ownsFile = true; });
       const fail = error => {
         if (done) return;
         done = true;
-        try { req.unpipe(out); } catch (e) { /* not piped */ }
-        out.destroy();
-        fs.promises.unlink(file).catch(() => {});
-        reject(error);
+        req.unpipe(out);
+        // Opening is asynchronous. Close first so a pending open cannot
+        // create the file after the unlink, and only remove files we created.
+        const removePartial = async () => {
+          if (ownsFile) await fs.promises.unlink(file).catch(() => {});
+          reject(error);
+        };
+        if (out.closed) {
+          void removePartial();
+        } else {
+          out.once('close', () => { void removePartial(); });
+          out.destroy();
+        }
       };
       req.on('data', chunk => {
         total += chunk.length;
@@ -72,7 +84,7 @@ function receiveUpload(req, { userId, source, limit = 0, dir = uploadDir(), room
         }
         if (total >= nextCheck) {
           req.pause();
-          room().then(left => {
+          roomCheck = Promise.resolve().then(room).then(left => {
             // What is left must hold what is still to come, when it was announced.
             const toCome = Number.isFinite(declared) ? Math.max(0, declared - total) : 0;
             if (left <= 0 || toCome > left) {
@@ -90,10 +102,13 @@ function receiveUpload(req, { userId, source, limit = 0, dir = uploadDir(), room
       out.on('error', error => fail(error && error.code === 'ENOSPC'
         ? new ImportSpaceError('import-disk-full', 'The disk filled up while the file was written') : error));
       out.on('finish', () => {
-        if (done) return;
-        done = true;
-        uploads.set(uploadId, { userId, source, file, size: total, expires: Date.now() + UPLOAD_TTL_MS });
-        resolve({ uploadId, size: total, file });
+        // The last chunk can finish writing while its disk check is pending.
+        void roomCheck.then(() => {
+          if (done) return;
+          done = true;
+          uploads.set(uploadId, { userId, source, file, size: total, expires: Date.now() + UPLOAD_TTL_MS });
+          resolve({ uploadId, size: total, file });
+        });
       });
       req.pipe(out);
     })().catch(reject);

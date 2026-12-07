@@ -15,7 +15,7 @@ const restoreFeatures = saved => (saved
   ? db.updateOne('settings', {}, { $set: { featureStates: saved } })
   : db.updateOne('settings', {}, { $unset: { featureStates: 1 } }));
 
-test.describe('List flow policies', () => {
+test.describe('List flow policies', { tag: '@site-wide' }, () => {
   test('a list policy shows at the header only when the board and the instance show them', async ({ boardPage, board }) => {
     const saved = featureStates();
     db.updateOne('lists', { _id: board.listIds[0] }, { $set: { policy: 'In: has an owner. Out: reviewed.' } });
@@ -30,9 +30,12 @@ test.describe('List flow policies', () => {
     // A list with no policy has no mark.
     await expect(bp.list(board.listIds[1]).locator('.js-open-list-policy')).toHaveCount(0);
 
-    db.updateOne('settings', {}, { $set: { 'featureStates.list-policies': false } });
-    await expect(mark).toHaveCount(0, { timeout: 15_000 });
-    restoreFeatures(saved);
+    try {
+      db.updateOne('settings', {}, { $set: { 'featureStates.list-policies': false } });
+      await expect(mark).toHaveCount(0, { timeout: 15_000 });
+    } finally {
+      restoreFeatures(saved);
+    }
     await expect(mark).toBeVisible({ timeout: 15_000 });
   });
 
@@ -77,6 +80,7 @@ test.describe('List flow policies', () => {
     // Negative: nothing until the board allows split lists and the list is split.
     await expect(mini.locator('.js-minicard-split-done')).toHaveCount(0);
     try {
+      db.updateOne('settings', {}, { $set: { 'featureStates.split-lists': true } });
       db.updateOne('boards', { _id: board.boardId }, { $set: { allowsSplitLists: true } });
       db.updateOne('lists', { _id: listId }, { $set: { split: true } });
       await mini.locator('.js-minicard-split-done').click({ timeout: 15_000 });

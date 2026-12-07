@@ -670,7 +670,29 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
   const assignee = db.findOne('users', { _id: boardDoc.members[0].userId });
   const assigneeName = assignee.profile?.fullname || assignee.username;
   const versions = [{ href: '/api/v3/versions/4' }, { href: '/api/v3/versions/7' }];
+  const watcherPath = '/api/v3/work_packages/21/watchers';
+  const availableWatchersPath = '/api/v3/work_packages/21/available_watchers';
+  const allowedPrincipals = '/api/v3/principals?filters=%5B%5D&pageSize=-1';
+  const remoteWatcher = {
+    _type: 'User', login: assignee.username, _links: { self: { href: '/api/v3/users/11' } },
+  };
   const server = http.createServer((request, response) => {
+    if (request.method === 'GET' && request.url === allowedPrincipals) {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'Collection', total: 1, _embedded: { elements: [
+          { _type: 'User', _links: { self: { href: '/api/v3/users/32', title: 'Review Lead' } } },
+        ] },
+      }));
+      return;
+    }
+    if (request.method === 'GET' && request.url === availableWatchersPath) {
+      calls.push({ method: 'GET', path: request.url });
+      response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+        _type: 'Collection', total: 1, count: 1, _embedded: { elements: [remoteWatcher] },
+      }));
+      return;
+    }
     if (request.method === 'GET' && request.url === '/api/v3/work_packages/21') {
       calls.push({ method: 'GET', path: request.url });
       response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
@@ -690,8 +712,9 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     if (request.method === 'GET' && request.url.startsWith('/api/v3/workspaces/7/available_assignees?')) {
       calls.push({ method: 'GET', path: request.url });
       response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
-        _type: 'Collection', offset: 1, total: 1, _embedded: { elements: [
+        _type: 'Collection', offset: 1, total: 2, _embedded: { elements: [
           { _type: 'User', name: assigneeName, _links: { self: { href: '/api/v3/users/11' } } },
+          { _type: 'User', name: 'Project Lead', _links: { self: { href: '/api/v3/users/15' } } },
         ] },
       }));
       return;
@@ -717,6 +740,10 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       calls.push({ path: request.url, method: request.method, body: JSON.parse(body) });
+      if (request.url === watcherPath) {
+        response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(remoteWatcher));
+        return;
+      }
       if (request.url === '/api/v3/work_packages/21/form' || request.method === 'PATCH') {
         const result = request.method === 'PATCH'
           ? { _type: 'WorkPackage', id: 21, scheduleManually: false }
@@ -735,6 +762,9 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
           _type: 'Form', _embedded: { schema: {
             budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/7/budgets' } } },
             assignee: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/available_assignees' } } },
+            responsible: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/available_assignees' } } },
+            customField45: { name: 'Reviewer', type: 'User', writable: true, location: '_links',
+              _links: { allowedValues: { href: allowedPrincipals } } },
             labels: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/labels' } } },
             categories: { writable: true, _links: { allowedValues: [{ title: 'Incident', href: '/api/v3/categories/4' }] } },
             projectPhase: { writable: true, _links: { allowedValues: [{ title: 'Delivery', href: '/api/v3/project_phases/9' }] } },
@@ -747,7 +777,10 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
         return;
       }
       const result = request.url.endsWith('/relations') ? { _type: 'Relation', id: 101 } : {
-        _type: 'WorkPackage', id: 20 + calls.filter(call => call.method === 'POST' && call.path === '/api/v3/projects/7/work_packages').length, _links: { project: { href: '/api/v3/projects/7' } },
+        _type: 'WorkPackage', id: 20 + calls.filter(call => call.method === 'POST' && call.path === '/api/v3/projects/7/work_packages').length, _links: {
+          project: { href: '/api/v3/projects/7' },
+          addWatcher: { href: watcherPath }, availableWatchers: { href: availableWatchersPath },
+        },
       };
       response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(result));
     });
@@ -766,6 +799,11 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     const progress = db.uid('progress');
     const points = db.uid('points');
     db.insertOne('customFields', { _id: points, boardIds: [board.boardId], name: 'Story points', type: 'number' });
+    const responsible = db.uid('responsible');
+    db.insertOne('customFields', { _id: responsible, boardIds: [board.boardId], name: 'OpenProject responsible', type: 'text' });
+    const reviewer = db.uid('reviewer');
+    db.insertOne('customFields', { _id: reviewer, boardIds: [board.boardId], name: 'Reviewer', type: 'dropdown',
+      settings: { dropdownItems: [{ _id: '1', name: 'Review Lead', openProjectHref: '/api/v3/users/15' }] } });
     const budget = db.uid('budget');
     db.insertOne('customFields', { _id: budget, boardIds: [board.boardId], name: 'OpenProject budget name', type: 'text' });
     const priority = db.uid('priority');
@@ -782,8 +820,9 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     db.insertOne('customFields', { _id: progress, boardIds: [board.boardId], name: 'Progress (%)', type: 'number' });
     db.updateOne('cards', { _id: card._id }, { $set: {
       assignees: [assignee._id],
-      labelIds: ['work-package-label', 'version-label', 'category-label', 'phase-label', ...(scope === 'card' ? ['later-version-label'] : [])], customFields: [{ _id: budget, value: 'Operations' }, { _id: type, value: typeName }, { _id: milestone, value: isMilestone }, { _id: priority, value: 'High' }, { _id: estimated, value: 1.5 }, { _id: points, value: 0 }, { _id: progress, value: 40 }, { _id: nonWorkingDays, value: false },
-        ...(scope === 'list' ? [{ _id: manualScheduling, value: false }] : [])], description: 'Details to omit', startAt: isMilestone ? null : new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
+      watchers: [assignee._id, db.uid('missing-watcher')],
+      labelIds: ['work-package-label', 'version-label', 'category-label', 'phase-label', ...(scope === 'card' ? ['later-version-label'] : [])], customFields: [{ _id: responsible, value: 'Project Lead' }, { _id: budget, value: 'Operations' }, { _id: type, value: typeName }, { _id: milestone, value: isMilestone }, { _id: priority, value: 'High' }, { _id: estimated, value: 1.5 }, { _id: points, value: 0 }, { _id: progress, value: 40 }, { _id: nonWorkingDays, value: false },
+        { _id: reviewer, value: '1' }, ...(scope === 'list' ? [{ _id: manualScheduling, value: false }] : [])], description: 'Details to omit', startAt: isMilestone ? null : new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z') } });
     if (scope === 'list') {
       db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
         $set: { listId: card.listId, swimlaneId: card.swimlaneId, parentId: 'outside-selection', parentIds: ['outside-selection', card._id], sort: -1,
@@ -814,6 +853,7 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     await form.locator('[value="export"]').click();
     await expect(form.locator('[name="token"]')).toHaveValue('');
     await expect(form.getByText(scope === 'list' ? 'Completed 2' : 'Completed 1', { exact: true })).toBeVisible();
+    if (scope === 'card') await expect(form.getByText('Watching — Skipped 1', { exact: true })).toBeVisible();
     if (scope === 'list') {
       await expect(form.getByText('Dependencies: Completed 1', { exact: true })).toBeVisible();
       await expect(form.getByText('Custom Fields — Skipped 1')).toBeVisible();
@@ -828,18 +868,26 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
         subject: 'Alpha Card', ...(isMilestone ? {} : dateRange), _links: { type: { href: '/api/v3/types/3' } } } },
       { path: '/api/v3/workspaces/7/labels?offset=1&pageSize=100', method: 'GET' },
       { path: '/api/v3/projects/7/budgets', method: 'GET' },
-      ...(scope === 'card' ? [{ path: '/api/v3/workspaces/7/available_assignees?offset=1&pageSize=100', method: 'GET' }] : []),
+      ...(scope === 'card' ? [
+        { path: '/api/v3/workspaces/7/available_assignees?offset=1&pageSize=100', method: 'GET' },
+        { path: allowedPrincipals, method: 'GET' },
+      ] : []),
       ...[...(scope === 'card' ? ['/form'] : []), ''].map(suffix => ({
         path: '/api/v3/projects/7/work_packages' + suffix, method: 'POST', body: {
           subject: 'Alpha Card', ...(isMilestone ? { date: '2026-12-09' } : dateRange),
           estimatedTime: 'PT5400S', storyPoints: 0, ignoreNonWorkingDays: false,
           _links: { type: { href: '/api/v3/types/3' }, targetVersions: scope === 'card' ? versions : versions.slice(0, 1),
             categories: [{ href: '/api/v3/categories/4' }], labels: [{ href: '/api/v3/labels/8' }],
-            ...(scope === 'card' ? { assignee: { href: '/api/v3/users/11' } } : {}),
+            ...(scope === 'card' ? { assignee: { href: '/api/v3/users/11' }, responsible: { href: '/api/v3/users/15' },
+              customField45: { href: '/api/v3/users/32' } } : {}),
             projectPhase: { href: '/api/v3/project_phases/9' }, budget: { href: '/api/v3/budgets/12' }, priority: { href: '/api/v3/priorities/4' } },
           ...(scope === 'card' ? { percentageDone: 40 } : {}),
         },
       })),
+      ...(scope === 'card' ? [
+        { method: 'GET', path: availableWatchersPath },
+        { method: 'POST', path: watcherPath, body: { user: { href: '/api/v3/users/11' } } },
+      ] : []),
       ...(scope === 'list' ? [{ path: '/api/v3/projects/7/work_packages', method: 'POST',
         body: { subject: 'Beta Card', _links: { parent: { href: '/api/v3/work_packages/21' } } } },
       { path: '/api/v3/work_packages/21/relations', method: 'POST',
@@ -1218,7 +1266,7 @@ test('Notion API documents become cards in lists with their dates and labels', a
   }
 });
 
-test('Jira Cloud import shows media references inside expandable card descriptions', async ({ loggedInPage: page }) => {
+test('Jira Cloud import shows top-level and disclosure media references', async ({ loggedInPage: page }) => {
   let boardId;
   try {
     await navigateInApp(page, '/import');
@@ -1226,7 +1274,11 @@ test('Jira Cloud import shows media references inside expandable card descriptio
     await page.locator('#import-textarea').fill(JSON.stringify({ issues: [{
       key: 'PROJ-1',
       fields: { summary: 'Check the media', status: { name: 'To do' },
-        description: { type: 'doc', version: 1, content: [{ type: 'expand',
+        description: { type: 'doc', version: 1, content: [{
+          type: 'mediaGroup', content: [
+            { type: 'media', attrs: { id: 'existing-top-level-id', type: 'file', collection: 'jira' } },
+          ],
+        }, { type: 'expand',
           attrs: { title: 'Supporting files' }, content: [
             { type: 'paragraph', content: [{ type: 'text', text: 'Read this first' }] },
             { type: 'mediaSingle', attrs: { layout: 'center' }, content: [
@@ -1244,6 +1296,7 @@ test('Jira Cloud import shows media references inside expandable card descriptio
     await disclosure.locator('summary').click();
     await expect(disclosure.locator('code')).toHaveText('[Jira media 1]');
     await expect(disclosure).toContainText('Read this first');
+    await expect(page.locator('.js-card-details code').filter({ hasText: '[Jira media 1]' })).toHaveCount(2);
   } finally {
     if (boardId) db.cleanup({ boardIds: [boardId] });
   }

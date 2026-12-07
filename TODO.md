@@ -20,7 +20,7 @@ details; WeKan's are below.
 
 | Repository | In progress, or not verified yet | Needs a person |
 | --- | --- | --- |
-| WeKan | Import, Export and Sync of OpenProject and Jira (planned) | The Firefox and WebKit stages, on a host; push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories |
+| WeKan | Remaining OpenProject and Jira Import, Export and Sync work; full browser verification on Meteor 3.6.2 | Push the security fixes of ferretdb-test, hx, minio-metadata, trello-attachments-downloader and the caddy plugins; Dependabot off in 16 repositories |
 | [gitea-patches](https://github.com/wekan/gitea-patches/blob/main/TODO.md) | 90 new upstream Gitea strings not yet in Finnish | Run "Migrate all Gitea to backups" with `--dry-run` first |
 | [omi](https://github.com/wekan/omi/blob/main/TODO.md) | Delete and import not yet run on a real Gitea folder or against the real GitHub; the import has no reactions, review comments, LFS, Actions or fork branches | Stop and back up Gitea before the first real write |
 | [welite](https://github.com/wekan/welite/blob/main/TODO.md) | WeKan data folders: no zip archives, GridFS or object-storage downloads, avatars or cross-target builds yet; retro-browser acceptance | - |
@@ -86,11 +86,18 @@ details; WeKan's are below.
   WeKan's Card Settings specs toggle them in desktop Chromium and pass; it
   needs the reporter's details to reproduce - which popup, whether as a board
   admin, and the browser console's error. The comment's spacing is fixed.)
-- Finish the full Firefox and WebKit Playwright verification with the Docker
-  backend on the host. The Firefox run on 2026-12-02 reported 4,000 passed,
-  15 failed and 224 skipped. The 15 failures passed targeted reruns after
-  the relevant fixes. A full Firefox run on the updated checkout and the
-  full WebKit results are still pending.
+- Finish the full Chromium, Firefox and WebKit Playwright verification on
+  Meteor 3.6.2. On this macOS runner, the native Firefox renderer crashes
+  during sandbox initialization. Docker Firefox runs with `DOCKER_HOST` set
+  to the macOS account's `.docker/run/docker.sock` Unix socket. Confirm a
+  complete passing matrix on the current checkout, including the serial
+  site-wide terms and shared SMTP tests in Everything mode.
+- Reproduce the intermittent Chromium global search failure from Everything
+  on 2026-12-06. Searching for “Alpha Card” showed the Server Error panel
+  once during the parallel run. Isolated reruns and the search case in the
+  current three-browser run passed. Use the Playwright failure attachment to
+  check the client connection and whether MongoDB stored the search session
+  when it next occurs.
 
 ## Feature requests: Import, Export and Sync with other programs
 
@@ -102,13 +109,8 @@ Completed import, export and sync changes are recorded in the
 - **One Import / Export / Sync in every hamburger menu** (asked 2026-11-28):
   the swimlane's, the list's, the card's and the board's menus each offer
   Import, Export and Sync with any program that can, choosing the program and
-  typing its API key, token or password in the popup. One capability catalog
-  should drive the available operations and directions. The scoped file
-  catalog now supplies import formats and export scope and extensions.
-  List Sync and its settings share provider directions and API project
-  lookup. Scoped API import and direct Jira and OpenProject export use the
-  provider catalog. New API providers and additional Sync targets still
-  need to use the shared definitions.
+  typing its API key, token or password in the popup. Extend the shared
+  capability definitions to new API providers and additional Sync targets.
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
@@ -116,25 +118,13 @@ Completed import, export and sync changes are recorded in the
     or 64 MiB encoded server checkpoint budget, support for List Sync Markdown
     above 6 MiB per page and one-time imports above 7 MiB.
   - **Jira Cloud and Data Center** still need additional rich formatting
-    in write-back, including other Jira Cloud document structures and Data Center
-    macro combinations. More writable
-    fields in List Sync also remain open.
+    in write-back, including Jira Cloud inline media and additional
+    Data Center macro combinations. More writable fields in List Sync
+    also remain open.
 - **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
   and preserve other project-wide records.
-- **Export to the service**: the OpenProject export menu creates work
-  packages with their title, optional description, start and due dates,
-  writable work estimates and progress, parent relationships, and supported
-  dependencies between selected cards. The export can also match one card
-  assignee to an eligible destination user. Responsible and other person
-  fields remain open.
-  The Jira export menu creates issues with a title, optional description,
-  due dates, supported start dates, labels, matching priorities and versions, Jira component assignments,
-  and mapped time estimates in the
-  selected project and issue type.
-  It creates supported dependency links and exports first-level children
-  using the selected Jira subtask type. Support more fields in both services.
-  Verify the Jira Cloud hierarchy export against a live project with levels
-  above Epic.
+- **Export to the service**: support more fields in both services. Verify Jira Cloud hierarchy export
+  against a live project with levels above Epic.
 - **Sync more than a list**: add swimlane and single-card Sync targets,
   each with Sync Settings and History in its own menu. Support additional
   custom fields and people mappings.

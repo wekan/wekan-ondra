@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Dikan'ny fifindran'ny tahiry angona Gitea",
   "gitea-orphans-delete": "Fafao ny kamboty rehetra",
   "gitea-orphans-delete-confirm": "Mamafa mandrakizay avy ao amin'ny lahatahiry Gitea ny rakitra kamboty tsy ampiasain'ny zavatra na inona na inona ao amin'ny tahiry angona izany, sy ireo andalana ao amin'ny tahiry angona very ny rakitrany. Tehirizina izay rehetra ampiasaina amin'ny fotoana famafana azy. Soraty ny isan'ny kamboty raha hanohy:",
-  "gitea-orphans-delete-wrong-number": "Tsy isan'ny kamboty ny isa nosoratana. Tsy nisy voafafa."
+  "gitea-orphans-delete-wrong-number": "Tsy isan'ny kamboty ny isa nosoratana. Tsy nisy voafafa.",
+  "personal-api-tokens": "Mari-pamantarana API manokana",
+  "personal-api-token-max-days": "Fe-potoana farany ambony (andro)",
+  "personal-api-token-expiry": "Tapitra amin’ny",
+  "personal-api-token-scope": "Fahazoan-dalana",
+  "personal-api-token-write": "Mamaky sy manoratra",
+  "personal-api-token-board-ids": "ID-n’ny solaitra (sarahana amin’ny faingo, safidy)",
+  "personal-api-token-once": "Adikao izao ity mari-pamantarana ity. Indray mandeha ihany no aseho azy.",
+  "personal-api-token-revoke": "Foano ny mari-pamantarana"
 }

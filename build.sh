@@ -138,6 +138,14 @@ fi
 if [ -n "$_wekan_node_version" ] && [ -n "$_wekan_node_arch" ] && [ -x "$_wekan_local_node/node" ]; then
 	PATH="$_wekan_local_node:$PATH"
 fi
+# Browser probes and the Docker reverse proxy run plain Node. On a fresh
+# macOS shell the only installed Node may be Meteor's dev-bundle executable.
+if ! command -v node >/dev/null 2>&1 && command -v meteor >/dev/null 2>&1; then
+	_wekan_meteor_node="$(meteor node -p 'process.execPath' 2>/dev/null)"
+	if [ -x "$_wekan_meteor_node" ]; then
+		PATH="$(dirname "$_wekan_meteor_node"):$PATH"
+	fi
+fi
 export PATH
 
 # ensure_tool_repo <name> [git-url] - the path to .tools/<owner>/<name>, cloning
@@ -673,10 +681,13 @@ function run_playwright_docker(){
 		echo "       Install Docker, or run this browser natively (set WEKAN_PLAYWRIGHT_DOCKER=0)."
 		return 127
 	fi
+	if ! docker_exec info --format '{{.ServerVersion}}' >/dev/null; then
+		echo "ERROR: the Docker daemon is unavailable for Playwright $browser." >&2
+		return 1
+	fi
 	ensure_playwright_test_dependencies || return 1
 	local pwver
-	pwver="$(node -e "console.log(require('$pwdir/node_modules/@playwright/test/package.json').version)" 2>/dev/null)"
-	[ -z "$pwver" ] && pwver="1.60.0"
+	pwver="$(node -p 'require(process.argv[1]).version' "$pwdir/node_modules/@playwright/test/package.json")" || return 1
 	local image="mcr.microsoft.com/playwright:v${pwver}-noble"
 	local docker_base_url="${WEKAN_BASE_URL:-http://localhost:3000}"
 	local docker_mongo_url="${WEKAN_MONGO_URL:-mongodb://127.0.0.1:3001/meteor}"
@@ -697,9 +708,9 @@ function run_playwright_docker(){
 		# Keep the browser on that same origin and bridge its loopback to the host.
 		# Browsing host.docker.internal while ROOT_URL is localhost makes Firefox
 		# fetch dynamic modules from the container's unreachable localhost.
-		if [[ "$docker_base_url" =~ ^http://(127\.0\.0\.1|localhost):([0-9]+)$ ]]; then
+		if [[ "$docker_base_url" =~ ^http://(127\.0\.0\.1|localhost):([0-9]+)(/.*)?$ ]]; then
 			docker_host_proxy_port="${BASH_REMATCH[2]}"
-			docker_base_url="http://localhost:$docker_host_proxy_port"
+			docker_base_url="http://localhost:$docker_host_proxy_port${BASH_REMATCH[3]%/}"
 		fi
 		docker_mongo_url="${docker_mongo_url//127.0.0.1/host.docker.internal}"
 		docker_mongo_url="${docker_mongo_url//localhost/host.docker.internal}"
@@ -773,7 +784,11 @@ function run_playwright_docker(){
 		-e WEKAN_TEST_BAIL="${WEKAN_TEST_BAIL:-0}" \
 		-e WEKAN_TEST_SERIAL="${WEKAN_TEST_SERIAL:-0}" \
 		-e WEKAN_TEST_SERVER_MODE="${WEKAN_TEST_SERVER_MODE:-bundle}" \
+		-e WEKAN_TEST_BACKUP_PASSPHRASE="${WEKAN_TEST_BACKUP_PASSPHRASE:+1}" \
 		-e WEKAN_TEST_SMTP_PORT="${WEKAN_TEST_SMTP_PORT:-}" \
+		-e WEKAN_TEST_MAIL_TIMEOUTS="${WEKAN_TEST_MAIL_TIMEOUTS:-}" \
+		-e WEKAN_TEST_MAIL_TOTAL_TIMEOUT="${WEKAN_TEST_MAIL_TOTAL_TIMEOUT:-}" \
+		-e WEKAN_TEST_EMAIL_RETENTION="${WEKAN_TEST_EMAIL_RETENTION:-}" \
 		-e WEKAN_TEST_REVERSE_PORTS="$reverse_ports" \
 		-e WEKAN_TEST_CLOUD="${WEKAN_TEST_CLOUD:-}" \
 		-e PLAYWRIGHT_HTML_OPEN=never \
@@ -962,31 +977,38 @@ function native_browser_can_launch(){
 # Writes test-results/all-tests-<browser>.json and returns playwright's exit code.
 # On Linux arm64 every browser goes through Docker (see browser_needs_docker).
 function run_pw_all_browser(){
-	local browser="$1"
+	local browser="$1" scope="${2:-all}"
 	local pwdir="$WEKAN_DIR/tests/playwright"
-	local json="test-results/all-tests-${browser}.json"
+	local report_key="$browser"
+	local shared_tags='@site-wide|@shared-smtp'
+	local filters=()
+	case "$scope" in
+		parallel)
+			filters=(--grep-invert "$shared_tags")
+			local WEKAN_TEST_SMTP_PORT=""
+			export WEKAN_TEST_SMTP_PORT
+			;;
+		shared) filters=(--grep "$shared_tags" --workers=1); report_key="$browser-shared" ;;
+	esac
+	local json="test-results/all-tests-${report_key}.json"
 	# Per-browser output dir so suites can run in parallel without their
 	# artifacts (.playwright-artifacts-N, screenshots, traces) colliding or
 	# wiping each other when Playwright clears its output dir at startup.
-	local outdir="test-results/${browser}"
-	ensure_playwright_test_dependencies || return 1
-	if ! browser_needs_docker "$browser"; then
-		if ! ensure_native_playwright_browser "$browser"; then
-			docker_available || { echo "ERROR: could not install Playwright $browser and Docker is unavailable."; return 1; }
-		fi
-	fi
-	# Prefer a working native browser, but do not turn missing immutable Flatpak
-	# runtime libraries into one failure per test. The host-Docker wrapper is
-	# available through flatpak-spawn and carries the matching browser runtime.
-	if ! browser_needs_docker "$browser" && ! native_browser_can_launch "$browser" && docker_available; then
-		echo "Native Playwright $browser cannot launch; using the official container instead."
-		( cd "$pwdir" && export PLAYWRIGHT_JSON_OUTPUT_NAME="$json" && run_playwright_docker "$browser" --output="$outdir" --reporter=list,json )
-		return $?
-	fi
+	local outdir="test-results/${report_key}"
+	# Clear the previous result before setup so any early failure has no report
+	# to summarize, even when the native probe sends this run to Docker.
 	ensure_test_results_writable
-	rm -f "$pwdir/$json"
+	rm -f "$pwdir/$json" || return 1
+	ensure_playwright_test_dependencies || return 1
+	local use_docker=0
 	if browser_needs_docker "$browser"; then
-		( cd "$pwdir" && export PLAYWRIGHT_JSON_OUTPUT_NAME="$json" && run_playwright_docker "$browser" --output="$outdir" --reporter=list,json )
+		use_docker=1
+	elif ! ensure_native_playwright_browser "$browser" || ! native_browser_can_launch "$browser"; then
+		echo "Native Playwright $browser is unavailable; trying the official container."
+		use_docker=1
+	fi
+	if [ "$use_docker" = 1 ]; then
+		( cd "$pwdir" && export PLAYWRIGHT_JSON_OUTPUT_NAME="$json" && run_playwright_docker "$browser" --output="$outdir" --reporter=list,json "${filters[@]}" )
 		return $?
 	fi
 	(
@@ -997,7 +1019,7 @@ function run_pw_all_browser(){
 		export WEKAN_PLAYWRIGHT_ALL=1
 		export WEKAN_PLAYWRIGHT_PROJECT="$browser"
 		export PLAYWRIGHT_JSON_OUTPUT_NAME="$json"
-		PLAYWRIGHT_HTML_OPEN=never meteor npm exec playwright test -- --project="$browser" --output="$outdir" --reporter=list,json
+		PLAYWRIGHT_HTML_OPEN=never meteor npm exec playwright test -- --project="$browser" --output="$outdir" --reporter=list,json "${filters[@]}"
 	)
 	return $?
 }
@@ -1159,12 +1181,18 @@ function playwright_specs_matching(){
 # Sets SPEC_SERVER_PID / SPEC_MONGOD_PID for the processes it started.
 function start_spec_test_server(){
 	local logdir="$1" build="$2"
+	local base_url="${WEKAN_BASE_URL:-http://localhost:3000}"
+	base_url="${base_url%/}"
 	SPEC_SERVER_PID=""; SPEC_MONGOD_PID=""
-	if curl -fsS --max-time 3 -o /dev/null http://localhost:3000/sign-in 2>/dev/null; then
-		echo "==> Using the WeKan already running on http://localhost:3000 (not started or stopped here)."
+	if curl -fsS --max-time 3 -o /dev/null "$base_url/sign-in" 2>/dev/null; then
+		echo "==> Using the WeKan already running on $base_url (not started or stopped here)."
 		echo "    It runs whatever code it was started with: after changing the source, stop it"
 		echo "    and run this again, so a fresh bundle is built."
 		return 0
+	fi
+	if [ "$base_url" != http://localhost:3000 ]; then
+		echo "ERROR: Nothing answers at $base_url/sign-in. Start the server configured by WEKAN_BASE_URL."
+		return 1
 	fi
 	if [ "$build" = ask ]; then
 		local ans
@@ -1425,6 +1453,7 @@ function run_all_tests(){
 		chromium) echo "Playwright Chromium" ;;
 		firefox) echo "Playwright Firefox" ;;
 		webkit) echo "Playwright WebKit" ;;
+		*-shared) echo "$(label_of "${1%-shared}") (shared settings and SMTP)" ;;
 	esac; }
 	# Which Meteor instance each job talks to, with the Node.js (app) port and the
 	# bundled MongoDB port (Meteor runs Mongo on app-port+1). The E2E and browser
@@ -1437,16 +1466,16 @@ function run_all_tests(){
 		import) echo "no server (node)" ;;
 		e2e|chromium|firefox|webkit) echo "M1 node:3000 db:3001" ;;
 	esac; }
-	# A live "tests passed" counter per job. Playwright (list reporter), Mocha
-	# (spec reporter) and the import test all print a U+2713 check mark per passing
-	# test/assertion; the Node E2E harness prints one "[wekan-e2e] ..." line per
-	# step. Both advance while the job runs.
+	# A live "tests passed" counter per job. Mocha's spec reporter prints U+2714;
+	# Playwright and the import test print U+2713. Node E2E prints one
+	# "[wekan-e2e] ..." line per step.
 	count_pass() {
 		local n
 		case "$1" in
 			e2e) n=$(grep -c '\[wekan-e2e\]' "$2" 2>/dev/null) ;;
 			# The node suites print "  ok - <name>" per assertion group.
 			unit) n=$(grep -cE '^\s*ok - ' "$2" 2>/dev/null) ;;
+			mocha) n=$(grep -cE $'^[[:space:]]*(\x1b\[[0-9;]*m)*[[:space:]]*\xe2\x9c\x94' "$2" 2>/dev/null) ;;
 			*)   n=$(grep -c $'\xe2\x9c\x93' "$2" 2>/dev/null) ;;
 		esac
 		echo "${n:-0}"
@@ -1567,7 +1596,8 @@ function run_all_tests(){
 			unit)   NODE_OPTIONS="$TEST_NODE_OPTIONS" meteor npm run test:unit:all || rc=$? ;;
 			import) NODE_OPTIONS="$TEST_NODE_OPTIONS" node tests/wekanCreator.import.test.js || rc=$? ;;
 			e2e)    if browser_needs_docker chromium; then NODE_OPTIONS="$TEST_NODE_OPTIONS" run_node_e2e_docker || rc=$?; else NODE_OPTIONS="$TEST_NODE_OPTIONS" meteor npm run test:e2e || rc=$?; fi ;;
-			*)      NODE_OPTIONS="$TEST_NODE_OPTIONS" run_pw_all_browser "$k" || rc=$? ;;
+			*-shared) NODE_OPTIONS="$TEST_NODE_OPTIONS" run_pw_all_browser "${k%-shared}" shared || rc=$? ;;
+			*)      NODE_OPTIONS="$TEST_NODE_OPTIONS" run_pw_all_browser "$k" "$RUN_MODE" || rc=$? ;;
 		esac
 		echo "$rc" > "$STATDIR/$k"
 		echo
@@ -1908,12 +1938,24 @@ function run_all_tests(){
 	fi
 	for p in $BPIDS; do wait "$p" 2>/dev/null || true; done
 
+	# Run site-wide settings and shared SMTP tests after the parallel jobs.
+	# The Docker SMTP proxy and native browsers need the same host port.
+	if [ "$RUN_MODE" = parallel ] && [[ " $ALLKEYS " == *" chromium "* ]]; then
+		local parallel_mode="$RUN_MODE"
+		RUN_MODE=sequential
+		for k in chromium-shared firefox-shared webkit-shared; do
+			launch_job "$k" || return $?
+			ALLKEYS+=" $k"
+		done
+		RUN_MODE="$parallel_mode"
+	fi
+
 	# Roll the results into the summary (browsers carry pass/fail stats).
 	for k in $ALLKEYS; do
 		rc=$(cat "$STATDIR/$k" 2>/dev/null); rc=${rc:-1}
 		label="$(label_of "$k")"
 		case "$k" in
-			chromium|firefox|webkit)
+			chromium|firefox|webkit|*-shared)
 				json="$WEKAN_DIR/tests/playwright/test-results/all-tests-${k}.json"
 				stats="$(pw_stats_of "$json")"
 				if [ "$rc" = "0" ]; then record PASS "$label" "$stats"; else record FAIL "$label" "$stats"; fi

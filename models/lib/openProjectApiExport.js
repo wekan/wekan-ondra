@@ -7,7 +7,11 @@ import { exportDay, planExportDependencies } from './exportFields.js';
 import openProjectDurations from './openProjectDurations.js';
 import openProjectVersions from './openProjectVersions.js';
 
+export const OPENPROJECT_RESPONSIBLE_FIELD = 'OpenProject responsible';
+
 const { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD } = openProjectDurations;
+const { openProjectChoicePath, isOpenProjectPrincipalPath } = openProjectVersions;
+const principalPath = /^\/api\/v3\/(users|groups|placeholder_users)\/[1-9]\d{0,15}$/;
 
 const linkedFields = {
   budget: /^\/api\/v3\/budgets\/[1-9]\d*$/,
@@ -42,6 +46,25 @@ export function openProjectExportWorkValues(card, mappings) {
     if (entries.length === 1) values[remote] = entries[0].value;
   }
   return values;
+}
+
+export function openProjectExportPrincipalFields(card, definitions) {
+  const byId = new Map(definitions.map(field => [field._id, field]));
+  return (card.customFields || []).flatMap(({ _id, value }) => {
+    const field = byId.get(_id);
+    if (!field || field.adminOnly || !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
+    const multi = field.type === 'dropdownMultiSelect';
+    const selected = multi ? value : [value];
+    if (!Array.isArray(selected) || !selected.length) return [];
+    const options = new Map((field.settings?.dropdownItems || []).map(item => [item._id, item]));
+    const choices = selected.map(id => {
+      const option = options.get(id);
+      const path = openProjectChoicePath(option?.openProjectHref);
+      return isOpenProjectPrincipalPath(path) && { title: option.name, kind: principalPath.exec(path)[1] };
+    });
+    if (!choices.some(Boolean)) return [];
+    return [{ name: field.name, multi, choices: choices.filter(Boolean), complete: choices.every(Boolean) }];
+  });
 }
 
 const labelCollections = {
@@ -166,6 +189,39 @@ async function readWorkspaceChoices(request, base, path, headers, identify) {
   return undefined;
 }
 
+async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
+  let skipped = 0;
+  for (const { name, multi, choices, complete } of fields) {
+    const matches = Object.entries(schema || {}).filter(([key, field]) =>
+      /^customField[1-9]\d{0,15}$/.test(key) && field?.name === name);
+    if (!complete || matches.length !== 1 || fields.filter(field => field.name === name).length !== 1) {
+      skipped += 1;
+      continue;
+    }
+    const [[key, property]] = matches;
+    if (property.writable !== true || property.type !== (multi ? '[]User' : 'User') ||
+        (!multi && choices.length !== 1)) {
+      skipped += 1;
+      continue;
+    }
+    const allowed = property._links?.allowedValues;
+    const remote = Array.isArray(allowed)
+      ? allowed.filter(choice => typeof choice?.href === 'string').map(({ href, title }) => ({ href, titles: [title] }))
+      : await loadPrincipals(allowed?.href);
+    const links = choices.map(({ title, kind }) => {
+      const hrefs = new Set((remote || []).filter(choice => choice.titles.includes(title) &&
+        principalPath.exec(choice.href)?.[1] === kind).map(choice => choice.href));
+      return hrefs.size === 1 ? { href: hrefs.values().next().value } : undefined;
+    });
+    if (links.some(link => !link) || new Set(links.map(link => link.href)).size !== links.length) {
+      skipped += 1;
+      continue;
+    }
+    (body._links ||= {})[key] = multi ? links : links[0];
+  }
+  return skipped;
+}
+
 async function confirmsMultipleVersions(request, formUrl, headers, body) {
   try {
     const form = await request(formUrl, { method: 'POST', headers, body });
@@ -185,6 +241,65 @@ async function confirmsMultipleVersions(request, formUrl, headers, body) {
 function requestFailure(error) {
   const status = Number.isSafeInteger(error?.status) ? error.status : 0;
   return { outcome: status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'unknown', status };
+}
+
+async function addWorkPackageWatchers(base, headers, workPackage, people, request) {
+  if (!people?.length) return 0;
+  const path = `/api/v3/work_packages/${workPackage.id}`;
+  const watcherPath = `${path}/watchers`;
+  const availablePath = `${path}/available_watchers`;
+  const userPath = /^\/api\/v3\/users\/[1-9]\d*$/;
+  const userHref = user => {
+    const href = user?._links?.self?.href;
+    return user?._type === 'User' && typeof href === 'string' && userPath.test(href) ? href : undefined;
+  };
+  const completeUsers = catalog => {
+    const choices = catalog?._embedded?.elements;
+    return catalog?._type === 'Collection' && Array.isArray(choices) &&
+      catalog.total === choices.length && catalog.count === choices.length && choices.every(userHref)
+      ? choices : undefined;
+  };
+  if (workPackage._links?.addWatcher?.href !== watcherPath ||
+      workPackage._links?.availableWatchers?.href !== availablePath) return people.length;
+  let available, existing;
+  try {
+    const catalog = await request(base + availablePath, { method: 'GET', headers });
+    available = completeUsers(catalog);
+    if (!available && catalog?.offset === 1 && catalog.total > catalog.count) {
+      available = await readWorkspaceChoices(request, base, availablePath, headers, userHref);
+    }
+    if (workPackage._links?.watchers?.href === watcherPath) {
+      existing = completeUsers(await request(base + watcherPath, { method: 'GET', headers }));
+      if (!existing) return people.length;
+    }
+  } catch {
+    return people.length;
+  }
+  if (!available) return people.length;
+  const alreadyWatching = new Set((existing || []).map(userHref));
+  const users = [...new Map([...available, ...(existing || [])].map(user => [userHref(user), user])).values()];
+  let skipped = 0;
+  const posted = new Set();
+  for (const { login, name } of people) {
+    const loginMatches = login ? users.filter(user => user.login === login) : [];
+    const matches = loginMatches.length || !name || people.filter(person => person.name === name).length !== 1
+      ? loginMatches
+      : users.filter(user => name === (user.name || [user.firstName, user.lastName].filter(Boolean).join(' ')));
+    const href = matches.length === 1 ? userHref(matches[0]) : undefined;
+    if (!href || posted.has(href)) {
+      skipped += 1;
+      continue;
+    }
+    posted.add(href);
+    if (alreadyWatching.has(href)) continue;
+    try {
+      const added = await request(base + watcherPath, { method: 'POST', headers, body: { user: { href } } });
+      if (userHref(added) !== href) skipped += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return skipped;
 }
 
 async function createRelations(credentials, headers, cards, createdIds, request) {
@@ -246,7 +361,9 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     const dueDate = exportDay(card.dueAt);
     return {
       cardId: card.cardId,
-      assigneeName: card.assigneeName,
+      people: { assignee: card.assigneeName, responsible: card.responsibleName },
+      watcherPeople: card.watcherPeople,
+      principalFields: card.principalFields || [],
       work: exportWorkPayload(card.workFields, { startDate, dueDate }),
       body: {
         subject,
@@ -272,9 +389,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     for (const ancestor of chain.reverse()) order.add(ancestor);
   }
   let skippedWorkFields = 0;
+  let skippedWatchers = 0;
   const omissions = () => ({
     ...(skippedParents ? { skippedParents } : {}),
     ...(skippedWorkFields ? { skippedWorkFields } : {}),
+    ...(skippedWatchers ? { skippedWatchers } : {}),
   });
   const created = [];
   const createdIds = new Map();
@@ -282,19 +401,39 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const assigneePaths = [`/api/v3/projects/${projectId}/available_assignees`,
     `/api/v3/workspaces/${projectId}/available_assignees`];
   const assigneeChoices = new Map();
+  const principalChoices = new Map();
+  const loadPrincipals = href => {
+    if (typeof href !== 'string' || !/^\/api\/v3\/principals(?:\?[^#\s]*)?$/.test(href)) return undefined;
+    if (!principalChoices.has(href)) {
+      principalChoices.set(href, request(credentials.url + href, { method: 'GET', headers }).then(page => {
+        const elements = page?._embedded?.elements;
+        if (page?._type !== 'Collection' || !Array.isArray(elements) || page.total !== elements.length) return undefined;
+        return elements.flatMap(row => {
+          const self = row?._links?.self;
+          if (typeof self?.href !== 'string' || !principalPath.test(self.href)) return [];
+          const fullName = [row.firstName, row.lastName].filter(Boolean).join(' ');
+          return [{ href: self.href, titles: [self.title, row.name, fullName].filter(Boolean) }];
+        });
+      }).catch(() => undefined));
+    }
+    return principalChoices.get(href);
+  };
   const budgetPath = `/api/v3/projects/${projectId}/budgets`;
   let budgetChoices;
   let workspaceLabels;
   for (const [position, index] of [...order].entries()) {
-    const { cardId, body, work, assigneeName } = requests[index];
+    const { cardId, body, work, people, watcherPeople, principalFields } = requests[index];
     const parentId = createdIds.get(parentOf.get(index));
     if (parentId !== undefined) body._links = { parent: { href: `/api/v3/work_packages/${parentId}` } };
     let skipped = work.skipped;
-    if (assigneeName === '') skipped += 1;
     const { type, milestone, ...otherWork } = work.payload;
     const workKeys = Object.keys(otherWork);
-    if (assigneeName) workKeys.push('assignee');
-    if (type !== undefined || milestone || workKeys.length) {
+    for (const [field, name] of Object.entries(people)) {
+      if (name === undefined) continue;
+      if (OPENPROJECT_TEXT_FIELDS.priority.valid(name)) workKeys.push(field);
+      else skipped += 1;
+    }
+    if (type !== undefined || milestone || workKeys.length || principalFields.length) {
       let form;
       const { startDate, dueDate, ...undated } = body;
       const formBody = () => milestone ? { ...undated, ...(body._links ? { _links: body._links } : {}) } : body;
@@ -303,7 +442,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (type !== undefined) {
           const typeProperty = form?._type === 'Form' ? form._embedded?.schema?.type : null;
           if (!applyWorkField(body, 'type', type, { type: typeProperty })) skipped += 1;
-          else if (milestone || workKeys.length) {
+          else if (milestone || workKeys.length || principalFields.length) {
             form = await request(`${target}/form`, { method: 'POST', headers, body: formBody() });
           }
         }
@@ -339,11 +478,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (allowedValues) schema = { ...schema, budget: { ...schema.budget, _links: { allowedValues } } };
       }
       for (const field of workKeys) {
-        if (field !== 'assignee') {
+        if (!Object.hasOwn(people, field)) {
           if (!applyWorkField(body, field, otherWork[field], schema)) skipped += 1;
           continue;
         }
-        let property = schema?.assignee;
+        let property = schema?.[field];
         const path = property?._links?.allowedValues?.href;
         if (property?.writable === true && assigneePaths.includes(path)) {
           if (!assigneeChoices.has(path)) {
@@ -355,10 +494,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
           const allowedValues = await assigneeChoices.get(path);
           if (allowedValues) property = { ...property, _embedded: { allowedValues } };
         }
-        const link = allowedWorkLink(assigneeName, property, /^\/api\/v3\/users\/[1-9]\d*$/);
-        if (link) (body._links ||= {}).assignee = link;
+        const link = allowedWorkLink(people[field], property, /^\/api\/v3\/users\/[1-9]\d*$/);
+        if (link) (body._links ||= {})[field] = link;
         else skipped += 1;
       }
+      if (principalFields.length) skipped += await applyPrincipalFields(body, principalFields, schema, loadPrincipals);
       // Some releases expose the array field but enforce one assignment.
       if (body._links?.targetVersions?.length > 1 &&
           !await confirmsMultipleVersions(request, `${target}/form`, headers, body)) {
@@ -384,6 +524,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     skippedWorkFields += skipped + Number(work.automatic);
     created.push({ cardId, id: result.id });
     createdIds.set(index, result.id);
+    skippedWatchers += await addWorkPackageWatchers(credentials.url, headers, result, watcherPeople, request);
   }
   const relations = await createRelations(credentials, headers, cards, createdIds, request);
   // Automatic mode is validated only after parents, children and relations exist.

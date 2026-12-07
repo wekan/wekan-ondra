@@ -3,23 +3,12 @@
 const { solidPng } = require('../helpers/images');
 const { test, expect } = require('../fixtures');
 const db = require('../helpers/db');
+const { selectBoardView } = require('../helpers/boardView');
 const { loginWithToken, openBoard } = require('../helpers/auth');
 
 // Through the Board View menu, as a person switches views (it reloads the page).
 async function openMap(page) {
-  // The language was switched just before: applying it re-renders the header,
-  // which can close the Board View popup between its two clicks (WebKit under
-  // a full run: a 15 s timeout on the map item). Open it again until the item
-  // is actually clicked.
-  for (let attempt = 0; ; attempt++) {
-    await page.locator('.js-toggle-board-view').first().click();
-    try {
-      await page.locator('.pop-over .js-open-map-view').click({ timeout: 5000 });
-      break;
-    } catch (error) {
-      if (attempt === 2) throw error;
-    }
-  }
+  await selectBoardView(page, '.js-open-map-view');
   await expect(page.locator('.js-map-view')).toBeVisible({ timeout: 15000 });
 }
 

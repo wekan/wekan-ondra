@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Versi migrasi basis data Gitea",
   "gitea-orphans-delete": "Hapus semua yatim",
   "gitea-orphans-delete-confirm": "Ini menghapus untuk selamanya dari folder Gitea berkas yatim yang tidak dipakai apa pun di basis data, dan baris basis data yang berkasnya sudah hilang. Apa pun yang sedang dipakai saat dihapus tetap disimpan. Ketik jumlah yatim untuk melanjutkan:",
-  "gitea-orphans-delete-wrong-number": "Angka yang diketik bukan jumlah yatim. Tidak ada yang dihapus."
+  "gitea-orphans-delete-wrong-number": "Angka yang diketik bukan jumlah yatim. Tidak ada yang dihapus.",
+  "personal-api-tokens": "Token API pribadi",
+  "personal-api-token-max-days": "Masa berlaku maksimum (hari)",
+  "personal-api-token-expiry": "Kedaluwarsa pada",
+  "personal-api-token-scope": "Izin",
+  "personal-api-token-write": "Baca dan tulis",
+  "personal-api-token-board-ids": "ID papan (dipisahkan koma, opsional)",
+  "personal-api-token-once": "Salin token ini sekarang. Token hanya ditampilkan sekali.",
+  "personal-api-token-revoke": "Cabut token"
 }

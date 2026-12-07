@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Верзија на миграцијата на базата на податоци на Gitea",
   "gitea-orphans-delete": "Избриши ги сите сирачиња",
   "gitea-orphans-delete-confirm": "Ова трајно ги брише од папката на Gitea датотеките сирачиња што ништо во базата на податоци не ги користи, и редовите во базата на податоци чија датотека исчезнала. Сè што се користи во моментот на бришење се задржува. Внесете го бројот на сирачиња за да продолжите:",
-  "gitea-orphans-delete-wrong-number": "Внесениот број не е бројот на сирачиња. Ништо не е избришано."
+  "gitea-orphans-delete-wrong-number": "Внесениот број не е бројот на сирачиња. Ништо не е избришано.",
+  "personal-api-tokens": "Лични API токени",
+  "personal-api-token-max-days": "Најдолг рок на важност (денови)",
+  "personal-api-token-expiry": "Истекува на",
+  "personal-api-token-scope": "Дозволи",
+  "personal-api-token-write": "Читање и запишување",
+  "personal-api-token-board-ids": "Идентификатори на табли (одделени со запирки, изборно)",
+  "personal-api-token-once": "Копирајте го токенот сега. Се прикажува само еднаш.",
+  "personal-api-token-revoke": "Отповикај токен"
 }

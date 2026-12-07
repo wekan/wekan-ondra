@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Версія міграції бази даних Gitea",
   "gitea-orphans-delete": "Видалити всіх сиріт",
   "gitea-orphans-delete-confirm": "Це остаточно видаляє з теки Gitea файли-сироти, які ніщо в базі даних не використовує, і рядки бази даних, файл яких зник. Усе, що використовується в момент видалення, зберігається. Введіть кількість сиріт, щоб продовжити:",
-  "gitea-orphans-delete-wrong-number": "Введене число не є кількістю сиріт. Нічого не видалено."
+  "gitea-orphans-delete-wrong-number": "Введене число не є кількістю сиріт. Нічого не видалено.",
+  "personal-api-tokens": "Особисті токени API",
+  "personal-api-token-max-days": "Максимальний строк дії (дні)",
+  "personal-api-token-expiry": "Дійсний до",
+  "personal-api-token-scope": "Дозволи",
+  "personal-api-token-write": "Читання та запис",
+  "personal-api-token-board-ids": "Ідентифікатори дошок (через кому, необов’язково)",
+  "personal-api-token-once": "Скопіюйте цей токен зараз. Він відображається лише один раз.",
+  "personal-api-token-revoke": "Відкликати токен"
 }

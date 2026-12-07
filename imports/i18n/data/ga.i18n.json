@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Leagan imirce bhunachar sonraí Gitea",
   "gitea-orphans-delete": "Scrios na dílleachtaí go léir",
   "gitea-orphans-delete-confirm": "Scriosann sé seo go buan as an bhfillteán Gitea na comhaid dhílleachta nach n-úsáideann aon rud sa bhunachar sonraí, agus na sraitheanna sa bhunachar sonraí a bhfuil a gcomhad imithe. Coinnítear aon rud atá in úsáid nuair a scriostar é. Clóscríobh líon na ndílleachtaí chun leanúint ar aghaidh:",
-  "gitea-orphans-delete-wrong-number": "Ní hé an uimhir a clóscríobhadh líon na ndílleachtaí. Níor scriosadh aon rud."
+  "gitea-orphans-delete-wrong-number": "Ní hé an uimhir a clóscríobhadh líon na ndílleachtaí. Níor scriosadh aon rud.",
+  "personal-api-tokens": "Comharthaí pearsanta API",
+  "personal-api-token-max-days": "Tréimhse bhailíochta uasta (laethanta)",
+  "personal-api-token-expiry": "Dáta éaga",
+  "personal-api-token-scope": "Ceadanna",
+  "personal-api-token-write": "Léamh agus scríobh",
+  "personal-api-token-board-ids": "Aitheantais na gclár (scartha le camóga, roghnach)",
+  "personal-api-token-once": "Cóipeáil an comhartha seo anois. Ní thaispeántar ach uair amháin é.",
+  "personal-api-token-revoke": "Cúlghair an comhartha"
 }

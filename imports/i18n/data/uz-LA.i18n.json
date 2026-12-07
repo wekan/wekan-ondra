@@ -5805,5 +5805,13 @@
   "gitea-db-migration-version": "Gitea maʼlumotlar bazasining migratsiya versiyasi",
   "gitea-orphans-delete": "Barcha yetimlarni oʻchirish",
   "gitea-orphans-delete-confirm": "Bu Gitea jildidan maʼlumotlar bazasida hech narsa foydalanmaydigan yetim fayllarni va fayli yoʻqolgan maʼlumotlar bazasi qatorlarini butunlay oʻchiradi. Oʻchirish paytida foydalanilayotgan har qanday narsa saqlanadi. Davom etish uchun yetimlar sonini yozing:",
-  "gitea-orphans-delete-wrong-number": "Yozilgan son yetimlar soni emas. Hech narsa oʻchirilmadi."
+  "gitea-orphans-delete-wrong-number": "Yozilgan son yetimlar soni emas. Hech narsa oʻchirilmadi.",
+  "personal-api-tokens": "Shaxsiy API tokenlari",
+  "personal-api-token-max-days": "Maksimal amal qilish muddati (kun)",
+  "personal-api-token-expiry": "Amal qilish muddati tugaydi",
+  "personal-api-token-scope": "Ruxsatlar",
+  "personal-api-token-write": "Oʻqish va yozish",
+  "personal-api-token-board-ids": "Doskalar identifikatorlari (vergul bilan ajratiladi, ixtiyoriy)",
+  "personal-api-token-once": "Bu tokenni hozir nusxalang. U faqat bir marta koʻrsatiladi.",
+  "personal-api-token-revoke": "Tokenni bekor qilish"
 }
