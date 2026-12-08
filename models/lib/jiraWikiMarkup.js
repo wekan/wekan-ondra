@@ -17,6 +17,8 @@
 // Pure, no Meteor: tests/jiraServerImport.test.cjs.
 
 // Kept text stands in as \u0000<index>\u0000 until the lines are converted.
+export const JIRA_WIKI_LITERAL_BLOCK = /\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\1\}/g;
+export const JIRA_WIKI_INLINE_LITERAL = /\{\{([^\n]*?)\}\}/g;
 const PLACEHOLDER = '\u0000';
 const anchorName = /^[\p{L}\p{M}\p{N}_.-]+$/u;
 const anchorLink = /\[#([\p{L}\p{M}\p{N}_.-]+)\]/gu;
@@ -264,7 +266,7 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
   };
   let text = value.replace(/\r\n?/g, '\n');
   // Blocks whose content is literal, first.
-  text = text.replace(/\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\1\}/g, (all, macro, options, body) => {
+  text = text.replace(JIRA_WIKI_LITERAL_BLOCK, (all, macro, options, body) => {
     if (body && !body.includes('\n')) {
       const compactLanguage = jiraCompactLiteralLanguage(options, macro);
       if (compactLanguage) {
@@ -287,7 +289,7 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
       .find(part => /^[A-Za-z0-9_+#.-]+$/.test(part) && !part.includes('='));
     return `\n${keep(fence(body, lang ? lang.toLowerCase() : ''))}\n`;
   });
-  text = text.replace(/\{\{([^\n]*?)\}\}/g, (all, body) => keep(inlineCode(body)));
+  text = text.replace(JIRA_WIKI_INLINE_LITERAL, (all, body) => keep(inlineCode(body)));
   text = text.replace(/(?<!\\)\\([\[\]])/g, (escaped, bracket) => keep(`\\${bracket}`));
   const restore = text => text.replace(/\u0000(\d+)\u0000/g, (all, i) => kept[Number(i)]);
   const renderBlocks = body => wikiBlocks(body, line => inline(line, keep, baseUrl));
@@ -308,6 +310,7 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
   // Protect panels inside quotes first. Panels containing quotes can be
   // converted after the quote's body has been replaced by a placeholder.
   text = preservePanels(text);
+  text = preserveColorSections(text, keep, restore, renderBlocks);
   // Convert the quote's blocks before adding Markdown quote prefixes. Code
   // placeholders must be expanded inside the quote so each line is prefixed.
   text = text.replace(/\{quote\}([\s\S]*?)\{quote\}/g, (all, body) => {
@@ -322,9 +325,18 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
     if (/^\n[^\n]+\n$/.test(body) && !quote.includes('\n')) {
       return `\n${keep(`> <!-- jira-quote:block -->\n>\n${quote}`)}\n`;
     }
+    if (body.trim() && body.includes('\n') && !(body.startsWith('\n') && body.endsWith('\n'))) {
+      const start = body.startsWith('\n') ? 'newline' : 'adjacent';
+      const end = body.endsWith('\n') ? 'newline' : 'adjacent';
+      return `\n${keep(`> <!-- jira-quote:multiline:${start}:${end} -->\n>\n${quote}`)}\n`;
+    }
     return `\n${keep(quote)}\n`;
   });
+  // A color section can wrap a quote, a panel, or both. Preserve it after
+  // its nested macros have their own placeholders.
+  text = preserveColorSections(text, keep, restore, renderBlocks);
   text = preservePanels(text);
+  text = preserveColorSections(text, keep, restore, renderBlocks);
   return restore(renderBlocks(text)).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
 }
 
@@ -461,20 +473,59 @@ function adfListToMarkdown(node, readText, alternateMarker = false) {
 
 function adfTableCellMarkdown(cell, readText) {
   function blockMarkup(block) {
+    if (isList(block)) {
+      const tag = block.type === 'orderedList' ? 'ol' : 'ul';
+      const order = block.attrs?.order;
+      const start = tag === 'ol' && Number.isSafeInteger(order) && order >= 0 ? ' start="' + order + '"' : '';
+      const items = block.content.map(item => '<li>' + item.content.map(blockMarkup).join('') + '</li>');
+      return '<' + tag + start + '>' + items.join('') + '</' + tag + '>';
+    }
+    if (block.type === 'blockquote') return jiraAdfQuoteOpenTag(block.attrs) + block.content.map(blockMarkup).join('') + '</blockquote>';
+    if (block.type === 'rule') return '<hr>';
+    if (block.type === 'panel') {
+      return jiraAdfPanelOpenTag(block.attrs) + block.content.map(blockMarkup).join('') + '</div>';
+    }
     if (block.type === 'nestedExpand') {
       const title = jiraAdfExpandTitle(block.attrs);
       const summary = title === undefined ? '' : `<summary>${escapeAdfSpanText(title)}</summary>`;
-      return `<details data-jira-expand="nested">${summary}${block.content.map(blockMarkup).join('')}</details>`;
+      return `${jiraAdfExpandOpenTag('nested', block.attrs)}${summary}${block.content.map(blockMarkup).join('')}</details>`;
+    }
+    if (block.type === 'codeBlock') {
+      const language = block.attrs?.language;
+      const kind = typeof language === 'string' && /^[a-z0-9_+.#-]{1,32}$/i.test(language) ? 'code-' + language : 'code';
+      const body = (Array.isArray(block.content) ? block.content : []).map(node =>
+        node?.type === 'text' && typeof node.text === 'string' ? node.text : node?.type === 'hardBreak' ? '\n' : '').join('')
+        .replace(/[&<>\\\x60*_[\]~!=+():@$"'-]/g, character =>
+          ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character] || '\\' + character)
+        .replace(/\n/g, '<br>');
+      return '<span data-jira-cell-block="' + kind + '">' + body + '</span>';
     }
     const kind = block.type === 'heading' ? `h${block.attrs.level}` : 'p';
-    const body = adfMarkdownContent(block.content || [], readText).map(readText).join('');
+    const body = readText({ type: 'doc', content: adfMarkdownContent(block.content || [], readText) });
     return `<span data-jira-cell-block="${kind}">${body}</span>`;
   }
-  if (cell.content?.some(block => block?.type === 'nestedExpand') &&
-      cell.content.every(block => block?.type === 'paragraph' || (block?.type === 'nestedExpand' &&
-        Array.isArray(block.content) && block.content.every(child => child?.type === 'paragraph' ||
-          (child?.type === 'heading' && /^[1-6]$/.test(child.attrs?.level)))))) {
+  const isList = block => ['bulletList', 'orderedList'].includes(block?.type);
+  const isCellBlock = block => ['paragraph', 'codeBlock'].includes(block?.type) ||
+    (block?.type === 'heading' && /^[1-6]$/.test(block.attrs?.level)) ||
+    (isList(block) && Array.isArray(block.content) && block.content.every(item =>
+      item?.type === 'listItem' && Array.isArray(item.content) && item.content.every(isCellBlock)));
+  const isPanel = block => block?.type === 'panel' && jiraAdfPanelTypes.includes(block.attrs?.panelType) &&
+    Array.isArray(block.content) && block.content.length > 0 &&
+    block.content.every(child => jiraAdfPanelBlocks.includes(child?.type) && isCellBlock(child));
+  const isQuote = block => block?.type === 'blockquote' && Array.isArray(block.content) &&
+    block.content.length > 0 && block.content.every(child => jiraAdfQuoteBlocks.includes(child?.type) && isCellBlock(child));
+  const isSupportedBlock = block => isCellBlock(block) || isPanel(block) || isQuote(block) ||
+    block?.type === 'rule' || (block?.type === 'nestedExpand' &&
+      Array.isArray(block.content) && block.content.every(child => isCellBlock(child) || isPanel(child) || isQuote(child)));
+  if (Array.isArray(cell.content) && cell.content.length &&
+      (cell.content.length > 1 || cell.content[0]?.type !== 'paragraph') &&
+      cell.content.every(isSupportedBlock)) {
     return cell.content.map(blockMarkup).join('');
+  }
+  const content = Array.isArray(cell.content) ? cell.content : [];
+  if (content.some(block => block?.type === 'codeBlock')) {
+    return content.map(block => block?.type === 'codeBlock' ? blockMarkup(block)
+      : readText(adfWithMarkdown(block, readText))).join('\n');
   }
   return readText(adfWithMarkdown(cell, readText));
 }
@@ -506,8 +557,7 @@ export function jiraAdfCellAttributes(attributes) {
       value.every(width => Number.isSafeInteger(width) && width >= 0) && value.some(width => width > 0),
     background: value => typeof value === 'string' && value.length <= 96 &&
       /^(?:#[0-9a-f]{3,8}|[a-z]+|(?:rgba?|hsla?)\([0-9.,% /\t+-]+\))$/i.test(value),
-    localId: value => typeof value === 'string' && value.length > 0 && value.length <= 128 &&
-      value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value),
+    localId: validJiraAdfLocalId,
   };
   if (Object.entries(attributes).some(([key, value]) => !Object.hasOwn(validators, key) || !validators[key](value))) {
     return undefined;
@@ -686,6 +736,16 @@ function escapeAdfSpanText(text) {
   return text.replace(/[&<>@\\`*_[\]~|]/g, character => html[character] || '\\' + character);
 }
 
+export function validJiraAdfLocalId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
+    value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+function jiraAdfExpandOpenTag(kind, attrs) {
+  const localId = validJiraAdfLocalId(attrs?.localId) ? ` data-jira-expand-id="${encodeURIComponent(attrs.localId)}"` : '';
+  return `<details data-jira-expand="${kind}"${localId}>`;
+}
+
 export function jiraAdfExpandTitle(attrs) {
   return typeof attrs?.title === 'string' && !/[\x00-\x1f\x7f]/.test(attrs.title) ? attrs.title : undefined;
 }
@@ -708,8 +768,35 @@ export function mapJiraAdfInlineMedia(node, visit) {
   return { ...node, content: node.content.map(child => mapJiraAdfInlineMedia(child, visit)) };
 }
 
-export const jiraAdfPanelTypes = Object.freeze(['info', 'note', 'warning', 'success', 'error']);
+export const jiraAdfPanelTypes = Object.freeze(['info', 'note', 'tip', 'warning', 'success', 'error', 'custom']);
+const jiraAdfPanelOverrideKeys = ['panelColor', 'panelIcon', 'panelIconId', 'panelIconText'];
+
+export function jiraAdfPanelOverrides(attrs) {
+  const values = {};
+  for (const key of jiraAdfPanelOverrideKeys) {
+    if (!Object.hasOwn(attrs, key)) continue;
+    const value = attrs[key];
+    if (typeof value !== 'string' || value.length > 512 || !value.isWellFormed() || /[\x00-\x1f\x7f]/.test(value)) return null;
+    values[key] = value;
+  }
+  return values;
+}
+
+export const jiraAdfQuoteBlocks = Object.freeze(['paragraph', 'bulletList', 'orderedList', 'codeBlock']);
 export const jiraAdfPanelBlocks = Object.freeze(['paragraph', 'heading', 'bulletList', 'orderedList']);
+
+function jiraAdfQuoteOpenTag(attrs) {
+  return validJiraAdfLocalId(attrs?.localId)
+    ? `<blockquote data-jira-quote-id="${encodeURIComponent(attrs.localId)}">` : '<blockquote>';
+}
+
+function jiraAdfPanelOpenTag(attrs) {
+  const localId = validJiraAdfLocalId(attrs.localId) ? ` data-jira-panel-id="${encodeURIComponent(attrs.localId)}"` : '';
+  const overrides = jiraAdfPanelOverrides(attrs);
+  const metadata = overrides && Object.keys(overrides).length
+    ? ` data-jira-panel-overrides="${encodeURIComponent(JSON.stringify(overrides))}"` : '';
+  return `<div data-jira-panel="${attrs.panelType}"${localId}${metadata}>`;
+}
 
 const mediaMarker = Symbol();
 
@@ -781,17 +868,20 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   const content = adfMarkdownContent(children, readText);
   if (node.type === 'panel' && jiraAdfPanelTypes.includes(node.attrs?.panelType)) {
     const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');
-    return { type: 'text', text: `\n<div data-jira-panel="${node.attrs.panelType}">\n\n${body}\n\n</div>\n\n` };
+    return { type: 'text', text: `\n${jiraAdfPanelOpenTag(node.attrs)}\n\n${body}\n\n</div>\n\n` };
   }
   if (node.type === 'expand') {
     const title = jiraAdfExpandTitle(node.attrs);
     const html = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
     const summary = title === undefined ? '' : `<summary>${title.replace(/[&<>]/g, character => html[character])}</summary>`;
     const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');
-    return { type: 'text', text: `\n<details data-jira-expand="true">${summary}\n\n${body}\n\n</details>\n\n` };
+    return { type: 'text', text: `\n${jiraAdfExpandOpenTag('true', node.attrs)}${summary}\n\n${body}\n\n</details>\n\n` };
   }
   if (node.type === 'blockquote') {
     const body = content.map(child => readText(child).replace(/^\n+/, '')).join('\n\n');
+    if (validJiraAdfLocalId(node.attrs?.localId)) {
+      return { type: 'text', text: `\n${jiraAdfQuoteOpenTag(node.attrs)}\n\n${body.trimEnd()}\n\n</blockquote>\n\n` };
+    }
     const quote = body.split('\n').map(line => line ? '> ' + line : '>').join('\n');
     return { type: 'text', text: `\n${quote}\n\n` };
   }

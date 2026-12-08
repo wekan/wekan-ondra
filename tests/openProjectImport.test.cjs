@@ -43,6 +43,9 @@ async function main() {
   assert.deepEqual(task.custom_fields, {
     'Audit text field': 'Audit value', 'Audit list field': 'Option B',
     'Estimated time (hours)': 3, 'Progress (%)': 40,
+    'OpenProject assignee reference': '/api/v3/users/5',
+    'OpenProject responsible reference': '/api/v3/users/6',
+    'OpenProject author name': 'op-author',
     'OpenProject source creation time': '2026-08-01T10:00:00Z',
     'OpenProject workspace name': 'Audit project',
     'OpenProject work package type': 'Task',
@@ -85,13 +88,16 @@ async function main() {
     { name: 'Audit text field', type: 'text', settings: { openProjectScalarType: 'String' } },
     { name: 'Audit list field', type: 'dropdown', settings: { dropdownItems: [{ _id: '1', name: 'Option B', openProjectHref: '/api/v3/custom_options/9' }] } },
     { name: 'Estimated time (hours)', type: 'number' }, { name: 'Progress (%)', type: 'number' },
+    { name: 'OpenProject assignee reference', type: 'text' },
+    { name: 'OpenProject responsible reference', type: 'text' },
     { name: 'OpenProject source creation time', type: 'text' },
     { name: 'OpenProject workspace name', type: 'text' },
+    { name: 'OpenProject author name', type: 'text' },
     { name: 'OpenProject work package type', type: 'text' },
     { name: 'OpenProject work package status', type: 'text' },
     { name: 'OpenProject work package priority', type: 'text' },
   ]);
-  assert.deepEqual(importedCustomFieldValues(task, fields).map(v => v.value), ['Audit value', '1', 3, 40, '2026-08-01T10:00:00Z', 'Audit project', 'Task', 'Audit list', 'High']);
+  assert.deepEqual(importedCustomFieldValues(task, fields).map(v => v.value), ['Audit value', '1', 3, 40, '/api/v3/users/5', '/api/v3/users/6', '2026-08-01T10:00:00Z', 'Audit project', 'op-author', 'Task', 'Audit list', 'High']);
   const mixed = planImportedCustomFields([
     { custom_fields: { Points: 3, Done: true, Mixed: 1, Tags: ['a', 'b'], Empty: '', Obj: { name: 'X' } } },
     { custom_fields: { Points: 5, Done: false, Mixed: 'x' } },
@@ -178,6 +184,19 @@ async function main() {
   assert.equal(structured[1].comment.raw, 'Public note');
   console.log('  ok - OpenProject fields, comments, custom fields, hierarchy and relations import');
 
+  {
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const customFields = { 'OpenProject assignee reference': '/api/v3/users/5',
+      'OpenProject responsible reference': null, 'OpenProject author name': 'Source Author' };
+    const document = formatters.openproject({ items: [{ cardId: 'ref', title: 'Assigned work',
+      owner: 'Local owner', creator: 'Local creator', assignees: ['Local responsible'], customFields }] });
+    const [row] = document._embedded.elements;
+    assert.deepEqual(row._links.assignee, { href: '/api/v3/users/5' });
+    assert.deepEqual(row._links.responsible, { href: null });
+    assert.deepEqual(row._links.author, { title: 'Source Author' });
+    assert.equal(parseOpenProject(document).tasks[0].custom_fields['OpenProject assignee reference'], '/api/v3/users/5');
+    assert.equal(parseOpenProject(document).tasks[0].custom_fields['OpenProject author name'], 'Source Author');
+  }
   // Remaining time in; spent time out and back.
   {
     const { formatters } = await import('../models/lib/externalExportFormatters.js');
@@ -196,11 +215,12 @@ async function main() {
   {
     const { formatters } = await import('../models/lib/externalExportFormatters.js');
     const source = { id: 1, subject: 'Rollup', duration: 'P2D', estimatedTime: 'PT1H1S', remainingTime: 'PT0S', percentageDone: 25,
-      derivedEstimatedTime: 'PT2H1S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100,
+      derivedEstimatedTime: 'PT2H1S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100, allocatedTime: 'PT15M',
       derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02', scheduleManually: false, ignoreNonWorkingDays: true, readonly: false };
     const { custom_fields: customFields, custom_field_types: customFieldTypes } = parseOpenProject([source]).tasks[0];
     assert.equal(customFields['Estimated time (hours)'], 3601 / 3600);
     assert.equal(customFields['Total remaining time (hours)'], 0);
+    assert.equal(customFields['Allocated time (hours)'], 0.25);
     const document = formatters.openproject({ items: [{ cardId: 'card', title: source.subject, customFields, customFieldTypes }] });
     const [row] = document._embedded.elements;
     assert.equal(customFields['OpenProject scheduled duration'], 'P2D');
@@ -209,6 +229,7 @@ async function main() {
     assert.equal(row.remainingTime, 'PT0S');
     assert.equal(row.percentageDone, 25);
     assert.equal(row.derivedEstimatedTime, 'PT7201S');
+    assert.equal(row.allocatedTime, 'PT900S');
     assert.equal(row.derivedRemainingTime, 'PT0S');
     assert.equal(row.derivedPercentageDone, 100);
     assert.equal(row.scheduleManually, false);
@@ -218,10 +239,30 @@ async function main() {
     assert.equal(row.derivedDueDate, '2028-03-02');
     assert.deepEqual(customFieldTypes, { 'Derived start date': 'date', 'Derived due date': 'date' });
     assert.deepEqual(parseOpenProject(document).tasks[0].custom_fields, customFields);
-    assert.deepEqual(parseOpenProject([{ ...source, duration: 'P2DT', estimatedTime: null, remainingTime: null, percentageDone: 101, derivedEstimatedTime: 'invalid',
+    assert.deepEqual(parseOpenProject([{ ...source, duration: 'P2DT', estimatedTime: null, remainingTime: null, percentageDone: 101, derivedEstimatedTime: 'invalid', allocatedTime: 'invalid',
       derivedRemainingTime: null, derivedPercentageDone: 101, derivedStartDate: '2028-02-30', derivedDueDate: null, scheduleManually: 'false', ignoreNonWorkingDays: null, readonly: null }]).tasks[0].custom_fields, {});
     console.log('  ok - OpenProject descendant totals round-trip separately from own work');
   }
+  {
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const name = 'OpenProject backlog position';
+    const original = parseOpenProject([{ id: 21, subject: 'Backlog item', position: 137 }]);
+    const customFields = original.tasks[0].custom_fields;
+    assert.equal(customFields[name], 137);
+    const item = { cardId: 'item', title: 'Backlog item', customFields };
+    const exportPlain = formatters.openproject({ items: [item] });
+    assert.equal(exportPlain._embedded.elements[0].position, 137);
+    assert.equal(parseOpenProject(exportPlain).tasks[0].custom_fields[name], 137);
+    const exportRanked = formatters.openproject({ items: [{ ...item, scrum: { backlogRank: 10 } }] });
+    const [ranked] = exportRanked._embedded.elements;
+    assert.equal(ranked.position, 1);
+    assert.equal(ranked.wekanSourceBacklogPosition, 137);
+    assert.equal(parseOpenProject(exportRanked).tasks[0].custom_fields[name], 137);
+    const invalid = parseOpenProject([{ id: 21, subject: 'Backlog item', position: 1.5 }]);
+    assert.equal(invalid.tasks[0].custom_fields[name], undefined);
+    console.log('  ok - OpenProject source backlog position survives JSON transfer and independent Scrum ordering');
+  }
+
 
 }
 

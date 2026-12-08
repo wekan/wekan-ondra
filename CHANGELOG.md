@@ -5,6 +5,21 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.50 2026-12-08 WeKan ® release
+
+**Jira Data Center** preserves description quote markers, and
+**Jira Cloud** retains lists and code in table cells. **Jira List Sync** covers
+Environment, issue type, assignee and reporter. **OpenProject** preserves
+mapped text in durable List Sync, confirmed resource allocation in transfers,
+and phase and people assignments in JSON transfers and two-way Sync.
+**Basecamp** projects can supply cards and to-dos to a WeKan list.
+**Nextcloud Deck**, **Kanboard** and **Teamwork** can be imported and synced
+from their APIs. Kanboard Sync writes back task text, and Teamwork Sync mirrors
+subtasks and writes back titles and completion. **PDF previews** in Chrome
+show the selected attachment when navigating or reopening the viewer.
+
+[All changes in v13.50](CHANGELOG-big.md#v1350-2026-12-08-wekan--release)
+
 # v13.49 2026-12-08 WeKan ® release
 
 The vendored **ExcelJS** package uses a patched unzipper release
@@ -43,12 +58,3 @@ vulnerable copy of **glob**, and refreshes
 the **QNAP installation instructions**.
 
 [All changes in v13.46](CHANGELOG-big.md#v1346-2026-12-06-wekan--release)
-
-# v13.45 2026-12-05 WeKan ® release
-
-Card attachment tiles show previews for **DXF drawings** and
-**legacy Word, Excel and PowerPoint files**. Previews follow the board's
-attachment settings and the original file's access rules. The release also
-updates **DOMPurify** to address a template sanitization advisory.
-
-[All changes in v13.45](CHANGELOG-big.md#v1345-2026-12-05-wekan--release)

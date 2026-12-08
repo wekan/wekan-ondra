@@ -44,16 +44,24 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
       { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const ready = true;' }] },
     ] }] }, { type: 'panel', attrs: { panelType: 'warning' }, content: [
       { type: 'paragraph', content: [{ type: 'text', text: 'Read before deploying', marks: [{ type: 'strong' }] }] },
-    ] }, { type: 'expand', attrs: { title: 'Deployment notes' }, content: [
+    ] }, { type: 'expand', attrs: { title: 'Deployment notes', localId: 'deploy-details' }, content: [
       { type: 'paragraph', content: [{ type: 'text', text: 'Verify the rollout', marks: [{ type: 'strong' }] }] },
+      { type: 'panel', attrs: { panelType: 'custom', localId: 'custom-panel', panelColor: '#deebff', panelIconText: '👋' }, content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Deploy in stages' }] },
+      ] },
+      { type: 'blockquote', attrs: { localId: 'expand-quote' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Pause at each gate' }] }] },
     ] }, { type: 'table', attrs: { layout: 'align-start', width: 900, displayMode: 'fixed', isNumberColumnEnabled: true }, content: [
       { type: 'tableRow', content: [{ type: 'tableHeader', attrs: { colwidth: [240], background: '#E6FCFF', localId: 'check-heading' }, content: [
         { type: 'paragraph', content: [{ type: 'text', text: 'Checklist' }] },
       ] }] },
       { type: 'tableRow', content: [{ type: 'tableCell', content: [
-        { type: 'nestedExpand', attrs: { title: 'Checks inside the table' }, content: [
+        { type: 'nestedExpand', attrs: { title: 'Checks inside the table', localId: 'table-details' }, content: [
           { type: 'paragraph', content: [{ type: 'text', text: 'Review the gate', marks: [{ type: 'strong' }] }] },
         ] },
+        { type: 'panel', attrs: { panelType: 'custom', localId: 'table-panel', panelColor: '#deebff', panelIconText: '👋' },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Verify the gate' }] }] },
+        { type: 'rule' },
+        { type: 'blockquote', attrs: { localId: 'gate-quote' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Quote from the gate' }] }] },
       ] }] },
     ] }, { type: 'table', content: [
       { type: 'tableRow', content: [{ type: 'tableCell', content: [
@@ -78,6 +86,11 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
     const board = db.findOne('boards', { _id: boardId });
     const card = db.findOne('cards', { boardId });
     expect(card.description).toContain('<div data-jira-panel="warning">');
+    expect(card.description).toContain('<blockquote data-jira-quote-id="gate-quote">');
+    expect(card.description).toContain('<blockquote data-jira-quote-id="expand-quote">');
+    expect(card.description).toContain('<div data-jira-panel="custom" data-jira-panel-id="custom-panel" data-jira-panel-overrides=');
+    expect(card.description).toContain('<details data-jira-expand="true" data-jira-expand-id="deploy-details">');
+    expect(card.description).toContain('<details data-jira-expand="nested" data-jira-expand-id="table-details">');
     expect(card.description).toContain('<div data-jira-adf-table=');
     expect(card.description).toContain('<div data-jira-adf-table-body=');
     expect(card.description).toContain('<span data-jira-adf-cell=');
@@ -110,8 +123,19 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
     await details.locator('summary').click();
     await expect(details.locator('strong')).toHaveText('Verify the rollout');
     await expect(details.locator('strong')).toBeVisible();
+    const customPanel = details.locator('[data-jira-panel="custom"]');
+    await expect(customPanel).toHaveText('Deploy in stages');
+    await expect(customPanel).toHaveCSS('border-inline-start-color', 'rgb(222, 235, 255)');
+    await expect(customPanel).toHaveAttribute('data-jira-panel-icon', '👋');
+    expect(await customPanel.evaluate(element => getComputedStyle(element, '::before').content)).toBe('"👋"');
+    await expect(details.locator('blockquote')).toHaveText('Pause at each gate');
     await details.locator('summary').press('Enter');
     await expect(details.locator('strong')).toBeHidden();
+    const tablePanel = cp.root.locator('td [data-jira-panel="custom"]');
+    await expect(tablePanel).toHaveText('Verify the gate');
+    await expect(tablePanel).toHaveCSS('border-inline-start-color', 'rgb(222, 235, 255)');
+    await expect(cp.root.locator('td hr')).toHaveCount(1);
+    await expect(cp.root.locator('td blockquote')).toHaveText('Quote from the gate');
     const nested = cp.root.locator('td details');
     await expect(nested.locator('summary')).toHaveText('Checks inside the table');
     await expect(nested.locator('strong')).toBeHidden();
@@ -203,6 +227,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     fields: {
       summary: 'Patch the gateway', status: { name: 'Open' },
       description: 'h3. Why',
+      environment: '*Staging*',
       versions: [{ name: '2.0' }],
       votes: { votes: 3, hasVoted: false, voters: [person('voter')] },
       worklog: { startAt: 0, maxResults: 20, total: 2, worklogs: [
@@ -229,6 +254,8 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     expect(labels).toContain('affects:2.0');
     const votes = db.findOne('customFields', { boardIds: boardId, name: 'Jira votes' });
     expect(card.customFields).toContainEqual({ _id: votes._id, value: 3 });
+    const environment = db.findOne('customFields', { boardIds: boardId, name: 'Jira environment' });
+    expect(card.customFields).toContainEqual({ _id: environment._id, value: '**Staging**' });
     placeholders.push(...(card.vote?.positive || []));
     expect(card.vote).toMatchObject({ question: 'Jira votes', public: true, positive: [expect.any(String)] });
     expect(new Date(card.vote.end).getTime()).toBeLessThan(Date.now());
@@ -253,6 +280,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     expect(response.status(), response.ok() ? undefined : await response.text()).toBe(200);
     const exported = await response.json();
     expect(exported.wekanTextFormat).toBe('markdown');
+    expect(exported.issues[0].fields.environment).toBe('**Staging**');
     expect(exported.issues[0].fields.votes).toEqual({ votes: 3, voters: [{ name: expect.stringMatching(/^voter/i) }] });
     db.updateOne('cards', { _id: card._id }, { $set: { 'vote.public': false } });
     const privateExport = await request.get(`/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`);
@@ -263,6 +291,8 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     const back = db.find('cards', { boardId: copy }).find(c => c.title.includes('Patch the gateway'));
     placeholders.push(...(back.vote?.positive || []));
     expect(back.description).toBe('# Heading\n- item');
+    const copiedEnvironment = db.findOne('customFields', { boardIds: copy, name: 'Jira environment' });
+    expect(back.customFields).toContainEqual({ _id: copiedEnvironment._id, value: '**Staging**' });
   } finally {
     if (placeholders.length) db.deleteMany('users', { _id: { $in: placeholders }, authenticationMethod: 'imported' });
     for (const id of boards) {
@@ -275,7 +305,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
 
 test('Jira Cloud and Data Center underline renders on imported cards', async ({ loggedInPage: page }) => {
   const source = { issues: [
-    { key: 'DC-1', self: 'https://jira.example.test/company/jira/rest/api/2/issue/DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat:title=Run log|borderStyle=dashed|bgColor=#FFFFCE}\n  *literal log*\n{noformat}\n\nJump to [the checkpoint|#build] or [the release notes|DC-2#résumé].\n\n{anchor:build}Checkpoint.' } },
+    { key: 'DC-1', self: 'https://jira.example.test/company/jira/rest/api/2/issue/DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat:title=Run log|borderStyle=dashed|bgColor=#FFFFCE}\n  *literal log*\n{noformat}\n\nJump to [the checkpoint|#build] or [the release notes|DC-2#résumé].\n\n{anchor:build}Checkpoint.\n\n{quote}\nRun log for {{literal {quote} marker}}:\n\n{noformat:title=Example}\n{quote}\n{noformat}\n{quote}' } },
     { key: 'CLOUD-1', fields: { summary: 'Cloud underline', description: { type: 'doc', version: 1,
       content: [{ type: 'paragraph', content: [
         { type: 'text', text: 'Read ' },
@@ -301,6 +331,19 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
             { type: 'hardBreak' },
             { type: 'text', text: 'Verify' },
           ] },
+          { type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text: 'After verification' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'Record results' }] },
+          { type: 'orderedList', attrs: { order: 4 }, content: [
+            { type: 'listItem', content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Run checks' }] },
+              { type: 'bulletList', content: [{ type: 'listItem', content: [
+                { type: 'paragraph', content: [{ type: 'text', text: 'Review output' }] },
+              ] }] },
+            ] },
+          ] },
+          { type: 'codeBlock', attrs: { language: 'sh' }, content: [
+            { type: 'text', text: 'if check; then\n  echo "<done>" | cat\nfi' },
+          ] },
         ] }] },
       ] }],
     } } },
@@ -325,8 +368,18 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
         await expect(paragraph.locator('br')).toHaveCount(2);
         await expect(paragraph).toContainText('Continued on a new line.');
         const cell = cp.root.locator('td', { hasText: 'Build' });
-        await expect(cell.locator('br')).toHaveCount(1);
+        await expect(cell.locator('[data-jira-cell-block="p"] br')).toHaveCount(1);
         await expect(cell).toContainText('Verify');
+        await expect(cell.locator('[data-jira-cell-block="h3"]')).toHaveText('After verification');
+        await expect(cell.locator(':scope > [data-jira-cell-block="p"]')).toHaveCount(2);
+        await expect(cell.locator(':scope > [data-jira-cell-block="p"]').last()).toHaveText('Record results');
+        const list = cell.locator('ol');
+        await expect(list).toHaveAttribute('start', '4');
+        await expect(list.locator('li ul li')).toHaveText('Review output');
+        const code = cell.locator('[data-jira-cell-block="code-sh"]');
+        await expect(code).toBeVisible();
+        await expect(code).toHaveCSS('white-space', 'pre-wrap');
+        expect(await code.innerText()).toBe('if check; then\n  echo "<done>" | cat\nfi');
         const heading = cp.root.locator('h2', { hasText: 'Release notes' });
         await expect(heading.locator('br')).toHaveCount(1);
         await expect(heading).toContainText('Build status');
@@ -336,6 +389,8 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
         const paragraph = cp.root.locator('p', { hasText: 'Continue here.' });
         await expect(paragraph.locator('br')).toHaveCount(1);
         await expect(cp.root.locator('pre code', { hasText: '*literal log*' })).toBeVisible();
+        await expect(cp.root.locator('blockquote pre code', { hasText: '{quote}' })).toBeVisible();
+        await expect(cp.root.locator('blockquote p code', { hasText: 'literal {quote} marker' })).toBeVisible();
         const anchor = cp.root.locator('[data-jira-anchor="build"]');
         await expect(anchor).toHaveCount(1);
         await anchor.evaluate(element => {
@@ -346,6 +401,23 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
         await expect(cp.root.getByRole('link', { name: 'the release notes' }))
           .toHaveAttribute('href', 'https://jira.example.test/company/jira/browse/DC-2#r%C3%A9sum%C3%A9');
       }
+    }
+    const listId = cards[0].listId;
+    for (const viaApi of [false, true]) {
+      const key = viaApi ? 'CLOUD-API' : 'CLOUD-JSON';
+      const jira = { issues: [{ ...source.issues.find(issue => typeof issue.fields.description === 'object'), key }] };
+      const document = viaApi ? { scopedApiSource: 'jira', scopedApiDocument: jira } : jira;
+      const result = await page.evaluate(({ target, input }) =>
+        Meteor.callAsync('importScoped', target, input, ['description']), { target: { boardId, listId }, input: document });
+      expect(result).toMatchObject({ cards: 1 });
+      const card = db.findOne('cards', { boardId, title: { $regex: key } });
+      await navigateInApp(page, '/b/' + boardId + '/' + board.slug + '/' + card._id);
+      const cp = new CardPage(page);
+      await cp.waitForOpen();
+      const code = page.getByRole('region', { name: 'Card: ' + card.title, exact: true })
+        .locator('[data-jira-cell-block="code-sh"]');
+      await expect(code).toBeVisible();
+      expect(await code.innerText()).toBe('if check; then\n  echo "<done>" | cat\nfi');
     }
   } finally {
     db.cleanup({ boardIds: [boardId] });

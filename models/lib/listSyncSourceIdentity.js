@@ -11,6 +11,10 @@ function normalizeSyncSource(source) {
   // A hosted service of models/lib/apiSyncSources.js: its own address only.
   const fixed = require('./apiSyncSources').apiSyncFixedUrl(source.type);
   if (fixed) url = fixed;
+  if (source.type === 'basecamp') {
+    require('./apiSyncSources').basecampSyncAccount(url);
+    if (!/^[1-9]\d{0,19}$/.test(projectKey)) throw new Error('Choose a Basecamp project ID.');
+  }
   let parsed;
   try { parsed = new URL(url); } catch (error) { throw new Error('A valid Sync server URL is required.'); }
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
@@ -27,7 +31,14 @@ function normalizeSyncSource(source) {
   if (source.type === 'jira' && (statusId || filterId) && !/^[A-Za-z0-9_]{1,100}$/.test(projectKey)) {
     throw new Error('Invalid Jira project key.');
   }
-  return { ...rest, url: parsed.href.replace(/\/+$/, ''), projectKey,
+  let baseUrl = parsed.href.replace(/\/+$/, '');
+  if (source.type === 'kanboard') {
+    if (!/^[1-9]\d*$/.test(projectKey) || !Number.isSafeInteger(Number(projectKey))) {
+      throw new Error('Choose a Kanboard project ID.');
+    }
+    baseUrl = baseUrl.replace(/\/jsonrpc\.php$/, '');
+  }
+  return { ...rest, url: baseUrl, projectKey,
     ...(statusId ? { statusId } : {}), ...(filterId ? { filterId } : {}) };
 }
 

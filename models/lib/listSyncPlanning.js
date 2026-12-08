@@ -22,7 +22,7 @@
 //              a clear, applied only against a baseline (see planCardPlanning).
 //   records    the sprint, or the releases, the issue is in.
 const { createHash } = require('node:crypto');
-const { parseJiraSprint, jiraPlanningFields } = require('./jiraScrumPlanning');
+const { parseJiraSprint, jiraSprintCatalog, jiraIssueSprint, jiraPlanningFields, jiraVersionDateValue } = require('./jiraScrumPlanning');
 const { cardReleaseIds, applyCardReleaseChange, MAX_CARD_RELEASES } = require('./scrum');
 const { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectIdsByTitle, openProjectPlanningAssignmentId } = require('./openProjectVersions');
 
@@ -84,7 +84,8 @@ function releaseRecord(recordId, name, released, fields) {
 function jiraVersionRelease(version) {
   return version && typeof version === 'object' ? releaseRecord(idOf(version.id),
     nameOf(version.name), version.released === true, { notes: text(version.description),
-      ...releaseDates(version.startDate, version.releaseDate, version.released === true) }) : null;
+      ...(typeof version.archived === 'boolean' ? { jiraArchived: version.archived } : {}),
+      ...releaseDates(jiraVersionDateValue(version.startDate), jiraVersionDateValue(version.releaseDate), version.released === true) }) : null;
 }
 
 function sourceProjectPlanning(type, raw, fields) {
@@ -121,13 +122,13 @@ function sourceProjectPlanning(type, raw, fields) {
   return records;
 }
 
-function jiraIssuePlanning(issue, fields, sprintField) {
+function jiraIssuePlanning(issue, fields, sprintField, sprintCatalog) {
   const result = {};
   const f = issue.fields || {};
   if (fields.includes('sprint') && sprintField && Object.hasOwn(f, sprintField)) {
     const value = f[sprintField];
     const listed = value === null ? [] : Array.isArray(value) ? value : [value];
-    const parsed = listed.map(parseJiraSprint);
+    const parsed = listed.map(value => jiraIssueSprint(value, sprintCatalog));
     if (value === null || (Array.isArray(value) && value.length === 0)) result.sprint = null;
     else if (parsed.every(Boolean)) {
       const open = parsed.filter(sprint => sprint.state !== 'closed');
@@ -282,10 +283,11 @@ function sourcePlanning(type, raw, fields) {
     version: openProjectIdsByTitle(records.version),
   };
   const sprintField = type === 'jira' ? jiraPlanningFields(raw).sprint : null;
+  const sprintCatalog = sprintField && fields.includes('sprint') ? jiraSprintCatalog(raw?.jiraProjectSprints) : null;
   for (const issue of issues) {
     if (!issue || typeof issue !== 'object') continue;
     let id, planning;
-    if (type === 'jira') { id = issue.key; planning = jiraIssuePlanning(issue, fields, sprintField); }
+    if (type === 'jira') { id = issue.key; planning = jiraIssuePlanning(issue, fields, sprintField, sprintCatalog); }
     else if (type === 'gitlab') { id = issue.iid ?? issue.id; planning = gitlabIssuePlanning(issue, fields); }
     else if (openProject) { id = issue.id; planning = openProjectIssuePlanning(issue, fields, records, idsByTitle); }
     else { if (issue.pull_request) continue; id = issue.number ?? issue.id; planning = issuesPlanning(issue, fields); }
@@ -317,6 +319,7 @@ const OPEN_SPRINT = new Set(['planned', 'active']);
 function resolvePlanningRecords({ boardId, system, origin, records, existing }) {
   if (typeof boardId !== 'string' || !boardId) invalid('A board is required.');
   const resolved = new Map(), create = [];
+  const releaseArchiveUpdates = [];
   const pools = {
     sprint: (existing?.sprints || []).filter(row => row && row.boardId === boardId && typeof row._id === 'string'),
     release: (existing?.releases || []).filter(row => row && row.boardId === boardId && typeof row._id === 'string'),
@@ -342,11 +345,17 @@ function resolvePlanningRecords({ boardId, system, origin, records, existing }) 
       : [];
     const found = byId || (matches.length === 1 ? matches[0] : null);
     if (found) {
+      if (system === 'jira' && record.kind === 'release' && byId && origin && byId.provenance.projectId === origin &&
+          typeof record.jiraArchived === 'boolean' && record.jiraArchived !== byId.provenance.jiraArchived) {
+        releaseArchiveUpdates.push({ _id: byId._id, name: byId.name, provenance: byId.provenance, jiraArchived: record.jiraArchived });
+      }
       resolved.set(key, { _id: found._id, kind: record.kind, state: found.state || 'planned' });
       continue;
     }
     const _id = syncRecordId({ boardId, kind: record.kind, system, origin, recordId: record.recordId });
-    const provenance = { system, projectId: origin, recordId: record.recordId };
+    const provenance = { system, projectId: origin, recordId: record.recordId,
+      ...(system === 'jira' && record.kind === 'release' && typeof record.jiraArchived === 'boolean'
+        ? { jiraArchived: record.jiraArchived } : {}) };
     const document = record.kind === 'sprint'
       ? { _id, boardId, name: record.name, goal: record.goal || '', state: 'planned', provenance,
         ...(record.plannedStart ? { plannedStart: record.plannedStart } : {}),
@@ -359,7 +368,7 @@ function resolvePlanningRecords({ boardId, system, origin, records, existing }) 
     // A record made now is planned (or released, as the source says).
     resolved.set(key, { _id, kind: record.kind, state: document.state, created: true });
   }
-  return { resolved, create };
+  return { resolved, create, releaseArchiveUpdates };
 }
 // The source records an issue planning names, for resolvePlanningRecords.
 function planningRecords(planningByIssue) {

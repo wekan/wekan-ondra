@@ -1,0 +1,114 @@
+import { teamworkId, teamworkTaskComplete } from '../teamworkApiFormat.js';
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 200;
+
+function client({ url, token }, request) {
+  const base = new URL(url);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  if ((base.protocol !== 'https:' && !(base.protocol === 'http:' && loopback)) || base.pathname !== '/' ||
+      base.username || base.password || base.search || base.hash ||
+      typeof token !== 'string' || !token || /[:\x00-\x20\x7f]/.test(token)) {
+    throw new Error('Provide the Teamwork site URL and API key.');
+  }
+  const headers = { Authorization: 'Basic ' + Buffer.from(token + ':').toString('base64') };
+  return (path, method = 'GET', body) => request(base.origin + path, { method, headers, body });
+}
+
+function readV3(credentials, request) {
+  const send = client(credentials, request);
+  return path => send('/projects/api/v3/' + path);
+}
+
+async function pages(get, path, key, query = {}) {
+  const items = [];
+  const ids = new Set();
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const params = new URLSearchParams({ ...query, page: String(page), pageSize: String(PAGE_SIZE) });
+    const data = await get(path + '?' + params);
+    const rows = data?.[key];
+    const info = data?.meta?.page;
+    if (!Array.isArray(rows) || rows.length > PAGE_SIZE || info?.pageOffset !== page - 1 ||
+        typeof info.hasMore !== 'boolean' || (info.hasMore && !rows.length)) {
+      throw new Error('Teamwork returned an incomplete page.');
+    }
+    for (const row of rows) {
+      const id = teamworkId(row?.id);
+      if (!id || ids.has(id) || typeof row.name !== 'string') throw new Error('Invalid or repeated Teamwork ' + key + ' record.');
+      ids.add(id);
+      items.push(row);
+    }
+    if (!info.hasMore) return items;
+  }
+  throw new Error('Teamwork result exceeded the page limit.');
+}
+
+export async function list(credentials, request) {
+  const projects = await pages(readV3(credentials, request), 'projects.json', 'projects');
+  return projects.map(project => ({ id: teamworkId(project.id), name: project.name }));
+}
+
+export async function fetch(credentials, id, request) {
+  const projectId = teamworkId(id);
+  if (!projectId) throw new Error('Choose a Teamwork project.');
+  const get = readV3(credentials, request);
+  const prefix = 'projects/' + projectId;
+  const { project } = await get(prefix + '.json');
+  if (teamworkId(project?.id) !== projectId || typeof project.name !== 'string') {
+    throw new Error('Teamwork did not return the selected project.');
+  }
+  const tasklists = await pages(get, 'tasklists.json', 'tasklists', {
+    projectIds: projectId, getEmptyLists: 'true', showCompleted: 'true',
+  });
+  if (tasklists.some(list => teamworkId(list.projectId ?? list.project?.id) !== projectId)) {
+    throw new Error('Teamwork returned a task list outside the selected project.');
+  }
+  const tasks = await pages(get, prefix + '/tasks.json', 'tasks', {
+    includeCompletedTasks: 'true', showCompletedLists: 'true', includeTasksWithoutDueDates: 'true',
+    getSubTasks: 'true', nestSubTasks: 'false', orderBy: 'id',
+  });
+  return { project, tasks, tasklists };
+}
+
+export async function updateTask(credentials, projectId, previous, request, changes, assertCurrent) {
+  const id = teamworkId(previous?.id);
+  const project = teamworkId(projectId);
+  const listId = teamworkId(previous?.tasklistId);
+  if (!id || !project || !listId ||
+      (previous.projectId !== undefined && teamworkId(previous.projectId) !== project)) {
+    throw new Error('Invalid Teamwork task identity.');
+  }
+  const { title, dueComplete } = changes;
+  if ((title === undefined && dueComplete === undefined) ||
+      (title !== undefined && (typeof title !== 'string' || !title.trim())) ||
+      (dueComplete !== undefined && typeof dueComplete !== 'boolean') ||
+      Object.keys(changes).some(field => !['title', 'dueComplete'].includes(field))) {
+    throw new Error('Invalid Teamwork task update.');
+  }
+  const send = client(credentials, request);
+  const path = '/projects/api/v3/tasks/' + id + '.json';
+  const matches = task => teamworkId(task?.id) === id && teamworkId(task.tasklistId) === listId &&
+    (task.projectId === undefined || teamworkId(task.projectId) === project);
+  const readTask = async () => (await send(path))?.task;
+  let current = await readTask();
+  if (!matches(current) || (title !== undefined && current.name !== previous.name) ||
+      (dueComplete !== undefined && (teamworkTaskComplete(current) === undefined ||
+        teamworkTaskComplete(current) !== teamworkTaskComplete(previous)))) return false;
+  if (title !== undefined) {
+    if (!await assertCurrent()) return false;
+    await send(path, 'PATCH', { task: { name: title } });
+    current = await readTask();
+    if (!matches(current) || current.name !== title) throw new Error('Teamwork did not confirm the task title.');
+  }
+  if (dueComplete !== undefined) {
+    if (teamworkTaskComplete(current) !== teamworkTaskComplete(previous) || !await assertCurrent()) return false;
+    const action = dueComplete ? 'complete' : 'uncomplete';
+    const result = await send('/tasks/' + id + '/' + action + '.json', 'PUT');
+    if (result?.STATUS !== 'OK') throw new Error('Teamwork refused the task completion change.');
+    current = await readTask();
+    if (!matches(current) || teamworkTaskComplete(current) !== dueComplete) {
+      throw new Error('Teamwork did not confirm the task completion change.');
+    }
+  }
+  return true;
+}

@@ -134,14 +134,21 @@ export async function readOpenProjectHierarchyMetadata(get, projectId, workPacka
   };
 }
 
-async function collection(get, path, filters = [], onPage, sortBy) {
+async function collection(get, path, filters = [], onPage, sortBy, fallbackPath) {
   const elements = [];
   const seen = new Set();
   let total;
   for (let offset = 1; offset <= MAX_PAGES; offset += 1) {
     const query = new URLSearchParams({ offset, pageSize: PAGE_SIZE, filters: JSON.stringify(filters) });
     if (sortBy) query.set('sortBy', JSON.stringify(sortBy));
-    const page = await get(`${path}?${query}`);
+    let page;
+    try {
+      page = await get(`${path}?${query}`);
+    } catch (error) {
+      if (offset !== 1 || !fallbackPath || ![404, 410].includes(error.status)) throw error;
+      path = fallbackPath;
+      page = await get(`${path}?${query}`);
+    }
     const rows = page?._embedded?.elements;
     if (!Array.isArray(rows) || !Number.isSafeInteger(page.total) || page.total < 0 ||
         page.total > PAGE_SIZE * MAX_PAGES || (total !== undefined && total !== page.total)) {
@@ -162,9 +169,9 @@ async function collection(get, path, filters = [], onPage, sortBy) {
   throw new Error('OpenProject pagination did not finish');
 }
 
-async function optionalCollection(get, path, filters) {
+async function optionalCollection(get, path, filters, fallbackPath) {
   try {
-    return await collection(get, path, filters);
+    return await collection(get, path, filters, undefined, undefined, fallbackPath);
   } catch (error) {
     if (![403, 404].includes(error.status)) throw error;
     return undefined;
@@ -236,6 +243,63 @@ export async function readOpenProjectWorkPackageDetails(get, workPackages, field
   return elements;
 }
 
+export async function readOpenProjectLinkTitles(get, workPackages, fields) {
+  const resources = Object.entries({
+    labels: { path: /^\/api\/v3\/labels\/([1-9]\d{0,15})$/, type: 'Label', many: true },
+    categories: { path: /^\/api\/v3\/categories\/([1-9]\d{0,15})$/, type: 'Category', many: true },
+    observedInVersions: { path: /^\/api\/v3\/versions\/([1-9]\d{0,15})$/, type: 'Version', many: true },
+    category: { path: /^\/api\/v3\/categories\/([1-9]\d{0,15})$/, type: 'Category' },
+    status: { path: /^\/api\/v3\/statuses\/([1-9]\d{0,15})$/, type: 'Status' },
+    type: { path: /^\/api\/v3\/types\/([1-9]\d{0,15})$/, type: 'Type' },
+    priority: { path: /^\/api\/v3\/priorities\/([1-9]\d{0,15})$/, type: 'Priority' },
+    budget: { path: /^\/api\/v3\/budgets\/([1-9]\d{0,15})$/, type: 'Budget', nameField: 'subject' },
+    projectPhase: { path: /^\/api\/v3\/project_phases\/([1-9]\d{0,15})$/, type: 'ProjectPhase' },
+    projectPhaseDefinition: { path: /^\/api\/v3\/project_phase_definitions\/([1-9]\d{0,15})$/, type: 'ProjectPhaseDefinition' },
+  }).filter(([field]) => fields.includes(field));
+  if (!resources.length) return workPackages;
+  const pending = new Map();
+  const hasTitle = link => typeof link?.title === 'string' && Boolean(link.title.trim());
+  const mapLinks = (workPackage, visit) => {
+    const links = workPackage._links;
+    if (!links) return workPackage;
+    const updated = { ...links };
+    for (const [field, resource] of resources) {
+      if (resource.many) {
+        if (Array.isArray(links[field])) updated[field] = links[field].map(link => visit(link, resource));
+      } else if (links[field] && (field !== 'category' || !Object.hasOwn(links, 'categories'))) {
+        updated[field] = visit(links[field], resource);
+      }
+    }
+    return { ...workPackage, _links: updated };
+  };
+  for (const workPackage of workPackages) {
+    mapLinks(workPackage, (link, { path, type, nameField }) => {
+      const id = typeof link?.href === 'string' && path.exec(link.href)?.[1];
+      if (id && !hasTitle(link) && pending.size < 1000) pending.set(link.href, { id, type, nameField });
+      return link;
+    });
+  }
+  if (!pending.size) return workPackages;
+  const names = new Map();
+  const lookups = [...pending];
+  for (let at = 0; at < lookups.length; at += 4) {
+    await Promise.all(lookups.slice(at, at + 4).map(async ([href, { id, type, nameField = 'name' }]) => {
+      try {
+        const row = await get(href);
+        const name = row?.[nameField];
+        if (row?._type === type && String(row.id) === id && row._links?.self?.href === href &&
+            typeof name === 'string' && name.trim()) names.set(href, name);
+      } catch (error) {
+        if (![403, 404, 410].includes(error.status)) throw error;
+      }
+    }));
+  }
+  return workPackages.map(workPackage => mapLinks(workPackage, (link, { path }) => {
+    const name = names.get(link?.href);
+    return name && path.test(link.href) && !hasTitle(link) ? { ...link, title: name } : link;
+  }));
+}
+
 export async function readOpenProjectRelations(get, workPackages, { optional = false } = {}) {
   const relationsById = new Map();
   for (const workPackage of workPackages) {
@@ -275,7 +339,8 @@ export async function readOpenProjectPlanningCatalog(get, projectId, fields) {
     fields.includes('sprint')
       ? optionalCollection(get, '/api/v3/sprints', [{ definingWorkspace: { operator: '=', values: [projectId] } }])
       : [],
-    fields.includes('releases') ? optionalCollection(get, `/api/v3/projects/${projectId}/versions`) : [],
+    fields.includes('releases') ? optionalCollection(get, `/api/v3/projects/${projectId}/versions`, [],
+      `/api/v3/workspaces/${projectId}/versions`) : [],
   ]);
   return {
     sprints: (sprints || []).filter(sprint => {
@@ -315,8 +380,25 @@ export async function readOpenProjectPlanning(get, workPackages, kind) {
 }
 
 export async function list(credentials, request) {
-  const projects = await collection(reader(credentials, request), '/api/v3/projects');
-  return projects.map(project => ({ id: String(project.id), name: project.name || String(project.id) }));
+  const projects = await collection(reader(credentials, request), '/api/v3/projects', [], undefined, undefined, '/api/v3/workspaces');
+  // The workspace collection can also contain portfolios and programs.
+  return projects.filter(project => !project._type || project._type === 'Project')
+    .map(project => ({ id: String(project.id), name: project.name || String(project.id) }));
+}
+
+export async function readOpenProjectProject(get, id) {
+  const key = encodeURIComponent(id);
+  try {
+    return await get(`/api/v3/projects/${key}`);
+  } catch (error) {
+    if (![404, 410].includes(error.status)) throw error;
+    const workspace = await get(`/api/v3/workspaces/${key}`);
+    if (workspace?._type !== 'Project' ||
+        (/^\d+$/.test(id) ? String(workspace.id) !== id : workspace.identifier !== id)) {
+      throw new Error('Invalid OpenProject project');
+    }
+    return workspace;
+  }
 }
 
 export function openProjectSchemaPath(link) {
@@ -331,7 +413,7 @@ export async function fetch(credentials, id, request, fields) {
   }
   const get = reader(credentials, request);
   const path = `/api/v3/projects/${id}`;
-  const project = await get(path);
+  const project = await readOpenProjectProject(get, id);
   if (String(project?.id) !== id || typeof project.name !== 'string') throw new Error('Invalid OpenProject project');
   const includeCustomFields = !fields?.length || fields.includes('custom-fields');
   const schemas = new Map();
@@ -344,7 +426,8 @@ export async function fetch(credentials, id, request, fields) {
       if (path) schemas.set(path, schema);
     }
   };
-  const workPackages = await collection(get, `${path}/work_packages`, [], includeCustomFields ? rememberSchemas : undefined);
+  const workPackages = await collection(get, `${path}/work_packages`, [],
+    includeCustomFields ? rememberSchemas : undefined, undefined, `/api/v3/workspaces/${id}/work_packages`);
   const pendingRelations = (!fields?.length || fields.includes('dependencies')) ? workPackages.filter(workPackage => {
     const embedded = workPackage._embedded?.relations;
     return workPackage._links?.relations?.href && !Array.isArray(embedded) &&
@@ -352,8 +435,14 @@ export async function fetch(credentials, id, request, fields) {
   }) : [];
   const fetchedRelations = await readOpenProjectRelations(get, pendingRelations, { optional: true });
   const withRelations = new Map(fetchedRelations.map(workPackage => [workPackage.id, workPackage]));
-  const elements = await readOpenProjectWorkPackageDetails(get,
+  const details = await readOpenProjectWorkPackageDetails(get,
     workPackages.map(workPackage => withRelations.get(workPackage.id) || workPackage), fields);
+  const linkFields = ['status', 'type'];
+  const includeLabels = !fields?.length || fields.includes('labels');
+  if (includeLabels) linkFields.push('labels', 'categories', 'category', 'priority', 'observedInVersions');
+  if (includeCustomFields) linkFields.push('budget', 'projectPhaseDefinition');
+  if (includeLabels || includeCustomFields) linkFields.push('projectPhase');
+  const elements = await readOpenProjectLinkTitles(get, details, linkFields);
   const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = includeCustomFields
     ? await readOpenProjectHierarchyMetadata(get, id, elements, schemas) : {};
   let timeEntries, timeEntriesUnavailable;

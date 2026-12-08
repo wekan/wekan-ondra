@@ -25,6 +25,31 @@ test('creates work packages in the chosen project in card order', async () => {
   assert.deepEqual(sent[1].body, { subject: 'Second' });
 });
 
+test('uses the workspace creation route after the old OpenProject route is retired', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  for (const suffix of ['', '/form']) {
+    const sent = [];
+    const input = suffix ? [{ ...cards[0], workFields: { storyPoints: 0 } }, cards[1]] : cards.slice(0, 2);
+    const result = await createOpenProjectWorkPackages(credentials, '5', input, async (url, options) => {
+      const path = url.slice(credentials.url.length);
+      sent.push({ path, body: structuredClone(options.body) });
+      if (path === '/api/v3/projects/5/work_packages' + suffix) {
+        throw Object.assign(new Error('Retired'), { status: 410 });
+      }
+      if (path.endsWith('/form')) return { _type: 'Form', _embedded: { schema: { storyPoints: { writable: true, type: 'Integer' } } } };
+      return packageResponse(sent.length);
+    });
+    const workspacePath = '/api/v3/workspaces/5/work_packages';
+    assert.deepEqual(sent.map(row => row.path), [
+      '/api/v3/projects/5/work_packages' + suffix, workspacePath + suffix,
+      ...(suffix ? [workspacePath] : []), workspacePath,
+    ]);
+    assert.deepEqual(sent[0].body, sent[1].body);
+    if (suffix) assert.equal(sent[2].body.storyPoints, 0);
+    assert.equal(result.created.length, 2);
+  }
+});
+
 test('exports uniquely matched card watchers after creation and reports unconfirmed additions', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
   const workPackagePath = '/api/v3/work_packages/9';
@@ -435,15 +460,47 @@ test('exports categories and project phase from imported labels', async () => {
   }
 });
 
+test('exports the mapped OpenProject phase instead of its older label', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportLabelValues, openProjectExportWorkFields, openProjectExportWorkValues } =
+    await import('../models/lib/openProjectApiExport.js');
+  const labelValues = openProjectExportLabelValues(['OpenProject phase: Planning']);
+  const mappings = openProjectExportWorkFields([{ _id: 'phase', type: 'text', name: 'OpenProject project phase' }]);
+  const href = '/api/v3/project_phases/9';
+  const synced = { syncSourceType: 'openproject', syncLastSource: {
+    projectPhase: null, projectPhaseMapping: JSON.stringify(['phase', 'projectPhase', 'text']),
+  }, customFields: [] };
+  assert.deepEqual(openProjectExportWorkValues(synced, mappings), { projectPhase: null });
+  assert.deepEqual(openProjectExportWorkValues({ ...synced, syncLastSource: {
+    ...synced.syncLastSource, projectPhase: 'Previously assigned',
+  } }, mappings), { projectPhase: null });
+  assert.deepEqual(openProjectExportWorkValues({ ...synced, syncLastSource: {
+    ...synced.syncLastSource, projectPhaseMapping: JSON.stringify(['removed-field', 'projectPhase', 'text']),
+  } }, mappings), {});
+  assert.deepEqual(openProjectExportWorkValues({ ...synced, customFields: [{ _id: 'phase', value: 'Delivery' }] },
+    mappings), { projectPhase: 'Delivery' });
+  for (const [value, expected] of [['Delivery', { href }], [null, { href: null }], ['Unlisted', undefined]]) {
+    const workFields = { ...labelValues, ...openProjectExportWorkValues({ customFields: [{ _id: 'phase', value }] }, mappings) };
+    const result = await createOpenProjectWorkPackages(credentials, '5', [{ cardId: 'one', title: 'First', workFields }],
+      async (url, { body }) => {
+        if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
+          projectPhase: { writable: true, _links: { allowedValues: [{ href, title: 'Delivery' }] } },
+        } } };
+        assert.deepEqual(body._links?.projectPhase, expected);
+        return { _type: 'WorkPackage', id: 1 };
+      });
+    assert.equal(result.skippedWorkFields, expected ? undefined : 1);
+  }
+});
+
 test('exports the edited OpenProject category field ahead of an older category label', async () => {
   const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
     await import('../models/lib/openProjectApiExport.js');
   const definition = { _id: 'category-field', type: 'text', name: 'OpenProject work package category' };
   const mappings = openProjectExportWorkFields([definition]);
   assert.deepEqual([...mappings], [['category', 'category-field']]);
-  const path = '/api/v3/projects/5/categories';
   const allowed = { _type: 'Category', id: 8, name: 'Edited category', _links: { self: { href: '/api/v3/categories/8' } } };
   for (const field of ['category', 'categories']) {
+    const path = field === 'category' ? '/api/v3/projects/5/categories' : '/api/v3/workspaces/5/categories';
     for (const value of ['Edited category', null]) {
       const card = { customFields: [{ _id: 'category-field', value }] };
       const workFields = { ...openProjectExportWorkValues(card, mappings), categories: ['Old label'] };

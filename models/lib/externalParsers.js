@@ -1,10 +1,11 @@
 import { MAX_CUSTOM_FIELD_NAME } from './importedTaskPlan.js';
+import { parseTeamworkApi } from './teamworkApiFormat.js';
 import { openProjectSchemaPath } from './apiImport/openproject.js';
 import { isCalendarDate } from './listSyncIssueDueDates.js';
 import { jiraIssueHistory } from './jiraIssueHistory.js';
 import { jiraDeliveryId } from './jiraCommentDelivery.js';
 import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
 import timeEntryLimits from './timeEntries.js';
 import { jiraTimeTracking } from './jiraTimeTracking.js';
 import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
@@ -244,6 +245,22 @@ function kanboardLinks(rawTasks, unsupported) {
   return { refs, parentRefs, dependencies };
 }
 
+function kanboardSyncDate(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '' || value === '0' || value === 0) return '';
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  const seconds = typeof value === 'number' || /^\d+$/.test(value);
+  const date = new Date(seconds ? Number(value) * 1000 : value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+export function kanboardTaskLinkFooter(task) {
+  const links = (Array.isArray(task.external_links) ? task.external_links : [])
+    .filter(link => link && typeof link.url === 'string' && link.url.trim())
+    .map(link => (link.title && link.title !== link.url ? link.title + ': ' + link.url : link.url));
+  return [...links, task.url ? 'Source: ' + task.url : ''].filter(Boolean).join('\n');
+}
+
 export function parseKanboard(data) {
   const columnNames = byId(data.columns, ['title', 'name']);
   const swimlaneNames = byId(data.swimlanes, ['name', 'title']);
@@ -273,15 +290,15 @@ export function parseKanboard(data) {
     if (Array.isArray(task.files) && task.files.length) {
       unsupported.push({ path: `${at}/files`, reason: `${task.files.length} file(s): the API export carries metadata, not file contents` });
     }
-    // External links: a line each at the end of the description.
-    const linkLines = (Array.isArray(task.external_links) ? task.external_links : [])
-      .filter(link => link && typeof link.url === 'string' && link.url.trim())
-      .map(link => (link.title && link.title !== link.url ? `${link.title}: ${link.url}` : link.url));
-    const footer = [...linkLines, task.url ? `Source: ${task.url}` : ''].filter(Boolean).join('\n');
+    const footer = kanboardTaskLinkFooter(task);
     const parentRef = links.parentRefs.get(index);
     const dependencies = links.dependencies.get(index);
     return {
-      ...(links.refs[index] !== undefined ? { ref: links.refs[index] } : {}),
+      ...(links.refs[index] !== undefined ? { ref: links.refs[index], externalId: links.refs[index] } : {}),
+      dueDate: kanboardSyncDate(task.date_due),
+      startDate: kanboardSyncDate(task.date_started),
+      ...([true, false, 0, 1, '0', '1'].includes(task.is_active)
+        ? { dueComplete: task.is_active === '0' || task.is_active === 0 || task.is_active === false } : {}),
       ...(parentRef !== undefined ? { parent_ref: parentRef } : {}),
       ...(dependencies ? { dependencies } : {}),
       title: task.title || 'Imported task',
@@ -385,7 +402,14 @@ export function parseNextcloudDeck(data) {
       if (counted) {
         unsupported.push({ path: `${at}/attachments`, reason: `${counted} attachment(s) not listed in the export (GET .../cards/{id}/attachments lists them)` });
       }
+      const due = Object.hasOwn(card, 'duedate') ? card.duedate : card.dueDate;
+      const dueDate = typeof due === 'string' && due && Number.isFinite(Date.parse(due)) ? new Date(due).toISOString() : undefined;
+      const done = typeof card.done === 'boolean' || card.done === null || typeof card.done === 'string';
+      const externalId = typeof card.id === 'number' && Number.isSafeInteger(card.id) ? String(card.id) : card.id;
       tasks.push({
+        ...(typeof externalId === 'string' && /^[1-9]\d{0,15}$/.test(externalId) ? { externalId, ref: externalId } : {}),
+        ...(dueDate !== undefined ? { dueDate } : due === null ? { dueDate: '' } : {}),
+        ...(done ? { dueComplete: Boolean(card.done) } : {}),
         ...(files.length ? { attachments: files } : {}),
         title: card.title || 'Imported card',
         description: card.description || '',
@@ -595,7 +619,7 @@ export function parseOpenProject(data) {
   const reservedNames = new Set([
     ...OPENPROJECT_WORK_FIELDS.map(field => field.name), ...Object.values(OPENPROJECT_DERIVED_DATES),
     ...Object.values(OPENPROJECT_BOOLEAN_FIELDS), ...Object.values(OPENPROJECT_TEXT_FIELDS).map(field => field.name),
-    OPENPROJECT_MILESTONE_FIELD, STORY_POINTS_FIELD,
+    OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_BACKLOG_POSITION_FIELD, STORY_POINTS_FIELD,
   ]);
   const usedNames = new Set([...definitions.keys(), ...reservedNames]);
   const distinctNames = new Map();
@@ -728,6 +752,12 @@ export function parseOpenProject(data) {
     if (milestone) {
       custom[OPENPROJECT_MILESTONE_FIELD] = true;
       delete customTypes[OPENPROJECT_MILESTONE_FIELD];
+    }
+    const sourcePosition = validOpenProjectBacklogPosition(wp.wekanSourceBacklogPosition)
+      ? wp.wekanSourceBacklogPosition : wp.position;
+    if (validOpenProjectBacklogPosition(sourcePosition)) {
+      custom[OPENPROJECT_BACKLOG_POSITION_FIELD] = sourcePosition;
+      delete customTypes[OPENPROJECT_BACKLOG_POSITION_FIELD];
     }
     // Backlogs story points: the board's Scrum estimate (externalScrumPlanning.js).
     if (typeof wp.storyPoints === 'number' && Number.isFinite(wp.storyPoints) && wp.storyPoints >= 0) {
@@ -1675,6 +1705,7 @@ export const EXTERNAL_PARSERS = {
   wrike: parseWrikeRows,
   // Teamwork.com's Excel task import template, as a sheet of rows (server/lib/teamworkWorkbook.js).
   teamwork: parseTeamworkSheet,
+  teamworkapi: parseTeamworkApi,
   // A Quire project CSV, columns matched by name (quireCsvFormat.js).
   quire: parseQuireCsv,
   // Notion's Markdown & CSV export: a database CSV, or what server/lib/notionArchive.js reads from the zip.

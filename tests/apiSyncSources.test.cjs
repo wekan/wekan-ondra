@@ -17,6 +17,17 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
 const apiSync = require('../models/lib/apiSyncSources.js');
 
 const documents = {
+  kanboard: { board: { id: 7, name: 'Board' }, columns: [{ id: 1, title: 'Doing' }], tasks: [
+    { id: 101, title: 'Buy milk', column_id: 1, date_due: '1796112000', is_active: '1' },
+    { id: 102, title: 'Post a letter', column_id: 1, date_due: 0, date_started: null, is_active: '0' },
+  ] },
+  deck: { id: 7, title: 'Deck', stacks: [{ id: 12, boardId: 7, title: 'Doing', cards: [
+    { id: 101, stackId: 12, title: 'Buy milk', duedate: '2026-12-01T10:00:00+02:00', done: true },
+    { id: 102, stackId: 12, title: 'Post a letter', duedate: null, done: false },
+  ] }] },
+  basecamp: { basecamp: true, project: { id: '77', name: 'Errands' }, cardTables: [
+    { id: '1', lists: [{ id: '2', cards: [{ id: '101', title: 'Buy milk' }] }] },
+  ], todolists: [{ id: '3', todos: [{ id: '102', title: 'Post a letter' }] }] },
   mstodo: { mstodo: true, lists: [{ id: 'L1', displayName: 'Errands', tasks: [{ id: 'T1', title: 'Buy milk' }, { id: 'T2', title: 'Post a letter' }] }] },
   googletasks: { googletasks: true, lists: [{ id: 'L1', title: 'Errands', tasks: [{ id: 'G1', title: 'Buy milk' }, { id: 'G2', title: 'Post a letter' }] }] },
   linearapi: { team: { name: 'Errands' }, issues: [{ id: '21', title: 'Buy milk' }, { id: '22', title: 'Post a letter' }] },
@@ -31,6 +42,8 @@ const documents = {
   mondayapi: { board: { id: '90', name: 'Errands', groups: [{ id: 'todo', title: 'To do' }] },
     items: [{ id: '901', name: 'Buy milk', group: { id: 'todo' } },
       { id: '902', name: 'Post a letter', group: { id: 'todo' } }] },
+  teamworkapi: { project: { id: 70, name: 'Errands' }, tasklists: [{ id: 71, name: 'Milestones' }],
+    tasks: [{ id: 72, tasklistId: 71, name: 'Buy milk' }, { id: 73, tasklistId: 71, name: 'Post a letter' }] },
   wrikeapi: { folder: { id: 'Folder1', name: 'Errands' }, tasks: [{ id: 'Task1', title: 'Buy milk', status: 'Active' }, { id: 'Task2', title: 'Post a letter', status: 'Active' }] },
   redmineapi: { project: { id: 1, name: 'Errands' }, issues: [{ id: 1, subject: 'Buy milk' }, { id: 2, subject: 'Post a letter' }] },
   todoistapi: { project: { id: 'P1', name: 'Errands' }, sections: [],
@@ -65,8 +78,8 @@ test('each service is a Sync source, and its parser gives every task its id as e
   assert.deepEqual(apiSync.listSyncFields('taiga'), ['title', 'description', 'subtasks', 'comments', 'attachments']);
   assert.deepEqual(apiSync.apiSyncCredentials('taiga', { url: 'https://taiga.example' }, { token: 'fixture' }),
     { url: 'https://taiga.example', token: 'fixture' });
-  // Negative: Teams, OneNote, Keep and Basecamp are imported, not synced.
-  for (const type of ['teams', 'onenote', 'googlekeep', 'basecamp']) assert.ok(!SYNC_CAPABLE_SOURCES.includes(type), type);
+  // Negative: Teams, OneNote and Keep are imported only.
+  for (const type of ['teams', 'onenote', 'googlekeep']) assert.ok(!SYNC_CAPABLE_SOURCES.includes(type), type);
 });
 
 test('Trello: a list\'s cards, the key and token only in the Authorization header', async () => {
@@ -118,6 +131,19 @@ test('a hosted service\'s address is its own, whatever is typed', () => {
   assert.equal(normalizeSyncSource({ type: 'planka', url: 'https://planka.example/', projectKey: 'B1' }).url, 'https://planka.example');
   assert.throws(() => normalizeSyncSource({ type: 'planka', projectKey: 'B1' }), /URL/, 'negative: Planka needs its address');
   assert.notEqual(syncSourceKey({ type: 'mstodo', projectKey: 'L1' }), syncSourceKey({ type: 'mstodo', projectKey: 'L2' }));
+});
+
+test('Basecamp Sync binds the token and project to a validated account address', () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  const source = normalizeSyncSource({ type: 'basecamp', url: 'https://3.basecampapi.com/123/', projectKey: '77' });
+  assert.deepEqual(apiSync.apiSyncCredentials('basecamp', source, { token: 'fixture' }), { account: '123', token: 'fixture' });
+  assert.deepEqual(apiSync.listSyncFields('basecamp'), ['title', 'description', 'dueDate', 'startDate']);
+  assert.notEqual(syncSourceKey(source), syncSourceKey({ ...source, url: 'https://3.basecampapi.com/124' }));
+  for (const url of ['https://3.basecampapi.com.evil.test/123', 'https://3.basecampapi.com/123?account=2',
+    'https://someone@3.basecampapi.com/123', 'http://3.basecampapi.com/123', 'https://3.basecampapi.com/123/projects/77']) {
+    assert.throws(() => normalizeSyncSource({ ...source, url }), /Basecamp account ID/);
+  }
+  assert.throws(() => normalizeSyncSource({ ...source, projectKey: '../77' }), /Basecamp project ID/);
 });
 
 test('the fetcher signs in with the stored credential and fetches the chosen item through the given request', async () => {
@@ -213,4 +239,106 @@ test('Sync provider capabilities reuse API import lookup and keep directions con
   assert.deepEqual(apiSync.listSyncProvider('gitlab').writeBack, []);
   assert.equal(apiSync.listSyncProvider('googlekeep'), null);
   assert.equal(apiSync.listSyncProvider('constructor'), null);
+});
+
+test('Deck API retrieves the selected board and refuses incomplete or mixed snapshots', async () => {
+  const { list, fetch } = await import('../models/lib/apiImport/deck.js');
+  const { parseNextcloudDeck } = await import('../models/lib/externalParsers.js');
+  const url = 'https://cloud.example/nextcloud';
+  const base = url + '/index.php/apps/deck/api/v1.0/boards';
+  const credentials = apiSync.apiSyncCredentials('deck', { url }, { username: 'member', token: 'fixture' });
+  assert.throws(() => apiSync.apiSyncCredentials('deck', { url }, { token: 'fixture' }), /username/);
+  const stack = documents.deck.stacks[0];
+  const responses = {
+    [base]: [{ id: 7, title: 'Deck' }, { id: 8, title: 'Archived', archived: true }],
+    [base + '/7']: { id: 7, title: 'Deck' },
+    [base + '/7/stacks']: [stack],
+  };
+  const request = async (target, options) => {
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from('member:fixture').toString('base64'));
+    assert.equal(options.headers['OCS-APIRequest'], 'true');
+    assert.ok(Object.hasOwn(responses, target), target);
+    return responses[target];
+  };
+  assert.deepEqual(await list(credentials, request), [{ id: '7', name: 'Deck' }]);
+  const { tasks } = parseNextcloudDeck(await fetch(credentials, '7', request));
+  assert.deepEqual(tasks.map(({ externalId, dueDate, dueComplete }) => [externalId, dueDate, dueComplete]),
+    [['101', '2026-12-01T08:00:00.000Z', true], ['102', '', false]]);
+  await assert.rejects(fetch(credentials, '../7', request), /Choose a Nextcloud Deck board/);
+  for (const invalid of [{ ...stack, cards: undefined }, { ...stack, boardId: 8 },
+    { ...stack, cards: [{ ...stack.cards[0], stackId: 13 }] },
+    { ...stack, cards: [stack.cards[0], stack.cards[0]] }]) {
+    responses[base + '/7/stacks'] = [invalid];
+    await assert.rejects(fetch(credentials, '7', request), /complete (stacks|cards)/);
+  }
+  responses[base + '/7'] = { id: 8 };
+  await assert.rejects(fetch(credentials, '7', request), /selected active board/);
+});
+
+test('Kanboard API imports active and closed tasks and checks JSON-RPC responses', async () => {
+  const { list, fetch } = await import('../models/lib/apiImport/kanboard.js');
+  const { parseKanboard } = await import('../models/lib/externalParsers.js');
+  const { syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  const url = 'https://kanboard.example/tools';
+  const source = { type: 'kanboard', url, projectKey: '7' };
+  const sign = apiSync.apiSyncCredentials('kanboard', source, { username: 'jsonrpc', token: 'fixture' });
+  assert.equal(syncSourceKey(source), syncSourceKey({ ...source, url: url + '/jsonrpc.php' }));
+  const response = {
+    getAllProjects: [{ id: '7', name: 'Board' }],
+    getProjectById: { id: '7', name: 'Board' },
+    getColumns: [{ id: 1, title: 'Doing' }],
+    getAllSwimlanes: [],
+  };
+  const calls = [];
+  const request = async (target, options) => {
+    assert.equal(target, url + '/jsonrpc.php');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from('jsonrpc:fixture').toString('base64'));
+    const { id, method, params } = options.body;
+    if (method !== 'getAllProjects') assert.equal(params.project_id, 7);
+    calls.push([method, id]);
+    return { jsonrpc: '2.0', id, result: method === 'getAllTasks'
+      ? [{ ...documents.kanboard.tasks[1 - params.status_id], project_id: '7' }] : response[method] };
+  };
+  assert.deepEqual(await list(sign, request), [{ id: '7', name: 'Board' }]);
+  assert.deepEqual(await list({ ...sign, username: 'member' }, async (_target, { body }) => {
+    assert.equal(body.method, 'getMyProjects');
+    return { jsonrpc: '2.0', id: body.id, result: response.getAllProjects };
+  }), [{ id: '7', name: 'Board' }]);
+  const { tasks } = parseKanboard(await fetch(sign, '7', request));
+  assert.deepEqual(tasks.map(t => [t.externalId, t.archived, t.dueDate]),
+    [['101', false, new Date(1796112000000).toISOString()], ['102', true, '']]);
+  assert.equal(tasks[1].startDate, '');
+  assert.equal(new Set(calls.slice(1).map(([, id]) => id)).size, 5);
+  await assert.rejects(fetch(sign, '7', async (_target, { body }) =>
+    ({ jsonrpc: '2.0', id: body.id + 1, result: { id: 7 } })), /valid result/);
+  response.getColumns = [];
+  await assert.rejects(fetch(sign, '7', request), /complete project/);
+});
+
+test('Kanboard write-back checks the remote snapshot and local fence before updating', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/kanboard.js');
+  const sign = { url: 'https://kanboard.example', username: 'jsonrpc', token: 'fixture' };
+  const task = { id: '42', project_id: '7', title: 'Old', description: 'Old body', is_active: '1' };
+  const changes = { title: 'New', description: '' };
+  for (const [current, localCurrent, accepted] of [
+    [task, true, true], [task, false, false], [{ ...task, project_id: '8' }, true, false],
+    [{ ...task, title: 'Remote edit' }, true, false], [{ ...task, is_active: '0' }, true, false],
+  ]) {
+    const methods = [];
+    let fence = 0;
+    const result = await updateTask(sign, '7', task, async (_target, { body }) => {
+      methods.push(body.method);
+      const value = body.method === 'updateTask' ? true : methods.length > 1 ? { ...task, ...changes } : current;
+      if (body.method === 'updateTask') assert.deepEqual(body.params, { id: 42, ...changes });
+      return { jsonrpc: '2.0', id: body.id, result: value };
+    }, changes, async () => { fence += 1; return localCurrent; });
+    assert.equal(result, accepted);
+    assert.deepEqual(methods, accepted ? ['getTask', 'updateTask', 'getTask'] : ['getTask']);
+    assert.equal(fence, current === task ? 1 : 0);
+  }
+  await assert.rejects(updateTask(sign, '7', task, async (_target, { body }) =>
+    ({ jsonrpc: '2.0', id: body.id, result: body.method === 'updateTask' ? true : task }), changes, async () => true),
+  /did not confirm/);
 });

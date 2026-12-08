@@ -8,6 +8,112 @@ const definitions = ['original', 'remaining'].map(key => ({ _id: key, type: 'num
 const source = { type: 'jira', fields: ['originalEstimate', 'remainingEstimate'] };
 const mappings = time.syncTimeMappings(source, definitions);
 const parse = fields => time.addSyncTimeEstimates([{ externalId: 'A' }], { issues: [{ key: 'A', fields }] }, mappings)[0];
+test('Jira Environment maps rich text, explicit clears and missing values through the Sync journal', () => {
+  const { validateStep } = require('../server/lib/syncOperationJournal');
+  const source = { type: 'jira', fields: ['jiraEnvironment'] };
+  const definition = { _id: 'env', type: 'text', name: 'Jira environment' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
+  assert.throws(() => time.syncTimeMappings(source, [definition, { ...definition, _id: 'clone' }]), /exactly one/);
+  const parse = fields => time.addSyncTimeEstimates([{ externalId: 'DEMO-1' }],
+    { issues: [{ key: 'DEMO-1', fields }] }, mappings)[0];
+  const adf = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+    content: [{ type: 'text', text: 'Staging', marks: [{ type: 'strong' }] }] }] };
+  const task = parse({ environment: adf });
+  assert.equal(task.jiraEnvironment, '**Staging**');
+  assert.equal(parse({ environment: '*Staging*' }).jiraEnvironment, '**Staging**');
+  assert.equal(parse({ environment: null }).jiraEnvironment, null);
+  assert.equal(parse({}).jiraEnvironment, undefined);
+  assert.throws(() => parse({ environment: 42 }), /Invalid Jira Environment/);
+  assert.throws(() => parse({ environment: 'x'.repeat(10001) }), /text limit/);
+
+  const base = { _id: 'card', boardId: 'board', listId: 'list', syncSourceType: 'jira' };
+  const before = { ...base, ...time.syncValueChanges({ jiraEnvironment: task.jiraEnvironment }, null, null, mappings),
+    syncLastSource: time.syncTimeBaseline(task, mappings) };
+  assert.deepEqual(time.cardSyncTimes(before, mappings), { jiraEnvironment: '**Staging**' });
+  assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: before }));
+  const clear = parse({ environment: null });
+  const after = { ...before, ...time.syncValueChanges({ jiraEnvironment: null }, before, null, mappings),
+    syncLastSource: time.syncTimeBaseline(clear, mappings) };
+  assert.deepEqual(after.customFields, []);
+  assert.doesNotThrow(() => validateStep({ kind: 'update', cardId: 'card', before, after }));
+  assert.throws(() => validateStep({ kind: 'update', cardId: 'card', before,
+    after: { ...after, customFields: [{ _id: 'unmapped', value: 'extra' }] } }), /unmapped-field-change/);
+});
+
+test('Jira issue type maps through the Sync journal and resolves only an allowed same-level type', () => {
+  const { jiraIssueTypeChange } = require('../models/lib/jiraIssueType');
+  const { validateStep } = require('../server/lib/syncOperationJournal');
+  const source = { type: 'jira', fields: ['jiraIssueType'] };
+  const definition = { _id: 'type', type: 'text', name: 'Jira issue type' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  const task = { externalId: 'DEMO-1' };
+  const current = { id: '10', name: 'Task', subtask: false, hierarchyLevel: 0 };
+  const bug = { id: '11', name: 'Bug', subtask: false, hierarchyLevel: 0 };
+  const metadata = { operations: ['set'], allowedValues: [bug] };
+  const parse = fields => time.addSyncTimeEstimates([task], { issues: [{ key: task.externalId, fields }] }, mappings)[0];
+  const mapped = parse({ issuetype: current });
+  assert.equal(mapped.jiraIssueType, 'Task');
+  assert.equal(parse({}).jiraIssueType, undefined);
+  const card = { _id: 'card', boardId: 'board', listId: 'list', syncSourceType: 'jira',
+    ...time.syncValueChanges({ jiraIssueType: mapped.jiraIssueType }, null, null, mappings),
+    syncLastSource: time.syncTimeBaseline(mapped, mappings) };
+  assert.deepEqual(time.cardSyncTimes(card, mappings), { jiraIssueType: 'Task' });
+  assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: card }));
+  assert.deepEqual(jiraIssueTypeChange(current, 'Bug', metadata), { id: '11' });
+  for (const allowedValues of [
+    [{ ...bug, hierarchyLevel: 1 }],
+    [{ ...bug, subtask: true }],
+    [bug, { ...bug, id: '12' }],
+  ]) assert.equal(jiraIssueTypeChange(current, 'Bug', { ...metadata, allowedValues }), undefined);
+  assert.equal(jiraIssueTypeChange(current, null, metadata), undefined);
+  assert.equal(jiraIssueTypeChange(current, 'Bug', { ...metadata, operations: 'set' }), undefined);
+});
+
+test('Jira people mappings use Cloud account IDs and preserve omitted or hidden identities', () => {
+  const { jiraPersonUpdate } = require('../models/lib/jiraSyncTextFields');
+  const { validateStep } = require('../server/lib/syncOperationJournal');
+  const source = { type: 'jira', url: 'https://project.atlassian.net', fields: ['jiraAssignee', 'jiraReporter'] };
+  const definitions = [{ _id: 'assignee', type: 'text', name: 'Jira assignee' },
+    { _id: 'reporter', type: 'text', name: 'Jira reporter' }];
+  const mappings = time.syncTimeMappings(source, definitions);
+  const parse = fields => time.addSyncTimeEstimates([{ externalId: 'DEMO-1' }],
+    { issues: [{ key: 'DEMO-1', fields }] }, mappings)[0];
+  const mapped = parse({ assignee: { accountId: 'tenant:dev', name: 'wrong', displayName: 'Developer' }, reporter: null });
+  assert.equal(mapped.jiraAssignee, 'tenant:dev');
+  assert.equal(mapped.jiraReporter, null);
+  assert.deepEqual(parse({ assignee: { name: 'hidden', displayName: 'Hidden' } }), { externalId: 'DEMO-1' });
+  const card = { _id: 'card', boardId: 'board', listId: 'list', syncSourceType: 'jira',
+    ...time.syncValueChanges({ jiraAssignee: mapped.jiraAssignee, jiraReporter: mapped.jiraReporter }, null, null, mappings),
+    syncLastSource: time.syncTimeBaseline(mapped, mappings) };
+  assert.deepEqual(time.cardSyncTimes(card, mappings), { jiraAssignee: 'tenant:dev', jiraReporter: null });
+  assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: card }));
+  assert.deepEqual(jiraPersonUpdate('tenant:dev', 'accountId', { operations: ['set'] }), { accountId: 'tenant:dev' });
+  assert.equal(jiraPersonUpdate('-1', 'accountId', { operations: ['set'] }), undefined);
+  assert.equal(jiraPersonUpdate(null, 'name', { operations: ['set'], required: false }), null);
+  assert.equal(jiraPersonUpdate(null, 'name', { operations: ['set'], required: true }), undefined);
+  assert.equal(jiraPersonUpdate('dev', 'name', { operations: [] }), undefined);
+});
+
+test('OpenProject people mappings retain canonical links and ignore undisclosed or unsafe targets', () => {
+  const { validateStep } = require('../server/lib/syncOperationJournal');
+  const people = ['assignee', 'responsible'];
+  const source = { type: 'openproject', fields: people };
+  const mappings = time.syncTimeMappings(source, people.map(role =>
+    ({ _id: role, type: 'text', name: 'OpenProject ' + role + ' reference' })));
+  const parse = links => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, _links: links }] } }, mappings)[0];
+  const mapped = parse({ assignee: { href: '/api/v3/groups/3' }, responsible: { href: null } });
+  assert.deepEqual(mapped, { externalId: '1', assignee: '/api/v3/groups/3', responsible: null });
+  assert.deepEqual(parse({ assignee: { href: 'urn:openproject-org:api:v3:undisclosed' },
+    responsible: { href: '/api/v3/users/../projects/3' } }), { externalId: '1' });
+  const card = { _id: 'card', boardId: 'board', listId: 'list', syncSourceType: 'openproject',
+    ...time.syncValueChanges({ assignee: mapped.assignee, responsible: mapped.responsible }, null, null, mappings),
+    syncLastSource: time.syncTimeBaseline(mapped, mappings) };
+  assert.deepEqual(time.cardSyncTimes(card, mappings), { assignee: '/api/v3/groups/3', responsible: null });
+  assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: card }));
+});
+
 test('OpenProject single-category Sync tracks set, clear and unsupported plural responses', () => {
   const { openProjectTextValue, OPENPROJECT_TEXT_FIELDS } = require('../models/lib/openProjectDurations');
   const { syncTimeMappings, addSyncTimeEstimates } = require('../models/lib/listSyncTimeEstimates');
@@ -164,22 +270,42 @@ test('OpenProject progress accepts only percent integers, explicit null or omiss
   assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
 });
 
-test('OpenProject rollups preserve missing, zero and null and validate their mappings', () => {
-  const source = { type: 'openproject', fields: ['derivedEstimatedTime', 'derivedRemainingTime', 'derivedPercentageDone'] };
+test('OpenProject read-only work totals preserve missing, zero and null and validate their mappings', () => {
+  const source = { type: 'openproject', fields: ['derivedEstimatedTime', 'derivedRemainingTime', 'derivedPercentageDone', 'allocatedTime'] };
   const defs = [
     { _id: 'work', name: 'Total estimated time (hours)', type: 'number' },
     { _id: 'remaining', name: 'Total remaining time (hours)', type: 'number' },
+    { _id: 'allocated', name: 'Allocated time (hours)', type: 'number' },
     { _id: 'done', name: 'Total progress (%)', type: 'number' },
   ];
   const mapped = time.syncTimeMappings(source, defs);
   const read = values => time.addSyncTimeEstimates([{ externalId: '1' }],
     { _embedded: { elements: [{ id: 1, ...values }] } }, mapped)[0];
-  assert.deepEqual(read({ derivedEstimatedTime: 'PT30M', derivedRemainingTime: null, derivedPercentageDone: 0 }),
-    { externalId: '1', derivedEstimatedTime: 0.5, derivedRemainingTime: null, derivedPercentageDone: 0 });
+  assert.deepEqual(read({ derivedEstimatedTime: 'PT30M', derivedRemainingTime: null, derivedPercentageDone: 0, allocatedTime: 'PT15M' }),
+    { externalId: '1', derivedEstimatedTime: 0.5, derivedRemainingTime: null, derivedPercentageDone: 0, allocatedTime: 0.25 });
+  assert.deepEqual(read({ allocatedTime: 'PT0S' }), { externalId: '1', allocatedTime: 0 });
+  assert.deepEqual(read({ allocatedTime: null }), { externalId: '1', allocatedTime: null });
+  assert.throws(() => read({ allocatedTime: 'unknown' }), /allocatedTime/);
   assert.deepEqual(read({}), { externalId: '1' });
   assert.throws(() => read({ derivedPercentageDone: 100.1 }), /invalid OpenProject/i);
   assert.throws(() => time.syncTimeMappings({ ...source, type: 'jira' }, defs), /requires an OpenProject source/);
   assert.throws(() => time.syncTimeMappings(source, defs.map(def => ({ ...def, adminOnly: true }))), /board-visible/);
+});
+
+test('OpenProject backlog position requires a whole number and keeps missing separate from null', () => {
+  const source = { type: 'openproject', fields: ['position'] };
+  const definition = { _id: 'rank', name: 'OpenProject backlog position', type: 'number' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  const read = values => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, ...values }] } }, mappings)[0];
+  assert.deepEqual(read({}), { externalId: '1' });
+  assert.equal(read({ position: 137 }).position, 137);
+  assert.equal(read({ position: 0 }).position, 0);
+  assert.equal(read({ position: null }).position, null);
+  for (const position of [2.5, -1, '137']) {
+    assert.throws(() => read({ position }), /Invalid OpenProject backlog position/);
+  }
+  assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
 });
 
 test('OpenProject derived dates map to date fields and reject invalid calendar days', () => {

@@ -22,11 +22,12 @@ function sameOpenProjectDuration(left, right) {
 
 const OPENPROJECT_PROGRESS_FIELD = { remote: 'percentageDone', name: 'Progress (%)' };
 
-// Read-only OpenProject totals include the work package's descendants.
-const OPENPROJECT_ROLLUP_FIELDS = [
+// Read-only work totals include rollups and confirmed resource allocations.
+const OPENPROJECT_READ_ONLY_WORK_FIELDS = [
   { remote: 'derivedEstimatedTime', name: 'Total estimated time (hours)', duration: true },
   { remote: 'derivedRemainingTime', name: 'Total remaining time (hours)', duration: true },
   { remote: 'derivedPercentageDone', name: 'Total progress (%)', duration: false },
+  { remote: 'allocatedTime', name: 'Allocated time (hours)', duration: true },
 ];
 
 const OPENPROJECT_ACTIVITY_HEADING = '**OpenProject activity**';
@@ -60,14 +61,24 @@ function validOpenProjectTimestamp(value) {
 
 const validLinkTitle = value => typeof value === 'string' && value.length <= 256 && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
 
+const { isOpenProjectPrincipalPath, openProjectChoicePath } = require('./openProjectVersions');
+const validPrincipalLink = value => isOpenProjectPrincipalPath(value) && openProjectChoicePath(value) === value;
+const OPENPROJECT_PEOPLE_FIELDS = {
+  assignee: { name: 'OpenProject assignee reference', linked: true, valid: validPrincipalLink },
+  responsible: { name: 'OpenProject responsible reference', linked: true, valid: validPrincipalLink },
+};
+
 const OPENPROJECT_TEXT_FIELDS = {
+  ...OPENPROJECT_PEOPLE_FIELDS,
   duration: { name: OPENPROJECT_SCHEDULED_DURATION, valid: validOpenProjectScheduledDuration },
   createdAt: { name: 'OpenProject source creation time', valid: validOpenProjectTimestamp },
   updatedAt: { name: 'OpenProject last updated', valid: validOpenProjectTimestamp },
   budget: { name: 'OpenProject budget name', linked: true,
     valid: validLinkTitle },
+  projectPhase: { name: 'OpenProject project phase', linked: true, valid: validLinkTitle },
   projectPhaseDefinition: { name: 'OpenProject phase definition name', linked: true, valid: validLinkTitle },
   project: { name: 'OpenProject workspace name', linked: true, valid: validLinkTitle },
+  author: { name: 'OpenProject author name', linked: true, valid: validLinkTitle },
   type: { name: 'OpenProject work package type', linked: true, valid: validLinkTitle },
   status: { name: 'OpenProject work package status', linked: true, valid: validLinkTitle },
   priority: { name: 'OpenProject work package priority', linked: true, valid: validLinkTitle },
@@ -77,11 +88,23 @@ const OPENPROJECT_TEXT_FIELDS = {
       value.length > 0 && !/[\x00-\x1f\x7f]/.test(value) },
 };
 
+function openProjectHasClearedLink(card, field, fieldId) {
+  return Boolean(fieldId && card.syncSourceType === 'openproject' &&
+    Object.hasOwn(card.syncLastSource || {}, field) &&
+    card.syncLastSource[field + 'Mapping'] === JSON.stringify([fieldId, field, 'text']) &&
+    !(card.customFields || []).some(field => field._id === fieldId));
+}
+
+const openProjectHasClearedPhase = (card, fieldId) => openProjectHasClearedLink(card, 'projectPhase', fieldId);
+
 function openProjectTextValue(workPackage, field) {
   if (!OPENPROJECT_TEXT_FIELDS[field].linked) return workPackage?.[field];
   if (field === 'category' && Object.hasOwn(workPackage?._links || {}, 'categories')) return undefined;
   const link = workPackage?._links?.[field];
   if (link === null || link?.href === null) return null;
+  if (Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, field)) {
+    return validPrincipalLink(link?.href) ? link.href : undefined;
+  }
   if (typeof link?.title === 'string') return link.title;
   // Older exports store the status directly as text.
   if (field === 'status' && link === undefined && typeof workPackage?.status === 'string') return workPackage.status;
@@ -102,12 +125,18 @@ const OPENPROJECT_DERIVED_DATES = {
   derivedDueDate: 'Derived due date',
 };
 
-const OPENPROJECT_ROLLUP_NAMES = Object.fromEntries(OPENPROJECT_ROLLUP_FIELDS.map(field => [field.remote, field.name]));
+const OPENPROJECT_BACKLOG_POSITION_FIELD = 'OpenProject backlog position';
+
+function validOpenProjectBacklogPosition(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= 1e12;
+}
+
+const OPENPROJECT_READ_ONLY_WORK_NAMES = Object.fromEntries(OPENPROJECT_READ_ONLY_WORK_FIELDS.map(field => [field.remote, field.name]));
 
 const OPENPROJECT_WORK_FIELDS = [
   ...Object.values(OPENPROJECT_TIME_FIELDS).map(field => ({ ...field, duration: true })),
   { ...OPENPROJECT_PROGRESS_FIELD, duration: false },
-  ...OPENPROJECT_ROLLUP_FIELDS,
+  ...OPENPROJECT_READ_ONLY_WORK_FIELDS,
 ];
 
 function validOpenProjectWorkValue(value, duration) {
@@ -136,5 +165,5 @@ function importedOpenProjectJournal(comment, { includeAuthor = true } = {}) {
   return out;
 }
 
-module.exports = { importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_ROLLUP_FIELDS,
-  OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, validOpenProjectWorkValue };
+module.exports = { importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS,
+  OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, openProjectHasClearedLink, openProjectHasClearedPhase, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, validOpenProjectWorkValue };

@@ -29,6 +29,28 @@ test('Jira source paths expose discarded fields, rich-text conversion and time f
   assert.ok(row(report('jira', raw, ['title']), '/issues/*/fields/description', 'excluded'));
 });
 
+test('Jira resolution coverage counts valid values and explicit clears without claiming malformed values', () => {
+  const mappings = { jiraResolution: {}, jiraResolutionTimestamp: {} };
+  const names = Object.keys(mappings);
+  const raw = { issues: [
+    { fields: { resolution: { name: 'Private resolution' }, resolutiondate: '2028-02-29T13:14:15.123+0530' } },
+    { fields: { resolution: null, resolutiondate: null } },
+    { fields: { resolution: { id: 'secret-id' }, resolutiondate: '2028-02-30T13:14:15Z' } },
+    { fields: {} },
+  ] };
+  const result = report('jira', raw, names, null, mappings);
+  const excluded = report('jira', raw, [], null, mappings);
+  const unmapped = report('jira', raw, []);
+  for (const [source, target] of [['resolution', 'jiraResolution'], ['resolutiondate', 'jiraResolutionTimestamp']]) {
+    const path = '/issues/*/fields/' + source;
+    assert.deepEqual(row(result, path, 'converted'), { path, target, reason: 'converted', count: 2 });
+    assert.equal(row(result, path, 'unmapped').count, 1);
+    assert.equal(row(excluded, path, 'excluded').count, 2);
+    assert.equal(row(unmapped, path, 'unmapped').count, 2);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /Private resolution|secret-id|2028/);
+});
+
 test('all issue parser variants report unknown data and excluded items using their actual parser choices', async () => {
   const { parseGithub, parseGitlab, parseGitea } = await import('../models/lib/externalParsers.js');
   for (const [type, parser] of [['github',parseGithub],['gitea',parseGitea],['forgejo',parseGitea]]) {
@@ -148,17 +170,18 @@ test('OpenProject coverage recognizes hierarchy selections and clears but keeps 
 
 test('OpenProject linked text coverage distinguishes titled links, unavailable titles and explicit clears', () => {
   const raw = { _embedded: { elements: [
-    { id: 1, _links: { project: { href: '/api/v3/projects/12', title: 'Private workspace' } } },
+    { id: 1, _links: { project: { href: '/api/v3/projects/12', title: 'Private workspace' }, author: { title: 'Private Author' } } },
     { id: 2, _links: { project: { href: '/api/v3/projects/12' } } },
-    { id: 3, _links: { project: null, budget: { href: null } } },
+    { id: 3, _links: { project: null, budget: { href: null }, author: { href: null } } },
     { id: 4, _links: {} },
   ] } };
   const path = '/_embedded/elements/*/_links/';
-  const result = report('openproject', raw, ['project', 'budget'], null, { project: {}, budget: {} });
+  const result = report('openproject', raw, ['project', 'budget', 'author'], null, { project: {}, budget: {}, author: {} });
   assert.equal(row(result, path + 'project', 'converted').count, 2);
   assert.equal(row(result, path + 'project', 'unmapped').count, 1);
   assert.equal(row(result, path + 'budget', 'converted').count, 1);
-  assert.doesNotMatch(JSON.stringify(result), /Private workspace|\/api\/v3\/projects/);
+  assert.equal(row(result, path + 'author', 'converted').count, 2);
+  assert.doesNotMatch(JSON.stringify(result), /Private Author|Private workspace|\/api\/v3\/projects/);
   const excluded = report('openproject', raw, [], null, { project: {} });
   assert.equal(row(excluded, path + 'project', 'excluded').count, 2);
 });
@@ -194,4 +217,13 @@ test('OpenProject planning coverage follows resolved assignments and explicit cl
   assert.equal(row(result, path + 'sprint', 'converted').count, 1);
   assert.equal(row(result, path + 'sprint', 'unmapped').count, 1);
   assert.doesNotMatch(JSON.stringify(result), /Private/);
+});
+
+test('Jira history coverage reports unavailable changelogs without source details', () => {
+  const raw = { issues: [{ jiraHistoryUnavailable: true }, { changelog: { histories: [] } }] };
+  const path = '/issues/*/changelog';
+  const selected = report('jira', raw, ['jiraHistory']);
+  assert.deepEqual(row(selected, path, 'unmapped'), { path, target: 'jiraHistory', count: 1, reason: 'unmapped' });
+  assert.equal(row(selected, path, 'converted').count, 1);
+  assert.doesNotMatch(JSON.stringify(selected), /jiraHistoryUnavailable/);
 });

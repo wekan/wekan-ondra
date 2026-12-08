@@ -45,6 +45,9 @@ function jiraName(value) {
 
 import { JIRA_VOTES_FIELD } from './jiraVotes.js';
 export { JIRA_VOTES_FIELD };
+import { JIRA_ENVIRONMENT_FIELD } from './jiraEnvironment.js';
+export { JIRA_ENVIRONMENT_FIELD };
+import { JIRA_RESOLUTION_FIELD, validJiraResolution, JIRA_RESOLUTION_TIMESTAMP_FIELD, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 export const JIRA_AFFECTED_VERSION_PREFIX = 'affects:';
 
 export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), skipFields = [], markdown = false } = {}) {
@@ -125,11 +128,21 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
   // The source count remains useful when Jira hides voter identities.
   if (fields.votes && Number.isSafeInteger(fields.votes.votes) && fields.votes.votes > 0) custom[JIRA_VOTES_FIELD] = fields.votes.votes;
   const skip = new Set(skipFields);
+  const environment = text(fields.environment);
+  const resolution = fields.resolution?.name;
+  const resolutionTimestamp = validJiraResolutionTimestamp(fields.resolutiondate) ? fields.resolutiondate : undefined;
   Object.keys(fields).filter(key => /^customfield_\d+$/.test(key) && !skip.has(key)).forEach(key => {
     const value = jiraName(fields[key]);
     if (value === undefined || value === '') return;
-    custom[typeof names[key] === 'string' && names[key] ? names[key] : key] = value;
+    const name = typeof names[key] === 'string' && names[key] ? names[key] : key;
+    custom[(environment.trim() && name === JIRA_ENVIRONMENT_FIELD) ||
+      (validJiraResolution(resolution) && name === JIRA_RESOLUTION_FIELD) ||
+      (resolutionTimestamp && name === JIRA_RESOLUTION_TIMESTAMP_FIELD) ? key : name] = value;
   });
+
+  if (environment.trim()) custom[JIRA_ENVIRONMENT_FIELD] = environment;
+  if (validJiraResolution(resolution)) custom[JIRA_RESOLUTION_FIELD] = resolution;
+  if (resolutionTimestamp) custom[JIRA_RESOLUTION_TIMESTAMP_FIELD] = resolutionTimestamp;
 
   // Each attachment's `content` is Jira's documented download address
   // (/rest/api/3/attachment/content/<id>); JiraCreator downloads it with the

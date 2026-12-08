@@ -97,6 +97,498 @@ Which databases WeKan supports
 
 </details>
 
+# v13.50 2026-12-08 WeKan ® release
+
+**In short:** **Jira Data Center** preserves description quote markers, and
+**Jira Cloud** retains lists and code in table cells. **Jira List Sync** covers
+Environment, issue type, assignee and reporter. **OpenProject** preserves
+mapped text in durable List Sync, confirmed resource allocation in transfers,
+and phase and people assignments in JSON transfers and two-way Sync.
+**Basecamp** projects can supply cards and to-dos to a WeKan list.
+**Nextcloud Deck**, **Kanboard** and **Teamwork** can be imported and synced
+from their APIs. Kanboard Sync writes back task text, and Teamwork Sync mirrors
+subtasks and writes back titles and completion. **PDF previews** in Chrome
+show the selected attachment when navigating or reopening the viewer.
+
+This release fixes the following Jira integration issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4d5ff1fc824594773232601335562727b4afaf25">Keep incomplete Jira histories out of import and List Sync</a>. Thanks to xet7.</summary>
+
+Jira Cloud uses the dedicated history endpoint and treats denied requests
+as unavailable. Jira Data Center rejects incomplete histories and histories
+with missing or repeated record IDs. List Sync retains its last complete copy.
+
+[Import reports unavailable changelogs](https://github.com/wekan/wekan/commit/56a5bba64cd5f53ef31430aac60eb137961e319f)
+and omits the affected issues from reconstructed sprint snapshots.
+List Sync coverage also reports unavailable changelogs.
+
+[Reconstructed Jira Cloud sprint snapshots](https://github.com/wekan/wekan/commit/26937b021f4214c804f4a5127b8d99477f202fab)
+undo changes with the same timestamp in reverse source order to recover
+the earlier sprint assignment and estimate.
+
+[Jira changelog field IDs](https://github.com/wekan/wekan/commit/cf3670f2e709021ffa03e32ee367e35c5abc902f)
+identify sprint and status changes even when Jira localizes their names.
+Older history entries without field IDs still use the field name.
+
+[Name-only sprint changes](https://github.com/wekan/wekan/commit/be0b6a611dc8f2a1e90bb831a0554d5d4e8d3752)
+can also restore historical membership when the name identifies one known
+sprint. Ambiguous names and comma-separated entries are left unresolved.
+
+[Import reports the number of affected issues](https://github.com/wekan/wekan/commit/84a614a8b40ea06ecdf755bc92ecf682bd934404)
+when name-only changes leave historical sprint membership unresolved.
+
+[Reconstructing closed sprints](https://github.com/wekan/wekan/commit/1b563476ff986427e137624fe36765395646bebb)
+uses an index of current and historical sprint assignments so each
+snapshot only evaluates issues that could belong to it.
+
+[Renamed Jira statuses](https://github.com/wekan/wekan/commit/c500ba057920a89038fccbd88004e01164279e54)
+match the current list by status ID when that ID identifies a single
+list on the imported board.
+
+[Closed Jira sprint snapshots](https://github.com/wekan/wekan/commit/f0a61e9f927db99d4ceab39121892841fa359edd)
+can use issue resolution history to recover completion when the historical
+workflow status category is unavailable. This includes issues reopened
+after the sprint closed.
+
+[Reconstructing sprint snapshots](https://github.com/wekan/wekan/commit/dc024166b6e72069c037a18e0d7d286cd60914e2)
+orders each issue's changelog once and reuses that order across sprint
+boundaries and fields.
+
+[Jira sprint definitions from the project catalog](https://github.com/wekan/wekan/commit/b35cfdf80a0209afc04c78d374ff6f8ebc1ee9cc)
+provide the current names, goals and dates for sprints already assigned to
+imported issues. Dates present only on the issues are retained.
+
+[Numeric Jira sprint references](https://github.com/wekan/wekan/commit/25c37dc99fb52075cecf4d8b69599b25a38cceab)
+resolve against the project catalog during import and List Sync. Import
+also uses the resolved assignments in historical snapshots. Unrecognized
+references leave existing List Sync assignments intact.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cf8540aec87439ee9ebb7869e205da0dd0213415">Keep reading Jira project sprints until the last page</a>. Thanks to xet7.</summary>
+
+Jira import and List Sync follow the Agile page marker when the reported
+total changes. They reject repeated records so an incomplete fetch cannot
+silently omit project sprints.
+
+[The Jira Cloud project picker](https://github.com/wekan/wekan/commit/430bbb49a2f1a17d75e7c87bb358112f0f2b8383)
+also follows the final-page marker and rejects repeated or out-of-order
+results before showing the project list.
+
+[Jira version dates supplied as epoch milliseconds](https://github.com/wekan/wekan/commit/da316ed256e49d99522d5e465be42493394c30be)
+are kept on WeKan releases during import and List Sync.
+
+[Jira archive flags](https://github.com/wekan/wekan/commit/c1265eba95ab8f61c85941e20a89854b2d022082)
+are retained on imported releases and releases created by List Sync.
+Scrum shows the flag separately from release status, and Jira JSON exports
+carry it back.
+
+[Repeat List Sync](https://github.com/wekan/wekan/commit/7b0954cb6328fa1dc95232ce16970036b4ae4671)
+refreshes the archive flag on releases linked to the same Jira instance.
+An omitted flag keeps the previous value.
+
+[New Jira API board imports](https://github.com/wekan/wekan/commit/378fb0500b7ab3e4bee1a8aa9a79ff2adec88cfe)
+link releases to the source instance, so later Sync runs can refresh
+their archive flags too.
+
+[Sync preview](https://github.com/wekan/wekan/commit/29c7869b9ffbf859eb61953a9c1192fd831848fc)
+shows the release name and pending archive flag before applying changes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2a74236f3d590db5a5e5cd830cd133f35cf58b8c">Preserve literal quote markers in Jira Data Center descriptions</a>. Thanks to xet7.</summary>
+
+Description write-back distinguishes the surrounding quote delimiters from
+literal text in a code or noformat block. Round-trip tests cover compact and
+multiline blocks, including quotes inside a panel.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/938c05a19b440d2ace0abfde9c89a0c4761af1fb">Preserve literal quote markers in Jira Data Center inline code</a>. Thanks to xet7.</summary>
+
+Compact and multiline Jira quotes can be edited while keeping the literal
+marker inside inline monospace text, including within a panel.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bfa28c724d796765c7230094a0346f317a78277c">Preserve Jira Environment in imports and exports</a>. Thanks to xet7.</summary>
+
+Jira issues retain Environment as a WeKan card custom field. Jira JSON
+exports carry it back, and API exports send it as Cloud rich text or Data
+Center wiki markup when the destination issue type allows the field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/622bfb518038dbe15f8e84892da4051edeb639c4">Pull Jira Environment into WeKan List Sync</a>. Thanks to xet7.</summary>
+
+Selecting Jira environment in List Sync maps Cloud rich text and Data
+Center wiki markup to the board's Jira environment text field. An
+explicit clear removes the card value, and an omitted field preserves it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dceebda7943ab4843e4151ca121fc0654e75cc8b">Write Jira Environment edits back from WeKan List Sync</a>. Thanks to xet7.</summary>
+
+With write-back enabled, changes and explicit clears to the mapped text
+field can be sent to Jira Cloud and Data Center. Sync checks Jira's edit
+permissions and re-reads the issue and the local card before writing.
+The import, export, and two-way Sync browser tests passed in Chromium and
+WebKit on Meteor 3.6.2.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1a7e6aba20b68ac50cf1f4d398a96510916587e5">Preserve rich text blocks inside Jira Cloud table cells</a>. Thanks to xet7.</summary>
+
+Jira Cloud table cells keep headings, separate paragraphs and hard line
+breaks when imported into a card and when edited text is sent back to
+Jira. Chromium and WebKit verified how the imported cells render.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1a32eba5bb8803b0340e4b47c449d7e7a1d34ac6">Preserve code blocks inside Jira Cloud table cells</a>. Thanks to xet7.</summary>
+
+Jira Cloud table cells retain code blocks, their language, indentation and
+blank lines when imported into WeKan and written back to Jira. Code is
+shown in a monospaced font on imported cards.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0aad212c9bdbff7c3e6dc1bb2101a285742eb2d9">Keep literal Jira Cloud table code in board JSON imports</a>. Thanks to xet7.</summary>
+
+When a Jira JSON import creates a WeKan board, HTML-like text in a Cloud
+table code block is kept and displayed as literal code. Other fields still
+pass through the import sanitizer.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/336ead926f4343df6b9e99eaf96e72bc04c2d362">Preserve literal Jira table code in existing-board imports</a>. Thanks to xet7.</summary>
+
+Jira JSON and API imports into an existing board display HTML-like text in
+Cloud table code blocks as literal code, including its original indentation
+and line breaks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8b8294ad0f7327f7bc148a1d00499c77c551eae6">Preserve lists inside Jira Cloud table cells</a>. Thanks to xet7.</summary>
+
+Bulleted and numbered lists in Jira Cloud table cells retain their nesting,
+starting numbers and formatted item text through import and description
+write-back. Items can contain multiple paragraphs or code blocks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bec6f7802f7e34e026b40002c59f948c73eb57f6">Preserve panels and quotes in Jira Cloud expandable sections</a>. Thanks to xet7.</summary>
+
+Description write-back can edit text inside a panel or blockquote in an
+expandable section while preserving its type, contents and placement.
+
+[Jira section IDs](https://github.com/wekan/wekan/commit/5c9aee6b548f4afb85fd84fa683e15fe0e326b0b)
+survive description edits and API export, including for sections inside
+table cells.
+
+[Jira tip panels and panel IDs](https://github.com/wekan/wekan/commit/d2dd5f892ec462ff04bad6f0f4cabf39999b689d)
+also survive import, description edits and API export.
+
+[Jira custom panels](https://github.com/wekan/wekan/commit/d7ee13d0519935280f184a3383361a27dbf8badf)
+retain the source color and icon settings through the same operations.
+[WeKan cards display the panel’s hex color and plain icon text](https://github.com/wekan/wekan/commit/e05332faead1f11a79d6539b65e2c5143fede1bb)
+when supplied by Jira.
+[Panels inside Jira table cells](https://github.com/wekan/wekan/commit/7ce60d1c95adc4c69a4c2fb2b794917f8b82cf90)
+keep their formatting and settings through import, description edits and
+API export, including within expandable sections inside cells.
+[Blockquotes and horizontal rules](https://github.com/wekan/wekan/commit/fb76f6b31985c4433bc4b018a4e7224f0a833c69)
+also survive edits and export when they appear inside Jira table cells.
+[Blockquote identifiers](https://github.com/wekan/wekan/commit/4bffdfddce14b63afb7bda79099ea42bc717061c)
+survive description edits and API export, including in tables and
+expandable sections.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c5d3367f11b8018f9c48c959c5e4426ce89fa990">Preserve single-line quotes nested in Jira Data Center quotes</a>. Thanks to xet7.</summary>
+
+Description write-back can edit a single-line wiki quote inside a Jira
+quote macro, retaining both levels of quoting and the surrounding content.
+
+[Multiline quotes](https://github.com/wekan/wekan/commit/192369ee43ba97277cefaf7b6ada9d193b75b6c0)
+also preserve delimiters that share a line with the quoted text, including
+quotes inside panels.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/692e00c4beb8372bb4d57d8b4b4d84a8120ca883">Preserve Jira resolution names in transfers and List Sync</a>. Thanks to xet7.</summary>
+
+Jira JSON transfers carry the resolution name separately from status.
+List Sync mirrors the name in a text card field and clears that field
+when Jira reports an unresolved issue.
+[Resolution timestamps](https://github.com/wekan/wekan/commit/a56583bb7088eed245aeffbf6ffefeaa871c9439)
+can be synced into a separate text field. JSON transfers also preserve
+the time, fractional seconds and offset reported by Jira.
+[Sync coverage](https://github.com/wekan/wekan/commit/323c72383ca28f7cb1a8a67645f2364c379d6e2b)
+distinguishes malformed resolution values from valid values and explicit
+clears without exposing source values.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bf775b35e17b5fa97b7b54b8e88bfa2426fb8609">Sync mapped Jira issue types in both directions</a>. Thanks to xet7.</summary>
+
+Jira List Sync can mirror the issue type in a board-visible text field.
+With write-back enabled, an edit selects a type by its exact name from
+Jira's allowed choices. This preserves the issue's subtask status and
+hierarchy level.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/79bdb0b75b8ddd33e4375338418905d35bd2d423">Sync mapped Jira assignees and reporters in both directions</a>. Thanks to xet7.</summary>
+
+Jira List Sync can map assignee and reporter to board-visible text
+fields. Write-back accepts Jira Cloud account IDs and Jira Data Center
+usernames, checks Jira's edit metadata, and only clears optional roles.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/01301c5be584ac9307f13601c396154368f87ef2">Preserve Jira Data Center color blocks around panels and quotes</a>. Thanks to xet7.</summary>
+
+Description write-back preserves multiline color sections that contain
+panels, quotes, or a panel with a quote inside it. Edits retain the
+original color and panel options.
+
+</details>
+
+This release fixes the following OpenProject integration issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/899a5214e1d07fbf7c7a78a6844e5c109f53cd19">Read OpenProject work packages through the workspace API</a>. Thanks to xet7.</summary>
+
+API import and List Sync use the workspace collection when the first
+request to the older project collection returns HTTP 404 or 410. The
+remaining pages come from the same collection.
+
+[API export](https://github.com/wekan/wekan/commit/f1f7800fd6be587ce1bb34c91b5728ceec709e88)
+also supports workspace-scoped forms and work-package creation when the
+older project route returns HTTP 404, 405 or 410. Export stops on a
+transport failure so it cannot create a duplicate by retrying.
+
+[OpenProject project discovery and release catalogs](https://github.com/wekan/wekan/commit/18a0e76a2af96a2f776d8ba42c25e010ff80c011)
+also fall back to workspace endpoints. The project picker excludes
+portfolios and programs, and List Sync can resolve a project identifier
+through the workspace API.
+
+[OpenProject category export and single-category List Sync write-back](https://github.com/wekan/wekan/commit/9f63bebece2b6aac6f0645ce84c64a2485447fc3)
+can read allowed categories from the workspace collection advertised by
+the form for the destination project.
+
+[OpenProject API import and List Sync](https://github.com/wekan/wekan/commit/d2915a683f3cea4d886b5c2ca80f8a156e8ac982)
+look up labels and categories when a work package provides only the
+resource link. List Sync keeps existing labels in a collection when
+some of its names cannot be resolved.
+
+[OpenProject also resolves untitled status, type and priority links](https://github.com/wekan/wekan/commit/1793d10b42301831303ebd7e3fec4017235db872).
+Import can group cards by their resolved status, and List Sync can read
+the resolved names for selected mappings.
+
+[OpenProject budget and phase links](https://github.com/wekan/wekan/commit/6a24fc97a03b5316ee2387105be6675e8876d3fc)
+also resolve by resource ID when the source omits their titles. Import
+and List Sync can then preserve the names in their selected fields.
+
+[OpenProject phase definitions and observed versions](https://github.com/wekan/wekan/commit/e0d5166bdf2cc754e7de1fcd9c774994c170253e)
+also resolve by resource ID. API import and List Sync can preserve phase
+definition names and observed-version labels from untitled links.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0f3727b9f15c28766c2c133df76dd885ba800139">Preserve and sync OpenProject assignee and responsible references</a>. Thanks to xet7.</summary>
+
+OpenProject JSON transfers retain the original assignee and responsible
+resource links. List Sync can mirror those links in board text fields.
+On an unfiltered list, write-back validates each change with the work
+package form and uses the package's lock version when sending the update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a9e819d7b14ae625cd5abf86e85652e0427c04d6">Preserve OpenProject text fields in durable List Sync</a>. Thanks to xet7.</summary>
+
+The Sync journal accepts mapped text such as status, category and
+scheduled duration using the same validators as the direct Sync path.
+Existing scheduled-duration mappings remain compatible. The Chromium
+regression verifies durable Sync with versioned OpenProject write-back.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/377e902a90afdf73262f26aa5d4ecb399461c10f">Preserve OpenProject allocated time in WeKan transfers</a>. Thanks to xet7.</summary>
+
+Confirmed resource allocation imports as Allocated time (hours), round-trips
+through OpenProject JSON, and can be selected in List Sync. An omitted
+value keeps the card's value, and an explicit clear removes it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f9c38506f13ad81ae4617b773ccef39634b35d25">Mirror OpenProject author names in List Sync</a>. Thanks to xet7.</summary>
+
+The source author name can be displayed in a text card field and preserved
+in OpenProject JSON transfers. List Sync follows name changes and explicit
+clears while retaining the previous value when the source omits the title.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6545ed5d9e64b12efbdfb5a3da92641e6dbd3811">Mirror OpenProject backlog position in List Sync</a>. Thanks to xet7.</summary>
+
+Select OpenProject backlog position to display the source rank in a
+numeric card field. An omitted value leaves the field intact, and an
+explicit null clears it. WeKan keeps its own list order.
+
+[OpenProject JSON transfers](https://github.com/wekan/wekan/commit/d93bcbe9b5a3323f2b23d4b7758e53cf25731a3a)
+preserve the reported position even when WeKan exports a different Scrum
+rank. Import makes the source position available as a numeric card field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/96227d442d62ccc3fa17d865142f4d435fcf9d17">Sync OpenProject project phase assignments</a>. Thanks to xet7.</summary>
+
+WeKan imports the assigned phase into a text field and carries it through
+JSON and API export. List Sync uses OpenProject's versioned edit form to
+resolve a unique allowed phase or confirm that it can be cleared.
+Chromium and WebKit verified setting and clearing the mapped field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c9cbe8f39bb21789d791f06aed308553380b8437">Keep cleared OpenProject phases out of legacy label fallbacks</a>. Thanks to xet7.</summary>
+
+OpenProject JSON and API export preserve a cleared mapped phase even
+when a card still carries an older phase label. Boards that only use
+phase labels continue to export them.
+
+</details>
+
+This release adds the following Basecamp integration:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d416a70aa46e2de5610a8e2c9a45bc8177246163">Add Basecamp project List Sync</a>. Thanks to xet7.</summary>
+
+List Sync can find Basecamp projects and pull card-table cards and listed
+to-dos by their stable IDs. It syncs titles, descriptions, start dates and
+due dates through the same account-scoped API client as import.
+
+</details>
+
+This release adds the following Nextcloud Deck integration:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ccf3dfa0436ffed08d093acaffe698c992085480">Add Nextcloud Deck API import and List Sync</a>. Thanks to xet7.</summary>
+
+WeKan can list Deck boards, import the selected board and its stacks,
+and sync cards into an existing list. Card IDs stay stable across runs,
+and Sync refreshes titles, descriptions, due dates and completion.
+
+</details>
+
+This release adds the following Teamwork integration:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8dc6b44cfaa78b221890e0fe1d8fb09ab228f7c7">Import Teamwork projects and sync their tasks by API</a>. Thanks to xet7.</summary>
+
+WeKan can find Teamwork projects by API key and import their task lists
+and tasks. List Sync uses stable Teamwork task IDs to mirror title,
+description, start and due dates, and completion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0210a46671e14d2a0fe717f6202add93da1cc457">Write Teamwork task titles and completion back from List Sync</a>. Thanks to xet7.</summary>
+
+With write-back enabled, List Sync can rename, complete, or reopen a
+Teamwork task. Sync checks the current task and card before each change
+and reads Teamwork again to confirm the result.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5261b69be6eeee53d84a112042845b16861eee7e">Mirror Teamwork subtask relationships in List Sync</a>. Thanks to xet7.</summary>
+
+With Subtasks selected, List Sync follows Teamwork parent task IDs within
+the same list. Changing or clearing a parent updates the link owned by Sync.
+An omitted parent field preserves the existing link.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/99b1f710db8c8a6cc93d34189af26132b21f3129">Use the documented Teamwork task-list endpoint</a>. Thanks to xet7.</summary>
+
+Teamwork project import and List Sync now fetch task lists from the
+published v3 `tasklists.json` route.
+
+</details>
+
+This release adds the following Kanboard integration:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c061de63fcca995a5e9714c23a9ea98dafc9308d">Add Kanboard API import and List Sync</a>. Thanks to xet7.</summary>
+
+WeKan can list Kanboard projects, import their columns, swimlanes and
+tasks, and sync task titles, descriptions, start dates, due dates and
+completion into a list. A closed task keeps its ID across Sync runs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ccc0994c9bfb84edc384576e8fef078983b33428">Write task text back to Kanboard from WeKan List Sync</a>. Thanks to xet7.</summary>
+
+With write-back enabled, List Sync sends title and description changes
+after checking the task's project and re-reading both the task and card.
+The generated source link stays in WeKan and is kept out of the Kanboard
+description.
+
+</details>
+
+This release fixes the following attachment viewer issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/178c9fd86fdd75cec13ed8075506d84a29903325">Open the selected PDF in Chrome’s attachment viewer</a>. Thanks to SylcoDev and xet7.</summary>
+
+The viewer creates a new PDF element for each selection and removes it when
+the viewer closes or switches to another file type. This fixes
+[#7017](https://github.com/wekan/wekan/issues/7017).
+
+</details>
+
+This release fixes the following build issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ae6268dc40350eedf3aaae5a698b037f9887e54c">Apply the Bun build patch on Meteor 3.6.2</a>. Thanks to xet7.</summary>
+
+The Bun patch preserves Meteor's own WebSocket dependencies and adds
+`ws` 8.23.0. The patch also applies to Meteor 3.6 and 3.6.1.
+
+[Allow the Basecamp List Sync addresses in the release audit](https://github.com/wekan/wekan/commit/8cf4d013771b0b5d4806c25f4cbf82d9ace11123).
+The audit accepts the documented API address and account URL example
+in the two files that display them.
+
+</details>
+
 # v13.49 2026-12-08 WeKan ® release
 
 **In short:** The vendored **ExcelJS** package uses a patched unzipper release
@@ -8367,264 +8859,6 @@ Planner. A company with one product stays under the heading of its kind. The
 table is `models/lib/toolGroups.js`, shared by both pages;
 `tests/toolGroups.test.cjs` pins the headings, the shortened names, and that no
 company group heads a single product.
-
-</details>
-
-Thanks to above GitHub users for their contributions and translators for their translations.
-
-# v13.22 2026-11-20 WeKan ® release
-
-**In short:** Repeating tasks of **Taskwarrior**, **Microsoft To Do**,
-**Todoist**, **TickTick**, **Tasks.org**, **Vikunja**, **Super Productivity**,
-**iCalendar**, **Org mode** and **Obsidian Kanban** now repeat in WeKan, and
-their exports write the repeat back. **Release All**
-builds and pushes **wekan**, **wekan-ondra** and **wekan-gantt-gpl** to every
-Snap Store channel, and **Release All Missing** adds what a release lacks,
-snaps included. A **WeKan board** imported from its own export keeps all of
-its Board Settings and card fields, and **Rocket.Chat** and **Fizzy** are
-imported and exported.
-
-This release adds the following new features:
-
-**Import and Export** - repeating tasks, the rest of an Org heading, and every
-column of a table.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/24ac6b2bd2e55323fa1c6e52eb53ff3291fc80fb">A daily, weekly or monthly repeat becomes the card's recurrence, and is exported back</a>. Thanks to xet7.</summary>
-
-WeKan cards can repeat daily, weekly or monthly, but no import set it and no
-export wrote it: seven formats reported a repeat as lost and imported the task
-once. `models/lib/recurrenceMap.js` reads iCalendar and TickTick RRULEs,
-Taskwarrior `recur`, Org repeaters, Obsidian's and Todoist's "every week" and
-Microsoft To Do patterns, and keeps a rule only when it is exactly daily,
-weekly or monthly; every two weeks, yearly or a count stays in the import loss
-report. An imported repeating card counts its last occurrence from the import,
-so the recurrence job does not copy every card at once; of Taskwarrior's
-instances only the newest open one repeats. The exports write it back
-(Taskwarrior, Org mode, Obsidian Kanban, TickTick, the iCal feed), and the WeKan
-JSON import keeps it. `tests/recurrenceMap.test.cjs`, with negative tests.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/878e53f418c2416796b5af00876ada7cc87a4161">Tasks.org, Vikunja and Super Productivity repeats become the card's recurrence too</a>. Thanks to xet7.</summary>
-
-The Tasks.org RRULE and Vikunja's repeat_after (a day, a week) or repeat_mode
-1 (monthly) are imported and written back; a Super Productivity task's repeat
-config of every 1 day, week or month is imported. Other rules, and the repeat
-of a finished task, stay in the import loss report. Google Tasks' API has no
-repeat to read.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/55c3f574f4d0ba3fce3e507679b8c9d467feea46">Org mode keeps every property, uses :ID: as the card's reference and LOGBOOK clocks as its spent time</a>. Thanks to xet7.</summary>
-
-Only :CREATED: was read from a heading's property drawer; the other
-properties and the :LOGBOOK: drawer were dropped without a word in the import
-loss report. Every other property is now a custom field, written back as a
-property on export, and the closed CLOCK lines add up to the spent time. An
-open clock, a malformed property line and any other drawer are reported.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/5b9fa791a82da0bcaa01e5b04f8e711c011580db">CSV, TSV and Excel imports keep every column, a column with no card field as a text custom field</a>. Thanks to xet7.</summary>
-
-A column the header guess had no field for was imported only when ticked in
-the mapping step, and dropped without a word otherwise - always for a REST
-import. Every other named column now becomes a text custom field of its name,
-ticked by default on the page; WeKan's own Number, Last activity and Voting
-columns are not.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/95b88095c45bf582a2fdc3056cf5030f0b61e57a">OPML keeps created, category, links and an outliner's own attributes</a>. Thanks to xet7.</summary>
-
-A card outline's created date, its categories, a link and any attribute of
-the outliner's own (OmniOutliner's columns) were dropped or only reported.
-Now they are the creation date, labels, a link in the description and custom
-fields; the export writes created and the labels as category. An attribute of
-a list or a checklist item is reported.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/3be07b147b46bcbe42f64da1170eda5fafcfe2ad">Leo keeps a card's creation date in its node id, both ways, and reports plugin data</a>. Thanks to xet7.</summary>
-
-Leo stamps a node's id with the time it was made, and WeKan read it only as a
-key and wrote ids without a time. The import now takes the creation date from
-the id and the export writes it there; a Leo plugin's own data on a node is
-reported instead of dropped.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/10caa20b094beae76ce941e609c7f130e6dd7d5f">Markdown reads and writes #tags, due dates and indented checkboxes as labels, due dates and checklists</a>. Thanks to xet7.</summary>
-
-The import kept only a card's title, done mark and indented text, and the
-export wrote no labels, dates or checklists. #tag words, Obsidian Kanban's
-@{day} @@{time}, Obsidian Tasks' 📅 and todo.txt's due: are now labels and the
-due date, and indented checkboxes the checklist, both ways.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/f467e31d176a2be66cfffecd87d9ac9938ff0d93">Slack, Mattermost, Telegram and Discord reactions become the imported comments' reactions</a>. Thanks to xet7.</summary>
-
-Every reaction in a chat export was dropped without a word. An emoji, or a
-Slack or Mattermost shortcode, is now kept as the comment's reaction for each
-person mapped to a WeKan user; the loss report counts the reactions of people
-not mapped and those of an emoji WeKan cannot store, such as a server's own
-emoji or a skin tone.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/1122e49ca96930ac19f0431b514f68f7716da45a">Chat imports keep threads: a reply is a reply to the comment of the message it answers</a>. Thanks to xet7.</summary>
-
-Slack, Mattermost, Telegram and Discord say which message a reply answers,
-and the import made each reply a comment of its own. It is now a reply to that
-comment, one level deep as WeKan's replies are; a reply to a message that is
-not in the file stays a comment marked "↳".
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/28891103f6bec2d51e1dd1531103235d95a1a70c">Kanboard keeps its task recurrence, estimate, score, reference and external links, both ways</a>. Thanks to xet7.</summary>
-
-WeKan's card recurrence was modelled on Kanboard's, and the import ignored it.
-A repeat every 1 day, 7 days or 1 month now makes the card repeat, the
-estimate, score and reference are custom fields, and external links are lines
-of the description; the export writes them back.
-
-</details>
-
-- [Nextcloud Deck labels keep their colors instead of coming in black](https://github.com/wekan/wekan/commit/22d000b9136b11a4f8030d0e5d42e77518a70f64). Thanks to xet7.
-- [OpenProject imports remaining time and exports spent time, which a round trip lost](https://github.com/wekan/wekan/commit/9bd503a71b22cfcf46c6e75e159c5bf0f5417331). Thanks to xet7.
-- [ClickUp and GitLab exports write spent time, which their imports read and a round trip lost](https://github.com/wekan/wekan/commit/14afc74adbb6659ee3a8f57ebe84999b439557c6). Thanks to xet7.
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/1a02de4b5b398018bbe2076d98cba10b01639e5a">Exports are held to what their imports read back; Asana time, Deck done ticks, Kanboard colors survive</a>. Thanks to xet7.</summary>
-
-A new test exports a card with every field set in 32 formats, reads the file
-back and holds each format to what it keeps of dates, spent time, the done
-tick, recurrence, people, custom fields and color. It found Asana's time
-tracking read and written by neither side, Deck's done tick lost without an
-end date, and Kanboard colors not written; all three are fixed.
-
-</details>
-
-- [Asana's html_notes, approval states and comment likes come across](https://github.com/wekan/wekan/commit/57a657445ef63cc979530f04585227d778c01845). Thanks to xet7.
-- [Planka 2 custom fields and stopwatch time come across](https://github.com/wekan/wekan/commit/0d65eec4f2f36ba6df3b0fcf2d26aa023a02fa75). Thanks to xet7.
-- [Imported subtasks keep their due date and person on the checklist item (Google Tasks, KanbanFlow)](https://github.com/wekan/wekan/commit/cf6f67e789ac404866d4b51591820570850baaa3). Thanks to xet7.
-- [Basecamp card steps keep their due date and assignee](https://github.com/wekan/wekan/commit/a72b29726821301db304b4120bcc21566650202a). Thanks to xet7.
-- [Notion relations between rows of an export become "related to" dependencies](https://github.com/wekan/wekan/commit/f546ff238345dd267e568d75ce1fe25bf4fdbbb7). Thanks to xet7.
-- [ClickUp custom field columns come across both ways, and the task link is kept](https://github.com/wekan/wekan/commit/60f569afe679ffcf6bdfe36f16d4d2bb42f07502). Thanks to xet7.
-- [Todoist and TickTick imports report a column they do not write, instead of dropping it](https://github.com/wekan/wekan/commit/c72a05d11a7527a0b0cb1855de8609de4217faa2). Thanks to xet7.
-- [Taiga's blocked state is the card's Blocked flow field, both ways](https://github.com/wekan/wekan/commit/ab884547f44913cb5269b8248e6301b4983a43c0). Thanks to xet7.
-- [Linear cycles become Scrum sprints and project milestones Scrum releases](https://github.com/wekan/wekan/commit/75694ac644d71016b092c0543a62fb63aef817ee). Thanks to xet7.
-- [Telegram and Discord imports bring their message files from a zipped export folder](https://github.com/wekan/wekan/commit/828ca63713b0a034c9e1c436341cd60435c01443). Thanks to xet7.
-- [Slack import downloads the messages' files with a Slack token, from Slack's file host only](https://github.com/wekan/wekan/commit/dd8242b82ffe97bb760471a3677550632d72a4d8). Thanks to xet7.
-- [Super Productivity export writes a repeating card's repeat config, so it repeats there too](https://github.com/wekan/wekan/commit/35f3f6c9dbec5de87e1181956ed7bf71c30a2f12). Thanks to xet7.
-- [GitHub, Gitea and Forgejo keep an issue's dates, people and Gitea's time estimate, both ways](https://github.com/wekan/wekan/commit/efeb55f57a903a80ab7b6ee124a87f9ce39bdf00). Thanks to xet7.
-- [GitHub's issue type is kept as a "type:" label](https://github.com/wekan/wekan/commit/9ceb4dbf55ecb2518c64d449b9d6d06703b961a9). Thanks to xet7.
-- [GitLab issue health status and incident severity are kept as labels](https://github.com/wekan/wekan/commit/c916b154731084d1a9e7674852575a205ff68a66). Thanks to xet7.
-- [Planner imports read the newer "Export as Excel" column names too](https://github.com/wekan/wekan/commit/d3aa34e7b8f5d579fabb0e4df9f06710493fd1f2). Thanks to xet7.
-- [GitHub, Gitea, Forgejo and GitLab imports count reactions in the loss report, which are counts without who reacted](https://github.com/wekan/wekan/commit/1b9ec7b9a1ba12f83969379ec059dd9bd5ec5c3a). Thanks to xet7.
-
-**Rocket.Chat and Fizzy** - two more tools, imported and exported.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/dffbafd30fd16978dbae49a4e0d576bb1ff017ec">Rocket.Chat exports are imported for the Chat view, and a board exports for its CSV importer</a>. Thanks to xet7.</summary>
-
-Read from Rocket.Chat's source: "Download my data" as JSON is a .zip of
-`channels.json` and a message file per room with the files under `assets/`;
-one room's `.json` and the .zip its CSV importer reads are imported too. A room
-is a card in Channels, Groups, Direct messages or Omnichannel, its messages the
-comments, its files the attachments; system messages and missing files are
-counted. The export writes `users.csv`, `channels.csv` and a `messages.csv` per
-card, with no header rows and names Rocket.Chat accepts.
-`tests/chatExportFormats.test.cjs` reads both zips and round-trips the export.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/dffbafd30fd16978dbae49a4e0d576bb1ff017ec">Fizzy's account and personal data exports are imported, and a board exports as its account export</a>. Thanks to xet7.</summary>
-
-Read from Fizzy's source (37signals). A Fizzy board is a swimlane, its columns
-lists between Maybe?, Not now and Done; tags, assignees, steps, comments,
-golden cards and files come along, drafts and reactions are counted. The
-export is `data/<table>/<id>.json` with every column Fizzy's account import
-requires, base36 UUIDv7 ids and only users of the export, so Fizzy reads it
-back. `tests/fizzyFormat.test.cjs` checks those columns and round-trips it; the
-Playwright round trip sends it through the server.
-
-</details>
-
-and fixes the following bugs:
-
-**WeKan import** - a board exported and imported back.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/c640c5c376526f6550873b757fa6b68511c63d42">A WeKan board imported from its own export keeps every Board Settings choice and every card field</a>. Thanks to xet7.</summary>
-
-The export writes the whole board and its cards, and the import wrote 32 of
-the 210 board fields and about 30 of the 87 card fields: every Board Settings
-choice came back at its default, and cards lost their flow fields, votes,
-planning poker, stickers, locations, drawings and more. They are all written
-now, users mapped to the new board's; access and inbound email are left to
-the new board's admin, and a value the schema refuses is reported.
-`tests/wekanCardFields.test.cjs` holds the lists to the schemas.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/24b6b9b0247bf1cda039faec6dba9298f9115116">It also keeps the lists' WIP limits and policies, checklist settings, custom field access and comment replies</a>. Thanks to xet7.</summary>
-
-A list lost its WIP limit, flow policy and split, a swimlane its height, a
-checklist its hide settings and reset schedule, an item its assignee, a reply
-its comment - and a custom field its "admin only" and "read only", which left
-it open to everyone on the imported board. All of them come back now; a list
-role exception is kept only where it restricts a role.
-
-</details>
-
-- [Templates stay templates: a WeKan template board, card, list or swimlane imports as one](https://github.com/wekan/wekan/commit/a4359731b1bed397e1616dd8289b0d437f8e7243). Thanks to xet7.
-
-and has the following developer-facing changes:
-
-**Snap packages** - all three snap names, on every channel.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/dc0a1ad049f19fd8557dfde81e2de948b601f999">Release All ends by pushing all three snaps of its release; Release All Missing makes and pushes the missing ones</a>. Thanks to xet7.</summary>
-
-Push Snap to Store failed for v13.20: snap-variants never attached
-wekan-ondra and wekan-gantt-gpl to the GitHub Release, a store-side "Error
-checking upload uniqueness" was waited on for two hours instead of uploaded
-again, and the workflow took "the latest release", the previous one. Now
-snap-variants attaches its snaps, `releases/snap-store-push.sh` retries store
-failures and fails at once on any other refusal, and Release All calls Push
-Snap to Store for the tag it released. Release All Missing lists the snaps as
-release assets, makes a missing variant from the release's own wekan snap
-(`releases/snap-rename.sh`, name and title only), pushes the release's snaps,
-and with no version starts one run per incomplete release.
-`tests/snapStorePush.test.cjs`.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/ce646dc937689f4ff84049e3af9b73ebeff9ef07">Push Snap to Store releases what the store already has, each channel on its own, and uploads a file once</a>. Thanks to xet7.</summary>
-
-snapcraft 9 renamed list-revisions to revisions, so the push never found the
-revision the store already had and uploaded the same file again and again,
-answered "Error checking upload uniqueness". It now reads the store's
-revisions, releases one it has instead of uploading, uploads a file once,
-releases to each channel on its own so one refusal does not stop the others,
-and also releases the newest revision of every architecture the store holds.
-A revision held for the store's manual review ("ReviewQueued") is reported
-with how to ask for the review. Release All and Release All Missing run the
-same steps.
 
 </details>
 

@@ -1,3 +1,4 @@
+import { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_PEOPLE_FIELDS } from '/models/lib/jiraSyncTextFields';
 import { fieldReadContext } from '/server/lib/adminFieldReadContext';
 // #2698: List Sync writes what members changed in WeKan back to GitLab
 // (syncSource.writeBack; models/lib/listSyncWriteBack.js decides what). Run
@@ -18,6 +19,9 @@ import { parseGoogleTasksApi, linkLines, dueDate } from '/models/lib/googletasks
 import { fetch as fetchMicrosoftToDo, patchTask as patchMicrosoftTask, fetchCategoryNames } from '/models/lib/apiImport/mstodo';
 import { parseMicrosoftTodoApi, mstodoLinkedResources, mstodoDate, mstodoReminderDate, microsoftTodoSyncDates, addMicrosoftTodoSyncDates } from '/models/lib/mstodoApiFormat';
 import { planMicrosoftTodoLabelPatch } from '/models/lib/mstodoLabelWriteBack';
+import { fetch as fetchTeamworkProject, updateTask as updateTeamworkTask } from '/models/lib/apiImport/teamworkapi';
+import { parseTeamworkApi } from '/models/lib/teamworkApiFormat';
+import { fetch as fetchKanboardProject, updateTask as updateKanboardTask } from '/models/lib/apiImport/kanboard';
 import { fetch as fetchTrelloList, updateCard as updateTrelloCard } from '/models/lib/apiImport/trellolist';
 import { writePlankaChecklistEdits } from '/server/lib/plankaSyncChecklists';
 import { PlankaCommentDeletes, plankaCommentTextHash } from '/server/lib/plankaCommentDeletes';
@@ -37,7 +41,7 @@ import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpe
 const { createHash, randomUUID } = require('node:crypto');
 const { todoistDiscussionId } = require('/models/lib/apiSyncSources');
 const { planGitlabWriteBack, gitlabRequest, planTodoistTextWriteBack, planTaskTextWriteBack, MAX_WRITES_PER_RUN } = require('/models/lib/listSyncWriteBack');
-const { parseGitlab, parseOpenProject, parseJira } = require('/models/lib/externalParsers');
+const { parseGitlab, parseOpenProject, parseJira, parseKanboard, kanboardTaskLinkFooter } = require('/models/lib/externalParsers');
 const { openProjectTimeEntryBaseline } = require('/models/lib/openProjectTimeEntryWriteBack');
 const { exactFieldSelector } = require('/models/lib/exactFieldSelector');
 const { planPlankaLabelChanges } = require('/models/lib/plankaLabelWriteBack');
@@ -475,6 +479,67 @@ export async function writeBackToMicrosoftToDo({ list, source, sourceKey, creden
   }
 }
 
+export async function writeBackToTeamwork({ list, source, sourceKey, credential, assertCurrent, request = apiImportRequest }) {
+  if (source.type !== 'teamworkapi' || !source.writeBack || !source.writeBackSince) return;
+  if (isSandstormServer()) throw new Error('Teamwork List Sync is not available in Sandstorm.');
+  const fields = (source.fields || ['title']).filter(field => ['title', 'dueComplete'].includes(field));
+  if (!fields.length) return;
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const raw = await fetchTeamworkProject(sign, source.projectKey, request);
+  const tasks = parseTeamworkApi(raw).tasks;
+  const remote = new Map(raw.tasks.map(task => [String(task.id), task]));
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey, deletedAt: null };
+  const tracked = ['syncExternalId', 'title', 'dueComplete', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...remote.keys()] } },
+    { transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])) }).fetchAsync();
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards, fields })) {
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(card, tracked) };
+    await updateTeamworkTask(sign, source.projectKey, remote.get(card.syncExternalId), request, body, async () => {
+      await assertCurrent();
+      return !!await Cards.findOneAsync(selector, { fields: { _id: 1 } });
+    });
+  }
+}
+
+export async function writeBackToKanboard({ list, source, sourceKey, credential, assertCurrent, request = apiImportRequest }) {
+  if (source.type !== 'kanboard' || !source.writeBack || !source.writeBackSince) return;
+  if (isSandstormServer()) throw new Error('Kanboard List Sync is not available in Sandstorm.');
+  const fields = (source.fields || ['title', 'description']).filter(field => ['title', 'description'].includes(field));
+  if (!fields.length) return;
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const raw = await fetchKanboardProject(sign, source.projectKey, request);
+  const remote = new Map(raw.tasks.map(task => [String(task.id), task]));
+  const tasks = parseKanboard(raw).tasks;
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey, deletedAt: null };
+  const tracked = ['syncExternalId', 'title', 'description', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...remote.keys()] } },
+    { transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])) }).fetchAsync();
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards, fields })) {
+    const task = remote.get(card.syncExternalId);
+    const changes = {};
+    if (body.title !== undefined) changes.title = body.title.trim();
+    const footer = kanboardTaskLinkFooter(task);
+    if (body.description !== undefined) {
+      const suffix = '\n\n' + footer;
+      changes.description = footer && body.description === footer ? ''
+        : footer && body.description.endsWith(suffix) ? body.description.slice(0, -suffix.length) : body.description;
+    }
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(card, tracked) };
+    const accepted = await updateKanboardTask(sign, source.projectKey, task, request, changes, async () => {
+      await assertCurrent();
+      return !!await Cards.findOneAsync(selector, { fields: { _id: 1 } });
+    });
+    if (!accepted) continue;
+    const canonical = {};
+    if (changes.title !== undefined) canonical.title = changes.title;
+    if (changes.description !== undefined) canonical.description = [changes.description, footer].filter(Boolean).join('\n\n');
+    if (Object.entries(canonical).some(([field, value]) => card[field] !== value)) {
+      await assertCurrent();
+      await Cards.updateAsync(selector, { $set: canonical }, { trimStrings: false, removeEmptyStrings: false });
+    }
+  }
+}
+
 export async function writeBackToTrello({ list, source, sourceKey, credential, assertCurrent, request = apiImportRequest }) {
   if (source.type !== 'trellolist' || !source.writeBack || !source.writeBackSince) return;
   if (isSandstormServer()) throw new Error('Trello List Sync is not available in Sandstorm.');
@@ -648,7 +713,7 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
   const writableTimeMappings = Object.fromEntries(Object.entries(timeMappings)
     .filter(([field]) => ['originalEstimate', 'remainingEstimate', 'scheduleManually', 'ignoreNonWorkingDays', 'duration', 'progress'].includes(field)));
   if (!source.statusId && !source.filterId) {
-    for (const field of ['status', 'priority', 'type', 'budget', 'category']) {
+    for (const field of ['status', 'priority', 'type', 'budget', 'category', 'projectPhase', 'assignee', 'responsible']) {
       if (timeMappings[field] && !timeMappings[field].openProjectReadOnly) writableTimeMappings[field] = timeMappings[field];
     }
   }
@@ -722,7 +787,9 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
   const readWiki = issue => value => jiraWikiToMarkdown(value, { baseUrl: jiraWikiBaseUrl(issue) });
   const writableTimes = Object.fromEntries(Object.entries(timeMappings)
     .filter(([field, mapping]) => ['originalEstimate', 'remainingEstimate'].includes(field) && !mapping.jiraReadOnly));
-  const writableMappings = estimateMapping ? { ...writableTimes, estimate: estimateMapping } : writableTimes;
+  const writableCustomFields = { ...writableTimes, ...Object.fromEntries(Object.entries(timeMappings)
+    .filter(([field, mapping]) => Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field) && !mapping.jiraReadOnly)) };
+  const writableMappings = estimateMapping ? { ...writableCustomFields, estimate: estimateMapping } : writableCustomFields;
   const fields = (source.fields || ['title', 'description']).filter(field =>
     ['title', 'description', 'dueDate', 'startDate'].includes(field) || Object.hasOwn(writableMappings, field));
   const sendComments = source.fields?.includes('comments');
@@ -734,8 +801,8 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
   if (byKey.size !== raw.issues.length) throw new Error('Jira returned a repeated issue key.');
   const { addIssueDueDates } = require('/models/lib/listSyncIssueDueDates');
   const { addSyncEstimates, cardSyncEstimate } = require('/models/lib/listSyncEstimate');
-  const { addSyncTimeEstimates, cardSyncTimes } = require('/models/lib/listSyncTimeEstimates');
-  let tasks = addSyncTimeEstimates(addSyncEstimates(parseJira(raw).tasks, raw, estimateMapping), raw, writableTimes);
+  const { addSyncTimeEstimates, cardSyncTimes, syncValueChanges } = require('/models/lib/listSyncTimeEstimates');
+  let tasks = addSyncTimeEstimates(addSyncEstimates(parseJira(raw).tasks, raw, estimateMapping), raw, writableCustomFields);
   if (fields.includes('dueDate')) tasks = addIssueDueDates('jira', raw, tasks);
   if (fields.includes('startDate')) {
     tasks = addIssueDueDates('jira', raw, tasks, 'startDate');
@@ -769,11 +836,14 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
       jiraLabelSnapshots.set(card._id, { localIds: card.labelIds || [], operations, priorityId, optionIds });
     }
   }
-  const datedCards = cards.map(card => ({ ...card, ...cardSyncTimes(card, writableTimes), estimate: cardSyncEstimate(card, estimateMapping),
+  const datedCards = cards.map(card => ({ ...card, ...cardSyncTimes(card, writableCustomFields), estimate: cardSyncEstimate(card, estimateMapping),
     startDate: card.startAt?.toISOString().slice(0, 10) || '',
     dueDate: card.dueAt?.toISOString().slice(0, 10) || '' }));
   let invalidTimeEstimates = 0;
   let skippedStartDates = 0;
+  let skippedEnvironments = 0;
+  let skippedIssueTypes = 0;
+  let skippedPeopleEdits = 0;
   for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields, timeMappings: writableMappings })) {
     const issue = byKey.get(card.syncExternalId);
     const prefix = `[${issue.key}] `;
@@ -789,6 +859,20 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
         : jiraDataCenterDescription(body.description, issue.fields.description, readWiki(issue));
       canonicalDescription = jiraTextToMarkdown(remoteFields.description, adfPlainText, { baseUrl: jiraWikiBaseUrl(issue) });
       assertEquivalentDescription(body.description, canonicalDescription);
+    }
+    let canonicalEnvironment;
+    if (body.jiraEnvironment !== undefined) {
+      const text = body.jiraEnvironment;
+      remoteFields.environment = text === null ? null : cloud
+        ? jiraCloudDescription(text, issue.fields.environment)
+        : jiraDataCenterDescription(text, issue.fields.environment, readWiki(issue));
+      canonicalEnvironment = remoteFields.environment === null ? null
+        : jiraTextToMarkdown(remoteFields.environment, adfPlainText, { baseUrl: jiraWikiBaseUrl(issue) });
+      if (text !== null) assertEquivalentDescription(text, canonicalEnvironment || '');
+    }
+    if (body.jiraIssueType !== undefined) remoteFields.issuetype = body.jiraIssueType;
+    for (const [field, { remote }] of Object.entries(JIRA_SYNC_PEOPLE_FIELDS)) {
+      if (body[field] !== undefined) remoteFields[remote] = body[field];
     }
     const startDateField = body.startDate !== undefined && raw.jiraStartDateFieldId &&
       card.syncLastSource?.startDateMapping === raw.jiraStartDateFieldId ? raw.jiraStartDateFieldId : undefined;
@@ -807,18 +891,24 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
     }
     const timetracking = Object.keys(edit).length ? edit : undefined;
     if (!Object.keys(remoteFields).length && !timetracking) continue;
-    const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
+    const selector = { ...scope, _id: card._id, deletedAt: null, ...exactFieldSelector(card,
       ['syncExternalId', 'title', 'description', 'archived', 'dueAt', 'startAt', 'syncLastSource', ...(Object.keys(writableMappings).length ? ['customFields'] : [])]) };
     await assertCurrent();
-    const { updated, skippedStartDate } = await updateJiraIssue(source, credential, issue, remoteFields, async () => {
+    const { updated, skippedStartDate, skippedEnvironment, skippedIssueType, skippedPeople = 0 } = await updateJiraIssue(source, credential, issue, remoteFields, async () => {
       await assertCurrent();
       return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
     }, timetracking, startDateField);
     if (skippedStartDate) skippedStartDates += 1;
+    if (skippedEnvironment) skippedEnvironments += 1;
+    if (skippedIssueType) skippedIssueTypes += 1;
+    skippedPeopleEdits += skippedPeople;
     if (!updated) continue;
     const changes = {};
     if (remoteFields.summary && card.title !== prefix + remoteFields.summary) changes.title = prefix + remoteFields.summary;
     if (canonicalDescription !== undefined && card.description !== canonicalDescription) changes.description = canonicalDescription;
+    if (!skippedEnvironment && canonicalEnvironment !== undefined && card.jiraEnvironment !== canonicalEnvironment) {
+      Object.assign(changes, syncValueChanges({ jiraEnvironment: canonicalEnvironment }, card, null, writableCustomFields));
+    }
     if (Object.keys(changes).length) {
       await assertCurrent();
       await fieldReadContext.exit(() => Cards.updateAsync(selector, { $set: changes }, { trimStrings: false, removeEmptyStrings: false }));
@@ -867,6 +957,9 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
   if (invalidTimeEstimates) {
     warnings.push(`Jira skipped ${invalidTimeEstimates} time estimate edit(s). Enter a duration in whole minutes, including zero.`);
   }
+  if (skippedPeopleEdits) warnings.push('Jira did not allow ' + skippedPeopleEdits + ' assignee or reporter edit(s).');
+  if (skippedIssueTypes) warnings.push('Jira did not allow ' + skippedIssueTypes + ' issue type edit(s).');
+  if (skippedEnvironments) warnings.push(`Jira did not allow ${skippedEnvironments} Environment edit(s).`);
   if (skippedStartDates) {
     warnings.push(`Jira did not allow ${skippedStartDates} Start date edit(s).`);
   }

@@ -8,10 +8,13 @@ const { syncSourceKey } = require('../../../models/lib/listSyncSourceIdentity');
 const { cleanupSyncCredentials, sweepSyncCredentials } = require('../../../server/lib/listSyncConfiguration');
 
 let progressWritable;
+let teamworkTasks, teamworkWrites;
+let jiraProjectReleaseArchived = true;
 let server, base, requests, emptyProjects, heldResponses, dueDates, openProjectRelations, jiraRelations, openProjectParent, jiraParent, openProjectActivities, writablePackage, openProjectWrites, raceOpenProject;
 let changeJiraEstimateBeforeWrite;
 let writableJiraIssue, jiraWrites, changeJiraBeforeWrite, jiraComments, jiraServiceComments, secondJiraServiceRequestMissing, jiraLabels;
 let jiraVoteCount;
+let jiraEnvironment;
 let jiraVoters;
 let jiraHistoryFixture;
 let jiraCommentPosts, jiraCommentEdits, failJiraCommentPost;
@@ -31,6 +34,9 @@ let plankaChecklistFixture;
 let plankaComments;
 let plankaCommentWrites;
 let failPlankaComment;
+let deckCard;
+let kanboardTask;
+let kanboardTaskWrites;
 let taigaStoryTitle, taigaTaskParent, taigaHistory, taigaFile, taigaFileError;
 test.beforeAll(async () => {
   requests = [];
@@ -41,6 +47,82 @@ test.beforeAll(async () => {
   heldResponses = [];
   server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/kanboard/jsonrpc.php' && req.method === 'POST') {
+      if (req.headers.authorization !== 'Basic ' + Buffer.from('jsonrpc:kanboard-fixture').toString('base64')) {
+        return res.writeHead(401).end();
+      }
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        const { method, id, params } = JSON.parse(raw);
+        const project = { id: '7', name: 'Kanboard fixture' };
+        if (method === 'updateTask') {
+          kanboardTaskWrites.push(params);
+          if (Object.hasOwn(params, 'title')) kanboardTask.title = params.title;
+          if (Object.hasOwn(params, 'description')) kanboardTask.description = params.description;
+        }
+        const results = {
+          getAllProjects: [project], getProjectById: project,
+          getColumns: [{ id: '1', title: 'Doing' }], getAllSwimlanes: [],
+          getTask: kanboardTask, updateTask: true,
+          getAllTasks: Number(kanboardTask.is_active) === params?.status_id ? [kanboardTask] : [],
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id, result: results[method],
+        }));
+      });
+      return;
+    }
+    if (teamworkTasks && (url.pathname.startsWith('/projects/api/v3/') ||
+        /^\/tasks\/72\/(?:complete|uncomplete)\.json$/.test(url.pathname))) {
+      if (req.headers.authorization !== 'Basic ' + Buffer.from('teamwork-key:').toString('base64')) {
+        return res.writeHead(401).end();
+      }
+      const [task] = teamworkTasks;
+      if (url.pathname === '/projects/api/v3/tasks/72.json') {
+        if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ task }));
+        if (req.method === 'PATCH') {
+          let raw = '';
+          req.on('data', chunk => { raw += chunk; });
+          req.on('end', () => {
+            const body = JSON.parse(raw);
+            teamworkWrites.push({ method: req.method, path: url.pathname, body });
+            task.name = body.task.name;
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ task }));
+          });
+          return;
+        }
+      }
+      if (req.method === 'PUT' && url.pathname.startsWith('/tasks/72/')) {
+        teamworkWrites.push({ method: req.method, path: url.pathname });
+        task.status = url.pathname.endsWith('/complete.json') ? 'completed' : 'active';
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ STATUS: 'OK' }));
+      }
+      const project = { id: 70, name: 'Teamwork fixture' };
+      const meta = { page: { pageOffset: 0, hasMore: false } };
+      const payload = {
+        '/projects/api/v3/projects.json': { projects: [project], meta },
+        '/projects/api/v3/projects/70.json': { project },
+        '/projects/api/v3/tasklists.json': { tasklists: [
+          { id: 71, projectId: 70, name: 'Milestones' }, { id: 73, projectId: 70, name: 'Empty list' },
+        ], meta },
+        '/projects/api/v3/projects/70/tasks.json': { tasks: teamworkTasks, meta },
+      }[url.pathname];
+      if (!payload) return res.writeHead(404).end();
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+    }
+    const deckRoot = '/nextcloud/index.php/apps/deck/api/v1.0/boards';
+    if (url.pathname === deckRoot || url.pathname.startsWith(deckRoot + '/')) {
+      if (req.headers.authorization !== 'Basic ' + Buffer.from('deck-user:deck-app-password').toString('base64') ||
+          req.headers['ocs-apirequest'] !== 'true') return res.writeHead(401).end();
+      const board = { id: 7, title: 'Deck fixture' };
+      const path = url.pathname.slice(deckRoot.length);
+      const body = path === '' ? [board] : path === '/7' ? board : path === '/7/stacks'
+        ? [{ id: 12, boardId: 7, title: 'Doing', cards: [deckCard] }] : undefined;
+      if (!body) return res.writeHead(404).end();
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+      return;
+    }
     if (['/rest/api/2/project', '/api/v3/projects'].includes(url.pathname) && req.headers.authorization?.includes('import-only-fixture')) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([{ key: 'DEMO', name: 'Imported demo' }]));
       return;
@@ -370,10 +452,14 @@ test.beforeAll(async () => {
         const payload = JSON.parse(raw);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           _type: 'Form',
-          _embedded: { payload, validationErrors: {}, schema: {
+          _embedded: { payload, validationErrors: payload._links?.responsible?.href === '/api/v3/users/99'
+            ? { responsible: { message: 'User is unavailable' } } : {}, schema: {
+            assignee: { writable: true, required: false },
+            responsible: { writable: true, required: false },
             dueDate: { type: 'Date' },
             budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/10/budgets' } } },
             category: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/10/categories' } } },
+            projectPhase: { writable: true, _links: { allowedValues: [{ href: '/api/v3/project_phases/9', title: 'Delivery' }] } },
             type: { writable: true, _links: { allowedValues: [{ href: '/api/v3/types/9', title: 'Bug' }] } },
             status: { writable: true, _links: { allowedValues: [{ href: '/api/v3/statuses/6', title: 'Done' }] } },
             priority: { writable: true, _embedded: { allowedValues: [
@@ -400,6 +486,11 @@ test.beforeAll(async () => {
           ? { href: null } : { ...body._links.budget, title: 'Operations' };
         if (body._links?.category) writablePackage._links.category = body._links.category.href === null
           ? null : { ...body._links.category, title: 'Release' };
+        if (body._links?.projectPhase) writablePackage._links.projectPhase = body._links.projectPhase.href === null
+          ? { href: null } : { ...body._links.projectPhase, title: 'Delivery' };
+        for (const field of ['assignee', 'responsible']) {
+          if (body._links?.[field]) writablePackage._links[field] = body._links[field];
+        }
         if (body._links?.type) writablePackage._links.type = { ...body._links.type, title: 'Bug' };
         if (body._links?.status) writablePackage._links.status = { ...body._links.status, title: 'Done' };
         if (body._links?.priority) writablePackage._links.priority = { ...body._links.priority, title: 'High' };
@@ -457,6 +548,29 @@ test.beforeAll(async () => {
       res.end(JSON.stringify({ total: 1, _embedded: { elements: [{ id: 1, subject: 'Dates', ...date, ...links, ...openProjectScheduleFlags }] } }));
       return;
     }
+    if (url.pathname === '/rest/api/2/issue/904/editmeta') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        fields: { environment: { required: false, operations: ['set'] } },
+      }));
+      return;
+    }
+    if (url.pathname === '/rest/api/2/issue/904') {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          id: '904', key: 'ENVIRONMENT-1', fields: { environment: jiraEnvironment },
+        }));
+        return;
+      }
+      if (req.method === 'PUT') {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          jiraEnvironment = JSON.parse(body).fields.environment;
+          res.writeHead(204).end();
+        });
+        return;
+      }
+    }
     if (url.pathname === '/rest/api/2/issue/VOTERS-1/votes') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(jiraVoters));
       return;
@@ -509,7 +623,11 @@ test.beforeAll(async () => {
     if (url.pathname === '/rest/api/2/issue/901/editmeta') {
       if (writableJiraIssue?.denyStartDateEditMetadata) return res.writeHead(404).end();
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-        fields: { customfield_105: { schema: { type: 'date' }, operations: ['set'], required: false } },
+        fields: { customfield_105: { schema: { type: 'date' }, operations: ['set'], required: false },
+          ...(writableJiraIssue?.peopleEditMetadata || {}),
+          ...(writableJiraIssue?.issueTypeOptions ? { issuetype: {
+            operations: ['set'], required: true, allowedValues: writableJiraIssue.issueTypeOptions,
+          } } : {}) },
       }));
       return;
     }
@@ -530,6 +648,9 @@ test.beforeAll(async () => {
         req.on('end', () => {
           jiraWrites.push({ body: JSON.parse(raw), authorization: req.headers.authorization });
           Object.assign(writableJiraIssue.fields, jiraWrites.at(-1).body.fields);
+          const issueType = jiraWrites.at(-1).body.fields?.issuetype;
+          if (issueType) writableJiraIssue.fields.issuetype =
+            writableJiraIssue.issueTypeOptions.find(option => option.id === issueType.id);
           const edit = jiraWrites.at(-1).body.update?.timetracking?.[0]?.edit;
           for (const [field, duration] of Object.entries(edit || {})) {
             writableJiraIssue.fields.timetracking[field + 'Seconds'] = Number.parseInt(duration, 10) * 60;
@@ -642,18 +763,19 @@ test.beforeAll(async () => {
       return;
     }
     if (url.pathname === '/rest/agile/1.0/board/2/sprint') {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-        startAt: 0, isLast: true, values: [
-          { id: 32, originBoardId: 2, name: 'Unassigned future sprint', state: 'future', goal: 'Project goal' },
-          { id: 33, originBoardId: 2, name: 'Closed sprint', state: 'closed' },
-          { id: 34, originBoardId: 3, name: 'Foreign sprint', state: 'future' },
-        ],
-      }));
+      const startAt = Number(url.searchParams.get('startAt'));
+      const page = startAt === 0 ? { startAt, total: 2, isLast: false, values: [
+        { id: 33, originBoardId: 2, name: 'Closed sprint', state: 'closed' },
+        { id: 34, originBoardId: 3, name: 'Foreign sprint', state: 'future' },
+      ] } : { startAt, total: 3, isLast: true, values: [
+        { id: 32, originBoardId: 2, name: 'Unassigned future sprint', state: 'future', goal: 'Project goal' },
+      ] };
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(page));
       return;
     }
     if (url.pathname === '/rest/api/2/project/EMPTY/versions') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
-        { id: '701', name: 'Unassigned Jira release', description: 'Project notes', releaseDate: '2028-03-01' },
+        { id: '701', name: 'Unassigned Jira release', description: 'Project notes', archived: jiraProjectReleaseArchived, startDate: Date.UTC(2028, 1, 29), releaseDate: Date.UTC(2028, 2, 1) },
       ]));
       return;
     }
@@ -687,6 +809,14 @@ test.beforeAll(async () => {
       }));
       return;
     }
+    if (project === 'ENVIRONMENT') {
+      const requested = url.searchParams.get('fields')?.split(',').includes('environment');
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        startAt: 0, total: 1, issues: [{ id: '904', key: 'ENVIRONMENT-1',
+          fields: { summary: 'Environment', ...(requested ? { environment: jiraEnvironment } : {}) } }],
+      }));
+      return;
+    }
     if (project === 'LABELWRITE' && jiraLabelWriteFixture) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         startAt: 0, total: 1, issues: [{ id: '902', key: 'LABELWRITE-1',
@@ -703,6 +833,8 @@ test.beforeAll(async () => {
       ...(project === 'LABELS' && jiraLabels !== undefined ? { labels: jiraLabels } : {}),
       ...(project === 'VOTES' && jiraVoteCount !== undefined && url.searchParams.get('fields')?.split(',').includes('votes')
         ? { votes: { votes: jiraVoteCount } } : {}),
+      ...(project === 'VOTES' && jiraEnvironment !== undefined && url.searchParams.get('fields')?.split(',').includes('environment')
+        ? { environment: jiraEnvironment } : {}),
       ...(project === 'DATES' && dueDates.has('jira') ? { duedate: dueDates.get('jira') } : {}),
       ...(project === 'PREVIEW' ? { labels: ['private-label'], timespent: 0,
         attachment: [{ filename: 'private-attachment-name' }],
@@ -755,6 +887,207 @@ test.beforeAll(async () => {
   base = await listenReachable(server);
 });
 test.afterAll(async () => { await new Promise(resolve => server.close(resolve)); });
+
+test('Kanboard API import and List Sync write task text and preserve IDs when a task closes', async ({ boardPage: page, board }) => {
+  const listId = board.listIds[0];
+  const sign = { url: base + '/kanboard/jsonrpc.php', username: 'jsonrpc', token: 'kanboard-fixture' };
+  const date = '2026-12-01T10:00:00.000Z';
+  kanboardTask = { id: '42', project_id: '7', column_id: '1', title: 'Kanboard task', description: 'Original',
+    date_due: String(Date.parse(date) / 1000), is_active: '1', url: base + '/kanboard/task/42' };
+  kanboardTaskWrites = [];
+  const card = () => db.findOne('cards', { listId, syncExternalId: '42' });
+  let importedBoardId;
+  try {
+    const document = await call(page, 'apiImportFetch', 'kanboard', sign, '7', []);
+    importedBoardId = await call(page, 'importBoard', document, { membersMode: 'me' }, 'kanboard');
+    expect(db.findOne('cards', { boardId: importedBoardId, title: 'Kanboard task' })).toMatchObject({ description: 'Original\n\nSource: ' + kanboardTask.url });
+    await openSync(page, listId);
+    await page.locator('.js-list-sync-type').selectOption({ label: 'Kanboard' });
+    await page.locator('.js-list-sync-url').fill(sign.url);
+    await page.locator('.js-list-sync-username').fill(sign.username);
+    await page.locator('.js-list-sync-token').fill(sign.token);
+    await page.locator('.js-list-sync-find').click();
+    await expect(page.locator('.js-list-sync-found option')).toHaveText('Kanboard fixture');
+    await call(page, 'setListSyncSource', listId, {
+      type: 'kanboard', projectKey: '7', ...sign, fields: ['title', 'description', 'startDate', 'dueDate', 'dueComplete'], writeBack: true,
+    });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    const first = card();
+    expect(first).toMatchObject({ title: 'Kanboard task', dueAt: date, dueComplete: false });
+    db.updateOne('cards', { _id: first._id }, { $set: { title: 'Locally edited', description: 'New description' } });
+    await call(page, 'syncListNow', listId);
+    expect(kanboardTaskWrites).toEqual([{ id: 42, title: 'Locally edited', description: 'New description' }]);
+    expect(card().description).toBe('New description\n\nSource: ' + kanboardTask.url);
+    await call(page, 'syncListNow', listId);
+    expect(kanboardTaskWrites).toHaveLength(1);
+    Object.assign(kanboardTask, { title: 'Closed task', date_due: '0', is_active: '0' });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    expect(card()).toMatchObject({ _id: first._id, title: 'Closed task', dueComplete: true });
+    expect(card().dueAt ?? null).toBeNull();
+  } finally {
+    kanboardTask = undefined;
+    kanboardTaskWrites = undefined;
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Nextcloud Deck API import and List Sync use the selected board and stable card IDs', async ({ boardPage: page, board }) => {
+  const listId = board.listIds[0];
+  const url = base + '/nextcloud';
+  const sign = { url, username: 'deck-user', token: 'deck-app-password' };
+  deckCard = { id: 42, stackId: 12, title: 'Deck task', description: 'Original',
+    duedate: '2026-12-01T10:00:00+02:00', done: true };
+  const card = () => db.findOne('cards', { listId, syncExternalId: '42' });
+  let importedBoardId;
+  try {
+    const document = await call(page, 'apiImportFetch', 'deck', sign, '7', []);
+    expect(document).toMatchObject({
+      id: 7, stacks: [{ cards: [expect.objectContaining({ id: 42 })] }],
+    });
+    importedBoardId = await call(page, 'importBoard', document, { membersMode: 'me' }, 'deck');
+    expect(db.findOne('cards', { boardId: importedBoardId, title: 'Deck task' })).toMatchObject({ description: 'Original' });
+    await openSync(page, listId);
+    await page.locator('.js-list-sync-type').selectOption({ label: 'Nextcloud Deck' });
+    await page.locator('.js-list-sync-url').fill(url);
+    await page.locator('.js-list-sync-username').fill(sign.username);
+    await page.locator('.js-list-sync-token').fill(sign.token);
+    await page.locator('.js-list-sync-find').click();
+    await expect(page.locator('.js-list-sync-found option')).toHaveText('Deck fixture');
+    await call(page, 'setListSyncSource', listId, {
+      type: 'deck', projectKey: '7', ...sign, fields: ['title', 'description', 'dueDate', 'dueComplete'],
+    });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    const first = card();
+    expect(first).toMatchObject({ title: 'Deck task', description: 'Original', dueAt: '2026-12-01T08:00:00.000Z', dueComplete: true });
+    Object.assign(deckCard, { title: 'Changed task', duedate: null, done: false });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    expect(card()).toMatchObject({ _id: first._id, title: 'Changed task', dueComplete: false });
+    expect(card().dueAt ?? null).toBeNull();
+  } finally {
+    deckCard = undefined;
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Teamwork API imports a project and List Sync updates its stable task ID', async ({ boardPage: page, board }) => {
+  const listId = board.listIds[0];
+  const sign = { url: base, token: 'teamwork-key' };
+  teamworkTasks = [{ id: 72, projectId: 70, tasklistId: 71, name: 'Teamwork task',
+    description: 'Original', startDate: '2026-12-01', dueDate: '2026-12-04', status: 'active' }];
+  const card = () => db.findOne('cards', { listId, syncExternalId: '72' });
+  let importedBoardId;
+  try {
+    expect(await call(page, 'apiImportList', 'teamworkapi', sign)).toEqual([{ id: '70', name: 'Teamwork fixture' }]);
+    const [result] = await call(page, 'apiImportProjects', 'teamworkapi', sign, ['70'], [], 'me');
+    expect(result).toMatchObject({ ok: true, boardId: expect.any(String) });
+    importedBoardId = result.boardId;
+    expect(db.findOne('cards', { boardId: importedBoardId, title: 'Teamwork task' })).toMatchObject({ description: 'Original' });
+    expect(db.findOne('lists', { boardId: importedBoardId, title: 'Empty list' })).toBeTruthy();
+    await openSync(page, listId);
+    await page.locator('.js-list-sync-type').selectOption({ label: 'Teamwork' });
+    await page.locator('.js-list-sync-url').fill(sign.url);
+    await page.locator('.js-list-sync-token').fill(sign.token);
+    await page.locator('.js-list-sync-find').click();
+    await expect(page.locator('.js-list-sync-found option')).toHaveText('Teamwork fixture');
+    await call(page, 'setListSyncSource', listId, { type: 'teamworkapi', projectKey: '70', ...sign,
+      fields: ['title', 'description', 'startDate', 'dueDate', 'dueComplete'] });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    const first = card();
+    expect(first).toMatchObject({ title: 'Teamwork task', description: 'Original', dueComplete: false,
+      startAt: '2026-12-01T00:00:00.000Z', dueAt: '2026-12-04T00:00:00.000Z' });
+    Object.assign(teamworkTasks[0], { name: 'Updated task', dueDate: null, status: 'completed' });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
+    expect(card()).toMatchObject({ _id: first._id, title: 'Updated task', dueComplete: true });
+    expect(card().dueAt ?? null).toBeNull();
+  } finally {
+    teamworkTasks = undefined;
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Teamwork List Sync writes back a task title and completes or reopens the same task', async ({ boardPage: page, board }) => {
+  const listId = board.listIds[0];
+  const sign = { url: base, token: 'teamwork-key' };
+  teamworkTasks = [{ id: 72, projectId: 70, tasklistId: 71, name: 'Teamwork task',
+    description: 'Original', status: 'active' }];
+  teamworkWrites = [];
+  const card = () => db.findOne('cards', { listId, syncExternalId: '72' });
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'teamworkapi', projectKey: '70', ...sign,
+      fields: ['title', 'dueComplete'], writeBack: true });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    const first = card();
+    db.updateOne('cards', { _id: first._id }, { $set: { title: 'Edited title', dueComplete: true } });
+    await call(page, 'syncListNow', listId);
+    expect(teamworkWrites, db.findOne('lists', { _id: listId })?.syncWriteBackError).toEqual([
+      { method: 'PATCH', path: '/projects/api/v3/tasks/72.json', body: { task: { name: 'Edited title' } } },
+      { method: 'PUT', path: '/tasks/72/complete.json' },
+    ]);
+    expect(card().syncLastSource).toMatchObject({ title: 'Edited title', dueComplete: true });
+    db.updateOne('cards', { _id: first._id }, { $set: { dueComplete: false } });
+    await call(page, 'syncListNow', listId);
+    expect(teamworkWrites.at(-1)).toEqual({ method: 'PUT', path: '/tasks/72/uncomplete.json' });
+    expect(card().syncLastSource.dueComplete).toBe(false);
+    await call(page, 'syncListNow', listId);
+    expect(teamworkWrites).toHaveLength(3);
+  } finally {
+    teamworkTasks = undefined;
+    teamworkWrites = undefined;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Teamwork List Sync moves and detaches subtasks by stable parent task ID', async ({ boardPage: page, board }) => {
+  const listId = board.listIds[0];
+  const sign = { url: base, token: 'teamwork-key' };
+  const task = { id: 72, projectId: 70, tasklistId: 71, name: 'Child task', parentTaskId: 73 };
+  teamworkTasks = [task,
+    { id: 73, projectId: 70, tasklistId: 71, name: 'First parent' },
+    { id: 74, projectId: 70, tasklistId: 71, name: 'Second parent' }];
+  const card = id => db.findOne('cards', { listId, syncExternalId: String(id) });
+  try {
+    await call(page, 'setListSyncSource', listId, { type: 'teamworkapi', projectKey: '70', ...sign,
+      fields: ['title', 'subtasks'] });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="subtasks"] .materialCheckBox')).toHaveClass(/is-checked/);
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 3, subtasksUpdated: 1 });
+    const childId = card(72)._id;
+    const firstParent = card(73)._id;
+    const secondParent = card(74)._id;
+    expect(card(72).parentIds).toEqual([firstParent]);
+
+    delete task.parentTaskId;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ subtasksUpdated: 0 });
+    expect(card(72).parentIds).toEqual([firstParent]);
+
+    task.parentTaskId = 74;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 0, subtasksUpdated: 1 });
+    expect(card(72)).toMatchObject({ _id: childId, parentIds: [secondParent] });
+
+    task.parentTaskId = 0;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ subtasksUpdated: 1 });
+    expect(card(72)).toMatchObject({ _id: childId, parentIds: [] });
+  } finally {
+    teamworkTasks = undefined;
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Basecamp List Sync offers project lookup and validates the account address', async ({ boardPage: page, board }) => {
+  await openSync(page, board.listIds[0]);
+  await page.locator('.js-list-sync-type').selectOption({ label: 'Basecamp' });
+  const url = page.locator('.js-list-sync-url');
+  await expect(url).toHaveAttribute('placeholder', 'https://3.basecampapi.com/123456');
+  for (const field of ['title', 'description', 'startDate', 'dueDate']) {
+    await expect(page.locator('[data-field="' + field + '"]')).toBeVisible();
+  }
+  await url.fill('https://3.basecampapi.com.invalid/123456');
+  await page.locator('.js-list-sync-find').click();
+  await expect(page.locator('.js-list-sync-find-message')).toContainText('Basecamp account ID');
+});
 
 test('concurrent Sync runs create one card, and a moved card blocks replacement in the popup', async ({ page, browser, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
@@ -1404,15 +1737,21 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
     await call(page, 'syncListNow', listId);
     expect(jiraWrites[2].body).toEqual({ fields: { description: panel.replace('Original note', '*Edited* note') } });
     const compactMacros = '{quote}\n{panel:title=Compact|borderStyle=dashed} Original compact note {panel}\n\n' +
+      'bq. Original nested note\n\n' +
       '{color:teal}\nOriginal checklist\n\n{color:red}\n* First item\n* Second item\n{color}\n\nOriginal ending\n{color}\n\n' +
       '{color:teal}Original outer {color:#b0d}*inner*{color} and outer{color}.\n\n' +
       '{code:js|title=Sample}const ready = true;{code}\n\n{noformat}  [keep]  {noformat}\n{quote}\n\n' +
+      '{color:teal}\n{panel:title=Context}\n{quote}\nOriginal color-wrapped quote\n{quote}\n{panel}\n{color}\n\n' +
+      '{panel:title=Follow-up}\n{quote}Original first line\nOriginal second line\n{quote}\n{panel}\n\n' +
       '{quote} Original quote {quote}\n\nSee [#build] and [Open the *Guide* for _details_|JIRAWB-2#résumé].\n\nUse [https://example.org/runbook_(production)] or [mailto:reviewer@example.org?subject=Review].\n\n{anchor:build}Checkpoint.';
     writableJiraIssue.fields.description = compactMacros;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     const compactCard = db.findOne('cards', { _id: card._id });
+    expect(compactCard.description).toContain('<!-- jira-color-block:teal -->\n\n<!-- jira-panel:title%3DContext -->');
     expect(compactCard.description).toContain('<!-- jira-panel-inline:');
+    expect(compactCard.description).toContain('> > Original nested note');
     expect(compactCard.description).toContain('> <!-- jira-quote:inline:%20:%20 -->');
+    expect(compactCard.description).toContain('> <!-- jira-quote:multiline:adjacent:newline -->');
     expect(compactCard.description).toContain('jira-compact:code:js%7Ctitle%3DSample');
     expect(compactCard.description).toContain('jira-compact:noformat:');
     expect(compactCard.description).toContain('<!-- jira-color-block:teal -->');
@@ -1546,6 +1885,79 @@ test('Jira List Sync writes only the selected mapped time estimate', async ({ pa
   }
 });
 
+test('OpenProject List Sync mirrors allocated time and backlog position', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  const fieldId = db.uid('openproject-allocated-time');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'number', name: 'Allocated time (hours)' });
+  const positionFieldId = db.uid('openproject-backlog-position');
+  db.insertOne('customFields', { _id: positionFieldId, boardIds: [board.boardId], type: 'number', name: 'OpenProject backlog position' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  writablePackage = { id: 41, subject: 'Allocated work', allocatedTime: 'PT15M', position: 137 };
+  const card = () => db.findOne('cards', { listId, syncExternalId: '41' });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, {
+      type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture', fields: ['title', 'allocatedTime', 'position'],
+    });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="allocatedTime"] .materialCheckBox')).toHaveClass(/is-checked/);
+    await expect(page.locator('[data-field="position"] .materialCheckBox')).toHaveClass(/is-checked/);
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    expect(card().customFields).toContainEqual({ _id: fieldId, value: 0.25 });
+    expect(card().customFields).toContainEqual({ _id: positionFieldId, value: 137 });
+    const sort = card().sort;
+    delete writablePackage.position;
+    delete writablePackage.allocatedTime;
+    await call(page, 'syncListNow', listId);
+    expect(card().customFields).toContainEqual({ _id: fieldId, value: 0.25 });
+    expect(card().customFields).toContainEqual({ _id: positionFieldId, value: 137 });
+    writablePackage.position = null;
+    writablePackage.allocatedTime = null;
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(card().customFields.some(field => [fieldId, positionFieldId].includes(field._id))).toBe(false);
+    expect(card().sort).toBe(sort);
+  } finally {
+    writablePackage = undefined;
+    db.deleteMany('customFields', { _id: { $in: [fieldId, positionFieldId] } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject List Sync mirrors the source author name', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  const fieldId = db.uid('openproject-author');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'OpenProject author name' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
+  const href = '/api/v3/users/23';
+  writablePackage = { id: 41, subject: 'Authored work', _links: { author: { href, title: 'Source Author' } } };
+  const authorField = () => db.findOne('cards', { listId, syncExternalId: '41' })?.customFields?.find(field => field._id === fieldId);
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, {
+      type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture', fields: ['title', 'author'],
+    });
+    await openSync(page, listId);
+    await expect(page.locator('[data-field="author"] .materialCheckBox')).toHaveClass(/is-checked/);
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
+    expect(authorField()?.value).toBe('Source Author');
+    writablePackage._links.author = { href };
+    await call(page, 'syncListNow', listId);
+    expect(authorField()?.value).toBe('Source Author');
+    writablePackage._links.author = { href, title: 'Renamed Author' };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(authorField()?.value).toBe('Renamed Author');
+    writablePackage._links.author = { href: null };
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1, durable: true });
+    expect(authorField()).toBeUndefined();
+  } finally {
+    writablePackage = undefined;
+    db.deleteOne('customFields', { _id: fieldId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
 test('OpenProject List Sync writes progress only when the work package schema permits it', async ({ page, user, board }) => {
   const listId = db.findOne('lists', { boardId: board.boardId })._id;
   const fieldId = db.uid('op-progress');
@@ -1579,7 +1991,7 @@ test('OpenProject List Sync writes progress only when the work package schema pe
   }
 });
 
-test('OpenProject List Sync writes selected text, dates, estimates and scheduling back using the work package version', async ({ page, user, board }) => {
+test('OpenProject List Sync writes selected text, dates, estimates and scheduling back using the work package version with durable Sync', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   const fields = ['Estimated time (hours)', 'Remaining time (hours)', 'Story points'].map((name, index) => ({
     _id: `${listId}-estimate-${index}`, boardIds: [board.boardId], type: 'number', name,
@@ -1587,6 +1999,7 @@ test('OpenProject List Sync writes selected text, dates, estimates and schedulin
   fields.push({ _id: `${listId}-manual`, boardIds: [board.boardId], type: 'checkbox', name: 'OpenProject manual scheduling' });
   fields.push({ _id: `${listId}-days`, boardIds: [board.boardId], type: 'checkbox', name: 'OpenProject allow non-working days' });
   fields.push({ _id: `${listId}-duration`, boardIds: [board.boardId], type: 'text', name: 'OpenProject scheduled duration' });
+  db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
   fields.forEach(field => db.insertOne('customFields', field));
   writablePackage = { duration: 'P1D', scheduleManually: true, ignoreNonWorkingDays: true, storyPoints: 5, estimatedTime: 'PT2H', remainingTime: 'PT1H', id: 41, subject: 'First title', description: { raw: 'Original body' }, lockVersion: 7, startDate: '2028-02-29', dueDate: '2028-03-01' };
   openProjectWrites = [];
@@ -1599,7 +2012,7 @@ test('OpenProject List Sync writes selected text, dates, estimates and schedulin
   await openSync(page, listId);
   await expect(page.locator('[data-operation="writeBack"]')).toContainText('WeKan → OpenProject');
   try {
-    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1, durable: true });
     const card = db.findOne('cards', { listId, syncExternalId: '41' });
     db.updateOne('cards', { _id: card._id }, { $set: { title: 'Edited title', description: '', dueAt: new Date('2028-03-04T19:00:00Z'), customFields: [{ _id: fields[0]._id, value: 1.5 }, { _id: fields[3]._id, value: false }, { _id: fields[4]._id, value: false }, { _id: fields[5]._id, value: 'P2D' }] }, $unset: { startAt: '' } });
     const result = await call(page, 'syncListNow', listId);
@@ -2318,6 +2731,17 @@ test('Jira List Sync displays history and retains the last complete snapshot', a
     jiraHistoryFixture = { startAt: 0, total: 2, histories: [] };
     await call(page, 'syncListNow', listId);
     expect(card().jiraIssueHistory).toHaveLength(1);
+    const lastComplete = card().jiraIssueHistory;
+    jiraHistoryFixture = { startAt: 0, total: 2, histories: [
+      { ...event, author: { displayName: 'Wrong author' } },
+      { ...event, id: Number(event.id) },
+    ] };
+    const { preview } = await call(page, 'previewListSync', listId);
+    expect(preview.coverage.source.rows).toContainEqual({
+      path: '/issues/*/changelog', target: 'jiraHistory', reason: 'unmapped', count: 1,
+    });
+    await call(page, 'syncListNow', listId);
+    expect(card().jiraIssueHistory).toEqual(lastComplete);
     await page.evaluate(() => Popup.close());
     await navigateInApp(page, `/b/${board.boardId}/${board.slug}/${card()._id}`);
     const history = page.locator('.jira-source-history');
@@ -2333,33 +2757,202 @@ test('Jira List Sync displays history and retains the last complete snapshot', a
   }
 });
 
-test('Jira List Sync mirrors vote counts and leaves the card vote intact', async ({ page, user, board }) => {
+test('Jira List Sync mirrors Environment and vote counts and leaves the card vote intact', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   const fieldId = db.uid('jira-votes');
+  const environmentId = db.uid('jira-environment');
+  db.insertOne('customFields', { _id: environmentId, boardIds: [board.boardId], type: 'text', name: 'Jira environment' });
   db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'number', name: 'Jira votes' });
   const card = () => db.findOne('cards', { listId, syncExternalId: 'SAME-1' });
   try {
     await loginWithToken(page, user.id, user.token);
     await openBoard(page, board.boardId, board.slug);
     await call(page, 'setListSyncSource', listId, { type: 'jira', url: base, projectKey: 'VOTES', token: 'fixture',
-      fields: ['title', 'jiraVotes'] });
+      fields: ['title', 'jiraVotes', 'jiraEnvironment'] });
     await openSync(page, listId);
     await expect(page.locator('[data-field="jiraVotes"] .materialCheckBox')).toHaveClass(/is-checked/);
+    await expect(page.locator('[data-field="jiraEnvironment"] .materialCheckBox')).toHaveClass(/is-checked/);
+    jiraEnvironment = '*Staging*';
     jiraVoteCount = 3;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
     expect(card().customFields).toContainEqual({ _id: fieldId, value: 3 });
+    expect(card().customFields).toContainEqual({ _id: environmentId, value: '**Staging**' });
     const vote = { question: 'Local vote', positive: [user.id], public: false };
     db.updateOne('cards', { _id: card()._id }, { $set: { vote } });
+    jiraEnvironment = null;
     jiraVoteCount = 0;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     expect(card().customFields).toContainEqual({ _id: fieldId, value: 0 });
+    expect(card().customFields.some(field => field._id === environmentId)).toBe(false);
     expect(card().vote).toEqual(vote);
     jiraVoteCount = undefined;
     await call(page, 'syncListNow', listId);
     expect(card().customFields).toContainEqual({ _id: fieldId, value: 0 });
   } finally {
     jiraVoteCount = undefined;
+    jiraEnvironment = undefined;
+    db.deleteMany('customFields', { _id: { $in: [fieldId, environmentId] } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Jira List Sync writes and clears Environment from the mapped text field', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  const fieldId = db.uid('jira-write-environment');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'Jira environment' });
+  const card = () => db.findOne('cards', { listId, syncExternalId: 'ENVIRONMENT-1' });
+  jiraEnvironment = '*Staging*';
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'jira', url: base, projectKey: 'ENVIRONMENT',
+      token: 'fixture', fields: ['title', 'jiraEnvironment'], writeBack: true });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(card().customFields).toContainEqual({ _id: fieldId, value: '**Staging**' });
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [{ _id: fieldId, value: '**Production**' }] } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraEnvironment).toBe('*Production*');
+    expect(card().syncLastSource.jiraEnvironment).toBe('**Production**');
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [] } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraEnvironment).toBeNull();
+    expect(card().customFields).toEqual([]);
+  } finally {
+    jiraEnvironment = undefined;
     db.deleteMany('customFields', { _id: fieldId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Jira List Sync mirrors a resolution and timestamp and clears both when Jira reopens the issue', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  const fieldId = db.uid('jira-resolution');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'Jira resolution' });
+  const timestampFieldId = db.uid('jira-resolution-timestamp');
+  db.insertOne('customFields', { _id: timestampFieldId, boardIds: [board.boardId], type: 'text', name: 'Jira resolution timestamp' });
+  const timestamp = '2028-02-29T13:14:15.123+0530';
+  const card = () => db.findOne('cards', { listId, syncExternalId: 'JIRAWB-1' });
+  const resolution = () => card().customFields?.find(field => field._id === fieldId)?.value;
+  const resolvedAt = () => card().customFields?.find(field => field._id === timestampFieldId)?.value;
+  writableJiraIssue = { id: '901', key: 'JIRAWB-1', fields: { summary: 'Resolved issue', resolution: { name: 'Fixed' }, resolutiondate: timestamp } };
+  jiraWrites = [];
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'jira', url: base, projectKey: 'JIRAWB',
+      token: 'fixture', fields: ['title', 'jiraResolution', 'jiraResolutionTimestamp'], writeBack: true });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(resolution()).toBe('Fixed');
+    expect(resolvedAt()).toBe(timestamp);
+    delete writableJiraIssue.fields.resolution;
+    delete writableJiraIssue.fields.resolutiondate;
+    await call(page, 'syncListNow', listId);
+    expect(resolution()).toBe('Fixed');
+    expect(resolvedAt()).toBe(timestamp);
+    writableJiraIssue.fields.resolution = { name: 'Duplicate' };
+    const later = '2028-03-01T04:05:06.789Z';
+    writableJiraIssue.fields.resolutiondate = later;
+    await call(page, 'syncListNow', listId);
+    expect(resolution()).toBe('Duplicate');
+    expect(resolvedAt()).toBe(later);
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [{ _id: fieldId, value: 'Local edit' }, { _id: timestampFieldId, value: timestamp }] } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites).toEqual([]);
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [{ _id: fieldId, value: 'Duplicate' }, { _id: timestampFieldId, value: later }] } });
+    writableJiraIssue.fields.resolution = null;
+    writableJiraIssue.fields.resolutiondate = null;
+    await call(page, 'syncListNow', listId);
+    expect(resolution()).toBeUndefined();
+    expect(resolvedAt()).toBeUndefined();
+  } finally {
+    writableJiraIssue = undefined;
+    db.deleteMany('customFields', { _id: { $in: [fieldId, timestampFieldId] } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Jira List Sync writes only permitted edits to the mapped issue type', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  const fieldId = db.uid('jira-write-issue-type');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'Jira issue type' });
+  const card = () => db.findOne('cards', { listId, syncExternalId: 'JIRAWB-1' });
+  const task = { id: '10', name: 'Task', subtask: false };
+  const bug = { id: '11', name: 'Bug', subtask: false };
+  const subtask = { id: '12', name: 'Subtask', subtask: true };
+  writableJiraIssue = { id: '901', key: 'JIRAWB-1', fields: { summary: 'Typed issue', issuetype: task },
+    issueTypeOptions: [task, bug, subtask] };
+  jiraWrites = [];
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'jira', url: base, projectKey: 'JIRAWB',
+      token: 'fixture', fields: ['title', 'jiraIssueType'], writeBack: true });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(card().customFields).toContainEqual({ _id: fieldId, value: 'Task' });
+    expect(card().syncLastSource.jiraIssueType).toBe('Task');
+    const setType = value => db.updateOne('cards', { _id: card()._id },
+      { $set: { customFields: value ? [{ _id: fieldId, value }] : [] } });
+    setType('Bug');
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites.map(write => write.body), db.findOne('lists', { _id: listId })?.syncWriteBackError)
+      .toEqual([{ fields: { issuetype: { id: '11' } } }]);
+    expect(card().syncLastSource.jiraIssueType).toBe('Bug');
+    for (const invalid of ['Subtask', 'Unknown', '']) {
+      setType(invalid);
+      await call(page, 'syncListNow', listId);
+      expect(jiraWrites).toHaveLength(1);
+      expect(writableJiraIssue.fields.issuetype).toEqual(bug);
+      expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('did not allow 1 issue type edit');
+    }
+  } finally {
+    writableJiraIssue = undefined;
+    jiraWrites = undefined;
+    db.deleteMany('customFields', { _id: fieldId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('Jira List Sync writes mapped assignees and reporters and honors clear permissions', async ({ page, user, board }) => {
+  const listId = db.find('lists', { boardId: board.boardId })[0]._id;
+  const assigneeId = db.uid('jira-write-assignee');
+  const reporterId = db.uid('jira-write-reporter');
+  for (const [_id, role] of [[assigneeId, 'assignee'], [reporterId, 'reporter']]) {
+    db.insertOne('customFields', { _id, boardIds: [board.boardId], type: 'text', name: 'Jira ' + role });
+  }
+  writableJiraIssue = { id: '901', key: 'JIRAWB-1', peopleEditMetadata: {
+    assignee: { operations: ['set'], required: false },
+    reporter: { operations: ['set'], required: true },
+  }, fields: { summary: 'Assigned issue', assignee: { name: 'old-dev', displayName: 'Old Developer' },
+    reporter: { name: 'old-reporter', displayName: 'Old Reporter' } } };
+  jiraWrites = [];
+  const card = () => db.findOne('cards', { listId, syncExternalId: 'JIRAWB-1' });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'jira', url: base, projectKey: 'JIRAWB',
+      token: 'fixture', fields: ['title', 'jiraAssignee', 'jiraReporter'], writeBack: true });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(card().syncLastSource).toMatchObject({ jiraAssignee: 'old-dev', jiraReporter: 'old-reporter' });
+    expect(card().customFields).toEqual(expect.arrayContaining([
+      { _id: assigneeId, value: 'old-dev' }, { _id: reporterId, value: 'old-reporter' },
+    ]));
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [
+      { _id: assigneeId, value: 'dev' }, { _id: reporterId, value: 'reporter' },
+    ] } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites.map(write => write.body), db.findOne('lists', { _id: listId })?.syncWriteBackError)
+      .toEqual([{ fields: { assignee: { name: 'dev' }, reporter: { name: 'reporter' } } }]);
+    expect(card().syncLastSource).toMatchObject({ jiraAssignee: 'dev', jiraReporter: 'reporter' });
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [] } });
+    await call(page, 'syncListNow', listId);
+    expect(jiraWrites.map(write => write.body)).toHaveLength(2);
+    expect(jiraWrites[1].body).toEqual({ fields: { assignee: null } });
+    expect(writableJiraIssue.fields.reporter).toEqual({ name: 'reporter' });
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('did not allow 1 assignee or reporter edit');
+  } finally {
+    writableJiraIssue = undefined;
+    jiraWrites = undefined;
+    db.deleteMany('customFields', { _id: { $in: [assigneeId, reporterId] } });
     db.deleteMany('listSyncCredentials', { listId });
   }
 });
@@ -3470,11 +4063,32 @@ test('Jira project sprints and releases sync without issue assignments on an unf
     expect(sprints).toMatchObject([{ name: 'Unassigned future sprint', goal: 'Project goal',
       state: 'planned', provenance: { system: 'jira', recordId: '32' } }]);
     expect(releases).toMatchObject([{ name: 'Unassigned Jira release', notes: 'Project notes',
-      plannedEnd: '2028-03-01T00:00:00.000Z', provenance: { system: 'jira', recordId: '701' } }]);
+      plannedStart: '2028-02-29T00:00:00.000Z', plannedEnd: '2028-03-01T00:00:00.000Z',
+      provenance: { system: 'jira', recordId: '701', jiraArchived: true } }]);
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 0 });
     expect(db.find('scrumReleases', { boardId: board.boardId }).map(row => row._id)).toEqual([releases[0]._id]);
     expect(db.find('scrumSprints', { boardId: board.boardId }).map(row => row._id)).toEqual([sprints[0]._id]);
+    jiraProjectReleaseArchived = false;
+    await openSync(page, listId);
+    await page.locator('.js-list-sync-preview').click();
+    await expect(page.locator('.sync-preview-release-archive')).toContainText('Unassigned Jira release');
+    await expect(page.locator('.sync-preview-release-archive')).toContainText(/Archived:\s*No/);
+    expect(db.findOne('scrumReleases', { _id: releases[0]._id }).provenance.jiraArchived).toBe(true);
+    await call(page, 'syncListNow', listId);
+    const unarchived = db.findOne('scrumReleases', { _id: releases[0]._id });
+    expect(unarchived).toMatchObject({ name: releases[0].name, state: releases[0].state,
+      revision: releases[0].revision + 1, provenance: { jiraArchived: false } });
+    jiraProjectReleaseArchived = undefined;
+    await call(page, 'syncListNow', listId);
+    expect(db.findOne('scrumReleases', { _id: releases[0]._id }).revision).toBe(unarchived.revision);
+    jiraProjectReleaseArchived = true;
+    await call(page, 'syncListNow', listId);
+    await page.reload();
+    await page.locator('.js-toggle-board-view').first().click();
+    await page.locator('.pop-over .js-open-sprints-view').click();
+    await expect(page.locator('.scrum-view h4', { hasText: 'Unassigned Jira release' })).toContainText('Archived');
   } finally {
+    jiraProjectReleaseArchived = true;
     db.deleteMany('scrumReleases', { boardId: board.boardId });
     db.deleteMany('scrumSprints', { boardId: board.boardId });
     db.deleteMany('listSyncCredentials', { listId });
@@ -3604,6 +4218,89 @@ test('OpenProject catalog Sync keeps same-named source releases separate', async
   }
 });
 
+
+test('OpenProject List Sync writes and clears the mapped project phase', async ({ page, request, user, board }) => {
+  const listId = board.listIds[0];
+  const fieldId = db.uid('openproject-project-phase');
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'OpenProject project phase' });
+  writablePackage = { id: 41, subject: 'Phase', lockVersion: 7,
+    _links: { projectPhase: { href: '/api/v3/project_phases/8', title: 'Planning' } } };
+  openProjectWrites = [];
+  raceOpenProject = false;
+  const card = () => db.findOne('cards', { listId, syncExternalId: '41' });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, {
+      type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture', fields: ['title', 'projectPhase'], writeBack: true,
+    });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    expect(card().customFields).toContainEqual({ _id: fieldId, value: 'Planning' });
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [{ _id: fieldId, value: 'Delivery' }] } });
+    await call(page, 'syncListNow', listId);
+    expect(openProjectWrites[0]?.body).toEqual({ lockVersion: 7, _links: { projectPhase: { href: '/api/v3/project_phases/9' } } });
+    expect(card().syncLastSource.projectPhase).toBe('Delivery');
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [] } });
+    await call(page, 'syncListNow', listId);
+    expect(openProjectWrites[1]?.body).toEqual({ lockVersion: 8, _links: { projectPhase: { href: null } } });
+    expect(card().syncLastSource.projectPhase).toBeNull();
+
+    const label = { _id: db.uid('stale-phase-label'), name: 'OpenProject phase: Planning', color: 'blue' };
+    db.updateOne('boards', { _id: board.boardId }, { $push: { labels: label } });
+    db.updateOne('cards', { _id: card()._id }, { $set: { labelIds: [label._id] } });
+    const output = await request.get('/api/boards/' + board.boardId + '/export/openproject?authToken=' + encodeURIComponent(user.token));
+    expect(output.ok()).toBe(true);
+    const item = (await output.json())._embedded.elements.find(row => row.subject === 'Phase');
+    expect(item._links.projectPhase).toEqual({ href: null });
+  } finally {
+    writablePackage = undefined;
+    db.deleteOne('customFields', { _id: fieldId });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject List Sync writes mapped assignee and responsible references confirmed by the form', async ({ page, user, board }) => {
+  const listId = board.listIds[0];
+  const assignee = db.uid('op-assignee');
+  const responsible = db.uid('op-responsible');
+  for (const [_id, role] of [[assignee, 'assignee'], [responsible, 'responsible']]) {
+    db.insertOne('customFields', { _id, boardIds: [board.boardId], type: 'text', name: 'OpenProject ' + role + ' reference' });
+  }
+  writablePackage = { id: 41, lockVersion: 7, subject: 'Assigned work',
+    _links: { assignee: { href: '/api/v3/users/1' }, responsible: { href: '/api/v3/users/2' } } };
+  openProjectWrites = [];
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, {
+      type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture',
+      fields: ['title', 'assignee', 'responsible'], writeBack: true,
+    });
+    expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
+    const card = () => db.findOne('cards', { listId, syncExternalId: '41' });
+    expect(card().syncLastSource).toMatchObject({ assignee: '/api/v3/users/1', responsible: '/api/v3/users/2' });
+    expect(card().customFields).toEqual(expect.arrayContaining([
+      { _id: assignee, value: '/api/v3/users/1' }, { _id: responsible, value: '/api/v3/users/2' },
+    ]));
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [
+      { _id: assignee, value: '/api/v3/groups/3' }, { _id: responsible, value: '/api/v3/users/99' },
+    ] } });
+    await call(page, 'syncListNow', listId);
+    expect(openProjectWrites.map(write => write.body), db.findOne('lists', { _id: listId })?.syncWriteBackError)
+      .toEqual([{ lockVersion: 7, _links: { assignee: { href: '/api/v3/groups/3' } } }]);
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('did not allow this responsible assignment');
+    db.updateOne('cards', { _id: card()._id }, { $set: { customFields: [{ _id: responsible, value: '/api/v3/users/4' }] } });
+    await call(page, 'syncListNow', listId);
+    expect(openProjectWrites[1]?.body).toEqual({ lockVersion: 8,
+      _links: { assignee: { href: null }, responsible: { href: '/api/v3/users/4' } } });
+    expect(card().syncLastSource).toMatchObject({ assignee: null, responsible: '/api/v3/users/4' });
+  } finally {
+    writablePackage = undefined;
+    openProjectWrites = undefined;
+    db.deleteMany('customFields', { _id: { $in: [assignee, responsible] } });
+    db.deleteMany('listSyncCredentials', { listId });
+  }
+});
 
 test('OpenProject List Sync writes only allowed work package status, priority, type, budget and category values', async ({ page, user, board }) => {
   const listId = board.listIds[0];

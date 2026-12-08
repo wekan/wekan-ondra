@@ -1,4 +1,5 @@
-import { OPENPROJECT_ROLLUP_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS } from '/models/lib/openProjectDurations';
+import { JIRA_SYNC_TEXT_FIELDS } from '/models/lib/jiraSyncTextFields';
+import { OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_BACKLOG_POSITION_FIELD, OPENPROJECT_TEXT_FIELDS } from '/models/lib/openProjectDurations';
 import { JIRA_VOTES_FIELD } from '/models/lib/jiraVotes';
 import { titlesFromComposer } from '/client/components/forms/multilineTitleChoice';
 import { relativePosition } from '/models/lib/relativePosition';
@@ -44,7 +45,7 @@ import {
 // methods validate `type` against, reused here so the picker can never offer
 // a source the backend would reject.
 // The services WeKan imports from through their API, as Sync sources.
-import { SYNC_CAPABLE_SOURCES, listSyncProvider, listSyncFields, API_SYNC_SOURCES, apiSyncFixedUrl } from '/models/lib/apiSyncSources';
+import { SYNC_CAPABLE_SOURCES, listSyncProvider, listSyncFields, API_SYNC_SOURCES, apiSyncFixedUrl, basecampSyncAccount } from '/models/lib/apiSyncSources';
 const { ISSUE_DETAIL_SOURCES } = require('/models/lib/listSyncIssueDetails');
 import { fromNow } from '/imports/lib/dateUtils';
 
@@ -941,9 +942,10 @@ const syncFieldLabel = field => ({ notionPeople: 'members', taskOrder: 'sort', t
   // Scrum planning (models/lib/listSyncPlanning.js); `scrum` is how a preview
   // names a card whose planning changes.
   sprint: 'sync-planning-sprint', releases: 'sync-planning-releases', scrum: 'sync-planning-fields' })[field] || field;
-const openProjectDerivedNames = { ...OPENPROJECT_ROLLUP_NAMES, ...OPENPROJECT_DERIVED_DATES, ...OPENPROJECT_BOOLEAN_FIELDS, ...Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS).map(([field, { name }]) => [field, name])), openProjectMilestone: OPENPROJECT_MILESTONE_FIELD };
+const openProjectDerivedNames = { ...OPENPROJECT_READ_ONLY_WORK_NAMES, ...OPENPROJECT_DERIVED_DATES, ...OPENPROJECT_BOOLEAN_FIELDS, ...Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS).map(([field, { name }]) => [field, name])), openProjectMilestone: OPENPROJECT_MILESTONE_FIELD, position: OPENPROJECT_BACKLOG_POSITION_FIELD };
 function syncFieldText(field) {
   if (field === 'reminderDate') return 'Microsoft To Do · Reminder';
+  if (Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field)) return JIRA_SYNC_TEXT_FIELDS[field].name;
   if (field === 'jiraVotes') return JIRA_VOTES_FIELD;
   if (field === 'jiraHistory') return `Jira · ${TAPi18n.__('history')}`;
   if (field === 'jiraVoterIdentities') return `Jira · ${TAPi18n.__('vote-public')}`;
@@ -1143,6 +1145,10 @@ Template.listSyncPopup.helpers({
   isApiSyncType() {
     return supportsProjectLookup(Template.instance().selectedSyncType.get());
   },
+  syncUrlPlaceholder() {
+    return Template.instance().selectedSyncType.get() === 'basecamp'
+      ? 'https://3.basecampapi.com/123456' : TAPi18n.__('list-sync-url-placeholder');
+  },
   syncFixedUrl() {
     return !!apiSyncFixedUrl(Template.instance().selectedSyncType.get());
   },
@@ -1238,9 +1244,14 @@ Template.listSyncPopup.events({
     const username = (tpl.$('.js-list-sync-username').val() || '').trim();
     const url = (tpl.$('.js-list-sync-url').val() || '').trim();
     const sign = API_SYNC_SOURCES[type]?.sign;
-    const credentials = sign === 'token' ? { token } : sign === 'keytoken' ? { key: username, token }
+    let account;
+    if (sign === 'accounttoken') {
+      try { account = basecampSyncAccount(url); }
+      catch (error) { tpl.syncFindMessage.set(error.message); return; }
+    }
+    const credentials = account ? { account, token } : sign === 'token' ? { token } : sign === 'keytoken' ? { key: username, token }
       : sign === 'password' ? { url, username, password: token }
-        : { url, token, ...(type === 'jira' && username ? { username } : {}) };
+        : { url, token, ...((type === 'jira' || sign === 'usertoken') && username ? { username } : {}) };
     const request = {};
     tpl.projectLookup = request;
     tpl.syncFinding.set(true);

@@ -10,10 +10,11 @@
 // startAt, endAt, createdAt, owner, assignees, creator, requestedBy, comments,
 // checklists, parentCardId and customFields. A format drops what it has no
 // field for; that is the honest answer, not a loss this module invents.
-import { JIRA_VOTES_FIELD, JIRA_AFFECTED_VERSION_PREFIX } from './jiraIssueExtras.js';
+import { JIRA_RESOLUTION_FIELD, validJiraResolution, JIRA_RESOLUTION_TIMESTAMP_FIELD, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
+import { JIRA_VOTES_FIELD, JIRA_AFFECTED_VERSION_PREFIX, JIRA_ENVIRONMENT_FIELD } from './jiraIssueExtras.js';
 import { OPENPROJECT_LABEL_COLLECTIONS, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 import { isCalendarDate } from './listSyncIssueDueDates.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, matchesOpenProjectJournalText, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, matchesOpenProjectJournalText, validOpenProjectWorkValue } from './openProjectDurations.js';
 import { pagingOf, blockersOf } from './exportPaging.js';
 import { kanboardRecurrenceOf, KANBOARD_ESTIMATE_FIELD, kanboardColorId } from './kanboardFields.js';
 import { formatMarkdownKanban } from './markdownKanbanFormat.js';
@@ -477,7 +478,8 @@ export const formatters = {
       .map(([remote, { name, valid }]) => [name, { remote, valid }]));
     const workPackageTextField = (item, name, value) => {
       const field = textFieldsByName.get(name);
-      return !item.customFieldTypes?.[name] && field?.valid(value) ? field.remote : undefined;
+      if (!field || item.customFieldTypes?.[name]) return undefined;
+      return field.valid(value) || ((field.remote === 'projectPhase' || Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, field.remote)) && value === null) ? field.remote : undefined;
     };
     const flagNames = new Map(Object.entries(OPENPROJECT_BOOLEAN_FIELDS).map(([remote, name]) => [name, remote]));
     const flagOf = (name, value) => typeof value === 'boolean' ? flagNames.get(name) : undefined;
@@ -487,9 +489,11 @@ export const formatters = {
       if (!remote || item.customFieldTypes?.[name] !== 'date' || !Number.isFinite(new Date(value).getTime())) return null;
       return remote;
     };
+    const isSourcePosition = (name, value) =>
+      name === OPENPROJECT_BACKLOG_POSITION_FIELD && validOpenProjectBacklogPosition(value);
     const isMilestoneMarker = (name, value) => name === OPENPROJECT_MILESTONE_FIELD && value === true;
     const fieldNames = [...new Set(all.flatMap(item => Object.entries(item.customFields || {})
-      .filter(([name, value]) => !workFieldOf(item, name, value) && !workPackageTextField(item, name, value) && !derivedDateOf(item, name, value) && !flagOf(name, value) && !isMilestoneMarker(name, value))
+      .filter(([name, value]) => !workFieldOf(item, name, value) && !workPackageTextField(item, name, value) && !derivedDateOf(item, name, value) && !flagOf(name, value) && !isMilestoneMarker(name, value) && !isSourcePosition(name, value))
       .map(([name]) => name)))];
     const choiceCatalogs = collected.openProjectChoiceCatalogs || [];
     for (const { name } of choiceCatalogs) if (!fieldNames.includes(name)) fieldNames.push(name);
@@ -574,10 +578,13 @@ export const formatters = {
           const customLinks = {};
           const workPackageFields = {};
           for (const [name, value] of Object.entries(i.customFields || {})) {
-            if (isMilestoneMarker(name, value)) continue;
+            if (isMilestoneMarker(name, value) || isSourcePosition(name, value)) continue;
             const textField = workPackageTextField(i, name, value);
             if (textField) {
-              if (OPENPROJECT_TEXT_FIELDS[textField].linked) customLinks[textField] = { title: value };
+              if (OPENPROJECT_TEXT_FIELDS[textField].linked) {
+                customLinks[textField] = value === null || Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, textField)
+                  ? { href: value } : { title: value };
+              }
               else workPackageFields[textField] = value;
               continue;
             }
@@ -606,6 +613,9 @@ export const formatters = {
             else customValues[key] = value;
           }
           const sourceStatus = customLinks.status?.title;
+          const sourcePosition = i.customFields?.[OPENPROJECT_BACKLOG_POSITION_FIELD];
+          const rank = ranks.get(i.cardId);
+          const position = rank ?? (validOpenProjectBacklogPosition(sourcePosition) ? sourcePosition : undefined);
           return {
             id: ids.get(i.cardId),
             subject: i.title,
@@ -615,7 +625,10 @@ export const formatters = {
             ...(has(i.startAt) ? { startDate: i.startAt } : {}),
             ...(has(i.createdAt) ? { createdAt: i.createdAt } : {}),
             ...(has(i.modifiedAt) ? { updatedAt: i.modifiedAt } : {}),
-            ...(ranks.has(i.cardId) ? { position: ranks.get(i.cardId) } : {}),
+            ...(position !== undefined ? { position } : {}),
+            // Keep the source position when the exported Scrum order differs.
+            ...(validOpenProjectBacklogPosition(sourcePosition) && sourcePosition !== position
+              ? { wekanSourceBacklogPosition: sourcePosition } : {}),
             // Hours spent as OpenProject's ISO 8601 duration, which parseOpenProject reads back.
             ...(Number(i.spentTime) > 0 ? { spentTime: `PT${Math.round(Number(i.spentTime) * 10000) / 10000}H` } : {}),
             ...workPackageFields,
@@ -633,9 +646,9 @@ export const formatters = {
                 .map(release => ({ href: `/api/v3/versions/${release.number}`, title: release.name })) } : {}),
               ...(sprintOf(planning, i) ? { sprint: { href: `/api/v3/sprints/${sprintOf(planning, i).number}`,
                 title: sprintOf(planning, i).name } } : {}),
-              ...(has(i.owner) ? { assignee: { title: i.owner } } : {}),
-              ...(list(i.assignees).length ? { responsible: { title: i.assignees[0] } } : {}),
-              ...(has(i.creator) ? { author: { title: i.creator } } : {}),
+              ...(!Object.hasOwn(customLinks, 'assignee') && has(i.owner) ? { assignee: { title: i.owner } } : {}),
+              ...(!Object.hasOwn(customLinks, 'responsible') && list(i.assignees).length ? { responsible: { title: i.assignees[0] } } : {}),
+              ...(!Object.hasOwn(customLinks, 'author') && has(i.creator) ? { author: { title: i.creator } } : {}),
               ...(ids.has(i.parentCardId) ? { parent: { href: `/api/v3/work_packages/${ids.get(i.parentCardId)}` } } : {}),
             },
             // Comments and relations use the work package API shapes.
@@ -721,7 +734,16 @@ export const formatters = {
       id: sprint.id, startSnapshot: exportSnapshot(sprint.startSnapshot), closeSnapshot: exportSnapshot(sprint.closeSnapshot),
     }));
     const isVoteCount = (name, value) => name === JIRA_VOTES_FIELD && Number.isSafeInteger(value) && value > 0;
-    const customFieldsOf = item => Object.entries(item.customFields || {}).filter(([name, value]) => !isVoteCount(name, value));
+    const environmentOf = item => {
+      const value = item.customFields?.[JIRA_ENVIRONMENT_FIELD];
+      return typeof value === 'string' && value.trim() ? value : undefined;
+    };
+    const resolutionOf = item => item.customFields?.[JIRA_RESOLUTION_FIELD];
+    const resolutionTimestampOf = item => item.customFields?.[JIRA_RESOLUTION_TIMESTAMP_FIELD];
+    const customFieldsOf = item => Object.entries(item.customFields || {}).filter(([name, value]) =>
+      !isVoteCount(name, value) && !(name === JIRA_ENVIRONMENT_FIELD && environmentOf(item)) &&
+      !(name === JIRA_RESOLUTION_FIELD && validJiraResolution(value)) &&
+      !(name === JIRA_RESOLUTION_TIMESTAMP_FIELD && validJiraResolutionTimestamp(value)));
     const fieldNames = [...new Set(all.flatMap(i => customFieldsOf(i).map(([name]) => name)))];
     const versionLabel = label => label.startsWith(JIRA_AFFECTED_VERSION_PREFIX) && label.length > JIRA_AFFECTED_VERSION_PREFIX.length;
     const fieldKey = name => `customfield_${90000 + fieldNames.indexOf(name) + 1}`;
@@ -759,6 +781,9 @@ export const formatters = {
         fields: {
           summary: i.title,
           description: i.description,
+          ...(environmentOf(i) ? { environment: environmentOf(i) } : {}),
+          ...(validJiraResolution(resolutionOf(i)) ? { resolution: { name: resolutionOf(i) } } : {}),
+          ...(validJiraResolutionTimestamp(resolutionTimestampOf(i)) ? { resolutiondate: resolutionTimestampOf(i) } : {}),
           status: { name: i.listTitle, ...(i.jiraScrum?.statusCategory ? { statusCategory: i.jiraScrum.statusCategory } : {}) },
           ...(i.jiraScrum?.issuetype ? { issuetype: i.jiraScrum.issuetype } : {}),
           ...(i.jiraScrum?.fixVersions ? { fixVersions: i.jiraScrum.fixVersions } : {}),

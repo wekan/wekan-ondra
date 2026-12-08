@@ -61,7 +61,7 @@ import { jiraSyncVoterMembers } from '/models/lib/jiraSyncVoterMembers';
 import { syncIssueDetails } from '/server/lib/listSyncIssueDetails';
 import { syncGoogleTaskOrder } from '/server/lib/listSyncGoogleTaskOrder';
 import { syncTodoistOccurrences } from '/server/lib/listSyncTodoistOccurrences';
-import { writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
+import { writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToTeamwork, writeBackToKanboard, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
 // Empty/whitespace source text is a real comparison baseline. Keep schema
 // validation and hooks, but do not clean these values into missing/trimmed data.
 const SYNC_TEXT_WRITE_OPTIONS = { removeEmptyStrings: false, trimStrings: false };
@@ -187,6 +187,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         else if (source.type === 'googletasks') await writeBackToGoogleTasks(options);
         else if (source.type === 'mstodo') await writeBackToMicrosoftToDo({ ...options, msTodoLabelSnapshots });
         else if (source.type === 'trellolist') await writeBackToTrello(options);
+        else if (source.type === 'teamworkapi') await writeBackToTeamwork(options);
+        else if (source.type === 'kanboard') await writeBackToKanboard(options);
         else if (source.type === 'openproject') await writeBackToOpenProject({
           ...options, estimateMapping, timeMappings,
           assertCurrent: async () => { await options.assertCurrent(); await assertTimeMappings(); await assertEstimateMapping(); },
@@ -415,7 +417,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
-    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
     ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
       dueAt: c.dueAt,
       dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
@@ -506,9 +508,9 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   // card's planning merged against its baseline. An explicitly selected project
   // catalog can also supply records independently of card assignments.
   const creationPlanning = new Map();
-  let planningCreate = [];
+  let planningCreate = [], releaseArchiveUpdates = [];
   if (plan && !conflicts.length && planningFields.length) {
-    const { resolved, create } = resolvePlanningRecords({ boardId: list.boardId, system: source.type,
+    const { resolved, create, releaseArchiveUpdates: archiveUpdates } = resolvePlanningRecords({ boardId: list.boardId, system: source.type,
       origin: normalizeSyncSource(source).url, records: [...projectPlanning, ...planningRecords(planningByIssue)],
       existing: await readBoardPlanningRecords(list.boardId) });
     const named = new Set(projectPlanning.map(record => resolved.get(`${record.kind}:${record.recordId}`)._id));
@@ -538,6 +540,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       creationPlanning.set(String(task.externalId), result);
     }
     planningCreate = create.filter(row => named.has(row.document._id));
+    if (!conflictScope && !resolution) releaseArchiveUpdates = archiveUpdates;
   }
   if (dryRun) {
     const hierarchy = plan && source.type === 'openproject' && source.fields?.includes('openProjectHierarchy') &&
@@ -558,7 +561,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     if (!await Lists.findOneAsync(listSelector)) return { error: 'Sync settings changed. Run preview again.' };
     const cardsById = new Map(existingCards.map(card => [card._id, card]));
     const tasksById = new Map(externalTasks.map(task => [String(task.externalId), task]));
-    return { preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, mirroredComments, hierarchy,
+    return { preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, mirroredComments, hierarchy, releaseArchiveUpdates,
       coverage: { ...syncCoverage(parsed, source), source: sourceCoverage }, blocked: conflicts.length > 0 }),
       conflicts: conflicts.slice(0, 50).map(conflict => describeSyncConflict(conflict,
         cardsById.get(conflict.cardId), tasksById.get(conflict.externalId), list, sourceKey, existingCards)) };
@@ -800,7 +803,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       return result;
     }
   };
-  if (planningCreate.length) {
+  if (planningCreate.length || releaseArchiveUpdates.length) {
     // The board must still take planning when its records are made; the card
     // writes below compare each card's planning themselves.
     if (await planningUnavailable(board)) {
@@ -810,7 +813,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       return { error };
     }
     await assertCurrent();
-    await createPlanningRecords({ boardId: list.boardId, create: planningCreate, actorId: runActor, now, assertCurrent });
+    await createPlanningRecords({ boardId: list.boardId, create: planningCreate, releaseArchiveUpdates, actorId: runActor, now, assertCurrent });
   }
   // Only when something is created: finding the default swimlane may create one.
   const swimlaneId = plan.toCreate.length ? list.swimlaneId || (board && (await board.getDefaultSwimlineAsync())._id) || '' : '';

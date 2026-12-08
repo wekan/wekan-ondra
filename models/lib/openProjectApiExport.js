@@ -10,7 +10,7 @@ import openProjectVersions from './openProjectVersions.js';
 export const OPENPROJECT_RESPONSIBLE_FIELD = 'OpenProject responsible';
 
 const { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD } = openProjectDurations;
-const { openProjectChoicePath, isOpenProjectPrincipalPath } = openProjectVersions;
+const { openProjectChoicePath, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection } = openProjectVersions;
 const principalPath = /^\/api\/v3\/(users|groups|placeholder_users)\/[1-9]\d{0,15}$/;
 
 const linkedFields = {
@@ -29,6 +29,7 @@ const workFields = [
   { remote: 'scheduleManually', name: OPENPROJECT_BOOLEAN_FIELDS.scheduleManually, type: 'checkbox' },
   ...Object.keys(linkedFields).map(remote => ({ remote, name: OPENPROJECT_TEXT_FIELDS[remote].name, type: 'text' })),
   { remote: 'category', name: OPENPROJECT_TEXT_FIELDS.category.name, type: 'text' },
+  { remote: 'projectPhase', name: OPENPROJECT_TEXT_FIELDS.projectPhase.name, type: 'text' },
 ];
 
 export function openProjectExportWorkFields(definitions) {
@@ -45,6 +46,7 @@ export function openProjectExportWorkValues(card, mappings) {
   for (const [remote, id] of mappings) {
     const entries = (card.customFields || []).filter(entry => entry._id === id);
     if (entries.length === 1) values[remote] = entries[0].value;
+    else if (remote === 'projectPhase' && openProjectDurations.openProjectHasClearedPhase(card, id)) values[remote] = null;
   }
   return values;
 }
@@ -98,7 +100,14 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
   for (const { remote } of workFields) {
     if (!Object.hasOwn(values, remote)) continue;
     const value = values[remote];
-    if (remote === 'category') {
+    if (remote === 'projectPhase') {
+      // Older boards supply the phase as a label. A mapped text value wins.
+      if (Array.isArray(value)) continue;
+      delete payload.projectPhase;
+      if (value === null || value === '') payload.projectPhase = [];
+      else if (OPENPROJECT_TEXT_FIELDS.projectPhase.valid(value)) payload.projectPhase = [value];
+      else skipped += 1;
+    } else if (remote === 'category') {
       // The editable category is the card's current value. An old imported
       // category label can remain after an edit or explicit clear.
       delete payload.categories;
@@ -154,7 +163,8 @@ function applyWorkField(body, field, value, schema) {
   if (collection) {
     const target = collection.legacy && schema?.[field]?.writable !== true ? collection.legacy : field;
     const single = collection.single || target !== field;
-    if (field === 'categories' && !value.length && schema?.[target]?.writable === true) {
+    if (['categories', 'projectPhase'].includes(field) && !value.length && schema?.[target]?.writable === true &&
+        (field !== 'projectPhase' || schema[target].required !== true)) {
       (body._links ||= {})[target] = single ? { href: null } : [];
       return true;
     }
@@ -365,7 +375,19 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     throw new Error('Invalid OpenProject project ID');
   }
   const headers = openProjectApiHeaders(credentials.token);
-  const target = `${credentials.url}/api/v3/projects/${projectId}/work_packages`;
+  let target = `${credentials.url}/api/v3/projects/${projectId}/work_packages`;
+  const workspaceTarget = `${credentials.url}/api/v3/workspaces/${projectId}/work_packages`;
+  const postToCollection = async (suffix, body) => {
+    const options = { method: 'POST', headers, body };
+    try {
+      return await request(target + suffix, options);
+    } catch (error) {
+      if (target === workspaceTarget || ![404, 405, 410].includes(error.status)) throw error;
+      const result = await request(workspaceTarget + suffix, options);
+      target = workspaceTarget;
+      return result;
+    }
+  };
   const requests = cards.map(card => {
     const subject = typeof card.title === 'string' ? card.title.trim() : '';
     if (!subject) throw new Error('Each exported card needs a title');
@@ -432,8 +454,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   };
   const budgetPath = `/api/v3/projects/${projectId}/budgets`;
   let budgetChoices;
-  const categoriesPath = '/api/v3/projects/' + projectId + '/categories';
-  let categoryChoices;
+  const categoryChoices = new Map();
   let workspaceLabels;
   for (const [position, index] of [...order].entries()) {
     const { cardId, body, work, people, watcherPeople, principalFields } = requests[index];
@@ -452,12 +473,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       const { startDate, dueDate, ...undated } = body;
       const formBody = () => milestone ? { ...undated, ...(body._links ? { _links: body._links } : {}) } : body;
       try {
-        form = await request(`${target}/form`, { method: 'POST', headers, body: formBody() });
+        form = await postToCollection('/form', formBody());
         if (type !== undefined) {
           const typeProperty = form?._type === 'Form' ? form._embedded?.schema?.type : null;
           if (!applyWorkField(body, 'type', type, { type: typeProperty })) skipped += 1;
           else if (milestone || workKeys.length || principalFields.length) {
-            form = await request(`${target}/form`, { method: 'POST', headers, body: formBody() });
+            form = await postToCollection('/form', formBody());
           }
         }
       } catch (error) {
@@ -494,10 +515,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       if (otherWork.categories?.length) {
         const field = schema?.categories?.writable === true ? 'categories' : 'category';
         const property = schema?.[field];
-        if (property?.writable === true && property._links?.allowedValues?.href === categoriesPath) {
-          categoryChoices ??= request(credentials.url + categoriesPath, { method: 'GET', headers })
-            .then(openProjectCategoryLinks).catch(() => undefined);
-          const allowedValues = await categoryChoices;
+        const path = property?._links?.allowedValues?.href;
+        if (property?.writable === true && isOpenProjectCategoryCollection(path, projectId)) {
+          if (!categoryChoices.has(path)) categoryChoices.set(path, request(credentials.url + path, { method: 'GET', headers })
+            .then(openProjectCategoryLinks).catch(() => undefined));
+          const allowedValues = await categoryChoices.get(path);
           if (allowedValues) schema = { ...schema, [field]: { ...property, _links: { allowedValues } } };
         }
       }
@@ -533,10 +555,10 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     }
     let result;
     try {
-      result = await request(target, { method: 'POST', headers, body });
+      result = await postToCollection('', body);
     } catch (error) {
       // A transport failure can happen after the work package was created.
-      // Return the confirmed progress and never retry a creation automatically.
+      // Return the confirmed progress for failures with an uncertain outcome.
       return { created, stoppedAt: cardId, ...requestFailure(error), remaining: requests.length - position - 1, ...omissions() };
     }
     const projectPath = result?._links?.project?.href;

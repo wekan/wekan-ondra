@@ -452,3 +452,91 @@ test('planning records reuse a name only when both sides have one eligible match
   const identified = { ...local, provenance: { system: 'openproject', projectId: ORIGIN, recordId: '4' } };
   assert.equal(resolve([record, duplicate], [identified]).resolved.get('release:4')._id, local._id);
 });
+
+test('Jira numeric version dates survive import and Sync without guessing invalid values', () => {
+  const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
+  const start = Date.UTC(2028, 1, 29);
+  const end = Date.UTC(2028, 2, 1);
+  const versions = [
+    { id: '60', name: 'Released on March 1', released: true, startDate: start, releaseDate: end },
+    { id: '61', name: 'Invalid dates', startDate: 1.5, releaseDate: 8640000000000000 },
+  ];
+  const raw = { jiraProjectVersions: versions, issues: [{ key: 'PLAN-1', fields: { fixVersions: versions } }] };
+  const imported = jiraScrumPlanning(raw).transfer.releases;
+  const synced = P.sourcePlanning('jira', raw, ['releases']).get('PLAN-1').releases;
+  for (const [valid, invalid] of [imported, synced]) {
+    assert.equal(valid.plannedStart.getTime(), start);
+    assert.equal(valid.plannedEnd.getTime(), end);
+    assert.equal(valid.releasedAt.getTime(), end);
+    assert.equal(invalid.plannedStart, undefined);
+    assert.equal(invalid.plannedEnd, undefined);
+  }
+});
+
+test('Jira List Sync resolves numeric sprint references and leaves unknown references unchanged', () => {
+  const raw = {
+    names: { customfield_1: 'Sprint' },
+    jiraProjectSprints: [{ id: 2, name: 'Current', state: 'active' }],
+    issues: [
+      { key: 'PLAN-1', fields: { customfield_1: '2' } },
+      { key: 'PLAN-2', fields: { customfield_1: [2, 999] } },
+    ],
+  };
+  const planning = P.sourcePlanning('jira', raw, ['sprint']);
+  assert.equal(planning.get('PLAN-1').sprint.recordId, '2');
+  assert.equal(planning.has('PLAN-2'), false);
+});
+
+test('Jira release archive flags remain separate from release state through import, Sync creation and JSON export', () => {
+  const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
+  const { jiraFixVersion } = require('../models/lib/jiraScrumMetadata');
+  const { normalizeScrumRecord } = require('../models/lib/scrum');
+  const raw = { jiraProjectVersions: [
+    { id: '60', name: 'Archived after release', released: true, archived: true },
+    { id: '61', name: 'Still planned', released: false, archived: false },
+    { id: '62', name: 'Archive unspecified', released: false },
+  ], issues: [] };
+  const imported = jiraScrumPlanning(raw).transfer.releases;
+  const { create } = P.resolvePlanningRecords({
+    boardId: 'board', system: 'jira', origin: 'https://jira.example.test', existing: {},
+    records: P.sourceProjectPlanning('jira', raw, ['releases']),
+  });
+  const clean = create.map(({ document }) => {
+    const { _id, boardId, ...content } = document;
+    return { _id, ...normalizeScrumRecord('release', content) };
+  });
+  for (const releases of [imported, clean]) {
+    assert.deepEqual(releases.map(release => release.state), ['released', 'planned', 'planned']);
+    assert.deepEqual(releases.map(release => jiraFixVersion(release).archived), [true, false, undefined]);
+  }
+});
+
+test('Jira plans archive refresh only for an explicitly linked release and a supplied flag', () => {
+  const origin = 'https://jira.example.test';
+  const provenance = { system: 'jira', projectId: origin, recordId: '60', jiraArchived: true };
+  const existing = { releases: [
+    { _id: 'linked', boardId: 'board', name: 'Release', provenance },
+    { _id: 'legacy', boardId: 'board', name: 'Legacy', provenance: { system: 'jira', recordId: '61' } },
+    { _id: 'local', boardId: 'board', name: 'Local' },
+  ] };
+  const records = [
+    { kind: 'release', recordId: '60', name: 'Release', jiraArchived: false },
+    { kind: 'release', recordId: '61', name: 'Legacy', jiraArchived: false },
+    { kind: 'release', recordId: '62', name: 'Local', jiraArchived: false },
+  ];
+  const plan = () => P.resolvePlanningRecords({ boardId: 'board', system: 'jira', origin, records, existing });
+  assert.deepEqual(plan().releaseArchiveUpdates, [{ _id: 'linked', name: 'Release', provenance, jiraArchived: false }]);
+  assert.deepEqual(plan().create, []);
+  delete records[0].jiraArchived;
+  assert.deepEqual(plan().releaseArchiveUpdates, []);
+  const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
+  const raw = { jiraProjectVersions: [{ id: '60', name: 'Release', archived: true }], issues: [] };
+  assert.equal(jiraScrumPlanning(raw).transfer.releases[0].provenance.projectId, undefined);
+  const fromApi = jiraScrumPlanning(raw, { sourceUrl: origin }).transfer.releases[0];
+  const apiPlan = P.resolvePlanningRecords({
+    boardId: 'board', system: 'jira', origin,
+    records: [{ kind: 'release', recordId: '60', name: 'Release', jiraArchived: false }],
+    existing: { releases: [{ ...fromApi, boardId: 'board' }] },
+  });
+  assert.equal(apiPlan.releaseArchiveUpdates.length, 1);
+});

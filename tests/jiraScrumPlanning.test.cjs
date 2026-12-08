@@ -110,8 +110,9 @@ test('a closed sprint: committed at its start, done at its close, from the chang
     issue('A-1', done, [history('2026-08-30T10:00:00.000Z', [{ field: 'Sprint', from: '', to: '20' }]),
       history('2026-09-10T10:00:00.000Z', [{ field: 'status', fromString: 'In Progress', toString: 'Done' }])]),
     // Added after the start: not committed, in at the close, not done then (done later).
-    issue('A-2', done, [history('2026-09-05T10:00:00.000Z', [{ field: 'Sprint', from: '', to: '20' }]),
-      history('2026-09-20T10:00:00.000Z', [{ field: 'status', fromString: 'In Progress', toString: 'Done' }])]),
+    issue('A-2', done, [history('2026-09-05T10:00:00.000Z', [{ field: 'Itération', fieldId: 'customfield_1', from: '', to: '20' }]),
+      history('2026-09-04T10:00:00.000Z', [{ field: 'Sprint', fieldId: 'customfield_99', from: '20', to: '' }]),
+      history('2026-09-20T10:00:00.000Z', [{ field: 'Statut', fieldId: 'status', fromString: 'In Progress', toString: 'Done' }])]),
     // Committed, then taken out before the close; it no longer names the sprint.
     { key: 'A-3', fields: { status: doing, customfield_1: [] }, changelog: { histories: [
       history('2026-08-31T10:00:00.000Z', [{ field: 'Sprint', from: '', to: '20' }]),
@@ -120,6 +121,8 @@ test('a closed sprint: committed at its start, done at its close, from the chang
     issue('A-4', doing, []),
     { key: 'A-5', fields: { created: '2026-09-10T00:00:00Z', status: doing, customfield_1: [sprint] } },
     { key: 'A-6', fields: { created: '2026-09-15T00:00:00Z', status: doing, customfield_1: [sprint] } },
+    { key: 'A-7', jiraHistoryUnavailable: true,
+      fields: { created: '2026-08-20T00:00:00Z', status: done, customfield_1: [sprint] } },
   ] });
   const closed = plan.transfer.sprints.find(s => s._id === 'jira-sprint-20');
   assert.equal(closed.state, 'closed');
@@ -132,6 +135,7 @@ test('a closed sprint: committed at its start, done at its close, from the chang
     'at the close: A-3 was taken out, A-2 was not done yet');
   assert.deepEqual(plan.transfer.cards.find(card => card._id === 'A-3').scrum.pastSprintIds, [closed._id]);
   assert.equal(closed.startSnapshot.partial, true, 'rebuilt, and says so');
+  assert.match(plan.losses.find(loss => loss.path === 'issues/changelog').reason, /count: 1/);
   assert.doesNotThrow(() => normalizeScrumTransfer(plan.transfer), 'a valid native transfer');
 });
 
@@ -170,6 +174,42 @@ test('Jira board JSON preserves assigned and unassigned sprint definitions', asy
   assert.deepEqual(transfer.sprints.map(sprint => sprint.name), ['Assigned sprint', 'Unassigned sprint']);
   assert.deepEqual(transfer.cards[0].scrum, { sprintId: 'jira-sprint-41' });
   assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('Jira project sprint definitions enrich assigned sprints and retain issue-only dates', () => {
+  const { transfer } = P.jiraScrumPlanning({
+    names: { customfield_1: 'Sprint' },
+    issues: [{ key: 'TEST-1', fields: { customfield_1: [
+      { id: 41, name: 'Old name', state: 'active', startDate: '2026-09-01T10:00:00Z' },
+    ] } }],
+    jiraProjectSprints: [
+      { id: 41, name: 'Current name', state: 'active', goal: 'Ship the update', endDate: '2026-09-10T10:00:00Z' },
+    ],
+  });
+  assert.equal(transfer.sprints.length, 1);
+  const sprint = transfer.sprints[0];
+  assert.equal(sprint.name, 'Current name');
+  assert.equal(sprint.goal, 'Ship the update');
+  assert.equal(sprint.plannedStart.toISOString(), '2026-09-01T10:00:00.000Z');
+  assert.equal(sprint.plannedEnd.toISOString(), '2026-09-10T10:00:00.000Z');
+  assert.equal(transfer.cards[0].scrum.sprintId, sprint._id);
+  assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
+});
+
+test('Jira sprint IDs resolve to assignments and historical snapshot membership', () => {
+  const { transfer, losses } = P.jiraScrumPlanning({
+    names: { customfield_1: 'Sprint' },
+    issues: [{ key: 'TEST-1', fields: { customfield_1: [42, '43', 999] } }],
+    jiraProjectSprints: [
+      { id: 42, name: 'Previous', state: 'closed', startDate: '2026-09-01T10:00:00Z',
+        completeDate: '2026-09-10T10:00:00Z' },
+      { id: 43, name: 'Current', state: 'active' },
+    ],
+  });
+  assert.deepEqual(transfer.cards[0].scrum, { sprintId: 'jira-sprint-43', pastSprintIds: ['jira-sprint-42'] });
+  const closed = transfer.sprints.find(sprint => sprint.state === 'closed');
+  assert.deepEqual(closed.closeSnapshot.cards.map(card => card.cardId), ['TEST-1']);
+  assert.equal(losses.filter(loss => loss.reason.includes('unknown form')).length, 1);
 });
 
 test('closed Jira project sprints retain dates even without issue history', () => {
@@ -249,4 +289,86 @@ test('scoped Jira planning keeps numeric snapshot field references when custom f
   assert.equal(scoped.customFields[0].settings.jiraEstimateFieldId, 'customfield_12');
   const excluded = scopedExternalDocument(doc, { includeCustomFields: false });
   assert.equal(excluded.scrumTransfer.sprints[0].closeSnapshot.estimateCustomFieldId, null);
+});
+
+test('Jira Cloud undoes same-timestamp sprint additions and estimate changes in reverse source order', () => {
+  const at = new Date('2028-03-01T10:00:00Z');
+  const created = '2028-03-01T10:00:01.000Z';
+  const issue = { changelog: { oldestFirst: true, histories: [
+    { created, items: [{ field: 'Sprint', from: '10', to: '11' },
+      { fieldId: 'customfield_10', fromString: '3', toString: '5' }] },
+    { created, items: [{ field: 'Sprint', from: '11', to: '12' },
+      { fieldId: 'customfield_10', fromString: '5', toString: '8' }] },
+  ] } };
+  assert.equal(P.jiraValueAt(issue, 'sprint', at, { id: '12' }).id, '10');
+  assert.equal(P.jiraValueAt(issue, 'customfield_10', at, { name: 8 }).name, '3');
+  assert.equal(P.jiraValueAt(issue, 'sprint', new Date(created), { id: '12' }).id, '12');
+});
+
+test('Jira reconstructs a name-only sprint change only for an unambiguous single sprint', () => {
+  const started = '2028-03-01T10:00:00Z';
+  const closed = { id: 32, name: 'Release train', state: 'closed', startDate: started, completeDate: '2028-03-10T10:00:00Z' };
+  const makeIssue = (key, from, fromString) => ({
+    key, fields: { status: { name: 'Todo' }, customfield_1: [] },
+    changelog: { histories: [{ created: '2028-03-03T10:00:00Z',
+      items: [{ field: 'Sprint', from, fromString }] }] },
+  });
+  const raw = { names: { customfield_1: 'Sprint' }, jiraProjectSprints: [closed], issues: [
+    makeIssue('TEST-1', null, 'Release train'),
+    makeIssue('TEST-2', '999', 'Release train'),
+    makeIssue('TEST-3', null, 'Release train, Other sprint'),
+  ] };
+  const plan = () => P.jiraScrumPlanning(raw);
+  const snapshot = () => plan().transfer.sprints.find(sprint => sprint._id === 'jira-sprint-32');
+  const unresolved = () => plan().losses.find(loss => loss.path === 'issues/changelog/sprint')?.reason;
+  assert.deepEqual(snapshot().startSnapshot.cards.map(card => card.cardId), ['TEST-1']);
+  assert.deepEqual(snapshot().closeSnapshot.cards, []);
+  assert.match(unresolved(), /affected issues: 1/);
+  assert.doesNotMatch(unresolved(), /Release train|TEST-3/);
+  raw.jiraProjectSprints.push({ id: 33, name: closed.name, state: 'future' });
+  assert.deepEqual(snapshot().startSnapshot.cards, []);
+  assert.match(unresolved(), /affected issues: 2/);
+});
+
+test('Jira snapshots resolve historical list placement by a stable status ID after a rename', () => {
+  const sprint = { id: 32, name: 'Sprint', state: 'closed',
+    startDate: '2028-03-01T10:00:00Z', completeDate: '2028-03-10T10:00:00Z' };
+  const raw = { names: { customfield_1: 'Sprint' }, issues: [
+    { key: 'TEST-1', fields: { status: { id: '12', name: 'Done', statusCategory: { key: 'done' } },
+      customfield_1: [sprint] }, changelog: { histories: [
+      { created: '2028-03-05T10:00:00Z', items: [{ field: 'status', from: '11', fromString: 'Review' }] },
+    ] } },
+    { key: 'TEST-2', fields: { status: { id: '11', name: 'In Review', statusCategory: { key: 'indeterminate' } } } },
+    { key: 'TEST-3', fields: { status: { id: '14', name: 'Review', statusCategory: { key: 'new' } } } },
+  ] };
+  const snapshot = () => P.jiraScrumPlanning(raw).transfer.sprints[0];
+  assert.equal(snapshot().startSnapshot.cards[0].listId, 'In Review');
+  assert.equal(snapshot().startSnapshot.cards[0].done, false);
+  assert.equal(snapshot().closeSnapshot.cards[0].listId, 'Done');
+  // Inconsistent current names for one ID leave the historical name usable.
+  raw.issues.push({ key: 'TEST-4', fields: { status: { id: '11', name: 'Reviewing' } } });
+  assert.equal(snapshot().startSnapshot.cards[0].listId, 'Review');
+});
+
+test('Jira sprint snapshots use historical resolution when the status category is unavailable', () => {
+  const sprint = { id: 32, name: 'Sprint', state: 'closed',
+    startDate: '2028-03-01T10:00:00Z', completeDate: '2028-03-10T10:00:00Z' };
+  const issue = (key, statusId, fromResolution, resolutiondate) => ({
+    key,
+    fields: { status: { id: '12', name: 'To Do', statusCategory: { key: 'new' } },
+      customfield_1: [sprint], resolutiondate },
+    changelog: { histories: [{ created: '2028-03-11T10:00:00Z', items: [
+      { field: 'status', from: statusId, fromString: 'Old status' },
+      { field: 'Résolution', fieldId: 'resolution', from: fromResolution },
+    ] }] },
+  });
+  const raw = { names: { customfield_1: 'Sprint' }, issues: [
+    issue('TEST-1', '11', '10000'),
+    issue('TEST-2', '11', null, '2028-03-11T10:00:00Z'),
+    issue('TEST-3', '12', '10000'),
+  ] };
+  const cards = P.jiraScrumPlanning(raw).transfer.sprints[0].closeSnapshot.cards;
+  assert.deepEqual(cards.map(card => [card.cardId, card.done]), [
+    ['TEST-1', true], ['TEST-2', false], ['TEST-3', false],
+  ]);
 });

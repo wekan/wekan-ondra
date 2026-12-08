@@ -132,6 +132,12 @@ function response() {
     assert.equal(sanitizeInput('<svg onload=alert(1)><script>alert(1)</script></svg>Safe'), 'Safe');
     assert.equal(sanitizeInput('Plain 日本語'), 'Plain 日本語');
     const colored = '<span style="color:red">Warning</span>';
+    for (const [source, xml] of [['wordpress', '<rss><channel/></rss>'], ['blogger', '<feed><entry/></feed>']]) {
+      const context = { direction: 'import', source: `import:${source}` };
+      assert.equal(secureTransfer(xml, context), xml);
+      assert.throws(() => secureTransfer(xml, { ...context, maxString: xml.length - 1 }), /string limit exceeded/);
+      assert.deepEqual(secureTransfer({ tasks: [{ title: colored }] }, context), { tasks: [{ title: 'Warning' }] });
+    }
     assert.deepEqual(secureTransfer([{ description: colored, title: colored }], {
       direction: 'export', source: 'export:jira-api',
     }), [{ description: colored, title: 'Warning' }]);
@@ -180,7 +186,7 @@ function response() {
       { direction: 'export', source: 'export:jira-api', jiraCloud: true });
     assert.equal(exportedTable.description, structuredTable);
     assert.equal(exportedTable.title, '| Heading |\n| --- |');
-    const cloudPanel = '<div data-jira-panel="info">\n\nText\n\n</div>';
+    const cloudPanel = '<div data-jira-panel="custom" data-jira-panel-id="custom%201" data-jira-panel-overrides="%7B%22panelColor%22%3A%22%23deebff%22%7D">\n\nText\n\n</div>';
     const [exportedPanel] = secureTransfer([{
       description: cloudPanel.replace('<div ', '<div class="discard" '), title: cloudPanel,
     }], { direction: 'export', source: 'export:jira-api', jiraCloud: true });
@@ -226,27 +232,51 @@ function response() {
     assert.deepEqual(jiraCloudDescription(exportedEmoji.description, null).content[0].content[0], {
       type: 'emoji', attrs: { shortName: ':wave:', text: '👋' },
     });
-    const expand = '<details data-jira-expand="true" ontoggle="alert(1)"><summary>Notes &amp; checks</summary>\n\n**Ready**\n\n</details>';
+    const expand = '<details data-jira-expand="true" data-jira-expand-id="main-details" ontoggle="alert(1)"><summary>Notes &amp; checks</summary>\n\n**Ready**\n\n</details>';
     const [exportedExpand] = secureTransfer([{ description: expand }], {
       direction: 'export', source: 'export:jira-api', jiraCloud: true,
     });
     assert.doesNotMatch(exportedExpand.description, /ontoggle/);
     assert.deepEqual(jiraCloudDescription(exportedExpand.description, null).content[0], {
-      type: 'expand', attrs: { title: 'Notes & checks' }, content: [{
+      type: 'expand', attrs: { title: 'Notes & checks', localId: 'main-details' }, content: [{
         type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }],
       }],
     });
-    const nested = '| Notes |\n| --- |\n| <details data-jira-expand="nested" ontoggle="alert(1)"><summary>Checks</summary><span data-jira-cell-block="p">**Ready**</span></details> |';
+    const nested = '| Notes |\n| --- |\n| <details data-jira-expand="nested" data-jira-expand-id="table-details" ontoggle="alert(1)"><summary>Checks</summary><span data-jira-cell-block="p">**Ready**</span></details> |';
     const [exportedNested] = secureTransfer([{ description: nested }], {
       direction: 'export', source: 'export:jira-api', jiraCloud: true,
     });
     assert.doesNotMatch(exportedNested.description, /ontoggle/);
     const table = jiraCloudDescription(exportedNested.description, null).content[0];
     assert.deepEqual(table.content[1].content[0].content[0], {
-      type: 'nestedExpand', attrs: { title: 'Checks' }, content: [{
+      type: 'nestedExpand', attrs: { title: 'Checks', localId: 'table-details' }, content: [{
         type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }],
       }],
     });
+    const codeText = { type: 'text', text: '\n  echo "<done>" | cat\n  url(foo)\n' };
+    const paragraph = { type: 'paragraph', content: [{ type: 'text', text: '<b>ordinary</b>' }] };
+    const jira = { issues: [{ fields: { description: { type: 'doc', version: 1, content: [
+      { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [
+        { type: 'codeBlock', content: [codeText] }, paragraph,
+      ] }] }] },
+    ] } } }] };
+    const readCell = board => board.issues[0].fields.description.content[0].content[0].content[0];
+    const imported = secureTransfer(jira, { direction: 'import', source: 'import:jira' });
+    assert.deepEqual(readCell(imported).content[0].content[0], codeText);
+    assert.equal(readCell(imported).content[1].content[0].text, 'ordinary');
+    const scopedPayload = { scopedApiDocument: jira };
+    const scopedImport = secureTransfer(scopedPayload, {
+      direction: 'import', source: 'import:scoped', jiraImportPath: '/scopedApiDocument',
+    });
+    assert.deepEqual(readCell(scopedImport.scopedApiDocument).content[0].content[0], codeText);
+    const unrelatedScoped = secureTransfer(scopedPayload, { direction: 'import', source: 'import:scoped' });
+    assert.doesNotMatch(readCell(unrelatedScoped.scopedApiDocument).content[0].content[0].text, /<done>/);
+    const otherImport = secureTransfer(jira, { direction: 'import', source: 'import:other' });
+    assert.doesNotMatch(readCell(otherImport).content[0].content[0].text, /<done>|url\(foo\)/);
+    const invalid = structuredClone(jira);
+    readCell(invalid).content[0].type = 'paragraph';
+    const invalidImport = secureTransfer(invalid, { direction: 'import', source: 'import:jira' });
+    assert.doesNotMatch(readCell(invalidImport).content[0].content[0].text, /<done>|url\(foo\)/);
     console.log('ok: server sanitizer removes active markup and preserves plain text');
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

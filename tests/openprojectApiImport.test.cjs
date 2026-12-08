@@ -14,6 +14,88 @@ test('OpenProject only trusts complete category collections with matching resour
   assert.equal(openProjectCategoryLinks(page([{ ...first, _links: { self: { href: 'https://other.example/api/v3/categories/8' } } }])), undefined);
 });
 
+test('OpenProject API import fills untitled links from their matching resources', async () => {
+  const { fetch } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const href = '/api/v3/categories/4';
+  const status = '/api/v3/statuses/5';
+  const type = '/api/v3/types/6';
+  const phase = '/api/v3/project_phases/9';
+  const budget = '/api/v3/budgets/10';
+  const definition = '/api/v3/project_phase_definitions/11';
+  const version = '/api/v3/versions/12';
+  const raw = await fetch({ url: 'https://example.test', token: 'test-key' }, '7', async url => {
+    const { pathname } = new URL(url);
+    if (pathname === '/api/v3/projects/7') return { id: 7, name: 'Selected project' };
+    if (pathname === '/api/v3/projects/7/work_packages') return { total: 1, _embedded: { elements: [
+      { id: 1, subject: 'Task', _links: { category: { href }, status: { href: status }, type: { href: type },
+        projectPhase: { href: phase }, budget: { href: budget }, projectPhaseDefinition: { href: definition },
+        observedInVersions: [{ href: version }] } },
+    ] } };
+    const records = {
+      [href]: { _type: 'Category', id: 4, name: 'Operations' },
+      [status]: { _type: 'Status', id: 5, name: 'In progress' },
+      [type]: { _type: 'Type', id: 6, name: 'Task' },
+      [phase]: { _type: 'ProjectPhase', id: 9, name: 'Delivery' },
+      [budget]: { _type: 'Budget', id: 10, subject: 'Operating budget' },
+      [definition]: { _type: 'ProjectPhaseDefinition', id: 11, name: 'Standard delivery' },
+      [version]: { _type: 'Version', id: 12, name: 'Previous release' },
+    };
+    assert.ok(records[pathname]);
+    return { ...records[pathname], _links: { self: { href: pathname } } };
+  }, ['labels', 'custom-fields']);
+  const [task] = parseOpenProject(raw).tasks;
+  assert.equal(task.column_name, 'In progress');
+  assert.ok(task.tags.includes('Task'));
+  assert.deepEqual(task.openProjectCategoryLabels, ['OpenProject category: Operations']);
+  assert.deepEqual(task.openProjectPhaseLabels, ['OpenProject phase: Delivery']);
+  assert.equal(task.custom_fields['OpenProject budget name'], 'Operating budget');
+  assert.equal(task.custom_fields['OpenProject phase definition name'], 'Standard delivery');
+  assert.deepEqual(task.observedVersionLabels, ['observed-in:Previous release']);
+});
+
+test('OpenProject discovers projects and versions when only workspace routes are available', async () => {
+  const { fetch, list, readOpenProjectPlanningCatalog } = await import('../models/lib/apiImport/openproject.js');
+  const credentials = { url: 'https://example.test/work', token: 'test-key' };
+  const project = { _type: 'Project', id: 7, name: 'Delivery' };
+  const page = elements => ({ total: elements.length, _embedded: { elements } });
+  const version = { id: 42, name: 'Release' };
+  const get = async path => {
+    const { pathname } = new URL(path, credentials.url);
+    if (pathname.startsWith('/api/v3/projects')) throw Object.assign(new Error('Unavailable'), { status: 410 });
+    if (pathname === '/api/v3/workspaces') return page([{ _type: 'Portfolio', id: 6, name: 'Portfolio' }, project]);
+    if (pathname === '/api/v3/workspaces/7') return project;
+    if (pathname === '/api/v3/workspaces/6') return { _type: 'Portfolio', id: 6, name: 'Portfolio' };
+    if (pathname === '/api/v3/workspaces/7/versions') return page([version]);
+    if (pathname === '/api/v3/workspaces/7/work_packages' || pathname === '/api/v3/time_entries') return page([]);
+    throw new Error('Unexpected request: ' + pathname);
+  };
+  const request = url => get(url.slice(credentials.url.length));
+  assert.deepEqual(await list(credentials, request), [{ id: '7', name: 'Delivery' }]);
+  assert.deepEqual((await fetch(credentials, '7', request, ['dates']))._embedded.elements, []);
+  await assert.rejects(fetch(credentials, '6', request, ['dates']), /Invalid OpenProject project/);
+  assert.deepEqual(await readOpenProjectPlanningCatalog(get, '7', ['releases']),
+    { sprints: [], versions: [version], unavailable: [] });
+});
+
+test('OpenProject import reads workspace pages when the project collection is unavailable', async () => {
+  const { fetch } = await import('../models/lib/apiImport/openproject.js');
+  const paths = [];
+  const raw = await fetch({ url: 'https://example.test/work', token: 'test-key' }, '7', async url => {
+    const { pathname, searchParams } = new URL(url);
+    paths.push(pathname);
+    if (pathname.endsWith('/projects/7')) return { id: 7, name: 'Selected project' };
+    if (pathname.endsWith('/projects/7/work_packages')) throw Object.assign(new Error('Unavailable'), { status: 404 });
+    if (pathname.endsWith('/time_entries')) return { total: 0, _embedded: { elements: [] } };
+    assert.ok(pathname.endsWith('/workspaces/7/work_packages'));
+    const id = Number(searchParams.get('offset'));
+    return { total: 2, _embedded: { elements: [{ id, subject: 'Task ' + id }] } };
+  }, ['dates']);
+  assert.deepEqual(raw._embedded.elements.map(row => row.id), [1, 2]);
+  assert.deepEqual(paths, ['/work/api/v3/projects/7', '/work/api/v3/projects/7/work_packages',
+    '/work/api/v3/workspaces/7/work_packages', '/work/api/v3/workspaces/7/work_packages', '/work/api/v3/time_entries']);
+});
+
 test('OpenProject lists projects and imports all pages of the selected project', async () => {
   const client = await import('../models/lib/apiImport/openproject.js');
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
@@ -871,12 +953,20 @@ test('OpenProject project phase title round-trips separately from priority label
     projectPhaseDefinition: { href: '/api/v3/project_phase_definitions/3', title: 'Discovery' },
     priority: { title: 'High' },
   });
+  assert.equal(task.custom_fields['OpenProject project phase'], 'Planning');
   assert.equal(task.custom_fields['OpenProject phase definition name'], 'Discovery');
   assert.deepEqual(task.openProjectPhaseLabels, ['OpenProject phase: Planning']);
   assert.deepEqual(parse({ projectPhase: { href: null } }).openProjectPhaseLabels, []);
   assert.equal(parse({}).openProjectPhaseLabels, undefined);
   const output = formatters.openproject({ board: { title: 'Board' }, items: [{ cardId: '1', title: 'Task', labels: task.tags, customFields: task.custom_fields }] });
   assert.deepEqual(output._embedded.elements[0]._links.projectPhase, { title: 'Planning' });
+  const edited = formatters.openproject({ items: [{ cardId: '1', title: 'Task', labels: task.tags,
+    customFields: { ...task.custom_fields, 'OpenProject project phase': 'Delivery' } }] });
+  assert.deepEqual(edited._embedded.elements[0]._links.projectPhase, { title: 'Delivery' });
+  const cleared = formatters.openproject({ items: [{ cardId: '1', title: 'Task', labels: task.tags,
+    customFields: { ...task.custom_fields, 'OpenProject project phase': null } }] });
+  assert.deepEqual(cleared._embedded.elements[0]._links.projectPhase, { href: null });
+  assert.deepEqual(parseOpenProject(cleared).tasks[0].openProjectPhaseLabels, []);
   assert.deepEqual(output._embedded.elements[0]._links.projectPhaseDefinition, { title: 'Discovery' });
   assert.deepEqual(output._embedded.elements[0]._links.priority, { title: 'High' });
 });

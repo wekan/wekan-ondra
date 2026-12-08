@@ -136,20 +136,22 @@ test('effect planning requires both a builder and validator before storage acces
   }
 });
 
-test('durable OpenProject plans validate points, work estimates and progress mappings', () => {
+test('durable OpenProject plans validate points, work estimates, progress and backlog position', () => {
   const s = step();
   s.after.syncSourceType = 'openproject';
-  s.after.customFields = [{ _id: 'points', value: 3 }, { _id: 'hours', value: 1.5 }, { _id: 'progress', value: 50 }];
+  s.after.customFields = [{ _id: 'points', value: 3 }, { _id: 'hours', value: 1.5 }, { _id: 'progress', value: 50 }, { _id: 'rank', value: 137 }];
   s.after.syncLastSource = {
     estimate: 3, estimateMapping: JSON.stringify(['points', 'openproject:storyPoints', 'points']),
     originalEstimate: 1.5, originalEstimateMapping: JSON.stringify(['hours', 'estimatedTime', 'hours']),
     remainingEstimate: null, remainingEstimateMapping: JSON.stringify(['remaining', 'remainingTime', 'hours']),
     progress: 50, progressMapping: JSON.stringify(['progress', 'percentageDone', 'percent']),
+    position: 137, positionMapping: JSON.stringify(['rank', 'position', 'rank']),
   };
   assert.doesNotThrow(() => validateStep(s));
   for (const mutate of [
     after => { after.syncSourceType = 'jira'; },
     after => { after.syncLastSource.progress = 101; },
+    after => { after.syncLastSource.position = 2.5; },
     after => { after.syncLastSource.estimate = 0.5; },
     after => { after.syncLastSource.progressMapping = JSON.stringify(['progress', 'percentageDone', 'hours']); },
     after => { after.syncLastSource.remainingEstimateMapping = JSON.stringify(['hours', 'remainingTime', 'hours']); },
@@ -157,5 +159,37 @@ test('durable OpenProject plans validate points, work estimates and progress map
     const bad = structuredClone(s);
     mutate(bad.after);
     assert.throws(() => validateStep(bad), /invalid-sync-operation-estimate/);
+  }
+});
+
+test('durable OpenProject Sync accepts mapped text and retains its duration identity', () => {
+  const { OPENPROJECT_TEXT_FIELDS } = require('../models/lib/openProjectDurations');
+  const { syncTimeMappings, syncTimeBaseline, syncValueChanges } = require('../models/lib/listSyncTimeEstimates');
+  const values = {
+    createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-02T10:00:00Z',
+    displayId: 'DEMO-41', duration: 'PT48H', assignee: '/api/v3/users/1', responsible: '/api/v3/users/2',
+  };
+  for (const [field, { name }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
+    const fieldId = 'local-text';
+    const value = values[field] ?? 'Work package option';
+    const mappings = syncTimeMappings({ type: 'openproject', fields: [field] }, [{ _id: fieldId, name, type: 'text' }]);
+    if (field === 'duration') assert.equal(mappings[field].identity, JSON.stringify([fieldId, 'duration', 'duration']));
+    const create = step();
+    Object.assign(create.after, {
+      syncSourceType: 'openproject',
+      syncLastSource: syncTimeBaseline({ [field]: value }, mappings),
+      ...syncValueChanges({ [field]: value }, null, null, mappings),
+    });
+    assert.doesNotThrow(() => validateStep(create), field);
+    assert.throws(() => validateStep({ ...create, after: { ...create.after,
+      customFields: [{ _id: fieldId, value: 42 }],
+    } }), /invalid-sync-operation-estimate/);
+    const before = { ...create.after, customFields: [{ _id: fieldId, value: '' }] };
+    assert.doesNotThrow(() => validateStep({ kind: 'update', cardId: create.cardId, before, after: create.after }));
+    const clear = { ...create.after, customFields: [], syncLastSource: syncTimeBaseline({ [field]: null }, mappings) };
+    assert.doesNotThrow(() => validateStep({ kind: 'update', cardId: create.cardId, before: create.after, after: clear }));
+    assert.throws(() => validateStep({ ...create, after: { ...create.after,
+      syncLastSource: { ...create.after.syncLastSource, [field]: '\u0000' },
+    } }), /invalid-sync-operation-estimate/);
   }
 });

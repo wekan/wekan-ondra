@@ -22,6 +22,16 @@
 // self-hosted one; a hosted service's address is fixed in its client.
 
 const API_IMPORT_SERVICES = [
+  { key: 'kanboard', name: 'Kanboard', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'username', label: 'api-import-username', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'deck', name: 'Nextcloud Deck', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'username', label: 'api-import-username', required: true },
+    { name: 'token', label: 'api-import-password', secret: true, required: true },
+  ] },
   { key: 'planka', name: 'Planka', fields: [
     { name: 'url', label: 'api-import-url', required: true },
     { name: 'username', label: 'api-import-username', required: true },
@@ -37,6 +47,10 @@ const API_IMPORT_SERVICES = [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
   { key: 'kanbanflow', name: 'KanbanFlow', fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'teamworkapi', name: 'Teamwork', batch: true, fields: [
+    { name: 'url', label: 'api-import-url', required: true },
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
   { key: 'basecamp', name: 'Basecamp', fields: [

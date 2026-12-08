@@ -4,6 +4,7 @@ import { notionBulkCheckpointId, readNotionBulkCheckpoint, writeNotionBulkCheckp
 // gets back is imported like a pasted export, through importBoard. The
 // credentials come with each call and are never logged. Project imports can
 // opt in to retaining them on the server for List Sync setup.
+import * as teamworkapi from '/models/lib/apiImport/teamworkapi';
 import { Meteor } from 'meteor/meteor';
 import { check, Match } from 'meteor/check';
 import { DDPRateLimiter } from 'meteor/ddp-rate-limiter';
@@ -17,7 +18,10 @@ import { externalExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled } from '/models/lib/importExportSecurity';
 import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportLabelValues, openProjectExportPrincipalFields, OPENPROJECT_RESPONSIBLE_FIELD } from '/models/lib/openProjectApiExport';
 import { createJiraIssues } from '/models/lib/jiraApiExport';
+import { JIRA_ENVIRONMENT_FIELD } from '/models/lib/jiraIssueExtras';
 import { secureTransfer } from '/server/lib/secureTransfer';
+import * as kanboard from '/models/lib/apiImport/kanboard';
+import * as deck from '/models/lib/apiImport/deck';
 import * as planka from '/models/lib/apiImport/planka';
 import * as mstodo from '/models/lib/apiImport/mstodo';
 import * as onenote from '/models/lib/apiImport/onenote';
@@ -42,7 +46,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -213,6 +217,8 @@ Meteor.methods({
         ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
         ...(workMappings.size || responsibleMappings.size || includePrincipalFields ? { customFields: 1 } : {}),
+        ...(workMappings.has('projectPhase') ? { syncSourceType: 1, 'syncLastSource.projectPhase': 1,
+          'syncLastSource.projectPhaseMapping': 1 } : {}),
         ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1, watchers: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
@@ -220,8 +226,8 @@ Meteor.methods({
       cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt,
       parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
       ...(workMappings.size || includeLabels ? { workFields: {
-        ...openProjectExportWorkValues(card, workMappings),
         ...openProjectExportLabelValues(card.labelIds?.map(id => labelsById.get(id))),
+        ...openProjectExportWorkValues(card, workMappings),
       } } : {}),
     }));
     const anonymized = await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
@@ -268,9 +274,13 @@ Meteor.methods({
     const includeDescription = !fields?.length || fields.includes('description');
     const includeDates = fields?.includes('dates');
     const includeLabels = fields?.includes('labels');
-    const includeEstimates = fields?.includes('custom-fields');
+    const includeCustomFields = fields?.includes('custom-fields');
     const { jiraTimeTrackingExport } = require('/models/lib/jiraTimeTracking');
-    const timeFields = includeEstimates ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number', adminOnly: { $ne: true } }) : [];
+    const timeFields = includeCustomFields ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number', adminOnly: { $ne: true } }) : [];
+    const environmentFields = includeCustomFields ? await ReactiveCache.getCustomFields({
+      boardIds: boardId, name: JIRA_ENVIRONMENT_FIELD, type: 'text', adminOnly: { $ne: true },
+    }) : [];
+    const environmentId = environmentFields.length === 1 ? environmentFields[0]._id : undefined;
     const estimateSelection = new Set(['custom-fields']);
     const includeDependencies = fields?.includes('dependencies');
     const includeSubtasks = fields?.includes('subtasks');
@@ -279,14 +289,15 @@ Meteor.methods({
     const cards = await ReactiveCache.getCards(await exporter._scopedCardSelector(boardId), {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
         ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
-        ...(includeEstimates ? { customFields: 1 } : {}),
+        ...(includeCustomFields ? { customFields: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
         ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
     const records = cards.map(({ _id, title, description, startAt, dueAt, labelIds, customFields, cardDependencies, parentId, parentIds }) => ({
       cardId: _id, title, description, startAt, dueAt, cardDependencies, parentId, parentIds,
-      ...(includeEstimates ? { timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection) } : {}),
+      ...(includeCustomFields ? { timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection) } : {}),
+      ...(environmentId ? { environment: customFields?.find(field => field._id === environmentId)?.value } : {}),
       labelNames: labelIds?.map(id => labelsById.get(id)).filter(name => typeof name === 'string'),
     }));
     await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });

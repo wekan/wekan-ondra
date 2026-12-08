@@ -55,10 +55,38 @@ is paginated. Data Center Sync uses complete expanded changelogs, and an
 incomplete response leaves the last stored history in place. Jira import and
 JSON export include source history with **Comments** selected.
 
+For Teamwork, enter the site URL and API key, then choose a project.
+Board import brings in its task lists and tasks. List Sync uses the Teamwork
+task ID to update the same card when its title, description, dates or
+completion change. Enable write-back to rename, complete, or reopen a
+Teamwork task from its WeKan card. Select **Subtasks** to mirror parent
+changes for cards in the same Sync list. An omitted parent leaves the current
+link alone. An explicit top-level task removes the link created by Sync.
+
 For Jira, selecting **Labels** with write-back enabled sends additions and
 removals made after the first successful label pull. Sync sends individual
 changes and preserves other labels already in Jira. Disabling and
 re-enabling the field starts with a fresh pull.
+
+To sync Jira issue types, add one board-visible text field named
+**Jira issue type** and select it in List Sync. With write-back enabled, enter
+the exact name of a type allowed by Jira's edit metadata. Sync only switches
+between types with the same subtask status and hierarchy level. An empty field
+does not clear the issue type.
+
+To sync Jira people, add board-visible text fields named **Jira assignee**
+and **Jira reporter**, then select the fields you need in List Sync.
+Use Jira Cloud account IDs or Jira Data Center usernames in these fields.
+With write-back enabled, List Sync checks Jira's edit metadata before sending
+an edit. Clearing a field clears the role only when Jira permits it.
+Omitted or hidden Jira identities leave the mapped field alone.
+
+For OpenProject, select **OpenProject assignee reference** and
+**OpenProject responsible reference** to sync those work package roles through
+board-visible text fields of the same names. Use canonical OpenProject
+references such as \`/api/v3/users/42\`. Write-back on an unfiltered list checks
+the work package form before sending the change. Clear the mapped value to
+remove an optional assignment.
 
 For Jira Service Management, select **Comments**, enable write-back, then
 enable **WeKan → Jira Service Management (Comments · Public)**. New
@@ -365,6 +393,13 @@ creates missing board labels and only removes labels it applied. A label
 already on the card stays locally owned, even if Jira uses the same name.
 Preview marks cards whose labels would change without showing label names.
 
+Select **Jira resolution** to mirror the resolution name into a single
+board-visible text field of that name. Jira sends a null resolution when
+an issue becomes unresolved, clearing the field. Omission keeps the current
+value. Jira JSON transfers carry the resolution separately from status.
+Select **Jira resolution timestamp** to keep Jira's exact time and offset in
+a separate text field. JSON transfers also preserve that timestamp.
+
 For OpenProject, **WeKan → OpenProject** sends selected title, description,
 start and due date edits back to the work package. OpenProject checks the work package version
 before accepting an edit, and concurrent changes appear as Sync conflicts.
@@ -402,6 +437,18 @@ Select **Total estimated time (hours)**, **Total remaining time (hours)** or
 the corresponding name. Each total includes the work package and its
 descendants. Changes flow from OpenProject to WeKan. Null clears the field
 and an omitted total leaves it intact.
+
+Select **OpenProject backlog position** to mirror the rank reported by
+OpenProject Backlogs into a single board-visible numeric field with that name.
+An omitted position keeps the current value and an explicit null clears it.
+The field does not change the WeKan list order. OpenProject JSON import
+creates the field when the source reports a position. JSON export preserves
+that value alongside any Scrum ranking already set in WeKan.
+
+Select **OpenProject author name** to mirror the displayed source author in
+a single board-visible text field of that name. A link without a title leaves
+the field intact, and an explicit clear removes it. JSON import and export
+carry the name with the work package.
 
 To mirror the schedule calculated from descendants, select **Derived start
 date** or **Derived due date**. Each requires a board-visible date field with

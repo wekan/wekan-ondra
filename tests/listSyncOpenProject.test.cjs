@@ -22,6 +22,11 @@ function harness(responses, extras = {}) {
   const calls = [];
   const context = { URL, Buffer, AbortController, setTimeout, clearTimeout, process: { env: {} },
     ...require('../models/lib/listSyncIssueDetails.js'),
+    ...require('../models/lib/openProjectDurations.js'),
+    readOpenProjectProject: async (...args) =>
+      (await import('../models/lib/apiImport/openproject.js')).readOpenProjectProject(...args),
+    readOpenProjectLinkTitles: async (...args) =>
+      (await import('../models/lib/apiImport/openproject.js')).readOpenProjectLinkTitles(...args),
     ...require('../models/lib/openProjectVersions.js'), ...extras,
     fetchSafe: async (url, options) => {
       calls.push({ url, options });
@@ -89,6 +94,69 @@ test('OpenProject: every page and status, with the API key as Basic apikey', asy
   assert.equal(calls[0].options.maxRedirects, 0, 'through the SSRF guard, no redirect');
   assert.match(fs.readFileSync(path.join(root, 'server/lib/listSyncFetch.js'), 'utf8'),
     /LIST_SYNC_FETCHERS = \{[\s\S]*?\n  openproject: fetchOpenProjectWorkPackages,/, 'the sync job finds the fetcher');
+});
+
+test('OpenProject List Sync reads workspace pages when the project collection is retired', async () => {
+  const { context, calls } = harness([
+    { status: 410 },
+    { status: 410 },
+    { body: { _type: 'Project', id: 7, identifier: 'demo-project' } },
+    { body: { total: 2, _embedded: { elements: [wp(1, 'One')] } } },
+    { body: { total: 2, _embedded: { elements: [wp(2, 'Two')] } } },
+  ]);
+  const raw = await context.fetchOpenProjectWorkPackages(config, { token: 'KEY' });
+  assert.deepEqual(Array.from(raw._embedded.elements, row => row.id), [1, 2]);
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), [
+    '/api/v3/projects/demo-project/work_packages', '/api/v3/projects/demo-project', '/api/v3/workspaces/demo-project',
+    '/api/v3/workspaces/7/work_packages', '/api/v3/workspaces/7/work_packages',
+  ]);
+});
+
+test('OpenProject List Sync resolves untitled label collections by resource ID', async () => {
+  const label = '/api/v3/labels/3';
+  const category = '/api/v3/categories/4';
+  const priority = '/api/v3/priorities/5';
+  const version = '/api/v3/versions/6';
+  const task = { ...wp(1, 'One'), _links: { labels: [{ href: label }], categories: [{ href: category }],
+    priority: { href: priority }, observedInVersions: [{ href: version }] } };
+  const other = { ...wp(2, 'Two'), _links: { labels: [{ href: label }], categories: [{ href: 'https://other.example/categories/4' }] } };
+  const { context, calls } = harness([
+    { body: { total: 2, _embedded: { elements: [task, other] } } },
+    { body: { _type: 'Label', id: 3, name: 'Urgent', _links: { self: { href: label } } } },
+    { status: 403 },
+    { body: { _type: 'Version', id: 6, name: 'Previous release', _links: { self: { href: version } } } },
+    { body: { _type: 'Priority', id: 5, name: 'High', _links: { self: { href: priority } } } },
+  ]);
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields: ['labels'] }, { token: 'KEY' });
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { selectedIssueLabelNames } = require('../models/lib/listSyncIssueDetails.js');
+  const previous = ['OpenProject category: Existing'];
+  const [first, second] = parseOpenProject(raw).tasks;
+  assert.deepEqual(selectedIssueLabelNames(first, 'openproject', previous),
+    ['observed-in:Previous release', 'priority:High', 'OpenProject label: Urgent', ...previous]);
+  assert.deepEqual(selectedIssueLabelNames(second, 'openproject', previous), ['OpenProject label: Urgent', ...previous]);
+  assert.deepEqual(calls.slice(1).map(call => new URL(call.url).pathname), [label, category, version, priority]);
+});
+
+test('OpenProject List Sync reads untitled budget, phase and phase definition mappings by resource ID', async () => {
+  const { openProjectTextValue } = require('../models/lib/openProjectDurations.js');
+  const budget = '/api/v3/budgets/12';
+  const phase = '/api/v3/project_phases/13';
+  const definition = '/api/v3/project_phase_definitions/14';
+  const item = { ...wp(1, 'One'), _links: {
+    budget: { href: budget }, projectPhase: { href: phase }, projectPhaseDefinition: { href: definition },
+  } };
+  const { context } = harness([
+    { body: { total: 1, _embedded: { elements: [item] } } },
+    { body: { _type: 'Budget', id: 12, subject: 'Operating budget', _links: { self: { href: budget } } } },
+    { body: { _type: 'ProjectPhase', id: 13, name: 'Delivery', _links: { self: { href: phase } } } },
+    { body: { _type: 'ProjectPhaseDefinition', id: 14, name: 'Standard delivery', _links: { self: { href: definition } } } },
+  ]);
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields: ['budget', 'projectPhase', 'projectPhaseDefinition'] }, { token: 'KEY' });
+  const [workPackage] = raw._embedded.elements;
+  assert.equal(openProjectTextValue(workPackage, 'budget'), 'Operating budget');
+  assert.equal(openProjectTextValue(workPackage, 'projectPhase'), 'Delivery');
+  assert.equal(openProjectTextValue(workPackage, 'projectPhaseDefinition'), 'Standard delivery');
 });
 
 test('negative: OpenProject pagination that is malformed, shrinking, changing or unbounded aborts', async () => {
@@ -504,6 +572,28 @@ test('OpenProject writes a work package type only after the versioned form confi
   assert.equal(filtered.calls.length, 0);
 });
 
+test('OpenProject writes a category from the current workspace edit form', async () => {
+  const { openProjectCategoryLinks } = await import('../models/lib/apiImport/openproject.js');
+  const workPackage = { id: 41, lockVersion: 7, _links: { project: { href: '/api/v3/workspaces/10' } } };
+  const href = '/api/v3/categories/12';
+  const catalog = { body: { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+    { _type: 'Category', id: 12, name: 'Operations', _links: { self: { href } } },
+  ] } } };
+  const form = path => ({ body: { _type: 'Form', _embedded: { schema: {
+    category: { writable: true, _links: { allowedValues: { href: path } } },
+  } } } });
+  const path = '/api/v3/workspaces/10/categories';
+  const allowed = harness([form(path), catalog, { body: { id: 41, _links: { category: { href } } } }],
+    { openProjectCategoryLinks });
+  await allowed.context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage, { category: 'Operations' });
+  assert.equal(new URL(allowed.calls[1].url).pathname, path);
+  assert.deepEqual(JSON.parse(allowed.calls[2].options.body), { lockVersion: 7, _links: { category: { href } } });
+  const foreign = harness([form('/api/v3/workspaces/11/categories')]);
+  assert.match(await foreign.context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+    { category: 'Operations' }), /not report this category/);
+  assert.equal(foreign.calls.length, 1);
+});
+
 test('OpenProject writes or clears a budget through the current project edit form', async () => {
   const { openProjectBudgetLinks } = await import('../models/lib/apiImport/openproject.js');
   const budgetPath = '/api/v3/projects/10/budgets';
@@ -589,4 +679,64 @@ test('Jira start date writes require edit metadata and an unchanged remote field
   assert.deepEqual({ ...updated }, { updated: true, skippedStartDate: true });
   assert.deepEqual(JSON.parse(calls[2].options.body), { fields: { summary: 'New' } });
 
+});
+
+test('Jira Environment writes require edit permission, an unchanged issue and a current card', async () => {
+  const credential = { token: 'fixture', username: 'test@example.com' };
+  const wiki = '*Staging*';
+  const adf = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+    content: [{ type: 'text', text: 'Staging' }] }] };
+  for (const [url, original, edit] of [
+    ['https://jira.example.test', wiki, '*Production*'],
+    ['https://demo.atlassian.net', adf, { ...adf, content: [{ type: 'paragraph',
+      content: [{ type: 'text', text: 'Production' }] }] }],
+  ]) {
+    const source = { url, projectKey: 'DEMO' };
+    const issue = { id: '10', key: 'DEMO-1', fields: { environment: original } };
+    const metadata = (operations, required = false) => ({ body: { fields: { environment: { operations, required } } } });
+    for (const [responses, value, currentCard, updated, skipped] of [
+      [[metadata(['set']), { body: issue }, { status: 204 }], edit, true, true, false],
+      [[metadata(['set']), { body: issue }, { status: 204 }], null, true, true, false],
+      [[metadata(['set']), { body: issue }], edit, false, false, false],
+      [[metadata(['set']), { body: { ...issue, fields: { environment: null } } }], edit, true, false, false],
+      [[metadata(['set']), { body: { ...issue, fields: {} } }], edit, true, false, false],
+      [[metadata([])], edit, true, false, true],
+      [[metadata(['set'], true)], null, true, false, true],
+    ]) {
+      const { context, calls } = harness(responses, { require });
+      const result = await context.updateJiraIssue(source, credential, issue, { environment: value }, async () => currentCard);
+      assert.equal(result.updated, updated);
+      assert.equal(Boolean(result.skippedEnvironment), skipped);
+      const put = calls.find(call => call.options.method === 'PUT');
+      assert.equal(Boolean(put), updated);
+      if (put) assert.deepEqual(JSON.parse(put.options.body), { fields: { environment: value } });
+    }
+  }
+});
+
+test('OpenProject phase write-back requires a unique allowed phase on the versioned form', async () => {
+  const item = { id: 41, lockVersion: 7 };
+  const credential = { token: 'fixture' };
+  const href = '/api/v3/project_phases/9';
+  const delivery = { href, title: 'Delivery' };
+  const form = (allowedValues, required = false) => ({ body: { _embedded: { schema: {
+    projectPhase: { writable: true, required, _links: { allowedValues } },
+  } } } });
+  for (const [value, metadata, next] of [
+    ['Delivery', form([delivery]), { href }],
+    [null, form([delivery]), { href: null }],
+    ['Delivery', form([delivery, { ...delivery, href: '/api/v3/project_phases/10' }]), undefined],
+    ['Delivery', form([{ ...delivery, href: 'https://other.invalid/api/v3/project_phases/9' }]), undefined],
+    [null, form([delivery], true), undefined],
+  ]) {
+    const { context, calls } = harness([metadata, ...(next ? [{ body: { id: 41, _links: { projectPhase: next } } }] : [])]);
+    const warning = await context.updateOpenProjectWorkPackage(config, credential, item, { projectPhase: value });
+    if (next) {
+      assert.equal(warning, undefined);
+      assert.deepEqual(JSON.parse(calls[1].options.body), { lockVersion: 7, _links: { projectPhase: next } });
+    } else {
+      assert.match(warning, /not report this projectPhase/);
+      assert.equal(calls.length, 1);
+    }
+  }
 });

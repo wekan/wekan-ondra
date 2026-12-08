@@ -1,4 +1,5 @@
 import { jiraNumericHistoryId, jiraNumericHistoryNames } from '../jiraEstimateMapping.js';
+import { jiraHistoryFieldMatches, jiraPlanningFields } from '../jiraScrumPlanning.js';
 import { jiraComponentPeople, jiraProjectComponents } from '../jiraProjectComponents.js';
 import { readJiraIssueVoters } from '../jiraIssueVoters.js';
 
@@ -20,17 +21,32 @@ export function jiraApiClient({ url, username, token }, request) {
 
 export async function list(credentials, request) {
   const { cloud, get } = jiraApiClient(credentials, request);
-  const projects = [];
+  const choices = rows => rows.filter(project => typeof project?.key === 'string')
+    .map(project => ({ id: project.key, name: project.name || project.key }));
+  if (!cloud) {
+    const projects = await get('/rest/api/2/project');
+    if (!Array.isArray(projects)) throw new Error('Invalid Jira project list');
+    return choices(projects);
+  }
+  const projects = [], keys = new Set();
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const result = await get(cloud ? `/rest/api/3/project/search?startAt=${projects.length}&maxResults=100` : '/rest/api/2/project');
-    const rows = cloud ? result?.values : result;
-    if (!Array.isArray(rows)) throw new Error('Invalid Jira project list');
-    projects.push(...rows);
-    if (!cloud || result.isLast === true || projects.length >= result.total) {
-      return projects.filter(project => typeof project?.key === 'string')
-        .map(project => ({ id: project.key, name: project.name || project.key }));
+    const result = await get(`/rest/api/3/project/search?startAt=${projects.length}&maxResults=100`);
+    const rows = result?.values;
+    if (!Array.isArray(rows) || result.startAt !== projects.length ||
+        (result.isLast !== undefined && typeof result.isLast !== 'boolean') ||
+        rows.length + projects.length > MAX_ISSUES) throw new Error('Invalid Jira project pagination');
+    for (const project of rows) {
+      const key = project?.key;
+      if (typeof key !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(key) || keys.has(key.toUpperCase())) {
+        throw new Error('Invalid or repeated Jira project key');
+      }
+      keys.add(key.toUpperCase());
+      projects.push(project);
     }
-    if (!rows.length || result.startAt !== projects.length - rows.length) throw new Error('Invalid Jira project pagination');
+    if (result.isLast === true || (result.isLast === undefined && projects.length === result.total)) {
+      return choices(projects);
+    }
+    if (!rows.length) break;
   }
   throw new Error('Jira project pagination did not finish');
 }
@@ -135,17 +151,17 @@ export async function readJiraCloudIssueHistories(get, projectKey, issues) {
   }
 
   const result = [];
-  for (const issue of issues) {
+  for (const { changelog: _embeddedHistory, ...issue } of issues) {
     if (issue.fields?.security !== null) {
-      result.push(issue);
+      result.push({ ...issue, jiraHistoryUnavailable: true });
       continue;
     }
     try {
       const { values: histories } = await issueRecords(get, `/rest/api/3/issue/${issue.key}/changelog`, 'values');
-      result.push({ ...issue, changelog: { histories } });
+      result.push({ ...issue, changelog: { histories, oldestFirst: true } });
     } catch (error) {
       if (![403, 404].includes(error.status)) throw error;
-      result.push(issue);
+      result.push({ ...issue, jiraHistoryUnavailable: true });
     }
   }
   return result;
@@ -154,8 +170,16 @@ export async function readJiraCloudIssueHistories(get, projectKey, issues) {
 export function completeJiraDataCenterHistories(issues) {
   return issues.map(issue => {
     const { changelog, ...row } = issue;
-    return issue.fields?.security === null && Array.isArray(changelog?.histories) &&
-      changelog.startAt === 0 && changelog.total === changelog.histories.length ? issue : row;
+    if (issue.fields?.security !== null || !Array.isArray(changelog?.histories) ||
+        changelog.startAt !== 0 || changelog.total !== changelog.histories.length ||
+        changelog.histories.length > MAX_ISSUES) return { ...row, jiraHistoryUnavailable: true };
+    const ids = new Set();
+    for (const record of changelog.histories) {
+      const id = typeof record?.id === 'string' || Number.isSafeInteger(record?.id) ? String(record.id) : '';
+      if (!id || ids.has(id)) return { ...row, jiraHistoryUnavailable: true };
+      ids.add(id);
+    }
+    return issue;
   });
 }
 
@@ -234,14 +258,21 @@ export async function readJiraSyncComments(get, version, projectKey, result, exp
 
 async function agilePages(get, path, parameters) {
   const rows = [];
+  const ids = new Set();
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const query = new URLSearchParams({ ...parameters, startAt: String(rows.length), maxResults: '100' });
     const result = await readOptionalIssueDetail(get, `${path}?${query}`);
     if (result === undefined) return null;
     if (!Array.isArray(result?.values) || result.startAt !== rows.length ||
+        (result.isLast !== undefined && typeof result.isLast !== 'boolean') ||
         rows.length + result.values.length > MAX_ISSUES) throw new Error('Invalid Jira Agile page');
-    rows.push(...result.values);
-    if (result.isLast === true || rows.length === result.total) return rows;
+    for (const record of result.values) {
+      const id = record?.id;
+      if (!Number.isSafeInteger(id) || id < 1 || ids.has(id)) throw new Error('Invalid or repeated Jira Agile record ID');
+      ids.add(id);
+      rows.push(record);
+    }
+    if (result.isLast === true || (result.isLast === undefined && rows.length === result.total)) return rows;
     if (!result.values.length) break;
   }
   throw new Error('Incomplete Jira Agile pagination');
@@ -252,14 +283,12 @@ export async function readJiraProjectSprints(get, projectKey) {
   if (boards === null) return { jiraProjectSprintsUnavailable: true };
   const sprints = new Map();
   let unavailable = false;
-  const boardIds = new Set(boards.map(board => board?.id));
-  for (const id of boardIds) {
-    if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid Jira Agile board ID');
+  for (const { id } of boards) {
     const page = await agilePages(get, `/rest/agile/1.0/board/${id}/sprint`, {});
     if (page === null) { unavailable = true; continue; }
     for (const sprint of page) {
       // Jira boards can display sprints owned by other boards.
-      if (sprint?.originBoardId !== id || !Number.isSafeInteger(sprint.id) || sprint.id < 1) continue;
+      if (sprint.originBoardId !== id) continue;
       sprints.set(sprint.id, sprint);
       if (sprints.size > MAX_ISSUES) throw new Error('Jira project sprint limit exceeded');
     }
@@ -271,19 +300,21 @@ function includeScrumHistory(fields) {
   return !fields?.length || fields.includes('scrum');
 }
 
-function scrumIssueHistory(issue, numericFields, numericNames) {
+function scrumIssueHistory(issue, numericFields, numericNames, sprintField) {
   const { changelog, ...row } = issue;
   if (issue.fields?.security !== null || !Array.isArray(changelog?.histories)) return row;
   const histories = changelog.histories.flatMap(history => {
     const items = (Array.isArray(history?.items) ? history.items : []).flatMap(item => {
-      const field = typeof item?.field === 'string' ? item.field.toLowerCase() : '';
       const fieldId = jiraNumericHistoryId(item, numericNames);
       if (numericFields.has(fieldId)) return [{ fieldId, from: item.from, fromString: item.fromString }];
-      return ['sprint', 'status'].includes(field) ? [{ field, from: item.from, fromString: item.fromString }] : [];
+      const field = jiraHistoryFieldMatches(item, 'sprint', sprintField) ? 'sprint'
+        : jiraHistoryFieldMatches(item, 'status', 'status') ? 'status'
+          : jiraHistoryFieldMatches(item, 'resolution', 'resolution') ? 'resolution' : null;
+      return field ? [{ field, from: item.from, fromString: item.fromString }] : [];
     });
     return items.length ? [{ created: history.created, items }] : [];
   });
-  return { ...row, changelog: { histories } };
+  return { ...row, changelog: { histories, ...(changelog.oldestFirst === true ? { oldestFirst: true } : {}) } };
 }
 
 async function completeIssueRecords({ issues, names, schema }, get, cloud, fields, projectKey) {
@@ -329,7 +360,8 @@ async function completeIssueRecords({ issues, names, schema }, get, cloud, field
     const numericFields = new Set(Object.keys(schema || {}).filter(id =>
       /^customfield_\d{1,20}$/.test(id) && schema[id]?.type === 'number'));
     const numericNames = jiraNumericHistoryNames({ names, schema });
-    historyIssues = historyIssues.map(issue => scrumIssueHistory(issue, numericFields, numericNames));
+    const sprintField = jiraPlanningFields({ names, schema }).sprint;
+    historyIssues = historyIssues.map(issue => scrumIssueHistory(issue, numericFields, numericNames, sprintField));
   }
   let projectPlanning = {};
   if (!fields?.length || fields.includes('scrum')) {
@@ -341,7 +373,7 @@ async function completeIssueRecords({ issues, names, schema }, get, cloud, field
     }
     Object.assign(projectPlanning, await readJiraProjectSprints(get, projectKey));
     if (historyIssues.some(issue => Array.isArray(issue.changelog?.histories) && issue.changelog.histories.some(event =>
-      Array.isArray(event?.items) && event.items.some(item => /^status$/i.test(item?.field))))) {
+      Array.isArray(event?.items) && event.items.some(item => jiraHistoryFieldMatches(item, 'status', 'status'))))) {
       const types = await readOptionalIssueDetail(get, `/rest/api/${apiVersion}/project/${encodeURIComponent(projectKey)}/statuses`);
       if (Array.isArray(types)) {
         const statuses = types.flatMap(type => Array.isArray(type?.statuses) ? type.statuses : []);

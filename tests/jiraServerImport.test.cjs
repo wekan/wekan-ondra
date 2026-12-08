@@ -864,19 +864,127 @@ require('node:test').test('Jira Cloud expandable sections keep their title and e
     { type: 'expand', attrs: { title: 'Notes <&> \\*' }, content: [
       { type: 'paragraph', content: [{ type: 'text', text: 'Verify it', marks: [{ type: 'strong' }] }] },
       { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Next' }] },
+      { type: 'panel', attrs: { panelType: 'custom', localId: 'panel-提示', panelColor: '#deebff',
+        panelIcon: ':wave:', panelIconId: '1f44b', panelIconText: '👋' }, content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Review panel' }] },
+      ] },
+      { type: 'blockquote', attrs: { localId: 'expand-quote' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Review quote' }] }] },
     ] },
-    { type: 'expand', attrs: {}, content: [{ type: 'paragraph' }] },
+    { type: 'expand', attrs: { localId: '部署-24' }, content: [{ type: 'paragraph' }] },
     { type: 'paragraph', content: [{ type: 'text', text: 'After' }] },
   ] };
   const markdown = jiraTextToMarkdown(doc, adfPlainText);
   assert.match(markdown, /<summary>Notes &lt;&amp;&gt;/);
   assert.deepEqual(jiraCloudDescription(markdown, doc), doc);
-  const edited = markdown.replace('Verify it', 'Checked');
+  assert.match(markdown, /data-jira-expand-id="%E9%83%A8%E7%BD%B2-24"/);
+  assert.throws(() => jiraCloudDescription(markdown.replace(' data-jira-expand-id="%E9%83%A8%E7%BD%B2-24"', ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('%E9%83%A8%E7%BD%B2-24', '%zz'), doc), /formatting/);
+  const edited = markdown.replace('Verify it', 'Checked').replaceAll('Review', 'Edited');
   const updated = jiraCloudDescription(edited, doc);
-  assert.equal(updated.content[1].content[0].content[0].text, 'Checked');
+  const expected = structuredClone(doc);
+  expected.content[1].content[0].content[0].text = 'Checked';
+  expected.content[1].content[2].content[0].content[0].text = 'Edited panel';
+  expected.content[1].content[3].content[0].content[0].text = 'Edited quote';
+  assert.deepEqual(updated, expected);
   assertEquivalentDescription(edited, jiraTextToMarkdown(updated, adfPlainText));
   assert.throws(() => jiraCloudDescription(markdown.replace('</details>', ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('</div>', ''), doc), /formatting/);
+  const unsupportedPanel = structuredClone(doc);
+  unsupportedPanel.content[1].content[2].attrs.panelIcon = 123;
+  assert.throws(() => jiraCloudDescription(markdown.replace(' data-jira-panel-id="panel-%E6%8F%90%E7%A4%BA"', ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown, unsupportedPanel), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace(/ data-jira-panel-overrides="[^"]+"/, ''), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('%23deebff', '%23ff0000'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('%23deebff', '%zz'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-expand=', 'onclick='), doc), /formatting/);
+});
+
+require('node:test').test('Jira Cloud table cells retain headings, multiple paragraphs and hard breaks', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const text = value => ({ type: 'text', text: value });
+  const doc = { type: 'doc', version: 1, content: [{ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableHeader', content: [
+      { type: 'heading', attrs: { level: 2 }, content: [text('Notes')] },
+    ] }] },
+    { type: 'tableRow', content: [{ type: 'tableCell', content: [
+      { type: 'paragraph', content: [text('First | record'), { type: 'hardBreak' }, text('Continuation')] },
+      { type: 'heading', attrs: { level: 3 }, content: [text('Next')] },
+      { type: 'paragraph', content: [{ ...text('Before'), marks: [{ type: 'strong' }] }] },
+      { type: 'paragraph' },
+    ] }] },
+  ] }] };
+  const imported = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(imported, /data-jira-cell-block="h2"/);
+  assert.match(imported, /data-jira-cell-block="h3"/);
+  assert.deepEqual(jiraCloudDescription(imported, doc), doc);
+  assert.deepEqual(jiraCloudDescription(imported, null), doc);
+  const edited = imported.replace('Before', 'After');
+  const written = jiraCloudDescription(edited, doc);
+  assert.equal(written.content[0].content[1].content[0].content[2].content[0].text, 'After');
+  assertEquivalentDescription(edited, jiraTextToMarkdown(written, adfPlainText));
+  assert.throws(() => jiraCloudDescription(edited.replace('data-jira-cell-block="h3"', 'data-jira-cell-block="h9"'), doc), /formatting/);
+});
+
+require('node:test').test('Jira Cloud table cells retain literal code and its language through export sanitization', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const code = '\n  const value = "<script>" | 2;\n\n\tconsole.log(value, "\\|", "&lt;", "javascript:");\n';
+  const block = { type: 'codeBlock', attrs: { language: 'TypeScript' }, content: [{ type: 'text', text: code }] };
+  const doc = { type: 'doc', version: 1, content: [{ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableCell', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Example' }] }, block, { type: 'codeBlock' },
+    ] }] },
+  ] }] };
+  const imported = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(imported, /data-jira-cell-block="code-TypeScript"/);
+  assert.deepEqual(jiraCloudDescription(imported, null), doc);
+  const edited = imported.replace('console.log', 'console.warn');
+  const sanitized = sanitizeInput(edited, { allowJiraTextColor: true, allowJiraCloudNodes: true });
+  const written = jiraCloudDescription(sanitized, doc);
+  assert.deepEqual(written.content[0].content[0].content[0].content[1], {
+    ...block, content: [{ type: 'text', text: code.replace('console.log', 'console.warn') }],
+  });
+  assertEquivalentDescription(edited, jiraTextToMarkdown(written, adfPlainText));
+  assert.throws(() => jiraCloudDescription(edited.replace('console.warn', '**formatted**'), doc), /formatting/);
+});
+
+require('node:test').test('Jira Cloud table lists retain nesting, numbering, and formatted item blocks', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const doc = { type: 'doc', version: 1, content: [{ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableHeader', content: [paragraph('Checks')] }] },
+    { type: 'tableRow', content: [{ type: 'tableCell', content: [
+      paragraph('Before'),
+      { type: 'orderedList', attrs: { order: 4 }, content: [
+        { type: 'listItem', content: [paragraph('Build | verify'), { type: 'bulletList', content: [
+          { type: 'listItem', content: [paragraph('Inspect'), {
+            type: 'codeBlock', content: [{ type: 'text', text: 'a | b\n  <literal>' }],
+          }] },
+        ] }] },
+        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Record', marks: [{ type: 'strong' }] }] }] },
+      ] },
+      { type: 'orderedList', content: [{ type: 'listItem', content: [paragraph('Independent list')] }] },
+    ] }] },
+  ] }] };
+  const imported = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(imported, /<ol start="4"><li>/);
+  assert.deepEqual(jiraCloudDescription(imported, null), doc);
+  const edited = sanitizeInput(imported.replace('Inspect', 'Review'), { allowJiraTextColor: true, allowJiraCloudNodes: true });
+  const written = jiraCloudDescription(edited, doc);
+  const expected = structuredClone(doc);
+  expected.content[0].content[1].content[0].content[1].content[0].content[1].content[0].content[0] = paragraph('Review');
+  assert.deepEqual(written, expected);
+  assertEquivalentDescription(edited, jiraTextToMarkdown(written, adfPlainText));
+  for (const invalid of [edited.replace('<li>', ''), edited.replace('start="4"', 'start="-4"')]) {
+    assert.throws(() => jiraCloudDescription(invalid, doc), /formatting/);
+  }
 });
 
 require('node:test').test('Jira Cloud table disclosures retain their title, formatting, and neighboring paragraphs', async () => {
@@ -888,16 +996,35 @@ require('node:test').test('Jira Cloud table disclosures retain their title, form
     { type: 'tableRow', content: [{ type: 'tableHeader', content: [paragraph('Notes')] }] },
     { type: 'tableRow', content: [{ type: 'tableCell', content: [
       paragraph('Before | after'),
-      { type: 'nestedExpand', attrs: { title: 'See *checks* & <logs>' }, content: [
+      { type: 'nestedExpand', attrs: { title: 'See *checks* & <logs>', localId: 'table | "checks"' }, content: [
         { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Gate' }] },
         { type: 'paragraph', content: [{ type: 'text', text: 'Review', marks: [{ type: 'strong' }] }] },
+        { type: 'panel', attrs: { panelType: 'tip' }, content: [paragraph('Read the checklist')] },
+      ] },
+      { type: 'panel', attrs: { panelType: 'custom', localId: 'table-panel', panelColor: '#deebff', panelIconText: '👋' },
+        content: [paragraph('Confirm | then deploy')] },
+      { type: 'rule' },
+      { type: 'blockquote', attrs: { localId: 'table | quote' }, content: [paragraph('Quoted | text'),
+        { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph('Checklist')] }] },
       ] },
       paragraph('End'),
     ] }] },
   ] }] };
   const markdown = jiraTextToMarkdown(doc, adfPlainText);
-  assert.match(markdown, /<details data-jira-expand="nested">/);
+  assert.match(markdown, /<details data-jira-expand="nested" data-jira-expand-id="table%20%7C%20%22checks%22">/);
   assert.deepEqual(jiraCloudDescription(markdown, doc), doc);
+  assert.match(markdown, /data-jira-panel="custom" data-jira-panel-id="table-panel"/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('</div>', ''), doc), /formatting/);
+  const expected = structuredClone(doc);
+  const expectedCell = expected.content[0].content[1].content[0];
+  expectedCell.content[1].content[1].content[0].text = 'Reviewed';
+  expectedCell.content[2].content[0].content[0].text = 'Confirmed | then deploy';
+  expectedCell.content[4].content[0].content[0].text = 'Edited | text';
+  const edited = markdown.replace('Review', 'Reviewed').replace('Confirm ', 'Confirmed ').replace('Quoted ', 'Edited ');
+  assert.deepEqual(jiraCloudDescription(edited, doc), expected);
+  assert.throws(() => jiraCloudDescription(markdown.replace('</blockquote>', ''), doc), /formatting/);
+  assert.match(markdown, /data-jira-quote-id="table%20%7C%20quote"/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('table%20%7C%20quote', 'other'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('</details>', ''), doc), /formatting/);
 });
 
@@ -982,6 +1109,42 @@ require('node:test').test('Jira Cloud write-back keeps top-level media separate 
   assert.throws(() => jiraCloudDescription(markdown, null), /formatting/);
 });
 
+require('node:test').test('Jira Data Center color blocks retain nested panels and quotes during write-back', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const panel = '{panel:title=Context}\nOriginal panel\n{panel}';
+  const quote = '{quote}\nOriginal quote\n\n{code}\n{color:red}{quote}{panel}\n{code}\n{quote}';
+  const color = content => '{color:teal}\n' + content + '\n{color}';
+  for (const wiki of [
+    color(panel + '\n\n' + quote),
+    color('{panel:title=Context}\n' + quote + '\n{panel}'),
+    '{panel:title=Context}\n' + color(quote) + '\n{panel}',
+    '{quote}\nContext\n\n' + color(panel) + '\n{quote}',
+  ]) {
+    const imported = jiraWikiToMarkdown(wiki);
+    assert.match(imported, /<!-- jira-color-block:teal -->/);
+    assert.match(imported, /<!-- jira-panel:title%3DContext -->/);
+    const edited = imported.replaceAll('Original', 'Revised');
+    const written = jiraDataCenterDescription(edited, wiki, jiraWikiToMarkdown);
+    assert.equal(written, wiki.replaceAll('Original', 'Revised'));
+    assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
+  }
+});
+
+require('node:test').test('Jira Data Center write-back preserves single-line quotes inside a quote macro', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const wiki = '{quote}\nContext\n\nbq. Original *note*\n\n{noformat}\n{quote}\n{noformat}\n{quote}';
+  const imported = jiraWikiToMarkdown(wiki);
+  assert.match(imported, /^> > Original \*\*note\*\*$/m);
+  const edited = imported.replace('Original', 'Revised');
+  const written = jiraDataCenterDescription(edited, wiki, jiraWikiToMarkdown);
+  assert.equal(written, wiki.replace('Original', 'Revised'));
+  assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
+  assert.throws(() => jiraDataCenterDescription('> Context\n>\n> > > Three levels', null, jiraWikiToMarkdown), /formatting/);
+  assert.throws(() => jiraDataCenterDescription('> Context\n>\n> > First\n> >\n> > Second', null, jiraWikiToMarkdown), /formatting/);
+});
+
 require('node:test').test('editing a Jira Data Center quote preserves its code and noformat options', async () => {
   const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
   const { jiraDataCenterDescription } = require('../models/lib/jiraDescriptionWriteBack');
@@ -1038,6 +1201,8 @@ require('node:test').test('Jira Data Center preserves compact literal blocks ins
     '{code:js|title=Run}a ` b{code}',
     '{noformat}  [keep]  {noformat}',
     '{noformat:title=Run}  [keep]  {noformat}',
+    '{code:js|title=Run}console.log("{quote}");{code}',
+    '{noformat:title=Run}{quote}{noformat}',
   ]) {
     for (const previous of [
       `Before\n\n${literal}`,
@@ -1051,6 +1216,24 @@ require('node:test').test('Jira Data Center preserves compact literal blocks ins
       assert.throws(() => jiraDataCenterDescription(edited.replace('jira-compact:', 'jira-other:'), previous,
         jiraWikiToMarkdown), /formatting/);
     }
+  }
+  const quotedLog = '{quote}\nBefore\n\n{noformat:title=Run}\n{quote}\n{noformat}\n{quote}';
+  const importedLog = jiraWikiToMarkdown(quotedLog);
+  assert.equal(jiraDataCenterDescription(importedLog.replace('Before', 'After'), quotedLog,
+    jiraWikiToMarkdown), quotedLog.replace('Before', 'After'));
+  assert.throws(() => jiraDataCenterDescription('> Literal {quote} outside a code block', null,
+    jiraWikiToMarkdown), /formatting/);
+  for (const previous of [
+    '{quote}Before {{literal {quote} marker}}{quote}',
+    '{quote}\nBefore {{literal {quote} marker}}\n{quote}',
+    '{panel:title=Plan}\n{quote}\nBefore {{literal {quote} marker}}\n{quote}\n{panel}',
+  ]) {
+    const imported = jiraWikiToMarkdown(previous);
+    assert.match(imported, /literal \{quote\} marker/);
+    const edited = imported.replace('Before', 'After');
+    const written = jiraDataCenterDescription(edited, previous, jiraWikiToMarkdown);
+    assert.equal(written, previous.replace('Before', 'After'));
+    assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
   }
   const existing = '{code:js}before();{code}';
   const markdown = jiraWikiToMarkdown(existing);
@@ -1230,4 +1413,41 @@ require('node:test').test('Jira wiki issue anchors use the REST issue instance a
   assertEquivalentDescription(changed, readWiki(written));
   assert.throws(() => assertEquivalentDescription(changed.replace('jira.example.test', 'elsewhere.test'), readWiki(written)),
     /formatting/);
+});
+
+require('node:test').test('Jira Data Center keeps adjacent delimiters on multiline quote edits', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  for (const body of ['Before\nSecond line', '\nBefore\nSecond line', 'Before\nSecond line\n']) {
+    const quote = '{quote}' + body + '{quote}';
+    for (const previous of [quote, '{panel:title=Plan}\n' + quote + '\n{panel}']) {
+      const markdown = jiraWikiToMarkdown(previous);
+      assert.match(markdown, /jira-quote:multiline:/);
+      const edited = markdown.replace('Before', 'After');
+      const written = jiraDataCenterDescription(edited, previous, jiraWikiToMarkdown);
+      assert.equal(written, previous.replace('Before', 'After'));
+      assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
+      assert.throws(() => jiraDataCenterDescription(edited.replace(/jira-quote:multiline:[^ ]+/, 'jira-quote:block'),
+        previous, jiraWikiToMarkdown), /formatting/);
+    }
+  }
+});
+
+require('node:test').test('Jira resolution names and timestamps survive JSON transfers independently of status', async () => {
+  const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const timestamp = '2028-02-29T13:14:15.123456+0530';
+  const input = { issues: [{ key: 'TEST-1', fields: { summary: 'Case', status: { name: 'Closed' },
+    resolution: { id: '1', name: 'Duplicate' }, resolutiondate: timestamp } }] };
+  const imported = jiraIssueExtras(input.issues[0]);
+  assert.equal(imported.custom_fields['Jira resolution'], 'Duplicate');
+  assert.equal(imported.custom_fields['Jira resolution timestamp'], timestamp);
+  const output = formatters.jira({ board: { title: 'Board' }, items: [{ cardId: '1', title: 'Case',
+    listTitle: 'Closed', customFields: imported.custom_fields }] });
+  assert.deepEqual(output.issues[0].fields.resolution, { name: 'Duplicate' });
+  assert.equal(output.issues[0].fields.status.name, 'Closed');
+  assert.equal(output.issues[0].fields.resolutiondate, timestamp);
+  assert.deepEqual(jiraIssueExtras(output.issues[0]).custom_fields, imported.custom_fields);
+  input.issues[0].fields.resolutiondate = '2028-02-30T13:14:15Z';
+  assert.equal(jiraIssueExtras(input.issues[0]).custom_fields['Jira resolution timestamp'], undefined);
 });

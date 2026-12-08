@@ -79,19 +79,24 @@ details; WeKan's are below.
 
 ## Need the running app to reproduce/verify
 
-- [#6943](https://github.com/wekan/wekan/issues/6943) (from Chrome Desktop the
-  reporter cannot change settings such as hiding something on the minicard,
-  while Brave on a phone can. Board Settings / Card's checkboxes are drawn and
-  saved the same on both, their sortables start only from a handle, and
-  WeKan's Card Settings specs toggle them in desktop Chromium and pass; it
-  needs the reporter's details to reproduce - which popup, whether as a board
-  admin, and the browser console's error. The comment's spacing is fixed.)
+- [#6943](https://github.com/wekan/wekan/issues/6943#issuecomment-7190880990):
+  investigate the reporter's desktop Chrome settings changes failing while
+  Brave on a phone works. The Board Settings / Card test changes the
+  checkboxes in desktop Chromium. Reproducing the report still needs the
+  affected popup, the reporter's board role, and any console error.
 - Finish the full Chromium, Firefox and WebKit Playwright verification on
-  Meteor 3.6.2. On this macOS runner, the native Firefox renderer crashes
-  during sandbox initialization. Docker Firefox runs with `DOCKER_HOST` set
-  to the macOS account's `.docker/run/docker.sock` Unix socket. Confirm a
-  complete passing matrix on the current checkout, including the serial
-  site-wide terms and shared SMTP tests in Everything mode.
+  Meteor 3.6.2, including the serial site-wide and shared SMTP tests in
+  Everything mode. On this macOS runner, native Firefox can fail before
+  reaching WeKan, either opening its profile or initializing its sandbox.
+  The Docker fallback needs a running daemon and the macOS account's
+  `DOCKER_HOST` socket setting.
+  A standalone Firefox probe with isolated app data still fails at renderer
+  sandbox initialization, before loading WeKan.
+  On 2026-12-08, the Jira import, export, and Environment List Sync tests
+  passed in Chromium and WebKit on a fresh bundle. Each browser passed 104
+  enabled site-wide and shared SMTP tests on that bundle, including terms
+  acceptance. The three SMTP deadline tests skipped in the standard runs
+  and passed in each browser with their dedicated one-second settings.
 
 ## Feature requests: Import, Export and Sync with other programs
 
@@ -110,15 +115,17 @@ Completed import, export and sync changes are recorded in the
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
   - **Jira Cloud and Data Center** still need additional rich formatting
     in write-back. Verify that a live Jira Cloud project accepts edits to
-    descriptions that already contain inline media. More Data Center macro
-    combinations and writable List Sync fields remain open.
-- **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
-  and preserve other project-wide records.
+    descriptions that already contain inline media. Data Center write-back
+    still needs more macro combinations, including multiline quote macros
+    nested inside other quote macros if Jira supports that syntax.
+- **More Jira project records**: recover historical commitments and
+  completion for sprints where the source lacks the issue history needed
+  to reconstruct them, and preserve other project-wide records.
 - **Export to the service**: support more fields in both services. Verify Jira Cloud hierarchy export
   against a live project with levels above Epic.
 - **Sync more than a list**: add swimlane and single-card Sync targets,
   each with Sync Settings and History in its own menu. Support additional
-  custom fields and people mappings.
+  custom fields and map external people to WeKan members during Sync.
 - **Two-way sync** for more Jira and OpenProject fields, as GitLab's write-back
   (`models/lib/listSyncWriteBack.js`).
 - **The rest of their data shown in WeKan**: other OpenProject work package
@@ -140,6 +147,19 @@ color, Blocked), and a WeKan board's every field by
 `tests/wekanCardFields.test.cjs`. What is left needs what this checkout does
 not have:
 
+- Kanboard API import and List Sync against a live Kanboard project.
+  Chromium and WebKit passed import, repeat Sync, and task text write-back
+  against a local JSON-RPC fixture.
+- Nextcloud Deck API import and List Sync against a live Nextcloud
+  instance. The complete import and Sync flow passed in Chromium and WebKit
+  against a local Deck API fixture.
+- Verify Teamwork project import, subtask Sync, and title and completion
+  write-back against a live account. The v3 update schema lists
+  `descriptionContentType`, `startAt`, and `dueAt`. Verify which rich-text
+  content types Teamwork accepts and how it clears dates before enabling
+  write-back for those fields.
+- Basecamp List Sync against an account with card tables and to-do lists.
+  The API fixture and Chromium and WebKit settings tests pass locally.
 - Jira Server and Data Center, checked with a real instance: WeKan's Jira
   import was compared on 2026-11-28 with OpenProject's Jira Migrator
   (opf/openproject `app/workers/import/jira_*`, which reads

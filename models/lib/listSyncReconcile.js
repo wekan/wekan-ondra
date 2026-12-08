@@ -1,3 +1,4 @@
+import { JIRA_SYNC_TEXT_FIELDS } from './jiraSyncTextFields.js';
 import { isCalendarDate } from './listSyncIssueDueDates.js';
 import { OPENPROJECT_TEXT_FIELDS } from './openProjectDurations.js';
 import { MAPPED_FIELDS, OPENPROJECT_READ_ONLY_FIELDS } from './listSyncTimeEstimates.js';
@@ -50,10 +51,11 @@ export function validateListSyncTasks(tasks) {
       const value = task[field];
       if (value == null) continue;
       const unit = OPENPROJECT_READ_ONLY_FIELDS[field]?.unit;
-      const valid = unit === 'boolean' ? typeof value === 'boolean' : unit === 'date' ? isCalendarDate(value)
+      const valid = Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field) ? JIRA_SYNC_TEXT_FIELDS[field].valid(value)
+        : unit === 'boolean' ? typeof value === 'boolean' : unit === 'date' ? isCalendarDate(value)
         : unit === 'text' ? OPENPROJECT_TEXT_FIELDS[field].valid(value)
         : typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12;
-      if (!valid || (field === 'jiraVotes' && !Number.isSafeInteger(value))) throw new Error(`Invalid sync ${field}`);
+      if (!valid || ((field === 'jiraVotes' || unit === 'rank') && !Number.isSafeInteger(value))) throw new Error(`Invalid sync ${field}`);
     }
     if (task.estimate !== undefined && task.estimate !== null && (typeof task.estimate !== 'number' || !Number.isFinite(task.estimate) || task.estimate < 0 || task.estimate > 1e12)) throw new Error('Invalid sync estimate');
     for (const field of ['title', 'description', 'column_name']) {
