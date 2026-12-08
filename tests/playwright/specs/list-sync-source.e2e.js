@@ -354,6 +354,15 @@ test.beforeAll(async () => {
       }));
       return;
     }
+    if (url.pathname === '/api/v3/projects/10/categories' && req.method === 'GET') {
+      const categories = [[14, 'Release'], [15, 'Ambiguous'], [16, 'Ambiguous']];
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        _type: 'Collection', total: categories.length, count: categories.length,
+        _embedded: { elements: categories.map(([id, name]) => ({ _type: 'Category', id, name,
+          _links: { self: { href: '/api/v3/categories/' + id } } })) },
+      }));
+      return;
+    }
     if (url.pathname === '/api/v3/work_packages/41/form' && req.method === 'POST') {
       let raw = '';
       req.on('data', chunk => { raw += chunk; });
@@ -364,6 +373,7 @@ test.beforeAll(async () => {
           _embedded: { payload, validationErrors: {}, schema: {
             dueDate: { type: 'Date' },
             budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/10/budgets' } } },
+            category: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/10/categories' } } },
             type: { writable: true, _links: { allowedValues: [{ href: '/api/v3/types/9', title: 'Bug' }] } },
             status: { writable: true, _links: { allowedValues: [{ href: '/api/v3/statuses/6', title: 'Done' }] } },
             priority: { writable: true, _embedded: { allowedValues: [
@@ -388,6 +398,8 @@ test.beforeAll(async () => {
         if (body.subject !== undefined) writablePackage.subject = body.subject;
         if (body._links?.budget) writablePackage._links.budget = body._links.budget.href === null
           ? { href: null } : { ...body._links.budget, title: 'Operations' };
+        if (body._links?.category) writablePackage._links.category = body._links.category.href === null
+          ? null : { ...body._links.category, title: 'Release' };
         if (body._links?.type) writablePackage._links.type = { ...body._links.type, title: 'Bug' };
         if (body._links?.status) writablePackage._links.status = { ...body._links.status, title: 'Done' };
         if (body._links?.priority) writablePackage._links.priority = { ...body._links.priority, title: 'High' };
@@ -1072,6 +1084,16 @@ test('Planka List Sync sends a new comment once and stops retrying after uncerta
   }
 });
 
+async function syncWhenIdle(page, listId) {
+  let result;
+  // The background replay scan can briefly hold the lease.
+  await expect.poll(async () => {
+    result = await call(page, 'syncListNow', listId);
+    return result.error !== 'Sync is already running or its settings are being saved. Retry shortly.';
+  }).toBe(true);
+  return result;
+}
+
 test('Planka List Sync deletes a previously sent comment only while the remote text matches', async ({ page, user, board }) => {
   const listId = db.find('lists', { boardId: board.boardId })[0]._id;
   db.updateOne('boards', { _id: board.boardId }, { $set: { syncEffectsEnabled: true } });
@@ -1084,13 +1106,14 @@ test('Planka List Sync deletes a previously sent comment only while the remote t
   try {
     await call(page, 'setListSyncSource', listId, { type: 'planka', url: `${base}/planka`, projectKey: '77',
       username: 'user', token: 'fixture-password', fields: ['title', 'comments'], writeBack: true });
-    await call(page, 'syncListNow', listId);
+    expect(await syncWhenIdle(page, listId)).not.toHaveProperty('error');
     const card = db.findOne('cards', { listId, syncExternalId: '90' });
+    expect(card).toBeTruthy();
     const commentId = db.uid('comment');
     const text = 'Checked the pump';
     db.insertOne('card_comments', { _id: commentId, boardId: board.boardId, cardId: card._id,
       userId: user.id, text, createdAt: new Date() });
-    await call(page, 'syncListNow', listId);
+    expect(await syncWhenIdle(page, listId)).not.toHaveProperty('error');
     expect(plankaCommentWrites).toEqual([text]);
     const deletion = await page.request.delete(`/api/boards/${board.boardId}/cards/${card._id}/comments/${commentId}`, {
       headers: { Authorization: `Bearer ${user.token}` },
@@ -1098,12 +1121,12 @@ test('Planka List Sync deletes a previously sent comment only while the remote t
     expect(deletion.status()).toBe(200);
     expect(db.findOne('plankaCommentDeletes', { _id: commentId })).toMatchObject({ remoteId: 'planka:201' });
     plankaComments.items[0].text = 'Changed in Planka';
-    await call(page, 'syncListNow', listId);
+    await syncWhenIdle(page, listId);
     expect(plankaComments.items[0].text).toBe('Changed in Planka');
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('unavailable for deletion');
     plankaComments.items[0].text = text;
-    await call(page, 'syncListNow', listId);
-    await call(page, 'syncListNow', listId);
+    await syncWhenIdle(page, listId);
+    await syncWhenIdle(page, listId);
     expect(plankaComments.items).toEqual([]);
     expect(db.findOne('plankaCommentDeletes', { _id: commentId })).toBeNull();
     expect(db.find('card_comments', { cardId: card._id })).toHaveLength(0);
@@ -1351,7 +1374,7 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
   const fieldId = `${listId}-jira-estimate`;
   db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'number', name: 'Jira points',
     settings: { jiraEstimateFieldId: 'customfield_100', jiraEstimateUnit: 'points' } });
-  writableJiraIssue = { id: '901', key: 'JIRAWB-1', fields: { customfield_100: 3, summary: 'Original title', description: 'Original *description*', duedate: '2028-02-29' } };
+  writableJiraIssue = { id: '901', key: 'JIRAWB-1', self: base + '/rest/api/2/issue/901', fields: { customfield_100: 3, summary: 'Original title', description: 'Original *description*', duedate: '2028-02-29' } };
   jiraWrites = [];
   changeJiraBeforeWrite = false;
   await loginWithToken(page, user.id, user.token);
@@ -1380,16 +1403,28 @@ test('Jira List Sync writes titles, descriptions, due dates and estimates after 
     db.updateOne('cards', { _id: card._id }, { $set: { description: panelCard.description.replace('Original note', '**Edited** note') } });
     await call(page, 'syncListNow', listId);
     expect(jiraWrites[2].body).toEqual({ fields: { description: panel.replace('Original note', '*Edited* note') } });
-    const compactMacros = '{quote}\n{panel:title=Compact|borderStyle=dashed} Original compact note {panel}\n{quote}\n\n' +
-      '{quote} Original quote {quote}';
+    const compactMacros = '{quote}\n{panel:title=Compact|borderStyle=dashed} Original compact note {panel}\n\n' +
+      '{color:teal}\nOriginal checklist\n\n{color:red}\n* First item\n* Second item\n{color}\n\nOriginal ending\n{color}\n\n' +
+      '{color:teal}Original outer {color:#b0d}*inner*{color} and outer{color}.\n\n' +
+      '{code:js|title=Sample}const ready = true;{code}\n\n{noformat}  [keep]  {noformat}\n{quote}\n\n' +
+      '{quote} Original quote {quote}\n\nSee [#build] and [Open the *Guide* for _details_|JIRAWB-2#résumé].\n\nUse [https://example.org/runbook_(production)] or [mailto:reviewer@example.org?subject=Review].\n\n{anchor:build}Checkpoint.';
     writableJiraIssue.fields.description = compactMacros;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     const compactCard = db.findOne('cards', { _id: card._id });
     expect(compactCard.description).toContain('<!-- jira-panel-inline:');
     expect(compactCard.description).toContain('> <!-- jira-quote:inline:%20:%20 -->');
+    expect(compactCard.description).toContain('jira-compact:code:js%7Ctitle%3DSample');
+    expect(compactCard.description).toContain('jira-compact:noformat:');
+    expect(compactCard.description).toContain('<!-- jira-color-block:teal -->');
+    expect(compactCard.description).toContain('<!-- jira-color-block:red -->');
+    expect(compactCard.description).toContain('<span style="color:teal">Original outer <span style="color:#b0d">**inner**</span> and outer</span>');
+    expect(compactCard.description).toContain('[#build](#jira-anchor-build)');
+    expect(compactCard.description).toContain('[Open the **Guide** for _details_](<' + base +
+      '/browse/JIRAWB-2#r%C3%A9sum%C3%A9> "jira-issue-anchor")');
     db.updateOne('cards', { _id: card._id }, { $set: { description: compactCard.description.replaceAll('Original', 'Edited') } });
     await call(page, 'syncListNow', listId);
-    expect(jiraWrites[3].body).toEqual({ fields: { description: compactMacros.replaceAll('Original', 'Edited') } });
+    expect(jiraWrites[3]?.body, db.findOne('lists', { _id: listId })?.syncWriteBackError || 'compact description was written')
+      .toEqual({ fields: { description: compactMacros.replaceAll('Original', 'Edited') } });
     writableJiraIssue.fields.description = '{include:original}';
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ updated: 1 });
     db.updateOne('cards', { _id: card._id }, { $set: { description: 'Replacement' } });
@@ -2011,15 +2046,7 @@ test('OpenProject List Sync mirrors observed versions and OpenProject labels', a
   const local = { _id: db.uid('op-local-label'), name: 'Local label', color: 'blue' };
   db.updateOne('boards', { _id: board.boardId }, { $push: { labels: local } });
   const card = () => db.findOne('cards', { listId, syncExternalId: '1' });
-  const sync = async () => {
-    let result;
-    // The background replay scan can briefly hold the lease after a manual sync.
-    await expect.poll(async () => {
-      result = await call(page, 'syncListNow', listId);
-      return result.error !== 'Sync is already running or its settings are being saved. Retry shortly.';
-    }).toBe(true);
-    return result;
-  };
+  const sync = () => syncWhenIdle(page, listId);
   try {
     await loginWithToken(page, user.id, user.token);
     await openBoard(page, board.boardId, board.slug);
@@ -3578,18 +3605,20 @@ test('OpenProject catalog Sync keeps same-named source releases separate', async
 });
 
 
-test('OpenProject List Sync writes only allowed work package status, priority, type and budget values', async ({ page, user, board }) => {
+test('OpenProject List Sync writes only allowed work package status, priority, type, budget and category values', async ({ page, user, board }) => {
   const listId = board.listIds[0];
+  const categoryId = db.uid('op-writable-category');
   const budgetId = db.uid('op-writable-budget');
   const typeId = db.uid('op-writable-type');
   const fieldId = db.uid('op-writable-status');
   const priorityId = db.uid('op-writable-priority');
+  db.insertOne('customFields', { _id: categoryId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package category' });
   db.insertOne('customFields', { _id: budgetId, boardIds: [board.boardId], type: 'text', name: 'OpenProject budget name' });
   db.insertOne('customFields', { _id: typeId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package type' });
   db.insertOne('customFields', { _id: priorityId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package priority' });
   db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text', name: 'OpenProject work package status' });
   writablePackage = { id: 41, subject: 'Status change', lockVersion: 7,
-    _links: { project: { href: '/api/v3/projects/10' }, budget: { href: null }, type: { href: '/api/v3/types/3', title: 'Feature' }, status: { href: '/api/v3/statuses/4', title: 'In progress' }, priority: { href: '/api/v3/priorities/5', title: 'Normal' } } };
+    _links: { project: { href: '/api/v3/projects/10' }, budget: { href: null }, category: { href: null }, type: { href: '/api/v3/types/3', title: 'Feature' }, status: { href: '/api/v3/statuses/4', title: 'In progress' }, priority: { href: '/api/v3/priorities/5', title: 'Normal' } } };
   openProjectWrites = [];
   raceOpenProject = false;
   try {
@@ -3597,33 +3626,35 @@ test('OpenProject List Sync writes only allowed work package status, priority, t
     await openBoard(page, board.boardId, board.slug);
     await call(page, 'setListSyncSource', listId, {
       type: 'openproject', url: base, projectKey: 'writeback', token: 'fixture',
-      fields: ['title', 'status', 'priority', 'type', 'budget'], writeBack: true,
+      fields: ['title', 'status', 'priority', 'type', 'budget', 'category'], writeBack: true,
     });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ created: 1 });
     const card = () => db.findOne('cards', { listId, syncExternalId: '41' });
-    const edit = (value, priority = 'Normal', type = 'Feature', budget = null) => db.updateOne('cards', { _id: card()._id }, {
-      $set: { customFields: [{ _id: fieldId, value }, { _id: priorityId, value: priority }, { _id: typeId, value: type }, ...(budget ? [{ _id: budgetId, value: budget }] : [])] },
+    const edit = (value, priority = 'Normal', type = 'Feature', budget = null, category = null) => db.updateOne('cards', { _id: card()._id }, {
+      $set: { customFields: [{ _id: fieldId, value }, { _id: priorityId, value: priority }, { _id: typeId, value: type }, ...(budget ? [{ _id: budgetId, value: budget }] : []), ...(category ? [{ _id: categoryId, value: category }] : [])] },
     });
-    edit('Unavailable');
+    edit('Unavailable', 'Normal', 'Feature', null, 'Ambiguous');
     db.updateOne('cards', { _id: card()._id }, { $set: { title: 'Edited title' } });
     await call(page, 'syncListNow', listId);
     expect(openProjectWrites).toHaveLength(1);
     expect(openProjectWrites[0].body).toEqual({ lockVersion: 7, subject: 'Edited title' });
     expect(writablePackage._links.status.title).toBe('In progress');
     expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('unique allowed transition');
-    edit('Done', 'High', 'Bug', 'Operations');
+    expect(db.findOne('lists', { _id: listId }).syncWriteBackError).toContain('category as a unique allowed value');
+    edit('Done', 'High', 'Bug', 'Operations', 'Release');
     await call(page, 'syncListNow', listId);
     expect(openProjectWrites).toHaveLength(2);
-    expect(openProjectWrites[1].body).toEqual({ lockVersion: 8, _links: { budget: { href: '/api/v3/budgets/12' }, type: { href: '/api/v3/types/9' }, status: { href: '/api/v3/statuses/6' }, priority: { href: '/api/v3/priorities/7' } } });
-    expect(card().syncLastSource).toMatchObject({ status: 'Done', priority: 'High', type: 'Bug', budget: 'Operations' });
+    expect(openProjectWrites[1].body).toEqual({ lockVersion: 8, _links: { budget: { href: '/api/v3/budgets/12' }, category: { href: '/api/v3/categories/14' }, type: { href: '/api/v3/types/9' }, status: { href: '/api/v3/statuses/6' }, priority: { href: '/api/v3/priorities/7' } } });
+    expect(card().syncLastSource).toMatchObject({ status: 'Done', priority: 'High', type: 'Bug', budget: 'Operations', category: 'Release' });
     await call(page, 'syncListNow', listId);
     expect(openProjectWrites).toHaveLength(2);
     edit('Done', 'High', 'Bug');
     await call(page, 'syncListNow', listId);
-    expect(openProjectWrites[2].body).toEqual({ lockVersion: 9, _links: { budget: { href: null } } });
+    expect(openProjectWrites[2].body).toEqual({ lockVersion: 9, _links: { budget: { href: null }, category: { href: null } } });
     expect(card().syncLastSource.budget).toBeNull();
+    expect(card().syncLastSource.category).toBeNull();
   } finally {
-    db.deleteMany('customFields', { _id: { $in: [fieldId, priorityId, typeId, budgetId] } });
+    db.deleteMany('customFields', { _id: { $in: [fieldId, priorityId, typeId, budgetId, categoryId] } });
     db.deleteMany('listSyncCredentials', { listId });
   }
 });

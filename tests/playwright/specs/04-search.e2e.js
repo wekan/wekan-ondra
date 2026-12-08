@@ -11,6 +11,7 @@
  *  - Filter sidebar: filter by member and by title fragment
  */
 
+const { writeFile } = require('node:fs/promises');
 const { test, expect } = require('../fixtures');
 const db = require('../helpers/db');
 const { loginWithToken } = require('../helpers/auth');
@@ -186,6 +187,51 @@ test.describe('Search', () => {
     }
   });
 
+  test('global search retains recent sessions and prunes expired sessions', async ({ boardPage, user }) => {
+    const now = Date.now();
+    const recent = { _id: db.uid('search'), userId: user.id, sessionId: 'recent', modifiedAt: new Date(now - 60_000) };
+    const expired = { _id: db.uid('search'), userId: user.id, sessionId: 'expired', modifiedAt: new Date(now - 25 * 60 * 60 * 1000) };
+    const fixtureIds = { _id: { $in: [recent._id, expired._id] } };
+    db.insertMany('sessiondata', [recent, expired]);
+    try {
+      const sp = new SearchPage(boardPage);
+      await sp.navigateToGlobalSearch();
+      await sp.globalSearch('Alpha Card');
+      await expect(sp.globalSearchResultByTitle('Alpha Card')).toBeVisible();
+      expect(db.findOne('sessiondata', { _id: recent._id })).toBeTruthy();
+      expect(db.findOne('sessiondata', { _id: expired._id })).toBeNull();
+    } finally {
+      db.deleteMany('sessiondata', fixtureIds);
+    }
+  });
+
+  test('global search can page through cards after the first result', async ({ boardPage, user }) => {
+    const titles = Array.from({ length: 11 }, (_, i) => `Paging Sample ${i + 1}`);
+    const { boardId } = db.seedBoard({ ownerId: user.id, cardTitlesPerList: [titles] });
+    try {
+      const sp = new SearchPage(boardPage);
+      await sp.navigateToGlobalSearch();
+      const searches = [
+        ['title:"Paging Sample" limit:10', titles],
+        ['Paging Sample limit:10', [...titles].sort()],
+      ];
+      for (const [query, orderedTitles] of searches) {
+        const firstPage = orderedTitles.slice(0, 10).sort();
+        const readTitles = async () => (await sp.globalSearchResultTitles()).sort();
+        await sp.globalSearch(query);
+        await expect.poll(readTitles).toEqual(firstPage);
+
+        await boardPage.locator('.js-next-page').click();
+        await expect.poll(readTitles).toEqual(orderedTitles.slice(10));
+
+        await boardPage.locator('.js-previous-page').click();
+        await expect.poll(readTitles).toEqual(firstPage);
+      }
+    } finally {
+      db.cleanup({ boardIds: [boardId] });
+    }
+  });
+
   test('all seeded cards are findable via global search', async ({ boardPage, user }, testInfo) => {
     const sp = new SearchPage(boardPage);
     const cardTitles = ['Alpha Card', 'Beta Card', 'Gamma Card'];
@@ -220,27 +266,37 @@ test.describe('Search', () => {
           .toBe(true);
       } catch (error) {
         try {
-          const { sessionId, ...client } = await boardPage.evaluate(userId => ({
-            connection: Meteor.status().status,
-            expectedUser: Meteor.userId() === userId,
-            sessionId: Session.get('sessionId'),
-          }), user.id);
+          const { sessionId, ...client } = await boardPage.evaluate(userId => {
+            const form = document.querySelector('.js-search-query-form');
+            let view = form && Blaze.getView(form);
+            while (view && view.name !== 'Template.globalSearch') view = view.parentView;
+            const search = view?.templateInstance().search;
+            const sessionId = Session.get('sessionId');
+            const published = sessionId && search?.getSessionData(sessionId);
+            return {
+              connection: Meteor.status().status,
+              expectedUser: Meteor.userId() === userId,
+              sessionId,
+              subscriptionReady: search?.subscriptionHandle?.ready() ?? false,
+              hasPublishedSearch: Boolean(published),
+              publishedCardCount: published?.cards?.length ?? 0,
+            };
+          }, user.id);
           const stored = sessionId && db.findOne(
             'sessiondata',
             { userId: user.id, sessionId },
             { cards: 1, errors: 1 },
           );
-          await testInfo.attach('global-search-session', {
-            contentType: 'application/json',
-            body: JSON.stringify({
-              title,
-              ...client,
-              hasSessionId: Boolean(sessionId),
-              hasStoredSearch: Boolean(stored),
-              storedCardCount: stored?.cards?.length ?? 0,
-              storedErrorCount: stored?.errors?.length ?? 0,
-            }),
-          });
+          const path = testInfo.outputPath('global-search-session.json');
+          await writeFile(path, JSON.stringify({
+            title,
+            ...client,
+            hasSessionId: Boolean(sessionId),
+            hasStoredSearch: Boolean(stored),
+            storedCardCount: stored?.cards?.length ?? 0,
+            storedErrorCount: stored?.errors?.length ?? 0,
+          }, null, 2));
+          await testInfo.attach('global-search-session', { path, contentType: 'application/json' });
         } finally {
           throw error;
         }

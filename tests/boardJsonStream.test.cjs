@@ -158,6 +158,28 @@ function response() {
       assert.equal(result.description, jiraCloud ? '<u>Safe</u>' : panel);
       assert.equal(result.title, 'Safe');
     }
+    for (const tableMarker of ['<!-- jira-adf-table:%7B%22width%22%3A900%7D -->', '<!-- jira-adf-table-body:null -->']) {
+      const markedTable = tableMarker + '\n\n| <u>Heading</u> |\n| --- |';
+      for (const jiraCloud of [false, true]) {
+        const [result] = secureTransfer([{ description: markedTable, title: markedTable }], {
+          direction: 'export', source: 'export:jira-api', jiraCloud,
+        });
+        assert.equal(result.description, jiraCloud ? markedTable : '| <u>Heading</u> |\n| --- |');
+        assert.equal(result.title, '| Heading |\n| --- |');
+      }
+    }
+    const cellMarker = '<!-- jira-adf-cell:%7B%22colwidth%22%3A%5B240%5D%7D -->';
+    const markedCell = '| ' + cellMarker + '<u>Heading</u> |\n| --- |';
+    const [exportedCell] = secureTransfer([{ description: markedCell, title: markedCell }],
+      { direction: 'export', source: 'export:jira-api', jiraCloud: true });
+    assert.equal(exportedCell.description, markedCell);
+    assert.equal(exportedCell.title, '| Heading |\n| --- |');
+    const structuredTable = '<div data-jira-adf-table="%7B%22width%22%3A900%7D"></div>\n\n' +
+      '| <span data-jira-adf-cell="%7B%22colwidth%22%3A%5B240%5D%7D"></span>Heading |\n| --- |';
+    const [exportedTable] = secureTransfer([{ description: structuredTable, title: structuredTable }],
+      { direction: 'export', source: 'export:jira-api', jiraCloud: true });
+    assert.equal(exportedTable.description, structuredTable);
+    assert.equal(exportedTable.title, '| Heading |\n| --- |');
     const cloudPanel = '<div data-jira-panel="info">\n\nText\n\n</div>';
     const [exportedPanel] = secureTransfer([{
       description: cloudPanel.replace('<div ', '<div class="discard" '), title: cloudPanel,

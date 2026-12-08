@@ -46,8 +46,8 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
       { type: 'paragraph', content: [{ type: 'text', text: 'Read before deploying', marks: [{ type: 'strong' }] }] },
     ] }, { type: 'expand', attrs: { title: 'Deployment notes' }, content: [
       { type: 'paragraph', content: [{ type: 'text', text: 'Verify the rollout', marks: [{ type: 'strong' }] }] },
-    ] }, { type: 'table', content: [
-      { type: 'tableRow', content: [{ type: 'tableHeader', content: [
+    ] }, { type: 'table', attrs: { layout: 'align-start', width: 900, displayMode: 'fixed', isNumberColumnEnabled: true }, content: [
+      { type: 'tableRow', content: [{ type: 'tableHeader', attrs: { colwidth: [240], background: '#E6FCFF', localId: 'check-heading' }, content: [
         { type: 'paragraph', content: [{ type: 'text', text: 'Checklist' }] },
       ] }] },
       { type: 'tableRow', content: [{ type: 'tableCell', content: [
@@ -55,6 +55,21 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
           { type: 'paragraph', content: [{ type: 'text', text: 'Review the gate', marks: [{ type: 'strong' }] }] },
         ] },
       ] }] },
+    ] }, { type: 'table', content: [
+      { type: 'tableRow', content: [{ type: 'tableCell', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Headerless row' }] },
+      ] }] },
+    ] }, { type: 'table', content: [
+      { type: 'tableRow', content: [{ type: 'tableHeader', attrs: { colspan: 2, colwidth: [200, 0] }, content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Merged Jira heading' }] },
+      ] }] },
+      { type: 'tableRow', content: [
+        { type: 'tableCell', attrs: { rowspan: 2 }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Merged Jira rows' }] }] },
+        { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Tuesday' }] }] },
+      ] },
+      { type: 'tableRow', content: [
+        { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Wednesday' }] }] },
+      ] },
     ] }],
   } } }] };
   const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document, { membersMode: 'me' }, 'jira'), source);
@@ -63,6 +78,9 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
     const board = db.findOne('boards', { _id: boardId });
     const card = db.findOne('cards', { boardId });
     expect(card.description).toContain('<div data-jira-panel="warning">');
+    expect(card.description).toContain('<div data-jira-adf-table=');
+    expect(card.description).toContain('<div data-jira-adf-table-body=');
+    expect(card.description).toContain('<span data-jira-adf-cell=');
     expect(card.description).toContain('<time datetime="2023-07-26T04:14:39.000Z">2023-07-26</time>');
     await navigateInApp(page, `/b/${boardId}/${board.slug}/${card._id}`);
     const cp = new CardPage(page);
@@ -100,6 +118,13 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
     await nested.locator('summary').click();
     await expect(nested.locator('strong')).toBeVisible();
     await expect(nested.locator('strong')).toHaveText('Review the gate');
+    await expect(cp.root.locator('td', { hasText: 'Headerless row' })).toBeVisible();
+    const merged = cp.root.locator('table', { hasText: 'Merged Jira heading' });
+    await expect(merged.locator('tbody tr')).toHaveCount(2);
+    await expect(merged.getByText('Merged Jira rows', { exact: true })).toBeVisible();
+    await expect(merged.getByText('Wednesday', { exact: true })).toBeVisible();
+    await expect(cp.root).not.toContainText('jira-adf-table:');
+    await expect(cp.root).not.toContainText('jira-adf-cell:');
   } finally {
     db.cleanup({ boardIds: [boardId] });
   }
@@ -250,7 +275,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
 
 test('Jira Cloud and Data Center underline renders on imported cards', async ({ loggedInPage: page }) => {
   const source = { issues: [
-    { key: 'DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat:title=Run log|borderStyle=dashed|bgColor=#FFFFCE}\n  *literal log*\n{noformat}' } },
+    { key: 'DC-1', self: 'https://jira.example.test/company/jira/rest/api/2/issue/DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat:title=Run log|borderStyle=dashed|bgColor=#FFFFCE}\n  *literal log*\n{noformat}\n\nJump to [the checkpoint|#build] or [the release notes|DC-2#résumé].\n\n{anchor:build}Checkpoint.' } },
     { key: 'CLOUD-1', fields: { summary: 'Cloud underline', description: { type: 'doc', version: 1,
       content: [{ type: 'paragraph', content: [
         { type: 'text', text: 'Read ' },
@@ -311,6 +336,15 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
         const paragraph = cp.root.locator('p', { hasText: 'Continue here.' });
         await expect(paragraph.locator('br')).toHaveCount(1);
         await expect(cp.root.locator('pre code', { hasText: '*literal log*' })).toBeVisible();
+        const anchor = cp.root.locator('[data-jira-anchor="build"]');
+        await expect(anchor).toHaveCount(1);
+        await anchor.evaluate(element => {
+          element.scrollIntoView = () => element.setAttribute('data-scrolled-to', 'true');
+        });
+        await cp.root.getByRole('link', { name: 'the checkpoint' }).click();
+        await expect(anchor).toHaveAttribute('data-scrolled-to', 'true');
+        await expect(cp.root.getByRole('link', { name: 'the release notes' }))
+          .toHaveAttribute('href', 'https://jira.example.test/company/jira/browse/DC-2#r%C3%A9sum%C3%A9');
       }
     }
   } finally {

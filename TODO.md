@@ -92,12 +92,6 @@ details; WeKan's are below.
   to the macOS account's `.docker/run/docker.sock` Unix socket. Confirm a
   complete passing matrix on the current checkout, including the serial
   site-wide terms and shared SMTP tests in Everything mode.
-- Reproduce the intermittent Chromium global search failure from Everything
-  on 2026-12-06. Searching for “Alpha Card” showed the Server Error panel
-  once during the parallel run. Isolated reruns and the search case in the
-  current three-browser run passed. Use the Playwright failure attachment to
-  check the client connection and whether MongoDB stored the search session
-  when it next occurs.
 
 ## Feature requests: Import, Export and Sync with other programs
 
@@ -114,13 +108,10 @@ Completed import, export and sync changes are recorded in the
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
-  - **Notion** still needs durable resumption for bulk imports above the 256 MiB decoded
-    or 64 MiB encoded server checkpoint budget, support for List Sync Markdown
-    above 6 MiB per page and one-time imports above 7 MiB.
   - **Jira Cloud and Data Center** still need additional rich formatting
-    in write-back, including Jira Cloud inline media and additional
-    Data Center macro combinations. More writable fields in List Sync
-    also remain open.
+    in write-back. Verify that a live Jira Cloud project accepts edits to
+    descriptions that already contain inline media. More Data Center macro
+    combinations and writable List Sync fields remain open.
 - **More Jira project records**: recover historical commitments that cannot be reconstructed from imported issues,
   and preserve other project-wide records.
 - **Export to the service**: support more fields in both services. Verify Jira Cloud hierarchy export

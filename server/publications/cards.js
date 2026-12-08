@@ -15,12 +15,10 @@ import {
   isAfter,
   isSame,
   add,
-  subtract,
   startOf,
   endOf,
   format,
   parseDate,
-  now,
   createDate,
   fromNow,
   calendar
@@ -1328,6 +1326,12 @@ Meteor.methods({
   },
 });
 
+function queryForSearchPage(session, projection) {
+  const query = new Query(session.getSelector(), projection);
+  query.setQueryParams(new QueryParams({}, session.searchText || ''));
+  return query;
+}
+
 Meteor.publish('nextPage', async function(sessionId) {
   check(sessionId, String);
 
@@ -1342,7 +1346,7 @@ Meteor.publish('nextPage', async function(sessionId) {
   const projection = session.getProjection();
   projection.skip = session.lastHit;
 
-  const { cursors: nextCursors, sessionData: nextSessionData } = await findCards(sessionId, new Query(session.getSelector(), projection), this.userId);
+  const { cursors: nextCursors, sessionData: nextSessionData } = await findCards(sessionId, queryForSearchPage(session, projection), this.userId);
   if (nextSessionData) this.added('sessiondata', nextSessionData._id, nextSessionData);
   return nextCursors;
 });
@@ -1361,7 +1365,7 @@ Meteor.publish('previousPage', async function(sessionId) {
   const projection = session.getProjection();
   projection.skip = session.lastHit - session.resultsCount - projection.limit;
 
-  const { cursors: prevCursors, sessionData: prevSessionData } = await findCards(sessionId, new Query(session.getSelector(), projection), this.userId);
+  const { cursors: prevCursors, sessionData: prevSessionData } = await findCards(sessionId, queryForSearchPage(session, projection), this.userId);
   if (prevSessionData) this.added('sessiondata', prevSessionData._id, prevSessionData);
   return prevCursors;
 });
@@ -1398,8 +1402,8 @@ async function findCards(sessionId, query, userId) {
     ? MATCH_NOTHING
     : { $and: [storedSelector, boardScope] };
 
-  let textMatches = query.getQueryParams().text;
-  let isTextSearch = !!textMatches;
+  const textMatches = query.getQueryParams().text;
+  const isTextSearch = Boolean(textMatches);
   let dbProjection = query.projection;
   if (isTextSearch) {
     dbProjection = {
@@ -1411,7 +1415,10 @@ async function findCards(sessionId, query, userId) {
   }
 
   let cards = await ReactiveCache.getCards(databaseSelector, dbProjection, true);
-  let totalCardsCount = cards ? (typeof cards.countAsync === 'function' ? await cards.countAsync() : cards.count()) : 0;
+  // Meteor's countAsync applies the cursor's skip and limit. Count the
+  // unpaged selector so the Next button can account for the remaining cards.
+  const countCursor = isTextSearch ? cards : Cards.find(databaseSelector);
+  const totalCardsCount = await countCursor.countAsync();
   let orderedIds = [];
 
   if (isTextSearch && totalCardsCount > 0) {
@@ -1449,6 +1456,7 @@ async function findCards(sessionId, query, userId) {
       cards: [],
       selector: SessionData.pickle(storedSelector),
       projection: SessionData.pickle(query.projection),
+      searchText: textMatches,
       errors: query.errors(),
       modifiedAt: new Date()
     },
@@ -1482,11 +1490,7 @@ async function findCards(sessionId, query, userId) {
   // held 4,751 of them, 10 GB, each with the pickled selector of every board
   // the user can see). Cheap with the modifiedAt index above (#6824).
   const removeSelector = {
-    modifiedAt: {
-      $lt: new Date(
-        subtract(now(), 1, 'day').toISOString(),
-      ),
-    },
+    modifiedAt: { $lt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
   };
   if (typeof SessionData.removeAsync === 'function') {
     await SessionData.removeAsync(removeSelector);
