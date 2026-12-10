@@ -59,7 +59,7 @@ const time = value => {
  * Returns { operations, skipped }: operations in order, at most
  * MAX_WRITES_PER_RUN, each { kind: 'text' | 'close' | 'reopen' | 'comment', cardId, iid, ... }.
  */
-function planGitlabWriteBack({ issues, cards, comments = [], since }) {
+function planGitlabWriteBack({ issues, cards, comments = [], since, fields = ['title', 'description'], writeState = true }) {
   const start = time(since);
   const operations = [];
   let skipped = 0;
@@ -80,15 +80,16 @@ function planGitlabWriteBack({ issues, cards, comments = [], since }) {
     if (!card.archived) {
       const set = {};
       const incomingTitle = issue.title || 'Imported issue';
-      if (typeof card.title === 'string' && card.title.trim() && Object.hasOwn(baseline, 'title') &&
+      if (fields.includes('title') && typeof card.title === 'string' && card.title.trim() && Object.hasOwn(baseline, 'title') &&
           card.title !== baseline.title && incomingTitle === baseline.title) set.title = card.title;
       const incomingDescription = gitlabCardDescription(issue, issue.description);
-      if (typeof card.description === 'string' && Object.hasOwn(baseline, 'description') &&
+      if (fields.includes('description') && typeof card.description === 'string' && Object.hasOwn(baseline, 'description') &&
           card.description !== baseline.description && incomingDescription === baseline.description) {
         set.description = gitlabIssueDescription(issue, card.description);
       }
       if (Object.keys(set).length) push({ kind: 'text', cardId: card._id, iid, set, card: { title: card.title, description: card.description } });
     }
+    if (!writeState) continue;
     const archivedAt = time(card.archivedAt);
     if (card.archived === true && issue.state === 'opened' && archivedAt !== null && archivedAt >= start) {
       push({ kind: 'close', cardId: card._id, iid });
@@ -104,6 +105,97 @@ function planGitlabWriteBack({ issues, cards, comments = [], since }) {
     push({ kind: 'comment', cardId: comment.cardId, iid: Number(target.issue.iid), commentId: comment._id, body: comment.text });
   }
   return { operations, skipped };
+}
+
+// A release can be sent only with exact source provenance and a remote
+// assignment that agrees with the last acknowledged baseline.
+function planReleaseAssignmentWriteBack({ card, origin, releases, system, upstream }) {
+  const { cardReleaseIds } = require('./scrum');
+  const baseline = card.syncLastSource?.releases;
+  if (!Array.isArray(baseline) || !Array.isArray(upstream) || card.archived) return;
+  const byId = new Map(releases.map(row => [row._id, row.provenance]));
+  const remoteIds = ids => ids.map(id => {
+    const provenance = byId.get(id);
+    return provenance?.system === system && provenance.projectId === origin &&
+      /^[1-9]\d{0,15}$/.test(provenance.recordId)
+      ? String(provenance.recordId) : undefined;
+  });
+  const expected = remoteIds(baseline);
+  const desired = remoteIds(cardReleaseIds(card.scrum));
+  const same = (left, right) => left.length === right.length && left.every(id => right.includes(id));
+  if ([...expected, ...desired, ...upstream].some(id => !id) ||
+      new Set(desired).size !== desired.length || new Set(expected).size !== expected.length ||
+      !same(expected, upstream) || same(desired, upstream)) return;
+  return desired;
+}
+
+function planOpenProjectReleaseWriteBack({ card, origin, releases, remote }) {
+  const { openProjectVersionLinks } = require('./openProjectVersions');
+  const upstream = openProjectVersionLinks(remote)?.map(link => /^\/api\/v3\/versions\/([1-9]\d{0,15})$/.exec(link?.href)?.[1]);
+  return planReleaseAssignmentWriteBack({ card, origin, releases, system: 'openproject', upstream })
+    ?.map(id => '/api/v3/versions/' + id);
+}
+
+function planJiraReleaseWriteBack({ card, origin, releases, remote }) {
+  const versions = remote?.fields?.fixVersions;
+  const upstream = Array.isArray(versions) ? versions.map(version => String(version?.id ?? '')) : undefined;
+  return planReleaseAssignmentWriteBack({ card, origin, releases, system: 'jira', upstream })
+    ?.map(id => ({ id }));
+}
+
+function planOpenProjectSprintWriteBack({ card, origin, sprints, remote }) {
+  const baseline = card.syncLastSource?.sprint;
+  if (typeof baseline !== 'string' || card.archived) return;
+  const local = card.scrum?.sprintId || '';
+  if (local === baseline) return;
+  const hrefFor = id => {
+    if (!id) return null;
+    const sprint = sprints.get(id);
+    const provenance = sprint?.provenance;
+    if (provenance?.system !== 'openproject' || provenance.projectId !== origin ||
+        !/^[1-9]\d{0,15}$/.test(provenance.recordId)) return;
+    return '/api/v3/sprints/' + provenance.recordId;
+  };
+  if (local && !['planned', 'active'].includes(sprints.get(local)?.state)) return;
+  const link = remote?._links?.sprint;
+  const before = hrefFor(baseline);
+  const desired = hrefFor(local);
+  if (before === undefined || desired === undefined || before === desired ||
+      (link === null ? null : link?.href) !== before) return;
+  return desired;
+}
+
+// A closed sprint is history. Unknown or multiple open assignments are
+// ambiguous and cannot be used as evidence for a write.
+function jiraOpenSprintId(fields, fieldId, catalog) {
+  const { jiraIssueSprint } = require('./jiraScrumPlanning');
+  const value = fields?.[fieldId];
+  if (value === null) return '';
+  if (!Array.isArray(value)) return undefined;
+  const parsed = value.map(row => jiraIssueSprint(row, catalog));
+  if (parsed.some(row => !row)) return undefined;
+  const ids = [...new Set(parsed.filter(row => row.state !== 'closed').map(row => row.id))];
+  return ids.length <= 1 ? ids[0] || '' : undefined;
+}
+
+function planJiraSprintWriteBack({ card, origin, sprints, remote, fieldId, catalog }) {
+  const baseline = card.syncLastSource?.sprint;
+  if (typeof baseline !== 'string' || card.archived) return;
+  const local = card.scrum?.sprintId || '';
+  if (local === baseline) return;
+  const idFor = id => {
+    if (!id) return '';
+    const provenance = sprints.get(id)?.provenance;
+    return provenance?.system === 'jira' && provenance.projectId === origin &&
+      /^[1-9]\d{0,15}$/.test(provenance.recordId) ? String(provenance.recordId) : undefined;
+  };
+  const expected = idFor(baseline);
+  const desired = idFor(local);
+  if (expected === undefined || desired === undefined || expected === desired ||
+      jiraOpenSprintId(remote.fields, fieldId, catalog) !== expected) return;
+  if (local && (!['planned', 'active'].includes(sprints.get(local)?.state) ||
+      !['future', 'active'].includes(catalog.get(desired)?.state))) return;
+  return { expected, desired, local };
 }
 
 function planTodoistTextWriteBack(options) {
@@ -161,6 +253,6 @@ function gitlabRequest(operation) {
 }
 
 module.exports = {
-  WRITE_BACK_SOURCES, MAX_WRITES_PER_RUN,
+  WRITE_BACK_SOURCES, MAX_WRITES_PER_RUN, planOpenProjectReleaseWriteBack, planOpenProjectSprintWriteBack, planJiraReleaseWriteBack, planJiraSprintWriteBack, jiraOpenSprintId,
   gitlabDescriptionFooter, gitlabCardDescription, gitlabIssueDescription, planGitlabWriteBack, gitlabRequest, planTodoistTextWriteBack, planTaskTextWriteBack,
 };

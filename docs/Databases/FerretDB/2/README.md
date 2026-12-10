@@ -9,10 +9,10 @@ backend was dropped after v1.
 | [PostgreSQL.md](PostgreSQL.md) | Installing WeKan on FerretDB 2 + PostgreSQL, step by step |
 
 The compose file for it is
-[docker-compose-ferretdb-v2-postgresql.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v2-postgresql.yml):
+[docker-compose.yml ferretdb2 profile](https://github.com/wekan/wekan/blob/main/docker-compose.yml):
 
 ```sh
-docker compose -f docker-compose-ferretdb-v2-postgresql.yml up -d
+bash releases/docker-compose-backend.sh ferretdb2 up -d
 ```
 
 It runs two containers — `ghcr.io/ferretdb/postgres-documentdb` and
@@ -21,5 +21,5 @@ separate SQL server is used.
 
 ## See also
 
-- [../1](../1) — FerretDB v1, WeKan's default, and its five backends
+- [../1](../1) — FerretDB v1, WeKan's default, and its tested backends
 - <https://blog.ferretdb.io/building-project-management-stack-wekan-ferretdb/>

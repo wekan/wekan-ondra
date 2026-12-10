@@ -632,6 +632,27 @@ template(name="listSyncPopup")
                     |  {{_ 'yes'}}
                   else
                     |  {{_ 'no'}}
+              else if releaseMetadata
+                p.sync-preview-release-metadata
+                  strong {{_ actionLabel}} — {{_ 'scrum-release'}}: {{title}}
+                  if releaseName
+                    |  → {{releaseName}}
+                  if releaseNotesChanged
+                    |  · {{_ 'description'}}
+                  if releaseStartChanged
+                    |  · {{_ 'start'}}
+                  if releaseEndChanged
+                    |  · {{_ 'card-end'}}
+                  if releaseStateLabel
+                    |  · {{_ 'status'}}: {{_ releaseStateLabel}}
+                  if versionLockChanged
+                    |  · locked:
+                    if versionLocked
+                      |  {{_ 'yes'}}
+                    else
+                      |  {{_ 'no'}}
+                  if versionSharing
+                    |  · {{_ 'visibility'}}: {{versionSharing}}
               else
                 p
                   strong {{_ actionLabel}}: {{externalId}} — {{title}}
@@ -745,3 +766,83 @@ template(name="addListPopup")
           span.quiet
             | {{_ 'or'}}
             a.js-list-template {{_ 'template'}}
+
+
+template(name="scopedSyncHistoryPopup")
+  with result
+    if error
+      p(role="alert")= error
+    else
+      .scoped-sync-run-reports
+        p.quiet {{_ 'sync-report-retention'}}
+        each reports
+          details
+            summary {{listTitle}} · {{when}} · {{_ statusLabel}}
+            p.quiet {{_ 'sync-report-partial'}}
+            if hasCounts
+              p {{_ 'sync-preview-update'}}: {{updated}}
+              p {{_ 'sync-preview-archive'}}: {{archived}}
+        else
+          p {{_ 'sync-report-empty'}}
+  else
+    p(role="status") {{_ 'loading'}}
+
+
+template(name="scopedSyncSettingsPopup")
+  with message
+    if error
+      p(role="alert")= error
+    if saved
+      p(role="status") {{_ 'feature-saved'}}
+  if settingsLoaded
+    each settings
+      form.js-scoped-sync-settings
+        h4= title
+        if hasSourceChoices
+          label {{_ 'list-sync-source-type'}}
+            select(name="sourceKey" disabled=busy)
+              each sourceChoices
+                option(value=key selected=selected)
+                  if label
+                    = label
+                  else
+                    | {{_ 'list-sync-source-none'}}
+        each fieldChoices
+          label
+            input(type="checkbox" name="fields" value=field checked=selected disabled=busy)
+            |  {{name}}
+        if scopeEstimateFields.length
+          if scopeEstimateSources.length
+            label {{_ 'sync-estimate-source'}}
+              select(name="estimateSourceField" disabled=busy)
+                each scopeEstimateSources
+                  option(value=value selected=selected) {{_ label}}
+          label {{_ 'sync-estimate-field-gitlab'}}
+            select(name="estimateCustomFieldId" disabled=busy)
+              option(value="") {{_ 'sync-estimate-field-gitlab'}}
+              each scopeEstimateFields
+                option(value=_id selected=selected)= name
+        if scopeCanArchive
+          label
+            input(type="checkbox" name="archiveCards" checked=scopeArchiveSelected disabled=busy)
+            |  {{_ 'archive-card'}}
+        if scopeCanWriteBack
+          label
+            input(type="checkbox" name="writeBack" checked=scopeWriteBackSelected disabled=busy)
+            |  {{_ 'sync-write-back'}}
+        if canSetCredential
+          fieldset
+            legend {{_ 'list-sync-credential'}}
+            input(type="text" name="username" autocomplete="off" placeholder="{{_ 'list-sync-username-placeholder'}}" aria-label="{{_ 'list-sync-username-placeholder'}}" disabled=busy)
+            input(type="password" name="token" autocomplete="new-password" placeholder="{{_ 'list-sync-credential-placeholder'}}" aria-label="{{_ 'list-sync-credential-placeholder'}}" disabled=busy)
+            if hasScopedCredential
+              span {{_ 'list-sync-credential-status-set'}}
+              label
+                input(type="checkbox" name="removeCredential" disabled=busy)
+                |  {{_ 'delete'}}
+        button.primary(type="submit" disabled=busy) {{_ 'save'}}
+    else
+      p {{_ 'no-results'}}
+  else
+    unless message
+      p(role="status") {{_ 'loading'}}

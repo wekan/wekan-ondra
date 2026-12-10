@@ -2,6 +2,15 @@ Also see: [Windows](README.md)
 
 [Other CPU/OS On-Premise WeKan install](../../../FOSS/HW/RaspberryPi/Raspberry-Pi.md)
 
+## Standalone Windows launcher
+
+For current standalone ZIPs, use `start-wekan.bat --settings`. The
+`WeKan-<version>-win64.exe` download opens the same
+[browser launcher](../../../Single-File.md#browser-launcher) when launched
+interactively. Both carry Node.js, FerretDB v1 and Caddy. WinSW can register
+WeKan as a Windows service from an administrator-owned installation under
+Program Files. Run as Administrator to install or remove the service.
+
 ## Wekan Windows 64bit version On-Premise
 
 INFO ABOUT SETTINGS: https://github.com/wekan/wekan/issues/5591#issuecomment-2503681293
@@ -10,7 +19,7 @@ This is without container (without Docker or Snap).
 
 Right click and download files 1-4:
 
-1. [wekan-13.50-win64.zip](https://github.com/wekan/wekan/releases/download/v13.50/wekan-13.50-win64.zip) or newest available at https://github.com/wekan/wekan/releases/
+1. [wekan-13.51-win64.zip](https://github.com/wekan/wekan/releases/download/v13.51/wekan-13.51-win64.zip) or newest available at https://github.com/wekan/wekan/releases/
 
 2. [node.exe](https://nodejs.org/dist/latest-v26.x/win-x64/node.exe)
 
@@ -22,7 +31,7 @@ Right click and download files 1-4:
 
 6. Double click `mongodb-windows-x86_64-7.0.34-signed.msi` . In installer, uncheck downloading MongoDB compass.
 
-7. Unzip `wekan-13.50-win64.zip` , inside it is directory `bundle`, to it copy other files:
+7. Unzip `wekan-13.51-win64.zip` , inside it is directory `bundle`, to it copy other files:
 
 ```
 bundle (directory)

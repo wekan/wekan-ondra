@@ -14,14 +14,20 @@ import { pruneImportDocument } from '/models/lib/importParts';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { Exporter } from '/models/exporter';
+import ScrumReleases from '/models/scrumReleases';
+import { cardReleaseIds } from '/models/lib/scrum';
 import { externalExportScope } from '/models/lib/exportFields';
-import { anonymizeExportIdentities, assertExportEnabled } from '/models/lib/importExportSecurity';
-import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportLabelValues, openProjectExportPrincipalFields, OPENPROJECT_RESPONSIBLE_FIELD } from '/models/lib/openProjectApiExport';
+import { anonymizeExportIdentities, assertExportEnabled, rewriteMentionsInText } from '/models/lib/importExportSecurity';
+import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
+import { openProjectActivity } from '/models/lib/externalExportFormatters';
 import { createJiraIssues } from '/models/lib/jiraApiExport';
 import { JIRA_ENVIRONMENT_FIELD } from '/models/lib/jiraIssueExtras';
+import { JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_SYNC_PEOPLE_FIELDS } from '/models/lib/jiraSyncTextFields';
 import { secureTransfer } from '/server/lib/secureTransfer';
 import * as kanboard from '/models/lib/apiImport/kanboard';
 import * as deck from '/models/lib/apiImport/deck';
+import * as planeapi from '/models/lib/apiImport/planeapi';
+import * as vikunjaapi from '/models/lib/apiImport/vikunjaapi';
 import * as planka from '/models/lib/apiImport/planka';
 import * as mstodo from '/models/lib/apiImport/mstodo';
 import * as onenote from '/models/lib/apiImport/onenote';
@@ -33,6 +39,7 @@ import * as googlekeep from '/models/lib/apiImport/googlekeep';
 import * as trellolist from '/models/lib/apiImport/trellolist';
 import * as jira from '/models/lib/apiImport/jira';
 import * as openproject from '/models/lib/apiImport/openproject';
+import { OPENPROJECT_CLEARABLE_METADATA_LINKS } from '/models/lib/openProjectDurations';
 import * as todoistapi from '/models/lib/apiImport/todoistapi';
 
 import * as linearapi from '/models/lib/apiImport/linearapi';
@@ -46,7 +53,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -61,6 +68,23 @@ async function prepare(userId, service, credentials) {
 
 // Only the message - origin and status - reaches the page.
 const failure = error => new Meteor.Error('api-import-failed', String((error && error.message) || error).slice(0, 300));
+
+async function prepareExportComments(boardId, records, user, enabled, readText = comment => comment.text) {
+  const { notDeleted } = require('/models/lib/softDelete');
+  const recordsByCard = new Map(records.map(record => [record.cardId, record]));
+  const sourceComments = enabled && recordsByCard.size ? await ReactiveCache.getCardComments(
+    notDeleted({ boardId, cardId: { $in: [...recordsByCard.keys()] } }),
+    { sort: { createdAt: 1, _id: 1 }, fields: { cardId: 1, text: 1, openProjectJournal: 1, openProjectActivityDetailLengths: 1 } },
+  ) : [];
+  const comments = sourceComments.map(comment => ({ cardId: comment.cardId, text: readText(comment) }))
+    .filter(comment => typeof comment.text === 'string' && comment.text.trim());
+  const anonymized = await anonymizeExportIdentities({ boardId, cards: records, comments, language: user.profile?.language });
+  for (const comment of comments) {
+    const record = recordsByCard.get(comment.cardId);
+    (record.comments ||= []).push({ text: comment.text });
+  }
+  return anonymized;
+}
 
 async function prepareScopedApiExport(userId, service, boardId, scope, credentials) {
   if (!userId) throw new Meteor.Error('error-notAuthorized');
@@ -182,12 +206,14 @@ Meteor.methods({
     }
   },
 
-  async apiExportOpenProject(boardId, scope, credentials, projectId, fields) {
+  async apiExportOpenProject(boardId, scope, credentials, projectId, fields, createVersions, preserveVersionSharing) {
     check(boardId, String);
     check(scope, Object);
     check(credentials, Match.Any);
     check(projectId, String);
     check(fields, Match.Optional([String]));
+    check(createVersions, Match.Optional(Boolean));
+    check(preserveVersionSharing, Match.Optional(Boolean));
     const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'openproject', boardId, scope, credentials);
     const includeDescription = !fields?.length || fields.includes('description');
     const includeDates = !fields?.length || fields.includes('dates');
@@ -195,42 +221,67 @@ Meteor.methods({
     const includeDependencies = !fields?.length || fields.includes('dependencies');
     const includeWorkFields = fields?.includes('custom-fields');
     const includePeople = fields?.includes('people');
+    const includeComments = fields?.includes('comments');
     const includePrincipalFields = includeWorkFields && includePeople;
-    const definitionTypes = includeWorkFields ? ['number', 'text', 'checkbox'] : ['text'];
-    if (includePrincipalFields) definitionTypes.push('dropdown', 'dropdownMultiSelect');
+    const includeReleases = fields?.includes('scrum');
+    const definitionTypes = includeWorkFields ? ['number', 'text', 'checkbox', 'date'] : ['text'];
+    if (includeWorkFields) definitionTypes.push('dropdown', 'dropdownMultiSelect');
     const definitions = includeWorkFields || includePeople
       ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: { $in: definitionTypes } })
       : [];
     const workMappings = includeWorkFields ? openProjectExportWorkFields(definitions) : new Map();
-    const responsibleFields = includePeople
-      ? definitions.filter(field => field.type === 'text' && field.name === OPENPROJECT_RESPONSIBLE_FIELD)
-      : [];
-    const responsibleMappings = responsibleFields.length === 1 && !responsibleFields[0].adminOnly
-      ? new Map([['responsibleName', responsibleFields[0]._id]])
-      : new Map();
+    const clearableLinks = OPENPROJECT_CLEARABLE_METADATA_LINKS.filter(field => workMappings.has(field));
+    const clearableSourceFields = Object.fromEntries(clearableLinks.flatMap(field => [
+      [`syncLastSource.${field}`, 1], [`syncLastSource.${field}Mapping`, 1],
+    ]));
+    const peopleMappings = new Map();
+    if (includePeople) {
+      for (const [remote, name] of [['responsibleName', OPENPROJECT_RESPONSIBLE_FIELD], ['authorName', OPENPROJECT_AUTHOR_FIELD]]) {
+        const candidates = definitions.filter(field => field.type === 'text' && field.name === name);
+        if (candidates.length === 1 && !candidates[0].adminOnly) peopleMappings.set(remote, candidates[0]._id);
+      }
+    }
     const includeLabels = fields?.includes('labels');
     const board = includeLabels ? await ReactiveCache.getBoard(boardId) : null;
     const labelsById = new Map((board?.labels || []).map(({ _id, name }) => [_id, name]));
     const selector = await exporter._scopedCardSelector(boardId);
     const cards = await ReactiveCache.getCards(selector, {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
-        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1, dueComplete: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
-        ...(workMappings.size || responsibleMappings.size || includePrincipalFields ? { customFields: 1 } : {}),
-        ...(workMappings.has('projectPhase') ? { syncSourceType: 1, 'syncLastSource.projectPhase': 1,
-          'syncLastSource.projectPhaseMapping': 1 } : {}),
-        ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1, watchers: 1 } : {}) },
+        ...(includeWorkFields || peopleMappings.size ? { customFields: 1 } : {}),
+        ...(clearableLinks.length ? { syncSourceType: 1, ...clearableSourceFields } : {}),
+        ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1, watchers: 1 } : {}),
+        ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
+    const releaseIds = includeReleases ? [...new Set(cards.flatMap(card => cardReleaseIds(card.scrum)))] : [];
+    const includeReleaseCatalog = includeReleases && createVersions && Object.keys(scope).length === 0;
+    const releases = includeReleaseCatalog || releaseIds.length ? await ScrumReleases.find({
+      boardId, ...(!includeReleaseCatalog ? { _id: { $in: releaseIds } } : {}),
+      state: { $in: ['planned', 'released'] }, scrumImportPending: { $exists: false },
+    }, { fields: { name: 1, state: 1, notes: 1, plannedStart: 1, plannedEnd: 1, provenance: 1 } }).fetchAsync() : [];
+    const releaseVersions = new Map(releases.map(({ _id, name, provenance }) => {
+      const recordId = provenance?.recordId;
+      const sameServer = provenance?.system === 'openproject' && provenance.projectId === clean.url;
+      return [_id, sameServer && /^[1-9]\d{0,15}$/.test(recordId)
+        ? { href: `/api/v3/versions/${recordId}` } : name];
+    }));
     const records = cards.map(card => ({
-      cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt,
+      cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt, dueComplete: card.dueComplete,
       parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
-      ...(workMappings.size || includeLabels ? { workFields: {
+      ...(includeWorkFields ? { scalarFields: openProjectExportScalarFields(card, definitions),
+        choiceFields: openProjectExportChoiceFields(card, definitions) } : {}),
+      ...(workMappings.size || includeLabels || releaseVersions.size ? { workFields: {
         ...openProjectExportLabelValues(card.labelIds?.map(id => labelsById.get(id))),
         ...openProjectExportWorkValues(card, workMappings),
+        ...(includeReleases && cardReleaseIds(card.scrum).length ? {
+          targetVersions: [...new Set(cardReleaseIds(card.scrum).map(id => releaseVersions.get(id)).filter(Boolean))],
+        } : {}),
       } } : {}),
     }));
-    const anonymized = await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const anonymized = await prepareExportComments(boardId, records, user, includeComments,
+      comment => openProjectActivity(comment).comment.raw);
     if (includePeople && !anonymized) {
       // OpenProject supports one assignee. Preserve an unambiguous assignment
       // and leave multi-person cards unassigned.
@@ -249,20 +300,31 @@ Meteor.methods({
       }]));
       assignments.forEach((ids, index) => {
         if (ids.length) records[index].assigneeName = ids.length === 1 ? people.get(ids[0])?.name || '' : '';
+        const login = ids.length === 1 ? people.get(ids[0])?.login : undefined;
+        if (login) records[index].assigneeLogin = login;
         if (watchers[index].length) records[index].watcherPeople = watchers[index].map(id => people.get(id) || {});
-        Object.assign(records[index], openProjectExportWorkValues(cards[index], responsibleMappings));
+        Object.assign(records[index], openProjectExportWorkValues(cards[index], peopleMappings));
         if (includePrincipalFields) records[index].principalFields = openProjectExportPrincipalFields(cards[index], definitions);
       });
     }
     const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:openproject-api' });
     try {
-      return await createOpenProjectWorkPackages(clean, projectId, safeRecords, apiImportRequest);
+      const releaseCandidates = createVersions ? releases.filter(release =>
+        typeof releaseVersions.get(release._id) === 'string').map(({ name, state, provenance, notes, plannedStart, plannedEnd }) => ({
+        name, status: state === 'released' ? 'closed' : (provenance?.openProjectVersionLocked ? 'locked' : 'open'),
+        ...(preserveVersionSharing && provenance?.system === 'openproject' ? { sharing: provenance.openProjectVersionSharing } : {}),
+        ...(includeDescription ? { notes: rewriteMentionsInText(notes, anonymized?.byUsername) } : {}),
+        ...(includeDates ? { plannedStart, plannedEnd } : {}),
+      })) : [];
+      return await createOpenProjectWorkPackages(clean, projectId, safeRecords, apiImportRequest, {
+        releaseCandidates: secureTransfer(releaseCandidates, { direction: 'export', source: 'export:openproject-api' }),
+      });
     } catch (error) {
       throw new Meteor.Error('api-export-failed', error.message);
     }
   },
 
-  async apiExportJira(boardId, scope, credentials, projectKey, issueTypeId, fields, subtaskTypeId) {
+  async apiExportJira(boardId, scope, credentials, projectKey, issueTypeId, fields, subtaskTypeId, createVersions, updateProjectCategory) {
     check(boardId, String);
     check(scope, Object);
     check(credentials, Match.Any);
@@ -270,42 +332,101 @@ Meteor.methods({
     check(issueTypeId, String);
     check(fields, Match.Optional([String]));
     check(subtaskTypeId, Match.Optional(String));
+    check(createVersions, Match.Optional(Boolean));
+    check(updateProjectCategory, Match.Optional(Boolean));
     const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'jira', boardId, scope, credentials);
+    if (updateProjectCategory && (Object.keys(scope).length || !(await ReactiveCache.getBoard(boardId))?.hasAdmin(this.userId))) {
+      throw new Meteor.Error('error-notAuthorized');
+    }
     const includeDescription = !fields?.length || fields.includes('description');
     const includeDates = fields?.includes('dates');
     const includeLabels = fields?.includes('labels');
     const includeCustomFields = fields?.includes('custom-fields');
+    const includePeople = fields?.includes('people');
+    const peopleFields = includePeople ? Object.values(JIRA_SYNC_PEOPLE_FIELDS) : [];
     const { jiraTimeTrackingExport } = require('/models/lib/jiraTimeTracking');
     const timeFields = includeCustomFields ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number', adminOnly: { $ne: true } }) : [];
-    const environmentFields = includeCustomFields ? await ReactiveCache.getCustomFields({
-      boardIds: boardId, name: JIRA_ENVIRONMENT_FIELD, type: 'text', adminOnly: { $ne: true },
+    const textNames = [
+      ...(includeCustomFields ? [JIRA_ENVIRONMENT_FIELD, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD] : []),
+      ...peopleFields.map(field => field.name),
+    ];
+    const textFields = textNames.length ? await ReactiveCache.getCustomFields({
+      boardIds: boardId, name: { $in: textNames },
+      type: 'text', adminOnly: { $ne: true },
     }) : [];
-    const environmentId = environmentFields.length === 1 ? environmentFields[0]._id : undefined;
+    const fieldId = name => {
+      const matches = textFields.filter(field => field.name === name);
+      return matches.length === 1 ? matches[0]._id : undefined;
+    };
+    const environmentId = fieldId(JIRA_ENVIRONMENT_FIELD);
+    const resolutionId = fieldId(JIRA_RESOLUTION_FIELD);
+    const workflowStatusId = fieldId(JIRA_STATUS_FIELD);
     const estimateSelection = new Set(['custom-fields']);
+    const { jiraEstimateExportMapping, jiraEstimateExportValue } = require('/models/lib/jiraEstimateMapping');
+    const estimateMapping = jiraEstimateExportMapping(timeFields, new Set(fields || []));
     const includeDependencies = fields?.includes('dependencies');
     const includeSubtasks = fields?.includes('subtasks');
+    const includeReleases = fields?.includes('scrum');
     const board = includeLabels ? await ReactiveCache.getBoard(boardId) : null;
     const labelsById = new Map((board?.labels || []).map(({ _id, name }) => [_id, name]));
     const cards = await ReactiveCache.getCards(await exporter._scopedCardSelector(boardId), {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
         ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
-        ...(includeCustomFields ? { customFields: 1 } : {}),
+        ...(textNames.length || includeCustomFields ? { customFields: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
-        ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}) },
+        ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}), ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
-    const records = cards.map(({ _id, title, description, startAt, dueAt, labelIds, customFields, cardDependencies, parentId, parentIds }) => ({
+    const releaseIds = includeReleases ? [...new Set(cards.flatMap(card => cardReleaseIds(card.scrum)))] : [];
+    const includeReleaseCatalog = includeReleases && createVersions && Object.keys(scope).length === 0;
+    const releases = includeReleaseCatalog || releaseIds.length ? await ScrumReleases.find({
+      boardId, ...(!includeReleaseCatalog ? { _id: { $in: releaseIds } } : {}),
+      state: { $in: ['planned', 'released'] }, scrumImportPending: { $exists: false },
+    }, { fields: { name: 1, state: 1, notes: 1, plannedStart: 1, plannedEnd: 1, releasedAt: 1, provenance: 1 } }).fetchAsync() : [];
+    const jiraVersions = new Map(releases.map(({ _id, name, provenance }) => {
+      const id = provenance?.recordId;
+      return [_id, provenance?.system === 'jira' && provenance.projectId === clean.url && /^[1-9]\d{0,15}$/.test(id)
+        ? { id } : name];
+    }));
+    const records = cards.map(({ _id, title, description, startAt, dueAt, labelIds, customFields, cardDependencies, parentId, parentIds, scrum }) => ({
       cardId: _id, title, description, startAt, dueAt, cardDependencies, parentId, parentIds,
       ...(includeCustomFields ? { timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection) } : {}),
+      ...(estimateMapping?.estimateUnit === 'points'
+        ? { storyPoints: jiraEstimateExportValue({ customFields }, estimateMapping)[estimateMapping.estimateFieldId] } : {}),
       ...(environmentId ? { environment: customFields?.find(field => field._id === environmentId)?.value } : {}),
+      ...(resolutionId ? { resolution: customFields?.find(field => field._id === resolutionId)?.value } : {}),
+      ...(workflowStatusId ? { workflowStatus: customFields?.find(field => field._id === workflowStatusId)?.value } : {}),
+      ...(includeReleases && cardReleaseIds(scrum).length
+        ? { fixVersions: cardReleaseIds(scrum).map(id => jiraVersions.get(id) ?? null) } : {}),
       labelNames: labelIds?.map(id => labelsById.get(id)).filter(name => typeof name === 'string'),
     }));
-    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const anonymized = await prepareExportComments(boardId, records, user, fields?.includes('comments'));
+    if (includePeople && !anonymized) {
+      const peopleMappings = peopleFields.map(({ name, remote }) => [remote, fieldId(name)]).filter(([, id]) => id);
+      cards.forEach((card, index) => {
+        for (const [remote, id] of peopleMappings) {
+          const values = card.customFields?.filter(field => field._id === id) || [];
+          if (values.length === 1 && typeof values[0].value === 'string') records[index][remote] = values[0].value;
+        }
+      });
+    }
     const safeRecords = secureTransfer(records, {
       direction: 'export', source: 'export:jira-api', jiraCloud: jira.jiraApiClient(clean, apiImportRequest).cloud,
     });
     try {
-      return await createJiraIssues(clean, projectKey, issueTypeId, safeRecords, apiImportRequest, includeSubtasks ? subtaskTypeId : undefined);
+      const candidates = createVersions ? releases.filter(release =>
+        typeof jiraVersions.get(release._id) === 'string').map(({ name, state, provenance, notes, plannedStart, plannedEnd, releasedAt }) => ({
+        name, released: state === 'released', archived: provenance?.system === 'jira' && provenance.jiraArchived === true,
+        ...(includeDescription ? { notes: rewriteMentionsInText(notes, anonymized?.byUsername) } : {}),
+        ...(includeDates ? { plannedStart, releaseDate: releasedAt || plannedEnd } : {}),
+      })) : [];
+      const releaseCandidates = secureTransfer(candidates, { direction: 'export', source: 'export:jira-api' });
+      const getProjectCategory = updateProjectCategory ? async () => {
+        const currentBoard = await ReactiveCache.getBoard(boardId);
+        return currentBoard?.hasAdmin(this.userId) ? currentBoard.jiraProjectCategory?.name : undefined;
+      } : undefined;
+      return await createJiraIssues(clean, projectKey, issueTypeId, safeRecords, apiImportRequest,
+        includeSubtasks ? subtaskTypeId : undefined, { releaseCandidates, getProjectCategory });
     } catch (error) {
       throw new Meteor.Error('api-export-failed', error.message);
     }

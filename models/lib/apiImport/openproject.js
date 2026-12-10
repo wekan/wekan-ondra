@@ -4,6 +4,51 @@ import { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectPlanni
 const PAGE_SIZE = 100;
 const MAX_PAGES = 200;
 
+export function validOpenProjectCustomLink(value) {
+  if (typeof value !== 'string' || value.length > 10000 || !/^https?:\/\//i.test(value) ||
+      /[\s\x00-\x1f\x7f<>"\\]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname && !url.username && !url.password);
+  } catch {
+    return false;
+  }
+}
+
+export function openProjectWorkspaceResourceChoices(page, type, resource) {
+  const rows = page?._embedded?.elements;
+  if (page?._type !== 'Collection' || !Array.isArray(rows) || rows.length !== page.total ||
+      rows.length !== page.count || rows.length > 10000) return undefined;
+  const ids = new Set();
+  for (const row of rows) {
+    if (row?._type !== type || !Number.isSafeInteger(row.id) || row.id < 1 || ids.has(row.id) ||
+        row._links?.self?.href !== `/api/v3/${resource}/${row.id}`) return undefined;
+    ids.add(row.id);
+  }
+  return rows;
+}
+
+export function openProjectCompletionStatus(property, catalog, complete, name) {
+  if (property?.writable !== true || !catalog) return undefined;
+  const links = property._links?.allowedValues;
+  const embedded = property._embedded?.allowedValues;
+  const advertised = [
+    ...(Array.isArray(links) ? links.map(link => link?.href) : []),
+    ...(Array.isArray(embedded) ? embedded.map(value => value?._links?.self?.href) : []),
+  ];
+  const byHref = new Map(catalog.map(status => [status._links.self.href, status]));
+  const allowed = links?.href === '/api/v3/statuses' && !advertised.length
+    ? catalog : [...new Set(advertised)].map(href => byHref.get(href));
+  if (!allowed.every(status => typeof status?.isClosed === 'boolean')) return undefined;
+  const matches = allowed.filter(status => status.isClosed === complete && (name === undefined || status.name === name));
+  return matches.length === 1 ? { href: matches[0]._links.self.href } : undefined;
+}
+
+export function openProjectPriorityChoices(page) {
+  return openProjectWorkspaceResourceChoices(page, 'Priority', 'priorities')
+    ?.filter(row => row.isActive === true);
+}
+
 export function openProjectBudgetLinks(page) {
   const rows = page?._embedded?.elements;
   if (page?._type !== 'Collection' || !Array.isArray(rows) || rows.length !== page.total ||
@@ -107,6 +152,112 @@ async function readSelectedCustomFieldItems(get, workPackages, catalogItems) {
   return { items, unavailable };
 }
 
+export function openProjectVersionChoicePath(path, projectId) {
+  return typeof projectId === 'string' && /^[1-9]\d{0,15}$/.test(projectId) &&
+    [`/api/v3/projects/${projectId}/versions`, `/api/v3/workspaces/${projectId}/versions`].includes(path);
+}
+
+export async function readOpenProjectVersionChoices(get, path, projectId) {
+  if (!openProjectVersionChoicePath(path, projectId)) return undefined;
+  const first = await get(path);
+  const elements = first?._embedded?.elements;
+  if (first?._type !== 'Collection' || !Array.isArray(elements) || !Number.isSafeInteger(first.total) ||
+      first.total < elements.length || first.total > MAX_PAGES * PAGE_SIZE ||
+      (first.count !== undefined && first.count !== elements.length)) return undefined;
+  const rows = first.total === elements.length ? elements : await collection(get, path);
+  const refs = new Set();
+  for (const row of rows) {
+    const href = row?._links?.self?.href;
+    if (typeof href !== 'string' || !/^\/api\/v3\/versions\/[1-9]\d{0,15}$/.test(href) ||
+        (row.id !== undefined && href !== '/api/v3/versions/' + row.id) || refs.has(href)) return undefined;
+    refs.add(href);
+  }
+  return rows;
+}
+
+async function readCustomVersionCatalogs(get, projectId, schemas) {
+  const paths = new Set();
+  for (const schema of schemas) {
+    for (const [key, property] of Object.entries(schema || {})) {
+      if (!/^customField[1-9]\d{0,15}$/.test(key) || !['Version', '[]Version'].includes(property?.type)) continue;
+      const path = property._links?.allowedValues?.href;
+      if (openProjectVersionChoicePath(path, projectId)) paths.add(path);
+    }
+  }
+  const catalogs = {};
+  let unavailable = 0;
+  for (const path of paths) {
+    const rows = await readOpenProjectVersionChoices(get, path, projectId).catch(error => {
+      if (![403, 404, 410, 422].includes(error.status)) throw error;
+      return undefined;
+    });
+    if (rows) catalogs[path] = rows;
+    else unavailable++;
+  }
+  return { catalogs, unavailable };
+}
+
+const customOptionPath = /^\/api\/v3\/custom_options\/[1-9]\d{0,15}$/;
+
+export async function readOpenProjectCustomOption(get, path) {
+  if (typeof path !== 'string' || !customOptionPath.test(path)) return undefined;
+  try {
+    const item = await get(path);
+    if (item?._type === 'CustomOption' && item._links?.self?.href === path &&
+        '/api/v3/custom_options/' + item.id === path &&
+        typeof item.value === 'string' && item.value.trim()) return item.value;
+  } catch (error) {
+    if (![403, 404, 410].includes(error.status)) throw error;
+  }
+  return undefined;
+}
+
+async function readSelectedCustomOptions(get, workPackages, schemas) {
+  const availableByField = new WeakMap();
+  const catalogChoices = field => {
+    if (availableByField.has(field)) return availableByField.get(field);
+    const available = new Set();
+    const allowed = field._links?.allowedValues;
+    const embedded = field._embedded?.allowedValues;
+    for (const link of Array.isArray(allowed) ? allowed : []) {
+      if (typeof link?.title === 'string' && link.title.trim()) available.add(link.href);
+    }
+    for (const row of Array.isArray(embedded) ? embedded : []) {
+      const name = row?._links?.self?.title || row?.name || row?.value;
+      if (typeof name === 'string' && name.trim()) available.add(row?._links?.self?.href);
+    }
+    availableByField.set(field, available);
+    return available;
+  };
+  const paths = new Set();
+  for (const item of workPackages) {
+    const schema = item._embedded?.schema || schemas.get(openProjectSchemaPath(item._links?.schema));
+    for (const [key, link] of Object.entries(item._links || {})) {
+      const field = schema?.[key];
+      if (!/^customField[1-9]\d{0,15}$/.test(key) ||
+          !['CustomOption', '[]CustomOption'].includes(field?.type)) continue;
+      const available = catalogChoices(field);
+      for (const choice of Array.isArray(link) ? link : [link]) {
+        const href = choice?.href;
+        if (typeof href === 'string' && customOptionPath.test(href) &&
+            !(typeof choice.title === 'string' && choice.title.trim()) && !available.has(href)) paths.add(href);
+      }
+    }
+  }
+  const selected = [...paths];
+  const options = [];
+  let unavailable = 0;
+  for (let offset = 0; offset < selected.length; offset += 4) {
+    const rows = await Promise.all(selected.slice(offset, offset + 4).map(async path => {
+      const value = await readOpenProjectCustomOption(get, path);
+      return value ? { value, _links: { self: { href: path } } } : undefined;
+    }));
+    unavailable += rows.filter(row => !row).length;
+    options.push(...rows.filter(Boolean));
+  }
+  return { options, unavailable };
+}
+
 export async function readOpenProjectHierarchyMetadata(get, projectId, workPackages, schemas = new Map()) {
   for (const workPackage of workPackages) {
     const path = openProjectSchemaPath(workPackage._links?.schema);
@@ -118,18 +269,27 @@ export async function readOpenProjectHierarchyMetadata(get, projectId, workPacka
       schemas.set(path, null);
     }
   }
-  const hierarchy = await readCustomFieldCatalogs(get, projectId,
-    [...schemas.values(), ...workPackages.map(item => item._embedded?.schema)]);
+  const definitions = [...schemas.values(), ...workPackages.map(item => item._embedded?.schema)];
+  const [hierarchy, versions] = await Promise.all([
+    readCustomFieldCatalogs(get, projectId, definitions),
+    readCustomVersionCatalogs(get, projectId, definitions),
+  ]);
   const catalogItems = Object.values(hierarchy.catalogs).flat();
-  const selected = await readSelectedCustomFieldItems(get, workPackages, catalogItems);
+  const [selected, listOptions] = await Promise.all([
+    readSelectedCustomFieldItems(get, workPackages, catalogItems),
+    readSelectedCustomOptions(get, workPackages, schemas),
+  ]);
+  const unavailable = hierarchy.unavailable + versions.unavailable + listOptions.unavailable;
   return {
-    ...(hierarchy.unavailable ? { customFieldCatalogsUnavailable: hierarchy.unavailable } : {}),
+    ...(unavailable ? { customFieldCatalogsUnavailable: unavailable } : {}),
     ...(selected.unavailable ? { customFieldWeightsUnavailable: selected.unavailable } : {}),
     _embedded: {
       ...(schemas.size ? { schemas: [...schemas].filter(([, schema]) => schema)
         .map(([href, schema]) => ({ ...schema, _links: { ...schema._links, self: { href } } })) } : {}),
       ...(catalogItems.length ? { customFieldCatalogs: hierarchy.catalogs } : {}),
+      ...(Object.keys(versions.catalogs).length ? { customFieldVersionCatalogs: versions.catalogs } : {}),
       ...(selected.items.length ? { customFieldItems: selected.items } : {}),
+      ...(listOptions.options.length ? { customFieldOptions: listOptions.options } : {}),
     },
   };
 }
@@ -151,7 +311,9 @@ async function collection(get, path, filters = [], onPage, sortBy, fallbackPath)
     }
     const rows = page?._embedded?.elements;
     if (!Array.isArray(rows) || !Number.isSafeInteger(page.total) || page.total < 0 ||
-        page.total > PAGE_SIZE * MAX_PAGES || (total !== undefined && total !== page.total)) {
+        page.total > PAGE_SIZE * MAX_PAGES || (total !== undefined && total !== page.total) ||
+        (page.offset !== undefined && page.offset !== offset) ||
+        (page.count !== undefined && page.count !== rows.length)) {
       throw new Error('Invalid OpenProject collection');
     }
     total = page.total;
@@ -222,14 +384,21 @@ async function readWorkPackageDetails(get, workPackage, fields, requireComplete)
   for (const [field, key] of [
     ['comments', 'activities'], ['attachments', 'attachments'],
     ['people', 'watchers'],
+    [requireComplete ? 'revisionRecords' : 'custom-fields', 'revisions'],
   ]) {
     if (fields?.length && !fields.includes(field)) continue;
     const initial = embedded[key];
     if (key === 'watchers' && !workPackage._links?.watchers?.href) continue;
+    if (key === 'revisions' && workPackage._links?.revisions?.href !== `${path}/revisions`) {
+      if (requireComplete) delete embedded.revisions;
+      continue;
+    }
     if (!requireComplete && (Array.isArray(initial) ||
         (Array.isArray(initial?.elements) && initial.total === initial.elements.length))) continue;
-    const rows = await (requireComplete ? collection : optionalCollection)(get, `${path}/${key}`);
+    const read = requireComplete && key !== 'revisions' ? collection : optionalCollection;
+    const rows = await read(get, `${path}/${key}`);
     if (rows) embedded[key] = rows;
+    else if (key === 'revisions') delete embedded.revisions;
   }
   return { ...workPackage, _embedded: embedded };
 }
@@ -244,6 +413,11 @@ export async function readOpenProjectWorkPackageDetails(get, workPackages, field
 }
 
 export async function readOpenProjectLinkTitles(get, workPackages, fields) {
+  const principal = {
+    path: /^\/api\/v3\/(?:users|groups|placeholder_users)\/([1-9]\d{0,15})$/,
+    types: ['User', 'Group', 'PlaceholderUser'],
+    exactSelf: true,
+  };
   const resources = Object.entries({
     labels: { path: /^\/api\/v3\/labels\/([1-9]\d{0,15})$/, type: 'Label', many: true },
     categories: { path: /^\/api\/v3\/categories\/([1-9]\d{0,15})$/, type: 'Category', many: true },
@@ -255,6 +429,11 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
     budget: { path: /^\/api\/v3\/budgets\/([1-9]\d{0,15})$/, type: 'Budget', nameField: 'subject' },
     projectPhase: { path: /^\/api\/v3\/project_phases\/([1-9]\d{0,15})$/, type: 'ProjectPhase' },
     projectPhaseDefinition: { path: /^\/api\/v3\/project_phase_definitions\/([1-9]\d{0,15})$/, type: 'ProjectPhaseDefinition' },
+    project: { path: /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d{0,15})$/, types: ['Project', 'Program', 'Portfolio'] },
+    assignee: principal,
+    responsible: principal,
+    author: { path: /^\/api\/v3\/users\/([1-9]\d{0,15})$/, type: 'User' },
+    reporter: { path: /^\/api\/v3\/users\/([1-9]\d{0,15})$/, type: 'User' },
   }).filter(([field]) => fields.includes(field));
   if (!resources.length) return workPackages;
   const pending = new Map();
@@ -264,6 +443,9 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
     if (!links) return workPackage;
     const updated = { ...links };
     for (const [field, resource] of resources) {
+      // The parser already has the display name for these two API properties.
+      if ((field === 'status' || field === 'type') &&
+          openProjectDurations.OPENPROJECT_TEXT_FIELDS[field].valid(workPackage[field])) continue;
       if (resource.many) {
         if (Array.isArray(links[field])) updated[field] = links[field].map(link => visit(link, resource));
       } else if (links[field] && (field !== 'category' || !Object.hasOwn(links, 'categories'))) {
@@ -273,9 +455,9 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
     return { ...workPackage, _links: updated };
   };
   for (const workPackage of workPackages) {
-    mapLinks(workPackage, (link, { path, type, nameField }) => {
-      const id = typeof link?.href === 'string' && path.exec(link.href)?.[1];
-      if (id && !hasTitle(link) && pending.size < 1000) pending.set(link.href, { id, type, nameField });
+    mapLinks(workPackage, (link, resource) => {
+      const id = typeof link?.href === 'string' && resource.path.exec(link.href)?.[1];
+      if (id && !hasTitle(link) && pending.size < 1000) pending.set(link.href, { id, ...resource });
       return link;
     });
   }
@@ -283,11 +465,13 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
   const names = new Map();
   const lookups = [...pending];
   for (let at = 0; at < lookups.length; at += 4) {
-    await Promise.all(lookups.slice(at, at + 4).map(async ([href, { id, type, nameField = 'name' }]) => {
+    await Promise.all(lookups.slice(at, at + 4).map(async ([href, { id, path, type, types = [type], nameField = 'name', exactSelf }]) => {
       try {
         const row = await get(href);
         const name = row?.[nameField];
-        if (row?._type === type && String(row.id) === id && row._links?.self?.href === href &&
+        const self = row?._links?.self?.href;
+        if (types.includes(row?._type) && String(row?.id) === id &&
+            typeof self === 'string' && (exactSelf ? self === href : path.exec(self)?.[1] === id) &&
             typeof name === 'string' && name.trim()) names.set(href, name);
       } catch (error) {
         if (![403, 404, 410].includes(error.status)) throw error;
@@ -298,6 +482,104 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
     const name = names.get(link?.href);
     return name && path.test(link.href) && !hasTitle(link) ? { ...link, title: name } : link;
   }));
+}
+
+// Keep email addresses out of the parsed work packages and board import data.
+export async function readOpenProjectWatcherSnapshots(get, workPackages) {
+  const sources = [];
+  for (let at = 0; at < workPackages.length; at += 4) {
+    sources.push(...await Promise.all(workPackages.slice(at, at + 4).map(async item => {
+      if (!Number.isSafeInteger(item.id) || item.id < 1) return null;
+      const path = `/api/v3/work_packages/${item.id}/watchers`;
+      if (item._links?.watchers?.href !== path) return null;
+      const watchers = await optionalCollection(get, path);
+      if (!watchers) return null;
+      return { id: item.id, _embedded: { watchers } };
+    })));
+  }
+  return readOpenProjectMemberSnapshots(get, sources.filter(Boolean), []);
+}
+
+export async function readOpenProjectMemberSnapshots(get, workPackages, roles = ['assignee']) {
+  const userPath = /^\/api\/v3\/users\/([1-9]\d{0,15})$/;
+  const requests = new Map();
+  const snapshots = new Map();
+  const emailFor = (user, href, id) => user?._type === 'User' && String(user.id) === id &&
+    user._links?.self?.href === href && typeof user.email === 'string' && user.email.trim().toLowerCase();
+  for (const workPackage of workPackages) {
+    const key = String(workPackage?.id);
+    if (!/^[1-9]\d{0,15}$/.test(key)) continue;
+    const watchers = workPackage._embedded?.watchers;
+    const people = Array.isArray(watchers) && roles.length === 0
+      ? watchers.map(user => ({ href: user?._type === 'User' && user._links?.self?.href === `/api/v3/users/${user.id}`
+        ? user._links.self.href : undefined, user }))
+      : roles.map(role => ({ href: workPackage._links?.[role]?.href, user: workPackage._embedded?.[role] }));
+    const snapshot = { emails: [], resolved: 0, expected: people.length };
+    snapshots.set(key, snapshot);
+    for (const { href, user } of people) {
+      if (href === null || (typeof href === 'string' && /^\/api\/v3\/(?:groups|placeholder_users)\/[1-9]\d{0,15}$/.test(href))) {
+        snapshot.resolved += 1;
+        continue;
+      }
+      const id = typeof href === 'string' && userPath.exec(href)?.[1];
+      if (!id) continue;
+      const request = requests.get(href) || { id, snapshots: [], addresses: new Set() };
+      if (!requests.has(href) && requests.size >= 1000) continue;
+      request.snapshots.push(snapshot);
+      const address = emailFor(user, href, id);
+      if (address) request.addresses.add(address);
+      requests.set(href, request);
+    }
+  }
+  const lookups = [...requests];
+  for (let at = 0; at < lookups.length; at += 4) {
+    await Promise.all(lookups.slice(at, at + 4).map(async ([href, { id, snapshots: matches, addresses }]) => {
+      if (!addresses.size) {
+        try {
+          const address = emailFor(await get(href), href, id);
+          if (address) addresses.add(address);
+        } catch (error) {
+          if (![403, 404, 410].includes(error.status)) throw error;
+        }
+      }
+      if (addresses.size === 1) {
+        const [address] = addresses;
+        for (const match of matches) {
+          match.emails.push(address);
+          match.resolved += 1;
+        }
+      }
+    }));
+  }
+  return new Map([...snapshots].filter(([, snapshot]) => snapshot.resolved > 0 || snapshot.expected === 0)
+    .map(([key, { emails, resolved, expected }]) => [key, { emails: [...new Set(emails)], complete: resolved === expected }]));
+}
+
+export async function readOpenProjectCompletion(get, workPackages) {
+  const statusPath = /^\/api\/v3\/statuses\/[1-9]\d{0,15}$/;
+  if (!workPackages.some(row => statusPath.test(row?._links?.status?.href))) return workPackages;
+  let page;
+  try {
+    page = await get('/api/v3/statuses');
+  } catch (error) {
+    if ([403, 404, 410].includes(error.status)) return workPackages;
+    throw error;
+  }
+  const rows = page?._embedded?.elements;
+  if (page?._type !== 'Collection' || !Array.isArray(rows) || rows.length > 1000 ||
+      page.count !== rows.length || page.total !== rows.length) return workPackages;
+  const closedByPath = new Map();
+  for (const status of rows) {
+    const href = status?._links?.self?.href;
+    if (status?._type !== 'Status' || !Number.isSafeInteger(status.id) ||
+        href !== '/api/v3/statuses/' + status.id || !statusPath.test(href) ||
+        typeof status.isClosed !== 'boolean' || closedByPath.has(href)) return workPackages;
+    closedByPath.set(href, status.isClosed);
+  }
+  return workPackages.map(workPackage => {
+    const closed = closedByPath.get(workPackage?._links?.status?.href);
+    return closed === undefined ? workPackage : { ...workPackage, openProjectStatusClosed: closed };
+  });
 }
 
 export async function readOpenProjectRelations(get, workPackages, { optional = false } = {}) {
@@ -352,12 +634,13 @@ export async function readOpenProjectPlanningCatalog(get, projectId, fields) {
   };
 }
 
-export async function readOpenProjectPlanning(get, workPackages, kind) {
+export async function readOpenProjectPlanning(get, workPackages, kind, { onlyUntitled = false } = {}) {
   const records = new Map();
   for (const item of workPackages) {
     const links = kind === 'version' ? openProjectVersionLinks(item) || [] : [item._links?.[kind]];
     const embedded = kind === 'version' ? openProjectEmbeddedVersions(item) : [item._embedded?.[kind]];
     for (const link of links) {
+      if (onlyUntitled && typeof link?.title === 'string' && link.title.trim()) continue;
       const href = link?.href;
       const id = openProjectPlanningLinkId(href, kind);
       if (!id || records.get(id)) continue;
@@ -440,9 +723,13 @@ export async function fetch(credentials, id, request, fields) {
   const linkFields = ['status', 'type'];
   const includeLabels = !fields?.length || fields.includes('labels');
   if (includeLabels) linkFields.push('labels', 'categories', 'category', 'priority', 'observedInVersions');
-  if (includeCustomFields) linkFields.push('budget', 'projectPhaseDefinition');
+  if (includeCustomFields) linkFields.push('budget', 'projectPhaseDefinition', 'project');
+  if (!fields?.length || fields.includes('people')) linkFields.push('assignee', 'responsible', 'author', 'reporter');
+  else if (includeCustomFields) linkFields.push('author');
   if (includeLabels || includeCustomFields) linkFields.push('projectPhase');
-  const elements = await readOpenProjectLinkTitles(get, details, linkFields);
+  const withLinkTitles = await readOpenProjectLinkTitles(get, details, linkFields);
+  const elements = !fields?.length || fields.includes('dates')
+    ? await readOpenProjectCompletion(get, withLinkTitles) : withLinkTitles;
   const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = includeCustomFields
     ? await readOpenProjectHierarchyMetadata(get, id, elements, schemas) : {};
   let timeEntries, timeEntriesUnavailable;
@@ -456,7 +743,7 @@ export async function fetch(credentials, id, request, fields) {
   }
   const planning = !fields?.length || fields.includes('scrum');
   const [versions, sprints, catalog] = await Promise.all([
-    planning ? readOpenProjectPlanning(get, elements, 'version') : [],
+    planning || includeLabels ? readOpenProjectPlanning(get, elements, 'version', { onlyUntitled: !planning }) : [],
     planning ? readOpenProjectPlanning(get, elements, 'sprint') : [],
     planning ? readOpenProjectPlanningCatalog(get, id, ['sprint', 'releases']) : {},
   ]);
@@ -465,6 +752,8 @@ export async function fetch(credentials, id, request, fields) {
   const allVersions = mergeCatalog(versions, catalog.versions);
   const allSprints = mergeCatalog(sprints, catalog.sprints);
   return { _links: { self: { title: project.name } },
+    ...((!fields?.length || fields.includes('description')) && typeof project.description?.raw === 'string'
+      ? { description: { raw: project.description.raw } } : {}),
     ...(timeEntriesUnavailable ? { timeEntriesUnavailable } : {}),
     ...hierarchyWarnings,
     ...(catalog.unavailable?.length ? { planningCatalogUnavailable: catalog.unavailable } : {}), _embedded: {

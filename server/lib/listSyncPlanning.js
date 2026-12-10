@@ -16,7 +16,7 @@ const { normalizeScrumRecord } = require('/models/lib/scrum');
 
 const LIMIT = 10000;
 const collections = { sprint: ScrumSprints, release: ScrumReleases };
-const projection = { _id: 1, boardId: 1, name: 1, state: 1, provenance: 1 };
+const projection = { _id: 1, boardId: 1, name: 1, notes: 1, plannedStart: 1, plannedEnd: 1, state: 1, provenance: 1 };
 
 // Whether a run may write planning to this board now: Scrum is enabled, and
 // no Scrum import, History restore or sprint rollover is unfinished - the
@@ -44,20 +44,21 @@ export async function readBoardPlanningRecords(boardId) {
 // resolvePlanningRecords derived from its source, so a retried or replayed run
 // finds the record it made instead of making another; an upsert that inserts
 // nothing made nothing, and records no History. Each creation is a Scrum
-// History row of the actor's, like a sprint or release made by hand. Linked Jira release
-// archive changes use the same lock and history as new records.
-export async function createPlanningRecords({ boardId, create, releaseArchiveUpdates = [], actorId, now = new Date(), assertCurrent }) {
-  if (!create.length && !releaseArchiveUpdates.length) return 0;
+// History row of the actor's, like a sprint or release made by hand. Linked source release
+// metadata changes use the same lock and history as new records.
+export async function createPlanningRecords({ boardId, create, releaseMetadataUpdates = [], actorId, now = new Date(), assertCurrent }) {
+  if (!create.length && !releaseMetadataUpdates.length) return 0;
   return withScrumBoardLock(boardId, async () => {
     let made = 0;
     for (const { kind, document } of create) {
       const collection = collections[kind];
       if (!collection || document.boardId !== boardId) throw new Error('sync-planning-record-invalid');
-      const { _id, boardId: _board, state, ...content } = document;
+      const { _id, boardId: _board, state, startedAt, completedAt, ...content } = document;
       // The record's content passes the same validation a manual one does.
       const clean = normalizeScrumRecord(kind, kind === 'release' ? { ...content, state } : content);
       const record = { ...clean, _id, boardId, state, revision: 1, createdAt: now, createdBy: actorId,
-        updatedAt: now, updatedBy: actorId, incarnation: Random.id() };
+        updatedAt: now, updatedBy: actorId, incarnation: Random.id(),
+        ...(startedAt ? { startedAt } : {}), ...(completedAt ? { completedAt } : {}) };
       if (assertCurrent) await assertCurrent();
       const { _id: id, ...fields } = record;
       const result = await collection.upsertAsync({ _id: id }, { $setOnInsert: { ...fields } });
@@ -68,11 +69,17 @@ export async function createPlanningRecords({ boardId, create, releaseArchiveUpd
         await recordScrumChange(boardId, `scrum-${kind}`, null, record, actorId);
       }
     }
-    for (const { _id, provenance, jiraArchived } of releaseArchiveUpdates) {
-      const selector = { _id, boardId, provenance: { $eq: provenance } };
+    for (const { _id, name, provenance, metadata, rename, notes, previousNotes, state, previousState, dates, previousDates } of releaseMetadataUpdates) {
+      const selector = { _id, boardId, provenance: { $eq: provenance }, ...(rename ? { name } : {}),
+        ...(state ? { state: previousState } : {}),
+        ...(notes === undefined ? {} : { notes: previousNotes === undefined ? { $exists: false } : previousNotes }),
+        ...Object.fromEntries(Object.entries(previousDates || {}).map(([field, value]) =>
+          [field, value === undefined ? { $exists: false } : { $eq: value }])) };
       const before = await ScrumReleases.findOneAsync(selector);
       if (!before) continue;
-      const changes = { provenance: { ...provenance, jiraArchived }, updatedAt: now, updatedBy: actorId };
+      const changes = { provenance: { ...provenance, ...metadata }, updatedAt: now, updatedBy: actorId,
+        ...normalizeScrumRecord('release', { ...(rename ? { name: rename } : {}),
+          ...(notes === undefined ? {} : { notes }), ...(state ? { state } : {}), ...dates }) };
       await assertCurrent();
       const updated = await ScrumReleases.updateAsync({ ...selector, revision: before.revision }, {
         $set: changes, $inc: { revision: 1 },

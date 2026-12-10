@@ -1,5 +1,5 @@
 'use strict';
-const { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectIdsByTitle, openProjectPlanningAssignmentId } = require('./openProjectVersions');
+const { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectIdsByTitle, openProjectPlanningAssignmentId, openProjectVersionMetadata } = require('./openProjectVersions');
 const { cardReleaseIds, withCardReleaseIds, MAX_CARD_RELEASES } = require('./scrum');
 // Scrum planning data from importers other than Jira
 // (docs/Features/Board-Header/Board-Views/Scrum/Scrum-Design.md:
@@ -101,7 +101,7 @@ function createPlanner(system) {
     if (!map.has(key)) {
       const built = build();
       map.set(key, built ? { noun, value: { _id: recordId(`${kind}-${key}`), ...built,
-        provenance: { system, recordId: String(key).slice(0, 500) } } } : null);
+        provenance: { ...built.provenance, system, recordId: String(key).slice(0, 500) } } } : null);
     }
     const entry = map.get(key);
     return entry ? entry.value._id : null;
@@ -280,7 +280,8 @@ function openProjectScrumPlanning(data, elements) {
         } else if (!['open', 'locked'].includes(resource.status)) {
           p.lost(path, `${label} has ${resource.status === undefined ? 'no status' : 'an unknown status'} and is imported as planned`);
         }
-        return { name, notes, state, ...p.dates(path, label, resource.startDate, resource.endDate) };
+        return { name, notes, state, ...p.dates(path, label, resource.startDate, resource.endDate),
+          provenance: openProjectVersionMetadata(resource) };
       });
     }
     return p.record(p.sprints, 'sprint', key, 'sprint', () => {

@@ -15,7 +15,9 @@ for (const cloud of [true, false]) {
       const project = { key: 'DEMO', name: 'Demo' };
       if (pathname.endsWith('/project/search')) return { values: [project], isLast: true, startAt: 0 };
       if (pathname.endsWith('/project')) return [project];
+      if (pathname.endsWith('/project/DEMO')) return { ...project, description: 'Project overview' };
       if (pathname.endsWith('/versions')) return [{ id: '32', name: 'Unassigned release' }];
+      if (pathname.endsWith('/statuses')) return [{ statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] }];
       if (pathname.endsWith('/components')) return [{ id: '41', name: 'Unassigned component' }];
       if (pathname.endsWith('/agile/1.0/board')) {
         return { startAt: 0, isLast: true, values: [{ id: 8 }] };
@@ -43,7 +45,8 @@ for (const cloud of [true, false]) {
     const result = await client.fetch(credentials, 'DEMO', request);
     assert.deepEqual(result.jiraProjectVersions.map(row => row.name), ['Unassigned release']);
     assert.deepEqual(result.jiraProjectSprints.map(row => row.name), ['Future sprint']);
-    assert.deepEqual(result.board.labels, ['Unassigned component']);
+    assert.deepEqual(result.jiraProjectStatuses, [{ id: '18', name: 'Released', category: 'done' }]);
+    assert.deepEqual(result.board, { name: 'Demo', description: 'Project overview', labels: ['Unassigned component'], projectIdentity: { key: 'DEMO', name: 'Demo' } });
     assert.deepEqual(result.issues.map(issue => issue.key), ['DEMO-1', 'DEMO-2']);
     const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
     assert.deepEqual(jiraIssueExtras(result.issues[0]).watchers, ['person1']);
@@ -64,6 +67,19 @@ test('Jira rejects repeat search cursors and incomplete Data Center pages', asyn
     async () => ({ issues: [], startAt: 0, total: 1 })), /Incomplete/);
 });
 
+test('Jira Cloud and Data Center import reject a repeated issue ID under a different key', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  for (const url of ['https://team.atlassian.net', 'https://jira.example.test']) {
+    let calls = 0;
+    await assert.rejects(fetch({ url, username: 'test', token: 'test-token' }, 'DEMO', async () => {
+      const first = calls++ === 0;
+      return { issues: [{ id: first ? '42' : 42, key: first ? 'DEMO-1' : 'DEMO-2' }],
+        startAt: first ? 0 : 1, total: 2, isLast: !first, nextPageToken: 'next' };
+    }, ['title']), /Repeated Jira issue ID/);
+    assert.equal(calls, 2);
+  }
+});
+
 test('Jira follows truncated comments and worklogs, honoring the comment selection', async () => {
   const client = await import('../models/lib/apiImport/jira.js');
   const credentials = { url: 'https://example.test', token: 'fixture' };
@@ -74,7 +90,7 @@ test('Jira follows truncated comments and worklogs, honoring the comment selecti
       comment: { total: 2, comments: [{ id: '1' }] }, worklog: { total: 2, worklogs: [{ id: '1' }] },
       watches: { watchCount: 1 },
     } }] };
-    if (pathname.endsWith('/versions') || pathname.endsWith('/components') || pathname.endsWith('/agile/1.0/board')) {
+    if (pathname.endsWith('/project/DEMO') || pathname.endsWith('/versions') || pathname.endsWith('/statuses') || pathname.endsWith('/components') || pathname.endsWith('/agile/1.0/board')) {
       throw Object.assign(new Error('Forbidden'), { status: 403 });
     }
     if (pathname.endsWith('/watchers') || pathname.endsWith('/remotelink')) {
@@ -286,7 +302,7 @@ test('Jira Cloud history follows complete pages only for unrestricted issues in 
 test('Jira API import includes complete history in all-fields and Comments imports, and limits Scrum-only history', async () => {
   const { fetch } = await import('../models/lib/apiImport/jira.js');
   const event = { id: '32', created: '2026-09-10T10:00:00Z', author: { displayName: 'Private history author' },
-    items: [{ field: 'Statut', fieldId: 'status', fromString: 'To Do', toString: 'Done' }, { field: 'summary', fromString: 'Previous title' }, { field: 'Itération', fieldId: 'customfield_44', from: '7' }, { field: 'Résolution', fieldId: 'resolution', from: '10000', fromString: 'Fixed' }, { fieldId: 'customfield_12', fromString: '3.5' }] };
+    items: [{ field: 'Statut', fieldId: 'status', fromString: 'To Do', toString: 'Done' }, { field: 'summary', fromString: 'Previous title' }, { field: 'Itération', fieldId: 'customfield_44', from: '7', to: '8', toString: 'Sprint 8' }, { field: 'Résolution', fieldId: 'resolution', from: '10000', fromString: 'Fixed' }, { fieldId: 'issuetype', from: '4', to: '5' }, { fieldId: 'customfield_12', fromString: '3.5' }] };
   for (const cloud of [true, false]) {
     const credentials = { url: cloud ? 'https://demo.atlassian.net' : 'https://jira.example.test', username: 'admin', token: 'test' };
     const sourceEvent = cloud ? event : { ...event, items: [...event.items.slice(0, -1),
@@ -302,6 +318,7 @@ test('Jira API import includes complete history in all-fields and Comments impor
           assert.ok(!fields?.length || scrumOnly);
           return [{ statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] }];
         }
+        if (pathname.endsWith('/project/DEMO')) return { key: 'DEMO' };
         if (pathname.endsWith('/versions') || pathname.endsWith('/components')) return [];
         if (pathname.endsWith('/agile/1.0/board')) return { startAt: 0, isLast: true, values: [] };
         if (pathname.endsWith('/remotelink')) return [];
@@ -321,12 +338,54 @@ test('Jira API import includes complete history in all-fields and Comments impor
         return { issues, schema, names, startAt: 0, total: issues.length };
       }, fields);
       assert.deepEqual(result.issues[0].changelog?.histories, full ? [sourceEvent] : scrumOnly ? [{ created: event.created,
-        items: [{ field: 'status', from: undefined, fromString: 'To Do' }, { field: 'sprint', from: '7', fromString: undefined }, { field: 'resolution', from: '10000', fromString: 'Fixed' }, { fieldId: 'customfield_12', from: undefined, fromString: '3.5' }] }] : undefined);
+        items: [{ field: 'status', from: undefined, fromString: 'To Do', toString: 'Done' }, { field: 'sprint', from: '7', fromString: undefined, to: '8', toString: 'Sprint 8' }, { field: 'resolution', from: '10000', fromString: 'Fixed' }, { fieldId: 'issuetype', from: '4', fromString: undefined, to: '5' }, { fieldId: 'customfield_12', from: undefined, fromString: '3.5' }] }] : undefined);
       assert.equal(result.issues[0].changelog?.oldestFirst, cloud && expected ? true : undefined);
       assert.equal(result.issues[1].changelog, undefined);
-      assert.deepEqual(result.jiraProjectStatuses, !fields?.length || scrumOnly ? [{ id: '18', category: 'done' }] : undefined);
+      assert.deepEqual(result.jiraProjectStatuses, !fields?.length || scrumOnly ? [{ id: '18', category: 'done', name: 'Released' }] : undefined);
       assert.equal(historyRequests, cloud && expected ? 1 : 0);
     }
+  }
+});
+
+test('Jira Cloud component import follows a paginated Compass catalog', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://jira.atlassian.net', username: 'name@example.com', token: 'test' };
+  const calls = [];
+  const result = await fetch(credentials, 'DEMO', async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
+    calls.push(pathname);
+    if (pathname.endsWith('/components')) return { startAt: 0, isLast: false,
+      values: [{ id: '18', name: 'Platform', description: 'Shared services' }] };
+    assert.ok(pathname.endsWith('/component'));
+    assert.equal(searchParams.get('startAt'), '1');
+    return { startAt: 1, isLast: true, values: [{ id: '19', name: 'Operations' }] };
+  }, ['labels']);
+  assert.deepEqual(calls, ['/rest/api/3/project/DEMO/components', '/rest/api/3/project/DEMO/component']);
+  assert.deepEqual(result.board.labels, ['Platform', 'Operations']);
+  assert.deepEqual(result.jiraProjectComponents, [
+    { id: '18', name: 'Platform', description: 'Shared services' },
+    { id: '19', name: 'Operations' },
+  ]);
+});
+
+test('Jira Cloud project versions fall back to the paginated catalog', async () => {
+  const { readJiraProjectVersions } = await import('../models/lib/apiImport/jira.js');
+  for (const repeated of [false, true]) {
+    const calls = [];
+    const read = readJiraProjectVersions(async path => {
+      calls.push(path);
+      if (path.endsWith('/versions')) throw Object.assign(new Error('Unavailable'), { status: 404 });
+      const startAt = Number(new URL(path, 'https://jira.example.test').searchParams.get('startAt'));
+      return { startAt, isLast: startAt === 1, values: [{ id: repeated ? '1' : String(startAt + 1), name: 'Release' }] };
+    }, true, 'DEMO');
+    if (repeated) await assert.rejects(read, /repeated Jira project version ID/);
+    else assert.deepEqual((await read).map(row => row.id), ['1', '2']);
+    assert.deepEqual(calls, [
+      '/rest/api/3/project/DEMO/versions',
+      '/rest/api/3/project/DEMO/version?startAt=0&maxResults=100',
+      '/rest/api/3/project/DEMO/version?startAt=1&maxResults=100',
+    ]);
   }
 });
 
@@ -481,4 +540,124 @@ test('Jira Data Center does not trust a history count with missing or repeated r
   assert.deepEqual(completeJiraDataCenterHistories([complete, withHistory([{ id: '1' }, { id: 1 }]),
     withHistory([{}]), { ...complete, changelog: { ...complete.changelog, total: 3 } }]),
   [complete, ...Array.from({ length: 3 }, () => ({ ...issue, jiraHistoryUnavailable: true }))]);
+});
+
+test('Jira imports project descriptions and categories only when selected and from the requested project', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const { pruneImportDocument } = await import('../models/lib/importParts.js');
+  const credentials = { url: 'https://example.test', token: 'fixture' };
+  const path = '/rest/api/2/project/DEMO';
+  const projectCategory = { id: '36', name: 'Research', description: 'Internal programs' };
+  const projectIdentity = { key: 'DEMO', id: '10010', projectTypeKey: 'software',
+    name: 'Jira project', style: 'CLASSIC', simplified: false,
+    assigneeType: 'UNASSIGNED', url: 'https://projects.example.test/demo',
+    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2 },
+      { id: '9', name: 'Subtask', subtask: true, hierarchyLevel: -1 }] };
+  for (const [fields, mode] of [[['description'], 'match'], [['description'], 'wrong'], [['description'], 'denied'], [['dates'], 'excluded']]) {
+    const calls = [];
+    const result = await fetch(credentials, 'DEMO', async url => {
+      const pathname = new URL(url).pathname;
+      calls.push(pathname);
+      if (pathname.endsWith('/search')) return { total: 0, startAt: 0, issues: [] };
+      assert.equal(pathname, path);
+      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      return { ...projectIdentity, id: 10010, key: mode === 'wrong' ? 'OTHER' : 'DEMO', name: 'Jira project', description: 'Project notes',
+        issueTypes: [...projectIdentity.issueTypes, { id: '7', name: 'Duplicate' }, { id: 'unsafe', name: 'Invalid' }],
+        projectCategory: { ...projectCategory, self: 'https://example.test/api/category' } };
+    }, fields);
+    assert.deepEqual(result.board, mode === 'match' ? { name: 'Jira project', description: 'Project notes', projectCategory, projectIdentity } : undefined);
+    assert.equal(calls.includes(path), mode !== 'excluded');
+    if (mode === 'match') assert.deepEqual(pruneImportDocument(result, ['dates'], 'jira').board, { name: 'Jira project' });
+  }
+});
+
+
+test('Jira project identity falls back to matching search data when project details are unavailable', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://example.test', token: 'fixture' };
+  const project = { key: 'DEMO', id: '10010', projectTypeKey: 'software', name: 'Jira project' };
+  for (const [source, expected] of [
+    [project, { name: project.name, projectIdentity: project }],
+    [{ ...project, key: 'OTHER' }, undefined],
+  ]) {
+    const result = await fetch(credentials, 'DEMO', async url => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/search')) return { total: 1, startAt: 0,
+        issues: [{ key: 'DEMO-1', remotelinks: [], fields: { project: source } }] };
+      assert.equal(path, '/rest/api/2/project/DEMO');
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    }, ['description']);
+    assert.deepEqual(result.board, expected);
+  }
+});
+
+
+test('Jira project import fills sparse details from matching issue records', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://example.test', token: 'fixture' };
+  const embedded = { key: 'DEMO', id: '84', name: 'Search name', projectTypeKey: 'software',
+    projectCategory: { name: 'Research' } };
+  const readBoard = async details => (await fetch(credentials, 'DEMO', async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/search')) return { total: 1, startAt: 0,
+      issues: [{ key: 'DEMO-1', remotelinks: [], fields: { project: embedded } }] };
+    assert.equal(path, '/rest/api/2/project/DEMO');
+    return { key: 'DEMO', ...details };
+  }, ['description'])).board;
+  assert.deepEqual(await readBoard({ id: 84, name: 'Current name', description: 'Overview' }), {
+    name: 'Current name', description: 'Overview', projectCategory: { name: 'Research' },
+    projectIdentity: { key: 'DEMO', id: '84', name: 'Current name', projectTypeKey: 'software' },
+  });
+  assert.equal((await readBoard({ id: 84, projectCategory: null })).projectCategory, undefined);
+  assert.deepEqual(await readBoard({ id: 92, description: '' }), {
+    description: '', projectIdentity: { key: 'DEMO', id: '92' },
+  });
+});
+
+test('Jira project identity keeps valid management settings and ignores invalid values', async () => {
+  const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
+  assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', style: 'NEXT_GEN', simplified: true, name: 'Source name' }),
+    { key: 'DEMO', style: 'NEXT_GEN', simplified: true, name: 'Source name' });
+  assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', style: 'next gen', simplified: 'false', name: 'invalid\nname' }),
+    { key: 'DEMO' });
+  for (const url of ['https://user:password@projects.example.test/', 'javascript:example()', '/demo', 'https://']) {
+    assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', url, assigneeType: 'INVALID' }), { key: 'DEMO' });
+  }
+});
+
+
+test('Jira status catalog retains distinct evidence and strips malformed records', () => {
+  const { jiraProjectStatuses } = require('../models/lib/jiraProjectStatuses');
+  assert.deepEqual(jiraProjectStatuses([
+    { id: 18, category: 'done', name: 'Released', self: 'ignored' },
+    { id: '18', category: 'done', name: 'Released' },
+    { id: '18', category: 'new', name: 'Reopened' },
+    { id: 'x', category: 'done' },
+    { id: '3', category: 'bad' },
+  ]), [
+    { id: '18', category: 'done', name: 'Released' },
+    { id: '18', category: 'new', name: 'Reopened' },
+  ]);
+});
+
+
+test('Jira Scrum import reads workflow statuses in an empty project', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://example.test', token: 'fixture' };
+  const result = await fetch(credentials, 'DEMO', async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/search')) return { total: 0, startAt: 0, issues: [] };
+    if (path.endsWith('/versions')) return [];
+    if (path.endsWith('/board')) return { isLast: true, startAt: 0, values: [] };
+    assert.equal(path, '/rest/api/2/project/DEMO/statuses');
+    return [
+      { id: '4', name: 'Bug', statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] },
+      { id: 5, name: 'Task', statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] },
+    ];
+  }, ['scrum']);
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(result.jiraProjectStatuses, [
+    { id: '18', category: 'done', name: 'Released', issueTypeId: '4', issueTypeName: 'Bug' },
+    { id: '18', category: 'done', name: 'Released', issueTypeId: '5', issueTypeName: 'Task' },
+  ]);
 });

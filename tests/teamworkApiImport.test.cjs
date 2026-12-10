@@ -9,7 +9,7 @@ test('Teamwork API project import uses bounded pagination, stable task IDs and t
   const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
   const page = (offset, hasMore) => ({ page: { pageOffset: offset, hasMore } });
   const task = { id: 72, projectId: 70, tasklistId: 71, name: 'Task', description: '<b>body</b>',
-    startDate: '2026-12-01', dueDate: null, status: 'completed' };
+    startDate: '2026-12-01', dueDate: null, status: 'completed', priority: 'high', estimateMinutes: 31, tagIds: [6, 8], assigneeUserIds: [21, 22] };
   let fail = false;
   const request = async (value, { method, headers }) => {
     const url = new URL(value);
@@ -26,8 +26,11 @@ test('Teamwork API project import uses bounded pagination, stable task IDs and t
     }
     assert.equal(url.pathname, '/projects/api/v3/projects/70/tasks.json');
     assert.equal(url.searchParams.get('includeCompletedTasks'), 'true');
-    if (url.searchParams.get('page') === '1') return { tasks: [task], meta: page(0, true) };
-    return { tasks: [{ ...task, id: fail ? 72 : 73, parentTaskId: 72 }], meta: page(1, false) };
+    assert.equal(url.searchParams.get('include'), 'tags,users');
+    if (url.searchParams.get('page') === '1') return { tasks: [task], meta: page(0, true),
+      included: { tags: { 6: { id: 6, name: 'Urgent' } }, users: { 21: { id: 21, firstName: 'Jo', lastName: 'Lee' } } } };
+    return { tasks: [{ ...task, id: fail ? 72 : 73, parentTaskId: 72, tagIds: [] }], meta: page(1, false),
+      included: { tags: { 8: { id: 8, name: 'Planning' } } } };
   };
   assert.deepEqual(await list(credentials, request), [{ id: '70', name: 'Project' }]);
   const document = await fetch(credentials, '70', request);
@@ -44,9 +47,73 @@ test('Teamwork API project import uses bounded pagination, stable task IDs and t
   assert.equal(imported.tasks[0].dueDate, '');
   assert.equal(imported.tasks[0].dueComplete, true);
   assert.equal(imported.tasks[0].description, 'body');
+  assert.deepEqual(imported.tasks[0].tags, ['Urgent', 'Planning']);
+  assert.deepEqual(imported.tasks[0].assignees, ['teamwork-user:21', 'teamwork-user:22']);
+  assert.deepEqual(imported.tasks[0].assigneeNames, { 'teamwork-user:21': 'Jo Lee' });
+  assert.equal(parseTeamworkApi(document, ['labels']).tasks[0].assignees, undefined);
+  const { importedPeople } = await import('../models/lib/importMembersMode.js');
+  assert.deepEqual(importedPeople(imported.tasks), [
+    { key: 'teamwork-user:21', name: 'Jo Lee' }, { key: 'teamwork-user:22', name: 'teamwork-user:22' },
+  ]);
+  assert.deepEqual(imported.tasks[1].teamworkLabels, []);
+  assert.equal(parseTeamworkApi(document, ['dates']).tasks[0].tags, undefined);
+  const partial = parseTeamworkApi({ ...document, tags: { 6: 'Urgent' } });
+  assert.deepEqual(partial.tasks[0].tags, ['Urgent']);
+  assert.equal(partial.tasks[0].teamworkLabels, undefined);
+  assert.equal(partial.unsupported.length, 1);
+  assert.deepEqual(imported.tasks[0].custom_fields, { Priority: 'High', 'Estimated time (hours)': 31 / 60 });
+  assert.equal(parseTeamworkApi(document, ['dates']).tasks[0].custom_fields, undefined);
+  const zeroEstimate = parseTeamworkApi({ ...document, tasks: [{ ...task, priority: 'none', estimateMinutes: 0 }] });
+  assert.deepEqual(zeroEstimate.tasks[0].custom_fields, { 'Estimated time (hours)': 0 });
+  const invalidEstimate = parseTeamworkApi({ ...document, tasks: [{ ...task, priority: 'unknown', estimateMinutes: -1 }] });
+  assert.equal(invalidEstimate.tasks[0].custom_fields, undefined);
   fail = true;
   await assert.rejects(() => fetch(credentials, '70', request), /repeated Teamwork tasks/);
   await assert.rejects(() => fetch({ ...credentials, url: 'http://example.teamwork.com' }, '70', request), /site URL/);
+});
+
+test('Teamwork Sync reads assignee emails only for Members and preserves incomplete snapshots', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/teamworkapi.js');
+  const { planSyncMembers, verifiedMemberIds } = require('../models/lib/notionSyncMembers.js');
+  const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
+  const task = { id: 72, projectId: 70, tasklistId: 71, name: 'Task' };
+  const meta = { page: { pageOffset: 0, hasMore: false } };
+  let fields;
+  const request = async value => {
+    const url = new URL(value);
+    if (url.pathname.endsWith('/70.json')) return { project: { id: 70, name: 'Project' } };
+    if (url.pathname.endsWith('/tasklists.json')) {
+      return { meta, tasklists: [{ id: 71, projectId: 70, name: 'List' }] };
+    }
+    fields = url.searchParams.get('fields[users]');
+    return { meta, tasks: [
+      { ...task, assigneeUserIds: [21, 22] },
+      { ...task, id: 73, assigneeUsers: [{ id: 21 }] },
+      { ...task, id: 74, assigneeUserIds: [] },
+      { ...task, id: 75 },
+    ], included: { users: { 21: { id: 21, email: ' Jo@Example.test ' } } } };
+  };
+  const titleOnly = await fetchForSync(credentials, '70', request, ['title']);
+  assert.equal(fields, null);
+  assert.equal(titleOnly.memberSnapshots, undefined);
+  const { memberSnapshots } = await fetchForSync(credentials, '70', request, ['title', 'teamworkPeople']);
+  assert.equal(fields, 'id,email');
+  assert.deepEqual(memberSnapshots, new Map([
+    ['72', { emails: ['jo@example.test'], complete: false }],
+    ['73', { emails: ['jo@example.test'], complete: true }],
+    ['74', { emails: [], complete: true }],
+  ]));
+  const membersByEmail = verifiedMemberIds([
+    { _id: 'jo', emails: [{ address: 'jo@example.test', verified: true }] },
+    { _id: 'other', emails: [{ address: 'jo@example.test', verified: false }] },
+  ]);
+  const card = { members: ['local', 'previous'], teamworkSyncedMemberIds: ['previous'] };
+  assert.deepEqual(planSyncMembers(card, memberSnapshots.get('72'), membersByEmail, 'teamworkSyncedMemberIds'), {
+    members: ['local', 'previous', 'jo'], teamworkSyncedMemberIds: ['previous', 'jo'],
+  });
+  assert.deepEqual(planSyncMembers(card, memberSnapshots.get('74'), membersByEmail, 'teamworkSyncedMemberIds'), {
+    members: ['local'], teamworkSyncedMemberIds: [],
+  });
 });
 
 test('Teamwork write-back rechecks task identity and skips a stale or revoked edit', async () => {
@@ -70,4 +137,29 @@ test('Teamwork write-back rechecks task identity and skips a stale or revoked ed
   assert.equal(await updateTask(credentials, 70, task, request, { title: 'Edited' }, async () => true), true);
   assert.deepEqual(methods.slice(3), ['GET', 'PATCH', 'GET']);
   assert.equal(remote.name, 'Edited');
+});
+
+test('Teamwork estimate write-back sends whole minutes after checking the remote value', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/teamworkapi.js');
+  const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
+  const task = { id: 72, projectId: 70, tasklistId: 71, estimateMinutes: 30 };
+  let remote = { ...task, estimateMinutes: 45 };
+  let writes = 0;
+  const request = async (value, { method, body }) => {
+    if (method === 'GET') return { task: remote };
+    assert.equal(method, 'PUT');
+    assert.equal(new URL(value).pathname, '/tasks/72/estimatedtime.json');
+    assert.deepEqual(body, { taskId: 72, taskEstimatedMinutes: 31 });
+    writes += 1;
+    remote.estimateMinutes = body.taskEstimatedMinutes;
+    return { STATUS: 'OK' };
+  };
+  const update = (estimate, current = true) => updateTask(credentials, 70, task, request, { estimate }, async () => current);
+  assert.equal(await update(31 / 60), false);
+  remote = { ...task };
+  assert.equal(await update(31 / 60, false), false);
+  await assert.rejects(() => update(0.01), /Invalid Teamwork task update/);
+  assert.equal(writes, 0);
+  assert.equal(await update(31 / 60), true);
+  assert.equal(writes, 1);
 });

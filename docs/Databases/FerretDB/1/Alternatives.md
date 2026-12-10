@@ -1,5 +1,10 @@
 # Other databases: which ones run on many CPUs, and what FerretDB v1 would need
 
+See the [current tested versions](../../Supported.md#ferretdb-v1-versions-tested-with-wekan)
+for the live results. The investigation below records older limitations and
+candidate backends. YugabyteDB YSQL, Percona Server, TiDB and Dolt now pass
+the December 2026 WeKan query and index checks.
+
 ## In one page
 
 WeKan runs on every CPU Node.js runs on — amd64, arm64, ppc64le, s390x, riscv64 —
@@ -79,7 +84,7 @@ Two things are worth reading twice.
 
 **PostgreSQL is the only widely-portable database server here.** It is the one
 that publishes ppc64le, s390x *and* riscv64 — which is why
-[docker-compose-ferretdb-v1-postgresql.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v1-postgresql.yml)
+[docker-compose.yml postgresql profile](https://github.com/wekan/wekan/blob/main/docker-compose.yml)
 is the recommended choice when a separate database server is wanted at all.
 MariaDB covers ppc64le and s390x but not riscv64; MySQL covers neither.
 
@@ -190,7 +195,7 @@ inside FerretDB. That is not a backend, it is a database.
 MongoDB.**
 
 **Missing: nothing.** WeKan points `MONGO_URL` straight at them —
-[docker-compose-mongodb-v7.yml](https://github.com/wekan/wekan/blob/main/docker-compose-mongodb-v7.yml)
+[docker-compose.yml mongodb profile](https://github.com/wekan/wekan/blob/main/docker-compose.yml)
 does exactly that. The reason this page exists is that on ppc64le, s390x, riscv64
 and loong64 this family has no members.
 
@@ -309,7 +314,7 @@ suite — no Go to write until something breaks.
 
 ## See also
 
-- [README.md](.) — the five backends WeKan ships compose files for
+- [README.md](.) — the current tested backends and Compose profiles
 - [../2](../2) — FerretDB 2, PostgreSQL-only
 - [../../MongoDB](../../MongoDB) — MongoDB itself, and its own CPU limits
 - [wekan/FerretDB](https://github.com/wekan/FerretDB) — the fork: `ROADMAP.md` tracks backend parity

@@ -1,5 +1,9 @@
 'use strict';
 
+import { jiraProjectCategory } from './jiraProjectCategory.js';
+import { jiraProjectIdentity } from './jiraProjectIdentity.js';
+import { jiraProjectStatuses } from './jiraProjectStatuses.js';
+
 // The Board Settings a WeKan JSON import writes besides what
 // models/wekanCreator.js createBoardAndLabels sets itself (title, color,
 // permission, labels, members, ...). A board exported and imported back lost
@@ -11,7 +15,7 @@
 
 // Copied as they are: settings, not references (models/boards.js).
 export const BOARD_COPIED = [
-  'archivedAt', 'announcement', 'wipLimitGroups', 'customThemeColors', 'allowsCardCounterList',
+  'archivedAt', 'announcement', 'jiraProjectCategory', 'jiraProjectIdentity', 'jiraProjectStatuses', 'wipLimitGroups', 'customThemeColors', 'allowsCardCounterList',
   'askForMoveReason', 'showEmptyCardFields', 'cardAging', 'autoArchiveInactiveDays', 'allowsBoardMemberList',
   'rulesVisibleToMembers', 'allowsSubtasks', 'allowsSubtasksOnMinicard', 'allowsAttachments',
   'allowsAttachmentsOnMinicard', 'allowsSwimlaneDragging', 'allowsListDragging', 'allowsCardDragging',
@@ -106,6 +110,21 @@ export function wekanBoardFields(board, copied, { lists = {} } = {}) {
     if (value === undefined || value === null) continue;
     if (LIST_REFERENCES.includes(field)) {
       if (lists[value]) out[field] = lists[value];
+      continue;
+    }
+    if (field === 'jiraProjectStatuses') {
+      const statuses = jiraProjectStatuses(value);
+      if (statuses.length) out[field] = statuses;
+      continue;
+    }
+    if (field === 'jiraProjectIdentity') {
+      const identity = jiraProjectIdentity(value);
+      if (identity) out[field] = identity;
+      continue;
+    }
+    if (field === 'jiraProjectCategory') {
+      const category = jiraProjectCategory(value);
+      if (category) out[field] = category;
       continue;
     }
     if (field === 'assigneeEffortSettings') {

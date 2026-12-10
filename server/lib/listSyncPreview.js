@@ -1,3 +1,4 @@
+const { RELEASE_CATALOG_INTERNAL_FIELDS } = require('../../models/lib/listSyncPlanning');
 const { OPENPROJECT_LABEL_COLLECTIONS } = require('../../models/lib/openProjectVersions');
 const { MAPPED_FIELDS } = require('../../models/lib/listSyncTimeEstimates');
 const { COMMENT_SYNC_SOURCES, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, DUE_DATE_SYNC_SOURCES, START_DATE_SYNC_SOURCES } = require('../../models/lib/apiSyncSources');
@@ -58,13 +59,14 @@ function syncCoverage(parsed, source) {
         (OPENPROJECT_LABEL_COLLECTIONS.some(collection => collection.field === field) && source.type === 'openproject') ||
         (field === 'microsoftTodoLabels' && source.type === 'mstodo') ||
         (field === 'plankaLabels' && source.type === 'planka');
-      const hierarchy = source.type === 'openproject' && ['openProjectHierarchySelections', 'openProjectChoiceCatalogs'].includes(field);
+      const hierarchy = source.type === 'openproject' && ['openProjectHierarchySelections', 'openProjectChoiceCatalogs', 'openProjectScalarSelections', 'openProjectChoiceFieldTypes'].includes(field);
       const reminder = source.type === 'mstodo' && field === 'date_reminder';
-      const completion = source.type === 'notionapi' && field === 'due_complete';
+      const completion = ['notionapi', 'openproject'].includes(source.type) && field === 'due_complete';
       const part = completion ? 'dueComplete' : reminder ? 'reminderDate' : hierarchy ? 'openProjectHierarchy' : sourceLabels ? 'labels' : parent ? 'subtasks' : DUE_DATE_SYNC_SOURCES.includes(source.type) && field === 'date_due' ? 'dueDate'
         : START_DATE_SYNC_SOURCES.includes(source.type) && field === 'date_started' ? 'startDate' : field;
       const supported = SYNC_FIELDS.includes(part) || parent || sourceLabels || hierarchy ||
         (COMMENT_SYNC_SOURCES.includes(source.type) && field === 'comments') ||
+        (source.type === 'taiga' && field === 'attachments') ||
         (DEPENDENCY_SYNC_SOURCES.includes(source.type) && field === 'dependencies');
       if (supported && selected.has(part)) continue;
       const reason = supported ? 'excluded' : 'unmapped';
@@ -97,7 +99,7 @@ function prepareSyncWrites(plan, baselines) {
   }
 }
 
-function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntries, issueLabels, mirroredComments, hierarchy, releaseArchiveUpdates = [] }) {
+function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntries, issueLabels, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates = [], subtaskUpdates = [], dependencyUpdates = [], taskOrderUpdates = [], voterUpdates = [], historyUpdates = [], attachmentUpdates = [], repositoryDetailUpdates = [], hierarchy, releaseMetadataUpdates = [] }) {
   const summary = { blocked, coverage, items: [], total: 0, truncated: false };
   if (blocked || !plan) return summary;
   const byId = new Map(cards.map(card => [card._id, card]));
@@ -122,6 +124,36 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
   for (const cardId of mirroredComments?.edited || []) {
     updates.set(cardId, [...(updates.get(cardId) || []), 'comments']);
   }
+  for (const cardId of mirroredMembers?.edited || []) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'members']);
+  }
+  for (const cardId of mirroredWatchers?.edited || []) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'openProjectWatchers']);
+  }
+  for (const cardId of dependencyUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'dependencies']);
+  }
+  for (const cardId of subtaskUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'subtasks']);
+  }
+  for (const cardId of taskOrderUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'taskOrder']);
+  }
+  for (const cardId of voterUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'jiraVoterIdentities']);
+  }
+  for (const cardId of repositoryDetailUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'issueDetails']);
+  }
+  for (const cardId of attachmentUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'attachments']);
+  }
+  for (const cardId of historyUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'jiraHistory']);
+  }
+  for (const cardId of checklistUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), 'checklists']);
+  }
   for (const cardId of hierarchy?.updates || []) {
     updates.set(cardId, [...(updates.get(cardId) || []), 'openProjectHierarchy']);
   }
@@ -135,6 +167,8 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
       ...(openProjectEntries?.get(String(task.externalId))?.entries.length ? ['timeEntries'] : []),
       ...(issueLabels?.byIssue.get(String(task.externalId))?.length ? ['labels'] : []),
       ...(mirroredComments?.added.has(String(task.externalId)) ? ['comments'] : []),
+      ...(mirroredMembers?.added.has(String(task.externalId)) ? ['members'] : []),
+      ...(mirroredWatchers?.added.has(String(task.externalId)) ? ['openProjectWatchers'] : []),
       ...(hierarchy?.creations.has(String(task.externalId)) ? ['openProjectHierarchy'] : []),
     ] });
   for (const [cardId, fields] of updates) {
@@ -147,8 +181,25 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
     const card = byId.get(cardId);
     append({ action: 'archive', externalId: String(card.syncExternalId), title: (card.title || '').slice(0, 500), fields: [] });
   }
-  for (const { name, jiraArchived } of releaseArchiveUpdates) {
-    append({ action: 'update', releaseArchive: true, jiraArchived, title: (name || '').slice(0, 500), fields: [] });
+  for (const { name, metadata, rename, notes, dates, state } of releaseMetadataUpdates) {
+    const title = (name || '').slice(0, 500);
+    if (rename || notes !== undefined || dates || state) append({ action: 'update', releaseMetadata: true, title, releaseName: rename,
+      releaseNotesChanged: notes !== undefined, releaseStartChanged: Object.hasOwn(dates || {}, 'plannedStart'),
+      releaseEndChanged: Object.hasOwn(dates || {}, 'plannedEnd'),
+      ...(state ? { releaseStateLabel: `scrum-state-${state}` } : {}),
+      fields: [...(rename ? ['name'] : []), ...(notes !== undefined ? ['description'] : []), ...Object.keys(dates || {}),
+        ...(state ? ['state'] : [])] });
+    if (Object.keys(metadata).every(field => RELEASE_CATALOG_INTERNAL_FIELDS.includes(field))) continue;
+    if (typeof metadata.jiraArchived === 'boolean') {
+      append({ action: 'update', releaseArchive: true, jiraArchived: metadata.jiraArchived, title, fields: [] });
+    } else {
+      const { openProjectVersionLocked, openProjectVersionSharing } = metadata;
+      append({ action: 'update', releaseMetadata: true, title, fields: [],
+        ...(typeof openProjectVersionLocked === 'boolean'
+          ? { versionLockChanged: true, versionLocked: openProjectVersionLocked } : {}),
+        ...(openProjectVersionSharing ? { versionSharing: openProjectVersionSharing } : {}),
+      });
+    }
   }
   summary.truncated = summary.total > summary.items.length;
   return summary;

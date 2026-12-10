@@ -16,12 +16,13 @@
 // creators read `board.cards`, `board.checklists` and so on directly, and an
 // undefined array is a crash where an empty one is "there were none".
 
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, openProjectTextValue } from './openProjectDurations.js';
 const OPENPROJECT_CUSTOM_PROPERTIES = [
   ...OPENPROJECT_WORK_FIELDS.map(({ remote }) => remote),
   ...Object.keys(OPENPROJECT_DERIVED_DATES),
   ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS),
-  'storyPoints', 'duration',
+  ...Object.keys(OPENPROJECT_ORIGIN_FIELDS),
+  'storyPoints', 'duration', 'displayId', 'parentDisplayId', 'position', 'wekanSourceBacklogPosition',
 ];
 
 // selection key -> the arrays it covers, whatever the source calls them
@@ -35,6 +36,7 @@ const PART_ARRAYS = {
 };
 
 function pruneOpenProject(doc, wanted) {
+  if (!wanted.has('description')) delete doc.description;
   const embedded = doc._embedded;
   const rows = Array.isArray(doc) ? doc : embedded?.elements || doc.elements;
   if (!Array.isArray(rows)) return;
@@ -51,25 +53,52 @@ function pruneOpenProject(doc, wanted) {
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const details = row._embedded;
+    if (!wanted.has('description')) delete row.description;
+    if (!wanted.has('subtasks') && row._links && typeof row._links === 'object') {
+      if (wanted.has('custom-fields')) {
+        const parentDisplayId = openProjectTextValue(row, 'parentDisplayId');
+        if (parentDisplayId !== undefined) row.parentDisplayId = parentDisplayId;
+      }
+      delete row._links.parent;
+    }
     if (!wanted.has('comments') && details) delete details.activities;
     if (!wanted.has('attachments') && details) delete details.attachments;
     if (!wanted.has('dependencies') && details) delete details.relations;
     if (!wanted.has('people')) {
       if (details) delete details.watchers;
       if (row._links && typeof row._links === 'object') {
-        for (const role of ['assignee', 'responsible', 'author', 'watchers']) delete row._links[role];
+        for (const role of ['assignee', 'responsible', 'author', 'reporter', 'watchers', 'allocatedPrincipals']) delete row._links[role];
       }
     }
     if (!wanted.has('dates')) {
-      for (const key of ['startDate', 'dueDate', 'due_date', 'date', 'createdAt', 'updatedAt', 'spentTime']) delete row[key];
+      for (const key of ['startDate', 'dueDate', 'due_date', 'date', 'createdAt', 'updatedAt', 'spentTime', 'wekanDueComplete', 'openProjectStatusClosed']) delete row[key];
       if (details) delete details.timeEntries;
     }
     if (!wanted.has('custom-fields')) {
-      if (details) delete details.schema;
+      if (details) {
+        delete details.schema;
+        delete details.revisions;
+      }
       for (const values of [row, row._links]) {
         for (const key of Object.keys(values || {})) if (/^custom(?:Field|Comment)\d+$/.test(key)) delete values[key];
       }
       for (const key of OPENPROJECT_CUSTOM_PROPERTIES) delete row[key];
+      delete row.wekanSourceSchema;
+      delete row.wekanSourceWorkPackage;
+      delete row.wekanSourceMarkdown;
+      delete row.wekanSourceRevisions;
+      if (row._links && typeof row._links === 'object') {
+        delete row._links.schema;
+        delete row._links.budget;
+        delete row._links.projectPhaseDefinition;
+        if (row._links.parent && typeof row._links.parent === 'object') delete row._links.parent.displayId;
+        delete row._links.self;
+        delete row._links.markdown;
+        delete row._links.revisions;
+        delete row._links.ancestors;
+        delete row._links.children;
+        delete row._links.customActions;
+      }
     }
   }
 }
@@ -81,12 +110,22 @@ function pruneImportDocument(doc, fields, source) {
   }
   const wanted = new Set(fields);
   if (source === 'openproject') pruneOpenProject(doc, wanted);
+  if (!wanted.has('description') && (source === 'jira' || Array.isArray(doc.issues)) &&
+      doc.board && typeof doc.board === 'object') {
+    delete doc.board.description;
+    delete doc.board.projectCategory;
+    delete doc.board.projectIdentity;
+  }
   if (!wanted.has('scrum') || !wanted.has('custom-fields')) delete doc.wekanScrumMapping;
   if (!wanted.has('scrum')) {
     delete doc.jiraProjectVersions;
     delete doc.jiraProjectVersionsUnavailable;
     delete doc.jiraProjectSprints;
+    delete doc.jiraProjectStatuses;
     delete doc.jiraProjectSprintsUnavailable;
+    delete doc.wekanLocalSprintIds;
+    delete doc.wekanSprintSnapshotLists;
+    delete doc.wekanArchivedSprintSnapshotLists;
   }
   // Jira time tracking is nested in issues rather than top-level customFields.
   // Prune both supported representations so fallback fields cannot restore a

@@ -91,7 +91,7 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.deepEqual(gitlabRequest({ kind: 'reopen', iid: 7 }), ['PUT', 'issues/7', { state_event: 'reopen' }]);
   assert.deepEqual(gitlabRequest({ kind: 'comment', iid: 7, body: 'b' }), ['POST', 'issues/7/notes', { body: 'b' }]);
   assert.throws(() => gitlabRequest({ kind: 'delete', iid: 7 }));
-  assert.deepEqual([...WRITE_BACK_SOURCES].sort(), ['gitlab', 'googletasks', 'jira', 'kanboard', 'mstodo', 'openproject', 'planka', 'teamworkapi', 'todoistapi', 'trellolist']);
+  assert.deepEqual([...WRITE_BACK_SOURCES].sort(), ['gitlab', 'googletasks', 'jira', 'kanboard', 'mstodo', 'openproject', 'planka', 'teamworkapi', 'todoistapi', 'trellolist', 'vikunjaapi']);
   console.log('  ok - bounded runs, and only these four requests');
 
   // The wiring.
@@ -102,11 +102,14 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.match(fetchSrc, /if \(!\['PUT', 'POST'\]\.includes\(method\) \|\| !\/\^issues\\\/\[1-9\]\[0-9\]\{0,15\}\(\?:\\\/notes\)\?\$\/\.test\(path\)\)/);
   assert.match(fetchSrc, /maxRedirects: 0, maxResponseBytes: MAX_RESPONSE_BYTES,\s*recordBlocked: false/);
   const sync = read('server/listSync.js');
-  assert.match(sync, /if \(recordCoverage && !dryRun && !resolution && !conflictScope && source\.writeBack === true\) \{/,
+  assert.match(sync, /if \(\(recordCoverage \|\| scopedRun\) && !dryRun && !resolution && !conflictScope && source\.writeBack === true\) \{/,
     'once a run, never for a preview, a resolution or an assigned-only member');
+  assert.match(sync, /if \(scopedRun\) \{\s*await assertCurrent\(\);\s*await assertNoPendingListSyncOperation\(list\._id\);\s*\}\s*const cardScope/,
+    'check for pending recovery under the list lease before selecting cards for write-back');
   assert.ok(sync.indexOf('await writeBackToGitlab(') < sync.indexOf('const raw = await fetcher('), 'before the run fetches');
   assert.match(sync, /if \(writeError instanceof Meteor\.Error\) throw writeError;/, 'a lost reservation still stops the run');
-  assert.match(sync, /\$set: \{ syncWriteBackError: String/);
+  assert.match(sync, /const message = String\(\(writeError && writeError\.message\) \|\| writeError\)\.slice\(0, 500\)/);
+  assert.match(sync, /else await Lists\.updateAsync\(listSelector, \{ \$set: \{ syncWriteBackError: message/);
   // Negative: the error is beside syncSource, never in it (the run's list writes match syncSource whole).
   assert.doesNotMatch(sync, /syncSource\.lastWriteBackError|'syncSource\.syncWriteBackError'/);
   const executor = read('server/lib/listSyncWriteBack.js');

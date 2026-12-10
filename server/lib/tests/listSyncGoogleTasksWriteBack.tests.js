@@ -19,13 +19,26 @@ describe('List Sync Google Tasks write-back', function () {
     const context = { userId: actor, isSimulation: false, connection: null, setUserId() {}, unblock() {} };
     const as = work => DDP._CurrentMethodInvocation.withValue(context, work);
     const link = 'Source: https://example.invalid/pump';
-    const task = { id: 'T1', title: 'Pump', notes: 'Old notes', due: '2026-12-10T00:00:00Z', status: 'needsAction', etag: '"version-1"',
+    const task = { id: 'T1', title: 'Pump', notes: 'Old notes', due: '2026-12-10T00:00:00Z', status: 'needsAction', position: '0001', etag: '"version-1"',
       links: [{ description: 'Source', link: 'https://example.invalid/pump' }] };
+    const other = { id: 'T2', title: 'Valve', status: 'needsAction', position: '0002', etag: '"version-1"' };
+    const remoteTasks = () => [...(task.deleted ? [] : [{ ...task }]), { ...other }];
     const writes = [];
+    const moves = [];
     const request = async (url, options) => {
-      const { pathname } = new URL(url);
+      const { pathname, searchParams } = new URL(url);
       if (pathname.endsWith('/users/@me/lists/L1')) return { id: 'L1', title: 'Pumps' };
-      if (pathname.endsWith('/lists/L1/tasks')) return { items: task.deleted ? [] : [{ ...task }] };
+      if (pathname.endsWith('/lists/L1/tasks')) return { items: remoteTasks() };
+      if (pathname === '/tasks/v1/lists/L1/tasks/T1/move') {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers['If-Match'], '"version-1"');
+        const parent = searchParams.get('parent');
+        moves.push(parent);
+        if (parent) task.parent = parent;
+        else delete task.parent;
+        task.position = '0001';
+        return { ...task };
+      }
       assert.equal(pathname, '/tasks/v1/lists/L1/tasks/T1');
       assert.equal(options.method, 'PATCH');
       assert.equal(options.headers['If-Match'], '"version-1"');
@@ -33,8 +46,8 @@ describe('List Sync Google Tasks write-back', function () {
       Object.assign(task, options.body);
       return { ...task };
     };
-    const fetchers = { googletasks: async () => ({ googletasks: true, lists: [{ id: 'L1', title: 'Pumps', tasks: task.deleted ? [] : [{ ...task }] }] }) };
-    const run = () => as(async () => syncOneList(await Lists.findOneAsync(listId), { fetchers, writeBackIo: { request } }));
+    const fetchers = { googletasks: async () => ({ googletasks: true, lists: [{ id: 'L1', title: 'Pumps', tasks: remoteTasks() }] }) };
+    const run = (options = {}) => as(async () => syncOneList(await Lists.findOneAsync(listId), { fetchers, writeBackIo: { request }, ...options }));
     const card = id => Cards.rawCollection().findOne({ boardId, syncExternalId: id });
     try {
       await Meteor.users.rawCollection().insertOne({ _id: actor, username: `google-tasks-${actor}`, profile: {} });
@@ -43,18 +56,62 @@ describe('List Sync Google Tasks write-back', function () {
       await Swimlanes.rawCollection().insertOne({ _id: swimlaneId, boardId, title: 'Lane', archived: false, sort: 0 });
       await Lists.rawCollection().insertOne({ _id: listId, boardId, swimlaneId, title: 'Issues', archived: false, sort: 0 });
       await as(() => Meteor.server.method_handlers.setListSyncSource.apply(context, [listId, {
-        type: 'googletasks', projectKey: 'L1', token: 'fixture', fields: ['title', 'description', 'dueDate'], writeBack: true, writeBackState: true,
+        type: 'googletasks', projectKey: 'L1', token: 'fixture', fields: ['title', 'description', 'dueDate', 'subtasks', 'taskOrder'], writeBack: true, writeBackState: true,
       }]));
-      assert.equal((await run()).created, 1);
+      assert.equal((await run()).created, 2);
       const local = await card('T1');
       assert.equal(local.dueAt.toISOString(), '2026-12-10T00:00:00.000Z');
       await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { title: 'New pump', description: link, dueAt: new Date('2026-12-12T15:30:00Z') } });
-      const updated = await run();
+      const unselected = await card('T2');
+      await Cards.rawCollection().updateOne({ _id: unselected._id }, { $set: { title: 'Unselected edit' } });
+      const runCard = (options = {}) => run({
+        targetCard: { cardId: local._id, externalId: local.syncExternalId, sourceKey: local.syncSourceKey },
+        assertConflictAccess: async () => null, ...options,
+      });
+      const updated = await runCard();
+      assert.equal(other.title, 'Valve');
+      assert.equal((await card('T2')).title, 'Unselected edit');
+      await Cards.rawCollection().updateOne({ _id: unselected._id }, { $set: { title: other.title } });
       assert.equal(updated.error, undefined, JSON.stringify(updated));
       assert.deepEqual(writes, [{ title: 'New pump', notes: '', due: '2026-12-12T00:00:00Z' }]);
       assert.deepEqual((await card('T1')).syncLastSource, { title: 'New pump', description: link, dueDate: '2026-12-12' });
       assert.equal((await run()).error, undefined);
       assert.equal(writes.length, 1);
+      task.parent = 'T2';
+      const preview = await runCard({ dryRun: true });
+      assert.equal(preview.canApply, true);
+      assert.deepEqual(preview.preview.items.map(row => row.fields), [['subtasks']]);
+      assert.equal((await card('T1')).parentId || '', '');
+      const pulled = await runCard();
+      assert.equal(pulled.error, undefined, JSON.stringify(pulled));
+      assert.equal(pulled.updated, 1);
+      assert.deepEqual((await card('T1')).parentIds, [unselected._id]);
+      assert.equal((await card('T2')).parentId || '', '');
+      await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { parentId: '', parentIds: [] } });
+      const pushed = await runCard();
+      assert.equal(pushed.error, undefined, JSON.stringify(pushed));
+      assert.deepEqual(moves, [null]);
+      assert.equal(task.parent, undefined);
+      assert.equal((await card('T1')).googleTaskParentBaseline.parent, '');
+      task.position = '0003';
+      const orderPreview = await runCard({ dryRun: true });
+      assert.deepEqual(orderPreview.preview.items.map(row => row.fields), [['taskOrder']]);
+      const anchorSort = (await card('T2')).sort;
+      assert.ok((await card('T1')).sort < anchorSort);
+      const pulledOrder = await runCard();
+      assert.equal(pulledOrder.error, undefined, JSON.stringify(pulledOrder));
+      assert.equal(pulledOrder.taskOrderUpdated, 1);
+      assert.ok((await card('T1')).sort > anchorSort);
+      assert.equal((await card('T2')).sort, anchorSort);
+
+      // Agree on the new ordering before trying a local move.
+      await run();
+      await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { sort: anchorSort - 1 } });
+      const pushedOrder = await runCard();
+      assert.equal(pushedOrder.error, undefined, JSON.stringify(pushedOrder));
+      assert.deepEqual(moves, [null, null]);
+      assert.equal(task.position, '0001');
+      assert.equal((await card('T2')).sort, anchorSort);
       task.title = 'Google edit';
       await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { title: 'WeKan edit' } });
       assert.equal((await run()).conflicts[0].field, 'title');

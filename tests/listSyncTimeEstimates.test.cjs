@@ -178,6 +178,57 @@ test('Jira vote count maps separately from a card vote and preserves zero', () =
   assert.deepEqual(time.syncValueChanges({ jiraVotes: 0 }, { vote: { positive: ['user'] } }, null, voteMappings),
     { customFields: [{ _id: 'votes', value: 0 }] });
 });
+test('Jira watcher count distinguishes zero, missing data and the legacy watcher field', () => {
+  assert.ok(time.syncTimeFieldSelector('jira').$or[1].name.$in.includes('Jira watcher count'));
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraWatchCount'] },
+    [{ _id: 'watch-count', name: 'Jira watcher count', type: 'number' }]);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields }] }, mappings)[0];
+  assert.equal(read({ watches: { watchCount: 0 }, watcher: { watchCount: 5 } }).jiraWatchCount, 0);
+  assert.equal(read({ watcher: { watchCount: 5 } }).jiraWatchCount, 5);
+  assert.equal(read({ watches: { isWatching: false } }).jiraWatchCount, undefined);
+  for (const watchCount of [-1, 0.5, '5', null]) assert.throws(() => read({ watches: { watchCount } }));
+  assert.deepEqual(time.syncValueChanges({ jiraWatchCount: 0 }, { watchers: ['user'] }, null, mappings),
+    { customFields: [{ _id: 'watch-count', value: 0 }] });
+});
+test('Jira source timestamps keep their offset and skip omissions and impossible dates', () => {
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraCreatedTimestamp', 'jiraUpdatedTimestamp'] }, [
+    { _id: 'created', name: 'Jira source creation time', type: 'text' },
+    { _id: 'updated', name: 'Jira source update time', type: 'text' },
+  ]);
+  assert.equal(mappings.jiraCreatedTimestamp.jiraReadOnly, true);
+  assert.equal(mappings.jiraUpdatedTimestamp.jiraReadOnly, true);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields }] }, mappings)[0];
+  const created = '2028-02-29T03:04:05.001+0200';
+  assert.deepEqual(read({ created, updated: '2027-02-29T03:04:05Z' }), { externalId: 'A', jiraCreatedTimestamp: created });
+  assert.deepEqual(read({ updated: null }), { externalId: 'A', jiraUpdatedTimestamp: null });
+});
+test('Jira source status maps the issue status independently of its WeKan list', () => {
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraStatus'] },
+    [{ _id: 'status', name: 'Jira source status', type: 'text' }]);
+  assert.equal(mappings.jiraStatus.jiraReadOnly, undefined);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: 'A', column: 'Inbox' }],
+    { issues: [{ key: 'A', fields }] }, mappings)[0];
+  assert.deepEqual(read({ status: { name: 'Awaiting review', statusCategory: { key: 'indeterminate' } } }),
+    { externalId: 'A', column: 'Inbox', jiraStatus: 'Awaiting review' });
+  assert.equal(read({}).jiraStatus, undefined);
+  assert.equal(read({ status: { name: ' ' } }).jiraStatus, undefined);
+  assert.equal(read({ status: null }).jiraStatus, null);
+});
+test('Jira Sync mirrors status category keys independently of the status name', () => {
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraStatusCategory'] },
+    [{ _id: 'category', name: 'Jira source status category', type: 'text' }]);
+  assert.equal(mappings.jiraStatusCategory.jiraReadOnly, true);
+  const read = status => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields: { status } }] }, mappings)[0].jiraStatusCategory;
+  assert.equal(read({ name: 'Released', statusCategory: { key: 'done' } }), 'done');
+  assert.equal(read({ name: 'Released' }), undefined);
+  assert.equal(read({ statusCategory: { key: 'unknown' } }), undefined);
+  assert.equal(read({ statusCategory: null }), null);
+  assert.equal(read(null), null);
+});
+
 test('time mappings require one unambiguous numeric Jira field and reject shared estimate targets', () => {
   assert.deepEqual(time.syncTimeMappings({ fields: [] }, definitions), {});
   for (const defs of [[], [definitions[0]], [...definitions, definitions[0]], definitions.map(d => ({ ...d, type: 'text' }))]) {
@@ -308,6 +359,109 @@ test('OpenProject backlog position requires a whole number and keeps missing sep
   assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
 });
 
+test('OpenProject source revision Sync preserves zero and leaves omitted values alone', () => {
+  const source = { type: 'openproject', fields: ['lockVersion'] };
+  const definition = { _id: 'revision', name: 'OpenProject source revision', type: 'number' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  const read = values => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, ...values }] } }, mappings)[0];
+  assert.deepEqual(read({}), { externalId: '1' });
+  assert.equal(read({ lockVersion: null }).lockVersion, null);
+  const { externalId, ...changes } = read({ lockVersion: 0 });
+  const card = time.syncValueChanges(changes, null, null, mappings);
+  assert.deepEqual(card.customFields, [{ _id: 'revision', value: 0 }]);
+  assert.deepEqual(time.cardSyncTimes(card, mappings), changes);
+  for (const lockVersion of [0.5, -1, '12']) {
+    assert.throws(() => read({ lockVersion }), /Invalid OpenProject lockVersion/);
+  }
+  assert.throws(() => time.syncTimeMappings(source, [{ ...definition, adminOnly: true }]), /board-visible/);
+});
+
+test('OpenProject hierarchy link Sync distinguishes an empty array from an omitted link', () => {
+  const source = { type: 'openproject', fields: ['ancestors', 'children'] };
+  const mappings = time.syncTimeMappings(source, [
+    { _id: 'ancestors', name: 'OpenProject source ancestors', type: 'text' },
+    { _id: 'children', name: 'OpenProject source children', type: 'text' },
+  ]);
+  const read = links => time.addSyncTimeEstimates([{ externalId: '1' }],
+    { _embedded: { elements: [{ id: 1, _links: links }] } }, mappings)[0];
+  const href = '/api/v3/work_packages/2';
+  const { externalId, ...changes } = read({ ancestors: [{ href, displayId: 'PARENT-2' }], children: [] });
+  assert.equal(read({ ancestors: [{ href, displayId: 'invalid\nidentifier' }] }).ancestors, JSON.stringify([{ href }]));
+  assert.equal(externalId, '1');
+  assert.deepEqual(changes, { ancestors: JSON.stringify([{ href, displayId: 'PARENT-2' }]), children: '[]' });
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(changes, null, null, mappings), mappings), changes);
+  assert.deepEqual(read({ ancestors: [{ href: '//tracker.invalid/api/v3/work_packages/2' }] }), { externalId: '1' });
+});
+
+test('OpenProject Sync stores the source work package path without changing card identity', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['self'] }, [
+    { _id: 'source-package', name: 'OpenProject source work package', type: 'text' },
+  ]);
+  const read = row => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, ...row }] } }, mappings)[0];
+  const href = '/api/v3/work_packages/16';
+  const fallback = '/api/v3/work_packages/22';
+  const { externalId, ...changes } = read({ _links: { self: { href } }, wekanSourceWorkPackage: fallback });
+  assert.equal(externalId, '16');
+  assert.deepEqual(changes, { self: href });
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(changes, null, null, mappings), mappings), changes);
+  assert.deepEqual(read({ wekanSourceWorkPackage: fallback }), { externalId: '16', self: fallback });
+  assert.deepEqual(read({ _links: { self: { href: href + '/activities' } } }), { externalId: '16' });
+  assert.deepEqual(read({}), { externalId: '16' });
+});
+
+test('OpenProject Sync stores the Markdown reference without replacing it when absent', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['markdown'] }, [
+    { _id: 'source-md', name: 'OpenProject source Markdown path', type: 'text' },
+  ]);
+  const read = links => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _links: links }] } }, mappings)[0];
+  const href = '/work_packages/16.md';
+  const { externalId, ...changes } = read({ markdown: { href } });
+  assert.equal(externalId, '16');
+  assert.deepEqual(changes, { markdown: href });
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(changes, null, null, mappings), mappings), changes);
+  assert.deepEqual(read({ markdown: { href: 'https://other.invalid' + href } }), { externalId: '16' });
+  assert.deepEqual(read({}), { externalId: '16' });
+});
+
+test('OpenProject Sync stores the direct parent display ID independently of ancestor links', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['parentDisplayId'] }, [
+    { _id: 'parent-display-id', name: 'OpenProject source parent identifier', type: 'text' },
+  ]);
+  const read = parent => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _links: { parent } }] } }, mappings)[0];
+  const parent = { href: '/api/v3/work_packages/22', displayId: 'ROOT-22' };
+  const expected = { parentDisplayId: parent.displayId };
+  const { externalId, ...changes } = read(parent);
+  assert.equal(externalId, '16');
+  assert.deepEqual(changes, expected);
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(changes, null, null, mappings), mappings), expected);
+  assert.equal(read({ href: null }).parentDisplayId, null);
+  assert.equal(read().parentDisplayId, undefined);
+  assert.equal(read({ ...parent, href: '//tracker.invalid' + parent.href }).parentDisplayId, undefined);
+});
+
+test('OpenProject custom action references preserve empty lists and ignore invalid links', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['customActions'] }, [
+    { _id: 'actions', name: 'OpenProject custom action references', type: 'text' },
+  ]);
+  const read = links => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _links: links }] } }, mappings)[0];
+  const action = { href: '/api/v3/custom_actions/4', title: 'Send for review' };
+  const expected = { customActions: JSON.stringify([action]) };
+  const { externalId, ...changes } = read({ customActions: [{ ...action, method: 'post' }] });
+  assert.equal(externalId, '16');
+  assert.deepEqual(changes, expected);
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(changes, null, null, mappings), mappings), expected);
+  assert.deepEqual(read({ customActions: [] }), { externalId: '16', customActions: '[]' });
+  assert.deepEqual(read({}), { externalId: '16' });
+  for (const href of ['//tracker.invalid' + action.href, action.href + '?secret=1', action.href + '/execute']) {
+    assert.deepEqual(read({ customActions: [{ href }] }), { externalId: '16' });
+  }
+});
+
 test('OpenProject derived dates map to date fields and reject invalid calendar days', () => {
   const source = { type: 'openproject', fields: ['derivedStartDate'] };
   const definitions = [{ _id: 'start', name: 'Derived start date', type: 'date' }];
@@ -417,4 +571,19 @@ test('OpenProject budget sync distinguishes an omitted title from an explicitly 
   assert.equal(parse({ budget: { href: '/api/v3/budgets/1' } }).budget, undefined);
   assert.deepEqual(time.syncValueChanges({ budget: parse({ budget: { href: null } }).budget }, changes, null, mappings),
     { customFields: [] });
+});
+
+test('OpenProject Sync mirrors origin fields as read-only board text', () => {
+  const { OPENPROJECT_ORIGIN_FIELDS } = require('../models/lib/openProjectDurations');
+  const fields = Object.keys(OPENPROJECT_ORIGIN_FIELDS);
+  const definitions = fields.map(field => ({ _id: field, name: OPENPROJECT_ORIGIN_FIELDS[field].name, type: 'text' }));
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields }, definitions);
+  const origin = { originSource: 'Jira', originId: 'DEMO-5', originHost: 'issues.example.test',
+    originUrl: 'https://issues.example.test/browse/DEMO-5' };
+  const parse = row => time.addSyncTimeEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, ...row }] } }, mappings)[0];
+  assert.deepEqual(parse(origin), { externalId: '5', ...origin });
+  assert.deepEqual(parse({ originId: null }), { externalId: '5', originId: null });
+  assert.deepEqual(parse({}), { externalId: '5' });
+  assert.throws(() => parse({ originUrl: 'https://user:password@issues.example.test/' }), /Invalid OpenProject origin URL/);
 });

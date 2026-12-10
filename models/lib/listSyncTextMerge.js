@@ -3,6 +3,8 @@ const { createHash } = require('node:crypto');
 const { MAPPED_FIELDS } = require('./listSyncTimeEstimates');
 const { sameOpenProjectDuration } = require('./openProjectDurations');
 const { exactFieldSelector } = require('./exactFieldSelector');
+const { ISSUE_DETAIL_SOURCES } = require('./listSyncIssueDetails');
+const { DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, SOURCE_PLANNING } = require('./apiSyncSources');
 
 // All workers protect the same first mapping, independent of cursor order.
 const compareSyncCardIds = (a, b) => a._id < b._id ? -1 : a._id > b._id ? 1 : 0;
@@ -85,12 +87,34 @@ function syncTextSelector(card, boardId, listId) {
   Object.assign(selector, exactFieldSelector(card, fields));
   return selector;
 }
+const CORE_SYNC_FIELDS = ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS,
+  'dueDate', 'startDate', 'reminderDate', 'dueComplete'];
+
+const SCOPED_DETAIL_FIELDS = ['notionPeople', 'teamworkPeople', 'asanaPeople', 'clickupPeople', 'linearPeople', 'plankaPeople', 'wrikePeople', 'mondayPeople', 'repositoryPeople', 'taigaPeople', 'kanboardPeople', 'redminePeople', 'basecampPeople', 'planePeople', 'deckPeople', 'todoistPeople', 'kanbanflowPeople', 'trelloPeople', 'jiraPeople', 'openProjectPeople',
+  'openProjectResponsiblePeople', 'openProjectWatchers', 'timeEntries', 'comments', 'labels', 'checklists'];
+
+const SCOPED_WRITE_BACK_SOURCES = new Set(['jira', 'openproject', 'teamworkapi', 'kanboard', 'vikunjaapi', 'planka', 'trellolist', 'gitlab', 'mstodo', 'googletasks', 'todoistapi']);
+
+function canApplyScopedSync(source) {
+  return Boolean(source?.type && source.enabled !== false &&
+    (!source.issueDetails || ISSUE_DETAIL_SOURCES.includes(source.type)) &&
+    (!source.writeBack || SCOPED_WRITE_BACK_SOURCES.has(source.type)) &&
+    (source.fields || ['title', 'description']).every(field => SCOPED_DETAIL_FIELDS.includes(field) || CORE_SYNC_FIELDS.includes(field) ||
+      (SOURCE_PLANNING[source.type] || []).includes(field) ||
+      (field === 'subtasks' && SUBTASK_SYNC_SOURCES.includes(source.type)) ||
+      (source.type === 'googletasks' && field === 'taskOrder') ||
+      (source.type === 'taiga' && field === 'attachments') ||
+      (source.type === 'openproject' && field === 'openProjectHierarchy') ||
+      (field === 'dependencies' && DEPENDENCY_SYNC_SOURCES.includes(source.type)) ||
+      (source.type === 'jira' && ['jiraHistory', 'jiraVoterIdentities'].includes(field))));
+}
+
 function selectSyncTextFields(tasks, fields) {
   const wanted = new Set(fields === undefined ? ['title', 'description'] : fields);
   return tasks.map(task => {
     const selected = { ...task };
-    for (const field of ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS, 'dueDate', 'startDate', 'reminderDate', 'dueComplete']) if (!wanted.has(field)) delete selected[field];
+    for (const field of CORE_SYNC_FIELDS) if (!wanted.has(field)) delete selected[field];
     return selected;
   });
 }
-module.exports = { planSyncTextMerge, syncTextSelector, selectSyncTextFields, compareSyncCardIds, setSyncDescriptionBaseline };
+module.exports = { SCOPED_WRITE_BACK_SOURCES, canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, compareSyncCardIds, setSyncDescriptionBaseline };

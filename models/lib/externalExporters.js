@@ -5,7 +5,8 @@ import { formatters, EXTERNAL_EXPORT_FORMATS } from './externalExportFormatters'
 const { jiraTimeTrackingExport } = require('./jiraTimeTracking');
 const { jiraScrumMetadataExport, jiraFixVersion } = require('./jiraScrumMetadata');
 const { jiraEstimateExportMapping, jiraEstimateExportValue } = require('./jiraEstimateMapping');
-const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, openProjectHasClearedLink } = require('./openProjectDurations');
+const { OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_JSON_FIELDS, openProjectHasClearedLink } = require('./openProjectDurations');
+const { isImportedPersonField, rewriteMentionsInText } = require('./importExportSecurity');
 const { buildCustomFieldsWD } = require('./customFieldsWD');
 const { notDeleted } = require('./softDelete');
 // Formats that export the archived cards and lists as well (collect below).
@@ -54,7 +55,7 @@ async function scrumPlanning(boardId) {
   const ScrumReleases = require('/models/scrumReleases').default;
   const [sprints, releases] = await Promise.all([
     ScrumSprints.find({ boardId }, { fields: PLANNING_FIELDS, sort: { plannedStart: 1, name: 1 } }).fetchAsync(),
-    ScrumReleases.find({ boardId }, { fields: PLANNING_FIELDS, sort: { plannedEnd: 1, name: 1 } }).fetchAsync(),
+    ScrumReleases.find({ boardId }, { fields: { ...PLANNING_FIELDS, provenance: 1 }, sort: { plannedEnd: 1, name: 1 } }).fetchAsync(),
   ]);
   return { sprints, releases };
 }
@@ -88,9 +89,6 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   const open = ARCHIVED_FORMATS.has(format) ? notDeleted({}) : { archived: false };
   const lists = await ReactiveCache.getLists({ boardId, ...open }, { sort: { sort: 1 } });
   const swimlanes = await ReactiveCache.getSwimlanes({ boardId, archived: false }, { sort: { sort: 1 } });
-  const cardsQuery = { boardId, ...open, ...(Array.isArray(pageCardIds) ? { _id: { $in: pageCardIds } } : {}) };
-  const cards = await ReactiveCache.getCards(cardSelector ? { $and: [cardsQuery, cardSelector] } : cardsQuery,
-    { sort: { sort: 1 } });
   const listById = {};
   const listRecords = new Map(lists.map(list => [list._id, list]));
   lists.forEach(l => { listById[l._id] = l.title; });
@@ -109,35 +107,94 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       state: 1, plannedStart: 1, plannedEnd: 1, releasedAt: 1, notes: 1, provenance: 1 } }).fetchAsync()).map(release => [release._id, release]))
     : null;
   const jiraProjectVersions = releases && !cardSelector ? [...releases.values()]
-    .filter(release => release.provenance?.system === 'jira' && /^[1-9]\d{0,15}$/.test(release.provenance.recordId))
+    .filter(release => typeof release.name === 'string' && release.name.trim())
     .map(jiraFixVersion) : [];
   const jiraSprints = format === 'jira' && want('scrum')
-    ? await require('/models/scrumSprints').default.find({ boardId, 'provenance.system': 'jira',
+    ? await require('/models/scrumSprints').default.find({ boardId,
       state: { $in: ['planned', 'active', 'closed'] } }, {
       fields: { _id: 1, name: 1, goal: 1, state: 1, plannedStart: 1, plannedEnd: 1, startedAt: 1, completedAt: 1, startSnapshot: 1, closeSnapshot: 1, provenance: 1 },
       sort: { name: 1, _id: 1 },
     }).fetchAsync() : [];
-  const jiraSprintsById = new Map(jiraSprints
-    .filter(sprint => /^\d+$/.test(sprint.provenance?.recordId))
-    .map(sprint => {
-      const start = sprint.state === 'closed' ? sprint.startedAt || sprint.plannedStart : sprint.plannedStart;
-      return [sprint._id, {
-        id: sprint.provenance.recordId, name: sprint.name, goal: sprint.goal || '',
-        state: sprint.state === 'planned' ? 'future' : sprint.state,
-        ...(start ? { startDate: iso(start) } : {}),
-        ...(sprint.plannedEnd ? { endDate: iso(sprint.plannedEnd) } : {}),
-        ...(sprint.completedAt ? { completeDate: iso(sprint.completedAt) } : {}),
-      }];
-    }));
+  const jiraId = sprint => sprint.provenance?.system === 'jira' && /^\d+$/.test(sprint.provenance.recordId)
+    ? sprint.provenance.recordId : undefined;
+  const reservedSprintIds = new Set(jiraSprints.map(jiraId).filter(Boolean));
+  const jiraLocalSprintIds = [];
+  let nextSprintId = 1;
+  const jiraSprintsById = new Map(jiraSprints.map(sprint => {
+    let id = jiraId(sprint);
+    if (!id) {
+      while (reservedSprintIds.has(String(nextSprintId))) nextSprintId += 1;
+      id = String(nextSprintId++);
+      const recordId = sprint.provenance?.system === 'wekan' && sprint.provenance.recordId
+        ? sprint.provenance.recordId : sprint._id;
+      jiraLocalSprintIds.push({ id, recordId });
+    }
+    return [sprint._id, {
+      id, name: sprint.name, goal: sprint.goal || '',
+      state: sprint.state === 'planned' ? 'future' : sprint.state,
+      ...(sprint.plannedStart ? { startDate: iso(sprint.plannedStart) } : {}),
+      ...(sprint.startedAt && iso(sprint.startedAt) !== iso(sprint.plannedStart)
+        ? { activatedDate: iso(sprint.startedAt) } : {}),
+      ...(sprint.plannedEnd ? { endDate: iso(sprint.plannedEnd) } : {}),
+      ...(sprint.completedAt ? { completeDate: iso(sprint.completedAt) } : {}),
+    }];
+  }));
   const jiraSprintSnapshots = [];
   if (!pageCardIds) {
     for (const sprint of jiraSprints) {
-      if (!jiraSprintsById.has(sprint._id) || !sprint.startSnapshot || !sprint.closeSnapshot) continue;
-      if ([sprint.startSnapshot, sprint.closeSnapshot].some(snapshot =>
-        snapshot.estimateSource === 'customField' && snapshot.estimateCustomFieldId !== estimateMapping?.localFieldId)) continue;
+      if (!['active', 'closed'].includes(sprint.state)) continue;
+      const { id } = jiraSprintsById.get(sprint._id);
+      const compatible = snapshot => snapshot?.estimateSource !== 'customField' ||
+        snapshot.estimateCustomFieldId === estimateMapping?.localFieldId;
+      const boundaries = {
+        ...sprint,
+        startSnapshot: compatible(sprint.startSnapshot) ? sprint.startSnapshot : undefined,
+        closeSnapshot: compatible(sprint.closeSnapshot) ? sprint.closeSnapshot : undefined,
+      };
+      if (!boundaries.startSnapshot && !boundaries.closeSnapshot) {
+        if (sprint.startedAt || sprint.completedAt) {
+          jiraSprintSnapshots.push({ id, metadataOnly: true });
+        }
+        continue;
+      }
       const { withSnapshotRows } = require('/server/lib/scrumSnapshotStore');
-      const { startSnapshot, closeSnapshot } = await withSnapshotRows(sprint);
-      jiraSprintSnapshots.push({ id: sprint.provenance.recordId, startSnapshot, closeSnapshot });
+      const { startSnapshot, closeSnapshot } = await withSnapshotRows(boundaries);
+      jiraSprintSnapshots.push({ id, startSnapshot, closeSnapshot });
+    }
+  }
+  const includeJiraHistory = format === 'jira' && !cardSelector && want('scrum');
+  const snapshotCardIds = new Set();
+  const historicalIds = new Set();
+  if (includeJiraHistory) {
+    for (const { startSnapshot, closeSnapshot } of jiraSprintSnapshots) {
+      for (const snapshot of [startSnapshot, closeSnapshot]) {
+        for (const row of snapshot?.cards || []) {
+          historicalIds.add(row.listId);
+          snapshotCardIds.add(row.cardId);
+        }
+      }
+    }
+  }
+  const cardsQuery = {
+    boardId,
+    ...(includeJiraHistory && pageCardIds ? notDeleted({})
+      : snapshotCardIds.size ? notDeleted({ $or: [{ archived: false }, { _id: { $in: [...snapshotCardIds] } }] })
+        : open),
+    ...(pageCardIds ? { _id: { $in: pageCardIds } } : {}),
+  };
+  const cards = await ReactiveCache.getCards(cardSelector ? { $and: [cardsQuery, cardSelector] } : cardsQuery,
+    { sort: { sort: 1 } });
+  let jiraArchivedSnapshotLists = [];
+  if (includeJiraHistory) {
+    for (const card of cards) {
+      if (card.archived) historicalIds.add(card.listId);
+    }
+    for (const list of lists) historicalIds.delete(list._id);
+    if (historicalIds.size) {
+      jiraArchivedSnapshotLists = await ReactiveCache.getLists(notDeleted({
+        boardId, archived: true, _id: { $in: [...historicalIds] },
+      }), { fields: { _id: 1, title: 1 } });
+      for (const list of jiraArchivedSnapshotLists) listById[list._id] = list.title;
     }
   }
   const planning = SCRUM_FORMATS.has(format) && want('scrum') ? await scrumPlanning(boardId) : null;
@@ -161,23 +218,33 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     ? await ReactiveCache.getChecklistItems(notDeleted({ checklistId: { $in: checklists.map(c => c._id) } }), { sort: { sort: 1 } }) : [];
   const wantsOpenProjectTimestamp = format === 'openproject' && want('dates');
   const timestampNames = [OPENPROJECT_TEXT_FIELDS.createdAt.name, OPENPROJECT_TEXT_FIELDS.updatedAt.name];
-  const definitions = want('custom-fields') || wantsOpenProjectTimestamp
-    ? (await ReactiveCache.getCustomFields({ boardIds: boardId, ...(!want('custom-fields') ? { name: { $in: timestampNames }, type: 'text' } : {}) }))
+  const openProjectPeopleNames = OPENPROJECT_PERSON_FIELD_KEYS.map(field => OPENPROJECT_TEXT_FIELDS[field].name);
+  const wantsOpenProjectPeople = format === 'openproject' && want('people');
+  const dedicatedNames = [
+    ...(wantsOpenProjectTimestamp ? timestampNames : []),
+    ...(wantsOpenProjectPeople ? openProjectPeopleNames : []),
+  ];
+  const definitions = want('custom-fields') || dedicatedNames.length
+    ? (await ReactiveCache.getCustomFields({ boardIds: boardId, ...(!want('custom-fields') ? { name: { $in: dedicatedNames }, type: 'text' } : {}) }))
       // Jira's time tracking and estimate carry these already.
       .filter(d => format !== 'jira' || !(d.settings && (d.settings.jiraTimeField || d.settings.jiraEstimateFieldId)))
       .filter(d => format !== 'openproject' || wantsOpenProjectTimestamp ||
         !timestampNames.includes(d.name) || d.type !== 'text')
     : [];
-  const openProjectChoiceCatalogs = format === 'openproject' && want('custom-fields') && !cardSelector
+  const scopedChoiceFieldIds = format === 'openproject' && want('custom-fields') && cardSelector
+    ? new Set(cards.flatMap(card => (card.customFields || []).map(field => field?._id))) : null;
+  const openProjectChoiceCatalogs = format === 'openproject' && want('custom-fields')
     ? definitions.flatMap(field => {
-      if (field.adminOnly || !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
+      if (field.adminOnly || (scopedChoiceFieldIds && !scopedChoiceFieldIds.has(field._id)) ||
+          !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
       const options = field.settings?.dropdownItems || [];
       const choices = options.flatMap(option => {
         const href = openProjectChoicePath(option?.openProjectHref);
-        if (!href?.startsWith('/api/v3/custom_field_items/')) return [];
+        if (!href || isOpenProjectPrincipalPath(href)) return [];
         return { href, title: option.name, ...hierarchyChoiceDetails(href, option) };
       });
-      return choices.length === options.length && choices.length
+      return choices.length === options.length && choices.length &&
+        choices.every(choice => choice.href.split('/')[3] === choices[0].href.split('/')[3])
         ? [{ name: field.name, type: field.type, choices }] : [];
     }) : [];
   const timeEntriesByCard = new Map();
@@ -232,11 +299,14 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     }
   };
 
-  const openProjectClearableFields = format === 'openproject' && want('custom-fields')
-    ? ['projectPhase', ...Object.keys(OPENPROJECT_PEOPLE_FIELDS)].flatMap(remote => {
+  const openProjectClearableFields = format === 'openproject'
+    ? [...(want('custom-fields') ? OPENPROJECT_CLEARABLE_JSON_FIELDS : []),
+      ...(wantsOpenProjectPeople && !anonymized ? ['reporter', ...Object.keys(OPENPROJECT_PEOPLE_FIELDS)] : [])].flatMap(remote => {
       const fields = definitions.filter(field => field.type === 'text' && field.name === OPENPROJECT_TEXT_FIELDS[remote].name);
       return fields.length === 1 && !fields[0].adminOnly ? [[remote, fields[0]._id]] : [];
     }) : [];
+  const nullableOpenProjectWorkNames = new Set(OPENPROJECT_WORK_FIELDS.filter(field => field.nullable).map(field => field.name));
+  const phaseFieldId = openProjectClearableFields.find(([remote]) => remote === 'projectPhase')?.[1];
 
   const items = cards.map(c => {
     const people = want('people') ? [...(c.assignees || []), ...(c.members || [])].map(username).filter(Boolean) : [];
@@ -252,30 +322,48 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     const openProjectCommentKeys = Object.create(null);
     const openProjectHiddenPrincipalFields = [];
     const openProjectChoiceLinks = Object.create(null);
+    const openProjectEmptyChoiceResources = Object.create(null);
     for (const field of buildCustomFieldsWD(c.customFields, definitions)) {
+      if ((anonymized || !want('people')) && isImportedPersonField(field.definition)) continue;
       const value = field.trueValue;
-      if (value === undefined || value === null || value === '') {
-        if (field._id === phaseFieldId && (value === null || value === '')) customFields[field.definition.name] = null;
+      const { name, type, settings } = field.definition;
+      let scalarType = settings?.openProjectScalarType;
+      if (type === 'date') scalarType = settings?.openProjectDateOnly ? 'openProjectDate' : 'date';
+      else if (type === 'text' && settings?.openProjectFormattable) scalarType = 'openProjectFormattable';
+      else if (type === 'text' && settings?.openProjectLink) scalarType = 'openProjectLink';
+      const multi = type === 'dropdownMultiSelect' && Array.isArray(field.value);
+      const emptyChoice = format === 'openproject' && (multi ? field.value.length === 0 : type === 'dropdown' && field.value === '');
+      if (!emptyChoice && (value === undefined || value === null || value === '')) {
+        if (field._id === phaseFieldId && (value === null || value === '')) customFields[name] = null;
+        if (format === 'openproject') {
+          if ((value === null && ['Integer', 'Float', 'Boolean', 'String', 'openProjectDate',
+            'date', 'openProjectFormattable', 'openProjectLink'].includes(scalarType)) ||
+              (value === '' && scalarType === 'String')) {
+            customFields[name] = value;
+            customFieldTypes[name] = scalarType;
+          } else if (value === null && type === 'number' && !scalarType && nullableOpenProjectWorkNames.has(name)) {
+            customFields[name] = null;
+          }
+        }
         continue;
       }
-      const { name, type, settings } = field.definition;
-      if (format === 'openproject' && ['date', 'dropdown', 'dropdownMultiSelect'].includes(type)) {
-        customFieldTypes[name] = type === 'date' && settings?.openProjectDateOnly ? 'openProjectDate' : type;
-      }
-      if (format === 'openproject' && type === 'text' && settings?.openProjectFormattable) {
-        customFieldTypes[name] = 'openProjectFormattable';
-      } else if (format === 'openproject' && type === 'text' && settings?.openProjectLink) {
-        customFieldTypes[name] = 'openProjectLink';
-      } else if (format === 'openproject' && settings?.openProjectScalarType) {
-        customFieldTypes[name] = settings.openProjectScalarType;
+      if (format === 'openproject') {
+        if (scalarType) customFieldTypes[name] = scalarType;
+        else if (['dropdown', 'dropdownMultiSelect'].includes(type)) customFieldTypes[name] = type;
       }
       if (format === 'openproject' && settings?.openProjectCommentKey) {
         openProjectCommentKeys[name] = settings.openProjectCommentKey;
       }
-      const multi = type === 'dropdownMultiSelect' && Array.isArray(field.value);
       if (format === 'openproject' && (type === 'dropdown' || multi)) {
         // Keep each choice intact, including names containing commas.
         const options = new Map((settings?.dropdownItems || []).map(item => [item._id, item]));
+        if (emptyChoice) {
+          const resources = [...options.values()].map(item => openProjectChoicePath(item.openProjectHref)?.split('/')[3]).filter(Boolean);
+          if (!resources.length && settings?.openProjectEmptyChoiceResource) resources.push(settings.openProjectEmptyChoiceResource);
+          if (resources.length) openProjectEmptyChoiceResources[name] = [...new Set(resources)];
+          customFields[name] = multi ? [] : '';
+          continue;
+        }
         let hiddenPrincipal = false;
         const links = (multi ? field.value : [field.value]).map(id => {
           const option = options.get(id);
@@ -292,6 +380,9 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         customFields[name] = value;
       }
     }
+    const dueComplete = format === 'openproject'
+      ? (want('dates') && typeof c.dueComplete === 'boolean' ? c.dueComplete : undefined)
+      : (c.dueAt && c.dueComplete ? true : undefined);
     return {
       ...(format === 'jira' ? { jiraEstimate: jiraEstimateExportValue(c, estimateMapping) } : {}),
       ...(format === 'jira' ? { timetracking: jiraTimeTrackingExport(c, timeFields, wanted) } : {}),
@@ -315,7 +406,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       listTitle: listById[c.listId] || '',
       swimlaneTitle: swById[c.swimlaneId] || 'Default',
       dueAt: iso(c.dueAt),
-      ...(c.dueAt && c.dueComplete ? { dueComplete: true } : {}),
+      ...(dueComplete !== undefined ? { dueComplete } : {}),
       ...(c.color ? { color: c.color } : {}),
       labelIds: c.labelIds || [],
       labels: (c.labelIds || []).map(id => labelById[id]).filter(Boolean),
@@ -365,11 +456,23 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       ...(Object.keys(customFieldTypes).length ? { customFieldTypes } : {}),
       ...(openProjectHiddenPrincipalFields.length ? { openProjectHiddenPrincipalFields } : {}),
       ...(Object.keys(openProjectChoiceLinks).length ? { openProjectChoiceLinks } : {}),
+      ...(Object.keys(openProjectEmptyChoiceResources).length ? { openProjectEmptyChoiceResources } : {}),
     };
   });
   const scopedLabelIds = format === 'jira' && want('labels') && cardSelector
     ? new Set(items.flatMap(item => item.labelIds)) : null;
   return { board, lists, swimlanes, jiraEstimateMapping: estimateMapping, jiraSprintSnapshots,
+    ...(format === 'jira' && cardSelector ? { scoped: true } : {}),
+    ...(format === 'jira' && !cardSelector && want('scrum') && board.jiraProjectStatuses?.length
+      ? { jiraProjectStatuses: board.jiraProjectStatuses } : {}),
+    ...(format === 'jira' && !cardSelector && want('description') && board.jiraProjectIdentity
+      ? { jiraProjectIdentity: board.jiraProjectIdentity } : {}),
+    ...(format === 'jira' && !cardSelector && want('description') && board.jiraProjectCategory
+      ? { jiraProjectCategory: board.jiraProjectCategory } : {}),
+    ...(jiraArchivedSnapshotLists.length ? { jiraArchivedSnapshotLists } : {}),
+    ...(jiraLocalSprintIds.length ? { jiraLocalSprintIds } : {}),
+    ...(['jira', 'openproject'].includes(format) && !cardSelector && want('description') && typeof board.description === 'string'
+      ? { projectDescription: anonymized ? rewriteMentionsInText(board.description, anonymized.byUsername) : board.description } : {}),
     ...(openProjectChoiceCatalogs.length ? { openProjectChoiceCatalogs } : {}),
     ...(format === 'jira' && want('labels') ? {
       ...(!cardSelector ? { jiraBoardLabels: Object.values(labelById).filter(Boolean) } : {}),
@@ -398,6 +501,8 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
   const context = { direction: 'export', source: `export:${format}` };
   let all = null;
   let jiraSprintSnapshots;
+  let jiraArchivedSnapshotLists;
+  let openProjectChoiceCatalogs;
   let ids;
   let scopedOutlineLists;
   // The board's, lists' and swimlanes' titles pass the boundary as the cards
@@ -415,6 +520,8 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
       if (options.cardSelector.listId) scopedOutlineLists.add(options.cardSelector.listId);
     }
     jiraSprintSnapshots = light.jiraSprintSnapshots;
+    jiraArchivedSnapshotLists = light.jiraArchivedSnapshotLists?.map(safeTitle);
+    openProjectChoiceCatalogs = light.openProjectChoiceCatalogs;
     const paging = require('./exportPaging');
     // `order`: a format's own order of the cards (Teamwork's task tree).
     if (options.order) all = options.order(all);
@@ -442,7 +549,9 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
     // A page is in the order of its ids (the board's order, or list by list).
     const rank = new Map(pageIds.map((id, i) => [id, i]));
     const items = secureTransfer(collected.items, context).sort((a, b) => rank.get(a.cardId) - rank.get(b.cardId));
-    yield { ...collected, ...safeParts(collected), items, jiraSprintSnapshots: n === 0 ? jiraSprintSnapshots : undefined, scoped: Boolean(options.cardSelector),
+    yield { ...collected, ...safeParts(collected), items, jiraSprintSnapshots: n === 0 ? jiraSprintSnapshots : undefined,
+      jiraArchivedSnapshotLists: n === 0 ? jiraArchivedSnapshotLists : undefined, scoped: Boolean(options.cardSelector),
+      ...(format === 'openproject' && all ? { openProjectChoiceCatalogs } : {}),
       ...(all ? { page: { all, offset: n * pageSize, first: n === 0, last: n === pages - 1 } } : {}) };
   }
 }

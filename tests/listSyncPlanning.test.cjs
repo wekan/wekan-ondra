@@ -96,7 +96,8 @@ test('Jira: the active sprint (else the last future one) and every fix version, 
   assert.deepEqual(two.releases, [], 'an empty fixVersions list says: no releases');
   assert.deepEqual(planning.get('PLAN-3'), { sprint: null, releases: [] }, 'null clears');
   assert.equal(planning.has('PLAN-4'), false, 'absent fields say nothing');
-  assert.equal(planning.has('PLAN-5'), false, 'only a closed sprint: unchanged, never a clear');
+  assert.equal(planning.get('PLAN-5').sprint, undefined, 'a closed-only source leaves the current sprint alone');
+  assert.equal(planning.get('PLAN-5').pastSprints[0].recordId, '41');
   assert.equal(planning.has('PLAN-6'), false, 'malformed values: unchanged, never a clear');
   assert.deepEqual([planning.get('PLAN-7').sprint.recordId, planning.get('PLAN-7').sprint.name], ['45', 'Sprint 45']);
   // Without the schema, nothing names the Sprint field: no sprint at all.
@@ -265,6 +266,12 @@ test('the journal accepts a planning step, and only one (negative)', () => {
   const releases = { ...after, scrum: { ...before.scrum, releaseId: 'r', releaseIds: ['r'] } };
   assert.throws(() => validateStep(structuredClone({ ...step, after: releases })), /planning/);
   validateStep(structuredClone({ ...step, after: { ...releases, syncLastSource: { title: 'T', sprint: 'old', releases: ['r'] } } }));
+  const historical = { ...before, scrum: { ...before.scrum, pastSprintIds: ['closed'] },
+    scrumRevision: 5, syncLastSource: { ...before.syncLastSource, pastSprints: ['closed'] } };
+  validateStep(structuredClone({ ...step, after: historical }));
+  assert.throws(() => validateStep(structuredClone({
+    ...step, after: { ...historical, syncLastSource: { pastSprints: [42] } },
+  })), /baseline/);
   // A new card's planning starts at revision one.
   const create = { kind: 'create', cardId: 'n', before: null, after: { _id: 'n', boardId: 'board', listId: 'list',
     title: 'N', scrum: { sprintId: 's' }, scrumRevision: 1, syncLastSource: { sprint: 's' } } };
@@ -525,10 +532,10 @@ test('Jira plans archive refresh only for an explicitly linked release and a sup
     { kind: 'release', recordId: '62', name: 'Local', jiraArchived: false },
   ];
   const plan = () => P.resolvePlanningRecords({ boardId: 'board', system: 'jira', origin, records, existing });
-  assert.deepEqual(plan().releaseArchiveUpdates, [{ _id: 'linked', name: 'Release', provenance, jiraArchived: false }]);
+  assert.deepEqual(plan().releaseMetadataUpdates, [{ _id: 'linked', name: 'Release', provenance, metadata: { jiraArchived: false } }]);
   assert.deepEqual(plan().create, []);
   delete records[0].jiraArchived;
-  assert.deepEqual(plan().releaseArchiveUpdates, []);
+  assert.deepEqual(plan().releaseMetadataUpdates, []);
   const { jiraScrumPlanning } = require('../models/lib/jiraScrumPlanning');
   const raw = { jiraProjectVersions: [{ id: '60', name: 'Release', archived: true }], issues: [] };
   assert.equal(jiraScrumPlanning(raw).transfer.releases[0].provenance.projectId, undefined);
@@ -538,5 +545,252 @@ test('Jira plans archive refresh only for an explicitly linked release and a sup
     records: [{ kind: 'release', recordId: '60', name: 'Release', jiraArchived: false }],
     existing: { releases: [{ ...fromApi, boardId: 'board' }] },
   });
-  assert.equal(apiPlan.releaseArchiveUpdates.length, 1);
+  assert.equal(apiPlan.releaseMetadataUpdates.length, 1);
+});
+
+test('Jira preserves a closed catalog sprint separately from a local open sprint of the same name', () => {
+  const raw = {
+    names: { customfield_1: 'Sprint' },
+    jiraProjectSprints: [
+      { id: 12, name: 'Repeated name', state: 'closed', startDate: '2028-01-03T10:00:00Z',
+        endDate: '2028-01-05T10:00:00Z', completeDate: '2028-01-02T10:00:00Z' },
+      { id: 13, name: 'Repeated name', state: 'future' },
+    ],
+    issues: [{ key: 'PLAN-1', fields: { customfield_1: [12] } }],
+  };
+  const existing = { sprints: [{ _id: 'local', boardId: 'b', name: 'Repeated name', state: 'planned' }] };
+  const plan = P.resolvePlanningRecords({ boardId: 'b', system: 'jira', origin: 'jira', existing,
+    records: P.sourceProjectPlanning('jira', raw, ['sprint']) });
+  assert.equal(plan.create.length, 1);
+  const closed = plan.create[0].document;
+  assert.equal(closed.state, 'closed');
+  assert.equal(closed.startedAt.toISOString(), '2028-01-03T10:00:00.000Z');
+  assert.equal(closed.completedAt, undefined, 'an invalid completion date is omitted');
+  assert.equal(plan.resolved.get('sprint:13')._id, 'local');
+  const issue = P.sourcePlanning('jira', raw, ['sprint']).get('PLAN-1');
+  const incoming = P.localPlanning(issue, plan.resolved);
+  const old = { scrum: { sprintId: 'local', pastSprintIds: ['earlier'] }, scrumRevision: 4 };
+  const applied = P.planCardPlanning({ card: old, incoming, fields: ['sprint'] });
+  assert.deepEqual(applied.changes.scrum, { sprintId: 'local', pastSprintIds: ['earlier', closed._id] });
+  assert.deepEqual(applied.baseline, { pastSprints: [closed._id] });
+  const replay = P.planCardPlanning({ card: { ...applied.changes, syncLastSource: applied.baseline }, incoming, fields: ['sprint'] });
+  assert.equal(replay.changes, null);
+});
+
+test('Jira List Sync adds only confirmed closed memberships from selected usable history', () => {
+  const sprint = (id, state) => ({ id, name: String(id), state });
+  const issue = { key: 'PLAN-1', fields: { security: null }, changelog: { histories: [
+    { created: '2028-01-03T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1', from: '11, 12', to: '13,999' }] },
+    { created: 'invalid', items: [{ field: 'Sprint', fieldId: 'customfield_1', from: '14' }] },
+    { created: '2028-01-04T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_9', from: '14' }] },
+  ] } };
+  const raw = { names: { customfield_1: 'Sprint' }, issues: [issue], jiraProjectSprints: [
+    sprint(11, 'closed'), sprint(12, 'active'), sprint(13, 'closed'), sprint(14, 'closed'),
+  ] };
+  const read = () => P.sourcePlanning('jira', raw, ['sprint'], { includeJiraHistory: true });
+  const planning = read().get(issue.key);
+  assert.deepEqual(planning.pastSprints.map(sprint => sprint.recordId), ['11', '13']);
+  assert.equal(planning.sprint, undefined);
+  assert.equal(P.sourcePlanning('jira', raw, ['sprint']).has(issue.key), false);
+  issue.jiraHistoryUnavailable = true;
+  assert.equal(read().has(issue.key), false);
+  issue.jiraHistoryUnavailable = false;
+  issue.fields.security = { id: '8' };
+  assert.equal(read().has(issue.key), false);
+});
+
+test('Jira List Sync resolves name-only closed sprint history only when the name is unique', () => {
+  const raw = { names: { customfield_1: 'Sprint' }, jiraProjectSprints: [
+    { id: 21, name: 'Unique', state: 'closed' },
+    { id: 22, name: 'Repeated', state: 'closed' },
+    { id: 23, name: 'Repeated', state: 'active' },
+    { id: 24, name: 'Sprint, comma', state: 'closed' },
+    { id: 25, name: 'Explicit ID only', state: 'closed' },
+  ], issues: [{ key: 'PLAN-1', fields: { security: null }, changelog: { histories: [
+    { created: '2028-01-03T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1',
+      fromString: 'Unique', toString: 'Repeated' }] },
+    { created: '2028-01-04T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1',
+      fromString: 'Sprint, comma', to: '999', toString: 'Explicit ID only' }] },
+  ] } }] };
+  const planning = P.sourcePlanning('jira', raw, ['sprint'], { includeJiraHistory: true }).get('PLAN-1');
+  assert.deepEqual(planning.pastSprints.map(sprint => sprint.recordId), ['21']);
+  assert.equal(planning.sprint, undefined);
+});
+
+test('project catalogs refresh names only when the linked release still has its baseline name', () => {
+  const origin = 'https://jira.example.test';
+  const plan = (name, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'jira', origin, existing: { releases },
+    records: P.sourceProjectPlanning('jira', { jiraProjectVersions: [{ id: '60', name }] }, ['releases']),
+  });
+  const [{ document }] = plan('Original').create;
+  assert.ok(document.provenance.syncCatalogNameHash);
+  const rename = plan('Remote rename', [document]).releaseMetadataUpdates[0];
+  assert.equal(rename.rename, 'Remote rename');
+  assert.notEqual(rename.metadata.syncCatalogNameHash, document.provenance.syncCatalogNameHash);
+  assert.deepEqual(plan('Remote rename', [{ ...document, name: 'Local edit' }]).releaseMetadataUpdates, []);
+  const { syncCatalogNameHash, ...legacyProvenance } = document.provenance;
+  const legacy = { ...document, provenance: legacyProvenance };
+  assert.deepEqual(plan('Remote rename', [legacy]).releaseMetadataUpdates, []);
+  const [seed] = plan('Original', [legacy]).releaseMetadataUpdates;
+  assert.equal(seed.rename, undefined);
+  assert.equal(seed.metadata.syncCatalogNameHash, syncCatalogNameHash);
+});
+
+test('catalog release descriptions have their own baseline and treat an explicit clear as a change', () => {
+  const origin = 'https://openproject.example.test';
+  const remote = { id: 8, name: 'Release', description: { raw: 'Original notes' } };
+  const plan = (version, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin, existing: { releases },
+    records: P.sourceProjectPlanning('openproject', { openProjectPlanningCatalog: { versions: [version] } }, ['releases']),
+  });
+  const [{ document }] = plan(remote).create;
+  assert.ok(document.provenance.syncCatalogNotesHash);
+  assert.deepEqual(plan({ id: 8, name: 'Release' }, [document]).releaseMetadataUpdates, []);
+  const [cleared] = plan({ ...remote, description: { raw: '' } }, [document]).releaseMetadataUpdates;
+  assert.equal(cleared.notes, '');
+  assert.equal(cleared.previousNotes, 'Original notes');
+  const local = { ...document, name: 'Local name', notes: 'Local notes' };
+  const competing = { ...remote, description: { raw: 'Remote edit' } };
+  assert.deepEqual(plan(competing, [local]).releaseMetadataUpdates, []);
+  assert.deepEqual(P.planCatalogReleaseEdit(local, competing, 'openproject', origin), {
+    before: { name: 'Release' }, fields: { name: 'Local name' },
+  });
+});
+
+test('OpenProject List Sync creates and refreshes linked version metadata independently of release state', () => {
+  const origin = 'https://openproject.example.test';
+  const version = { id: 8, name: 'Release', status: 'locked', sharing: 'tree' };
+  const plan = (source, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin, existing: { releases },
+    records: P.sourceProjectPlanning('openproject', {
+      openProjectPlanningCatalog: { versions: [source] },
+    }, ['releases']),
+  });
+  const [{ document }] = plan(version).create;
+  assert.equal(document.state, 'planned');
+  assert.equal(document.provenance.openProjectVersionLocked, true);
+  assert.equal(document.provenance.openProjectVersionSharing, 'tree');
+
+  const existing = { ...document, state: 'released' };
+  const openVersion = { ...version, status: 'open', sharing: 'none' };
+  const refresh = plan(openVersion, [existing]);
+  const metadata = { openProjectVersionLocked: false, openProjectVersionSharing: 'none' };
+  assert.deepEqual(refresh.releaseMetadataUpdates, [{
+    _id: document._id, name: document.name, provenance: document.provenance, metadata,
+  }]);
+  assert.equal(refresh.resolved.get('release:8').state, 'released');
+  assert.deepEqual(plan({ id: 8, name: 'Release' }, [existing]).releaseMetadataUpdates, []);
+  assert.deepEqual(plan(openVersion, [{ ...existing, provenance: { ...existing.provenance, projectId: 'other' } }])
+    .releaseMetadataUpdates, []);
+  assert.deepEqual(plan(openVersion, [{ ...existing, provenance: { ...existing.provenance, ...metadata } }])
+    .releaseMetadataUpdates, []);
+});
+
+test('OpenProject release dates merge independently and reject a reversed range', () => {
+  const origin = 'https://openproject.example.test';
+  const version = { id: 8, name: 'Release', startDate: '2028-02-01', endDate: '2028-03-01' };
+  const plan = (version, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin, existing: { releases },
+    records: P.sourceProjectPlanning('openproject', { openProjectPlanningCatalog: { versions: [version] } }, ['releases']),
+  });
+  const [{ document }] = plan(version).create;
+  assert.equal(document.plannedStart.toISOString(), '2028-02-01T00:00:00.000Z');
+  assert.ok(document.provenance.syncCatalogStartHash);
+  assert.ok(document.provenance.syncCatalogEndHash);
+  const local = { ...document, plannedStart: new Date('2028-02-20') };
+  assert.deepEqual(plan({ ...version, endDate: '2028-02-15' }, [local]).releaseMetadataUpdates, []);
+  const [clear] = plan({ ...version, endDate: null }, [local]).releaseMetadataUpdates;
+  assert.deepEqual(clear.dates, { plannedEnd: null });
+  assert.deepEqual(clear.previousDates, { plannedStart: local.plannedStart, plannedEnd: document.plannedEnd });
+  assert.deepEqual(plan({ ...version, endDate: undefined }, [document]).releaseMetadataUpdates, []);
+  assert.deepEqual(plan({ ...version, endDate: '2028-02-31' }, [document]).releaseMetadataUpdates, []);
+  assert.deepEqual(P.planCatalogReleaseEdit({ ...document, plannedEnd: null }, version, 'openproject', origin), {
+    before: { plannedEnd: '2028-03-01' }, fields: { plannedEnd: null },
+  });
+  assert.equal(P.planCatalogReleaseEdit(local, { ...version, endDate: '2028-02-15' }, 'openproject', origin), undefined);
+  assert.equal(P.planCatalogReleaseEdit({ ...document, plannedEnd: new Date('2028-03-02T09:00:00Z') },
+    version, 'openproject', origin), undefined);
+});
+
+test('Jira release dates accept epoch values and explicit unset flags', () => {
+  const origin = 'https://jira.example.test';
+  const version = { id: '60', name: 'Release', startDateSet: false, releaseDate: Date.parse('2028-03-01T09:00:00Z') };
+  const plan = (version, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'jira', origin, existing: { releases },
+    records: P.sourceProjectPlanning('jira', { jiraProjectVersions: [version] }, ['releases']),
+  });
+  const [{ document }] = plan(version).create;
+  assert.equal(document.plannedEnd.toISOString(), '2028-03-01T00:00:00.000Z');
+  assert.deepEqual(P.planCatalogReleaseEdit({ ...document, plannedStart: new Date('2028-02-20') },
+    version, 'jira', origin), { before: { plannedStart: null }, fields: { plannedStart: '2028-02-20' } });
+  assert.deepEqual(P.planCatalogReleaseEdit({ ...document, plannedEnd: null }, version, 'jira', origin), {
+    before: { plannedEnd: '2028-03-01' }, fields: { plannedEnd: null },
+  });
+  assert.equal(P.planCatalogReleaseEdit({ ...document, plannedEnd: null },
+    { ...version, releaseDate: '2028-03-02' }, 'jira', origin), undefined);
+  const [clear] = plan({ ...version, releaseDate: undefined, releaseDateSet: false }, [document]).releaseMetadataUpdates;
+  assert.deepEqual(clear.dates, { plannedEnd: null });
+});
+
+test('catalog release state syncs explicit transitions and preserves unsupported states', () => {
+  for (const [system, catalogue, planned, released, unsupported] of [
+    ['jira', version => ({ jiraProjectVersions: [version] }), { released: false }, { released: true }, {}],
+    ['openproject', version => ({ openProjectPlanningCatalog: { versions: [version] } }),
+      { status: 'open' }, { status: 'closed' }, { status: 'finished' }],
+  ]) {
+    const origin = 'https://planning.example.test';
+    const version = { id: 8, name: 'Release' };
+    const plan = (state, releases = []) => P.resolvePlanningRecords({
+      boardId: 'board', system, origin, existing: { releases },
+      records: P.sourceProjectPlanning(system, catalogue({ ...version, ...state }), ['releases']),
+    });
+    const [{ document }] = plan(planned).create;
+    assert.ok(document.provenance.syncCatalogStateHash);
+    const [closed] = plan(released, [document]).releaseMetadataUpdates;
+    assert.equal(closed.state, 'released');
+    assert.equal(closed.previousState, 'planned');
+    assert.deepEqual(plan(unsupported, [document]).releaseMetadataUpdates, []);
+    const releasedLocally = { ...document, state: 'released' };
+    assert.deepEqual(P.planCatalogReleaseEdit(releasedLocally, { ...version, ...planned }, system, origin), {
+      before: { state: 'planned' }, fields: { state: 'released' },
+    });
+    assert.equal(P.planCatalogReleaseEdit(releasedLocally, { ...version, ...unsupported }, system, origin), undefined);
+    const cancelled = { ...document, state: 'cancelled' };
+    assert.deepEqual(plan(released, [cancelled]).releaseMetadataUpdates, []);
+    assert.equal(P.planCatalogReleaseEdit(cancelled, { ...version, ...planned }, system, origin), undefined);
+    const { syncCatalogStateHash, ...legacyProvenance } = document.provenance;
+    assert.deepEqual(plan(released, [{ ...document, provenance: legacyProvenance }]).releaseMetadataUpdates, []);
+    assert.equal(plan(planned, [{ ...document, provenance: legacyProvenance }])
+      .releaseMetadataUpdates[0].metadata.syncCatalogStateHash, syncCatalogStateHash);
+  }
+});
+
+test('provider catalog edits retain their original baseline until the provider confirms them', () => {
+  const { editReleaseCatalog, normalizeScrumRecord } = require('../models/lib/scrum');
+  const origin = 'https://openproject.example.test';
+  const version = { id: 8, name: 'Release', status: 'open', sharing: 'tree' };
+  const plan = (version, releases = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin, existing: { releases },
+    records: P.sourceProjectPlanning('openproject', { openProjectPlanningCatalog: { versions: [version] } }, ['releases']),
+  });
+  const [{ document }] = plan(version).create;
+  const edits = { openProjectVersionLocked: true, openProjectVersionSharing: 'none' };
+  const provenance = editReleaseCatalog(document.provenance, document.state, edits);
+  const local = { ...document, ...normalizeScrumRecord('release', { provenance }) };
+  assert.equal(provenance.openProjectVersionSharing, 'tree');
+  assert.deepEqual(P.planCatalogReleaseEdit(local, version, 'openproject', origin), {
+    before: { openProjectVersionLocked: false, openProjectVersionSharing: 'tree' }, fields: edits,
+  });
+  const closed = { ...version, status: 'closed', sharing: 'hierarchy' };
+  assert.equal(P.planCatalogReleaseEdit(local, closed, 'openproject', origin), undefined);
+  const [competing] = plan(closed, [local]).releaseMetadataUpdates;
+  assert.equal(competing.metadata.openProjectVersionSharing, 'hierarchy');
+  assert.equal(competing.metadata.syncCatalogEdits, undefined);
+  assert.deepEqual(editReleaseCatalog({ ...provenance, ...competing.metadata }, 'planned', edits).syncCatalogEdits,
+    provenance.syncCatalogEdits);
+  const [confirmed] = plan({ ...version, status: 'locked', sharing: 'none' }, [local]).releaseMetadataUpdates;
+  assert.deepEqual(confirmed.metadata.syncCatalogEdits, {});
+  assert.throws(() => editReleaseCatalog(provenance, 'planned', { jiraArchived: true }), /Unsupported field/);
+  assert.throws(() => editReleaseCatalog(document.provenance, 'released', { openProjectVersionLocked: true }), /planned releases/);
 });

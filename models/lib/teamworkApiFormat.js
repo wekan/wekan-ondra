@@ -1,5 +1,6 @@
 import issueDates from './listSyncIssueDueDates.js';
 import emailToCard from './emailToCard.js';
+import { ESTIMATE_FIELD, TEAMWORK_PRIORITY } from './teamworkFormat.js';
 
 const { isCalendarDate } = issueDates;
 const { htmlToText } = emailToCard;
@@ -22,7 +23,7 @@ function calendarFields(value, importer, sync) {
   return date && isCalendarDate(date) ? { [importer]: date, [sync]: date } : {};
 }
 
-export function parseTeamworkApi(document) {
+export function parseTeamworkApi(document, fields) {
   const projectId = teamworkId(document?.project?.id);
   if (!projectId || typeof document.project.name !== 'string' || !Array.isArray(document.tasks) ||
       !Array.isArray(document.tasklists)) throw new Error('Invalid Teamwork project.');
@@ -37,6 +38,10 @@ export function parseTeamworkApi(document) {
   const names = new Map();
   for (const name of lists.values()) names.set(name, (names.get(name) || 0) + 1);
   const titleOf = id => names.get(lists.get(id)) > 1 ? lists.get(id) + ' (' + id + ')' : lists.get(id);
+  const includeCustomFields = !fields?.length || fields.includes('custom-fields');
+  const includeLabels = !fields?.length || fields.includes('labels');
+  const includePeople = !fields?.length || fields.includes('people');
+  const unsupported = [];
   const seen = new Set();
   const tasks = document.tasks.map(task => {
     const id = teamworkId(task?.id);
@@ -51,9 +56,41 @@ export function parseTeamworkApi(document) {
       ? htmlToText(task.description).replace(/[\\\x60*_[\]~<>]/g, '\\$&') : undefined;
     const parent = teamworkId(task.parentTaskId);
     const topLevel = [null, 0, '0'].includes(task.parentTaskId);
+    const customFields = {};
+    if (includeCustomFields) {
+      const priority = typeof task.priority === 'string' && task.priority.toLowerCase();
+      if (TEAMWORK_PRIORITY.includes(priority)) {
+        customFields.Priority = priority.charAt(0).toUpperCase() + priority.slice(1);
+      }
+      if (Number.isSafeInteger(task.estimateMinutes) && task.estimateMinutes >= 0) {
+        customFields[ESTIMATE_FIELD] = task.estimateMinutes / 60;
+      }
+    }
+    const refs = includeLabels && (Array.isArray(task.tagIds) ? task.tagIds
+      : Array.isArray(task.tags) ? task.tags.map(tag => tag?.id) : undefined);
+    const names = refs ? refs.map(ref => {
+      const tagId = teamworkId(ref);
+      const name = tagId && document.tags?.[tagId];
+      return typeof name === 'string' && name.trim() || undefined;
+    }) : undefined;
+    const tags = names && [...new Set(names.filter(Boolean))];
+    if (names?.some(name => !name)) {
+      unsupported.push({ path: '/tasks/' + id + '/tags', reason: 'One or more Teamwork tag names are unavailable.' });
+    }
+    const userIds = includePeople && (Array.isArray(task.assigneeUserIds) ? task.assigneeUserIds
+      : Array.isArray(task.assigneeUsers) ? task.assigneeUsers.map(person => person?.id) : []);
+    const assignees = [...new Set((userIds || []).map(teamworkId).filter(Boolean))];
+    const assigneeNames = Object.fromEntries(assignees.flatMap(userId => {
+      const name = document.people?.[userId];
+      return typeof name === 'string' && name.trim() ? [['teamwork-user:' + userId, name]] : [];
+    }));
     return {
       externalId: id, ref: id, title: task.name, column_name: titleOf(listId),
       ...(description !== undefined ? { description } : {}),
+      ...(assignees.length ? { assignees: assignees.map(userId => 'teamwork-user:' + userId), assigneeNames } : {}),
+      ...(Object.keys(customFields).length ? { custom_fields: customFields } : {}),
+      ...(tags?.length ? { tags } : {}),
+      ...(names && names.every(Boolean) ? { teamworkLabels: tags } : {}),
       ...calendarFields(task.startDate, 'date_started', 'startDate'),
       ...calendarFields(task.dueDate, 'date_due', 'dueDate'),
       ...(complete !== undefined ? { due_complete: complete, dueComplete: complete } : {}),
@@ -61,5 +98,5 @@ export function parseTeamworkApi(document) {
     };
   });
   return { board: { name: document.project.name },
-    columns: [...lists.keys()].map(id => ({ title: titleOf(id) })), tasks };
+    columns: [...lists.keys()].map(id => ({ title: titleOf(id) })), tasks, unsupported };
 }

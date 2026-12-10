@@ -1,4 +1,4 @@
-# FerretDB v1 — the five backends
+# FerretDB v1 backends
 
 FerretDB speaks the MongoDB wire protocol and stores the data in something else.
 WeKan uses the [wekan/FerretDB](https://github.com/wekan/FerretDB) fork of
@@ -14,67 +14,84 @@ is not optional.
 
 ## Which one to use
 
-| Backend | Compose file | Status |
+| Database | Versions that passed | FerretDB handler |
 | --- | --- | --- |
-| SQLite (embedded) | [docker-compose.yml](https://github.com/wekan/wekan/blob/main/docker-compose.yml) | **Default.** Confirmed working with Meteor 3 |
-| PostgreSQL | [docker-compose-ferretdb-v1-postgresql.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v1-postgresql.yml) | Confirmed working with Meteor 3 ([#6509](https://github.com/wekan/wekan/issues/6509)) |
-| MySQL | [docker-compose-ferretdb-v1-mysql.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v1-mysql.yml) | Experimental |
-| MariaDB | [docker-compose-ferretdb-v1-mariadb.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v1-mariadb.yml) | Experimental |
-| SAP HANA | [docker-compose-ferretdb-v1-sap-hana.yml](https://github.com/wekan/wekan/blob/main/docker-compose-ferretdb-v1-sap-hana.yml) | Experimental |
+| SQLite | 3.54.1 (embedded) | `sqlite` |
+| PostgreSQL | 14, 15, 16, 17, 18, 19.0 | `postgresql` |
+| pgrust | 0.4 beta | `postgresql` |
+| YugabyteDB YSQL | 2025.2.6.0-b111, 2026.1.3.2-b1 | `postgresql` |
+| MySQL | 8.0, 8.4, 9.7.4, 26.10.0 | `mysql` |
+| MariaDB | 10.11, 11.4, 11.8, 12.3.4, 13.1.2 | `mysql` |
+| Percona Server for MySQL | 8.0, 8.4 | `mysql` |
+| TiDB | 7.5.1 | `mysql` |
+| Dolt SQL Server | 2.8.0 | `mysql` |
+| Firebird | 3.0, 4.0, 5.0 | `firebird` |
+| Oracle Database | 21c XE (21.3), 26ai Free | `oracle` |
+| Microsoft SQL Server | 2017, 2019, 2022, 2025 | `sqlserver` |
+| SAP HANA Express | 2.0 SPS 08 (revision 88, image `2.00.088.00.20251110.1`) | `hana-sql` |
+| Turso Database | Go bindings `v0.8.4`, local database file | `turso` |
+| DuckDB | Go driver `v2.20001.0`, local database file | `duckdb` |
+| libSQL Server | `sqld 0.24.33`, official Docker image | `libsql` |
 
-**Experimental** means: complete enough to run, with the range / `$in` pushdowns
-and the OpLog `ts` index in place, but never verified against a live server with
-the integration suite the way SQLite has been. Use those three to try the
-backend, not to bet on it.
+Turso Database, DuckDB and libSQL Server matched SQLite in all 115
+functional cases. The Turso Cloud handler passed a local HTTPS and bearer
+token test against libSQL Server. Running against the hosted service
+requires a disposable cloud database and a valid token.
+
+The [supported database matrix](../../Supported.md) describes the live checks
+and test scope. SQLite is the default. SQLite and vanilla PostgreSQL have also
+been exercised with a real Meteor 3 client. The other backends are experimental.
+SAP HANA Express uses the `hana-sql` handler and has an opt-in test target.
+Existing SAP HANA Document Store deployments use `hana` with their original data.
 
 ## Starting one
 
-Every compose file says at its top how to start it. The default needs no `-f`:
+The unified Compose file documents its database presets. Start with embedded SQLite:
 
 ```sh
 docker compose up -d
 ```
 
-Any other backend names its file:
+Select another backend from the unified Compose file using its preset:
 
 ```sh
-docker compose -f docker-compose-ferretdb-v1-postgresql.yml up -d
-docker compose -f docker-compose-ferretdb-v1-postgresql.yml logs -f
-docker compose -f docker-compose-ferretdb-v1-postgresql.yml down
+bash releases/docker-compose-backend.sh postgresql up -d
+bash releases/docker-compose-backend.sh postgresql logs -f
+bash releases/docker-compose-backend.sh postgresql down
 ```
 
 `./build.sh` → *Docker* offers the same list, and so does `build.bat` on Windows.
+For a new SAP HANA Express deployment, select the SQL handler explicitly:
 
-The files differ **only** in the database: the same WeKan image and the same
-settings, with the same comments explaining them, so a setting learned from one
-of them is the same setting in all of them. That is checked by
-`tests/dockerComposeBackends.test.cjs`, which compares each file's WeKan service
-against the default one line for line.
+```sh
+FERRETDB_HANDLER=hana-sql bash releases/docker-compose-backend.sh sap-hana up -d
+```
 
-## How the binary gets there
+Use a full binary with `hana-sql`. The bundled server reads the master
+password from `hana-config/password.json` in the Compose directory. Set
+`HANA_PASSWORD` to match that password, or set `FERRETDB_HANA_SQL_URL` for
+an external server. The preset's default handler is `hana` for existing
+Document Store deployments.
 
-The compose files do not use a FerretDB image: a small Debian container downloads
-the binary for its own architecture from the newest
-[wekan/FerretDB release](https://github.com/wekan/FerretDB/releases), caches it on
-the volume and runs it. Pin a version with `FERRETDB_RELEASE=download/v1.24.2`.
+The [unified Compose file](../../../../docker-compose.yml) uses the same WeKan
+service across database profiles. A small Debian container downloads and
+verifies the FerretDB binary for its architecture from the newest
+[wekan/FerretDB release](https://github.com/wekan/FerretDB/releases), then caches
+it on the volume. Set `FERRETDB_RELEASE` to pin a specific release.
 
 Every platform has **two** binaries on a wekan/FerretDB release, each with its
 own `.sha256sum`:
 
 | Asset | Handlers | Used by |
 | --- | --- | --- |
-| `ferretdb-sqlite-<arch>` | SQLite only (`-tags ferretdb_no_postgresql,ferretdb_no_mysql`, no `ferretdb_hana`) - about 5 MB smaller | every WeKan bundle, Docker image, snap, AppImage, Flatpak, BSD, macOS and Windows build, the Sandstorm `.spk`, and the default `docker-compose.yml` |
-| `ferretdb-<arch>` | SQLite, PostgreSQL, MySQL/MariaDB, SAP HANA | the PostgreSQL, MySQL, MariaDB and SAP HANA compose files |
+| `ferretdb-sqlite-<arch>` | SQLite only | Installations that only need embedded SQLite |
+| `ferretdb-<arch>` | Portable handlers, including both remote libSQL handlers | Default Compose binary and external profiles |
+| `ferretdb-turso`, `ferretdb-duckdb` | Portable handlers plus the selected embedded engine | Optional local builds |
 
-WeKan never builds FerretDB in a release workflow. Every download goes through
-[`releases/ferretdb-asset.sh`](../../../../releases/ferretdb-asset.sh), which takes
-`ferretdb-sqlite-<arch>` from the newest release that has it and, until one
-does, the full `ferretdb-<arch>` of the newest release - which has the SQLite
-handler too - and says in the log which one it took. It verifies the download
-against its `.sha256sum` and hands the tag, URL and checksum to the provenance
-table. `FERRETDB_VARIANT=full` makes it take the full binary instead. The
-default `docker-compose.yml` does the same with `FERRETDB_BINARY` (default
-`ferretdb-sqlite`; set `FERRETDB_BINARY=ferretdb` for the full one).
+WeKan release workflows download a checksum-verified asset using
+[`releases/ferretdb-asset.sh`](../../../../releases/ferretdb-asset.sh).
+Set `FERRETDB_VARIANT=full` for the full asset in those workflows. For a
+SQLite-only Compose installation, set `FERRETDB_BINARY=ferretdb-sqlite`.
 
 The same two binaries are published as images, `ferretdb-sqlite` and
 `ferretdb`, on GHCR (`ghcr.io/wekan/...`), Docker Hub (`wekanteam/...`) and

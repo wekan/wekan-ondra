@@ -1,7 +1,12 @@
 const OPENPROJECT_LABEL_PREFIX = 'OpenProject label: ';
 const OPENPROJECT_OBSERVED_VERSION_PREFIX = 'observed-in:';
+const OPENPROJECT_CHOICE_TYPES_BY_RESOURCE = {
+  users: 'User', groups: 'User', placeholder_users: 'User', principals: 'User',
+  versions: 'Version', custom_field_items: 'CustomField::Hierarchy::Item', custom_options: 'CustomOption',
+};
 
 const OPENPROJECT_LABEL_COLLECTIONS = [
+  { remote: 'targetVersions', field: 'openProjectTargetVersionLabels', prefix: 'version:' },
   { remote: 'observedInVersions', field: 'observedVersionLabels', prefix: OPENPROJECT_OBSERVED_VERSION_PREFIX },
   { remote: 'projectPhase', single: true, field: 'openProjectPhaseLabels', prefix: 'OpenProject phase: ' },
   { remote: 'priority', single: true, field: 'openProjectPriorityLabels', prefix: 'priority:' },
@@ -91,4 +96,16 @@ function isOpenProjectCategoryCollection(path, projectId) {
     path === `/api/v3/workspaces/${projectId}/categories`));
 }
 
-module.exports = { openProjectPlanningAssignmentId, openProjectPlanningLinkId, openProjectIdsByTitle, openProjectTitleKey, OPENPROJECT_LABEL_COLLECTIONS, OPENPROJECT_LABEL_PREFIX, OPENPROJECT_OBSERVED_VERSION_PREFIX, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectChoicePath, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_WEIGHT_PATTERN, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText };
+function validOpenProjectVersionSharing(value) {
+  return ['none', 'descendants', 'hierarchy', 'tree', 'system'].includes(value);
+}
+
+function openProjectVersionMetadata(version) {
+  const { status, sharing } = version || {};
+  return {
+    ...(['open', 'locked', 'closed'].includes(status) ? { openProjectVersionLocked: status === 'locked' } : {}),
+    ...(validOpenProjectVersionSharing(sharing) ? { openProjectVersionSharing: sharing } : {}),
+  };
+}
+
+module.exports = { OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, validOpenProjectVersionSharing, openProjectVersionMetadata, openProjectPlanningAssignmentId, openProjectPlanningLinkId, openProjectIdsByTitle, openProjectTitleKey, OPENPROJECT_LABEL_COLLECTIONS, OPENPROJECT_LABEL_PREFIX, OPENPROJECT_OBSERVED_VERSION_PREFIX, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectChoicePath, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_WEIGHT_PATTERN, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText };

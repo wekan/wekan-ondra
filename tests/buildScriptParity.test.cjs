@@ -258,6 +258,12 @@ test('every script in releases/ is reachable from BOTH menus', () => {
     // "install a target-CPU Node.js into the container we are inside" would be
     // an entry that cannot work.
     'check-arch-binaries.sh': 'release-workflow preflight: called per build job',
+    'add-standalone-launcher.sh': 'stages target Caddy and settings into a built bundle',
+    'windows/add-launcher.sh': 'stages WinSW and the target launcher into a built bundle',
+    'mac/app-entry.sh': 'Platypus executes this from the installed app',
+    'server-launch-settings.cjs': 'standalone bundles invoke the settings server',
+    'standalone-service.cjs': 'the standalone launcher calls the platform service adapter',
+    'standalone-updates.cjs': 'the standalone launcher calls the verified updater',
     'embed-verified-node.sh': 'release-workflow: called per native build job to '
       + 'download+verify the bundled Node.js from the wekan/node fork',
     'install-node-for-arch.sh': 'release-workflow: runs inside the build container',
@@ -854,7 +860,8 @@ test('EVERYTHING bounds FerretDB compilation and skips the redundant dependency 
   assert.ok(/WEKAN_FERRETDB_GOFLAGS/.test(flow) && /WEKAN_FERRETDB_GOMEMLIMIT/.test(flow));
   assert.strictEqual((flow.match(/GOFLAGS="\$FERRET_GOFLAGS" GOMEMLIMIT="\$FERRET_GOMEMLIMIT"/g) || []).length, 2);
   const conformance = read('releases/db-conformance.sh');
-  assert.ok(/\.\/build\.sh build/.test(conformance));
+  assert.match(conformance, /^build_action=build$/m);
+  assert.match(conformance, /\.\/build\.sh "\$build_action"/);
   assert.ok(!/\.\/build\.sh deps/.test(conformance));
 });
 // Behaviour, not only menu entries: a .bat label that exists but does less than

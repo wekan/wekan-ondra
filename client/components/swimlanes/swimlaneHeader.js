@@ -6,6 +6,10 @@ import { ReactiveCache } from '/imports/reactiveCache';
 import { SWIMLANE_COLORS } from '/models/metadata/colors';
 import { isHexColor, toHex } from '/models/lib/contrastColor';
 import Swimlanes from '/models/swimlanes';
+import Cards from '/models/cards';
+import { ReactiveVar } from 'meteor/reactive-var';
+import { listCan } from '/models/lib/listPermissions';
+const { linkedSyncSource } = require('/models/lib/listSyncSourceIdentity');
 import { Utils } from '/client/lib/utils';
 const { calculateIndexData } = Utils;
 
@@ -63,6 +67,17 @@ Template.editSwimlaneTitleForm.helpers({
 });
 
 Template.swimlaneActionPopup.events({
+  'click .js-swimlane-sync-settings'(event) {
+    Popup.open('scopedSyncSettings', { titleKey: 'settings' })(event, {
+      dataContextIfCurrentDataIsUndefined: { type: 'swimlane', id: this._id },
+    });
+  },
+  'click .js-swimlane-sync-history'(event) {
+    Popup.open('scopedSyncHistory', { titleKey: 'sync-report-button' })(event, {
+      dataContextIfCurrentDataIsUndefined: { type: 'swimlane', id: this._id },
+    });
+  },
+  'click .js-preview-swimlane-sync': Popup.open('swimlaneSyncPreview', { titleKey: 'sync-preview-heading' }),
   'click .js-swimlane-history'(event) {
     Popup.open('history', { titleKey: 'history' })(event, {
       dataContextIfCurrentDataIsUndefined: { scope: 'swimlane', scopeId: this._id },
@@ -102,7 +117,67 @@ Template.swimlaneActionPopup.events({
   },
 });
 
+Template.swimlaneSyncPreviewPopup.onCreated(function () {
+  const swimlane = Template.currentData();
+  this.result = new ReactiveVar(null);
+  this.busy = new ReactiveVar(false);
+  Meteor.callAsync('previewSwimlaneListSync', swimlane._id).then(
+    lists => { if (!this.view.isDestroyed) this.result.set({ lists }); },
+    error => { if (!this.view.isDestroyed) this.result.set({ error: error.reason || error.message }); },
+  );
+});
+
+Template.swimlaneSyncPreviewPopup.helpers({
+  result() { return Template.instance().result.get(); },
+  busy() { return Template.instance().busy.get(); },
+  canApply() {
+    const lists = this.lists || [];
+    return !this.applied && lists.every(list => list.canApply && !list.error && !list.preview?.blocked) &&
+      lists.some(list => list.preview?.total || list.writeBack);
+  },
+  actionLabel() { return `sync-preview-${this.action}`; },
+});
+
+Template.swimlaneSyncPreviewPopup.events({
+  async 'click .js-apply-swimlane-sync'(event, tpl) {
+    if (tpl.busy.get()) return;
+    tpl.busy.set(true);
+    try {
+      const lists = await Meteor.callAsync('syncSwimlaneNow', tpl.data._id);
+      if (!tpl.view.isDestroyed) tpl.result.set({ lists, applied: true });
+    } catch (error) {
+      if (!tpl.view.isDestroyed) tpl.result.set({ error: error.reason || error.message });
+    } finally {
+      if (!tpl.view.isDestroyed) tpl.busy.set(false);
+    }
+  },
+});
+
+const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
+
 Template.swimlaneActionPopup.helpers({
+  canShowSwimlaneSyncHistory() {
+    const swimlane = Template.currentData();
+    const board = ReactiveCache.getBoard(swimlane.boardId);
+    const user = ReactiveCache.getCurrentUser();
+    return Boolean(board && user && !user.isReadAssignedOnly() && Utils.currentUserCan('write', board));
+  },
+  canPreviewSwimlaneSync() {
+    const swimlane = Template.currentData();
+    const board = ReactiveCache.getBoard(swimlane.boardId);
+    const user = ReactiveCache.getCurrentUser();
+    if (swimlane.archived || !user || user.isReadAssignedOnly() || !Utils.currentUserCan('write', board)) return false;
+    return Cards.find({ swimlaneId: swimlane._id, deletedAt: null, syncExternalId: { $exists: true },
+      $or: [{ archived: { $ne: true } }, { syncSourceType: 'todoistapi', syncTodoistOccurrence: { $exists: true } }] }).fetch().some(card => {
+      const list = ReactiveCache.getList(card.listId);
+      return list && !list.archived && (!card.archived || pendingTodoistOccurrence(card, list.syncSource)) && linkedSyncSource(card.syncSourceKey, card.syncSourceType) &&
+        listCan(board, list, user._id, 'write');
+    }) || ReactiveCache.getLists({
+      boardId: swimlane.boardId, archived: false, 'syncSource.type': 'todoistapi',
+      'syncSource.writeBack': true, 'syncSource.todoistStateSince': { $exists: true },
+      $or: [{ swimlaneId: swimlane._id }, { swimlaneId: '' }, { swimlaneId: { $exists: false } }],
+    }).some(list => listCan(board, list, user._id, 'write'));
+  },
   isCommentOnly() {
     return ReactiveCache.getCurrentUser().isCommentOnly();
   },

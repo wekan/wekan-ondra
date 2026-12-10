@@ -146,12 +146,14 @@ test('durable OpenProject plans validate points, work estimates, progress and ba
     remainingEstimate: null, remainingEstimateMapping: JSON.stringify(['remaining', 'remainingTime', 'hours']),
     progress: 50, progressMapping: JSON.stringify(['progress', 'percentageDone', 'percent']),
     position: 137, positionMapping: JSON.stringify(['rank', 'position', 'rank']),
+    lockVersion: 0, lockVersionMapping: JSON.stringify(['revision', 'lockVersion', 'integer']),
   };
   assert.doesNotThrow(() => validateStep(s));
   for (const mutate of [
     after => { after.syncSourceType = 'jira'; },
     after => { after.syncLastSource.progress = 101; },
     after => { after.syncLastSource.position = 2.5; },
+    after => { after.syncLastSource.lockVersion = 2.5; },
     after => { after.syncLastSource.estimate = 0.5; },
     after => { after.syncLastSource.progressMapping = JSON.stringify(['progress', 'percentageDone', 'hours']); },
     after => { after.syncLastSource.remainingEstimateMapping = JSON.stringify(['hours', 'remainingTime', 'hours']); },
@@ -167,7 +169,17 @@ test('durable OpenProject Sync accepts mapped text and retains its duration iden
   const { syncTimeMappings, syncTimeBaseline, syncValueChanges } = require('../models/lib/listSyncTimeEstimates');
   const values = {
     createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-02T10:00:00Z',
+    originUrl: 'https://issues.example.test/browse/DEMO-41',
     displayId: 'DEMO-41', duration: 'PT48H', assignee: '/api/v3/users/1', responsible: '/api/v3/users/2',
+    ancestors: '[{"href":"/api/v3/work_packages/9","title":"Parent"}]', children: '[]',
+    allocatedPrincipals: '[{"href":"/api/v3/users/9"}]',
+    customActions: '[{"href":"/api/v3/custom_actions/2"}]',
+    self: '/api/v3/work_packages/41',
+    markdown: '/work_packages/41.md',
+    revisions: '/api/v3/work_packages/41/revisions',
+    revisionRecords: '[]',
+    parentDisplayId: 'DEMO-9',
+    schema: '/api/v3/work_packages/schemas/11-2',
   };
   for (const [field, { name }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
     const fieldId = 'local-text';

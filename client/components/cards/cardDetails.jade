@@ -1329,6 +1329,21 @@ template(name="cardDetailsActionsPopup")
         a.js-card-history
           i.fa.fa-history
           |  {{_ 'history'}}
+      if canPreviewCardSync
+        li
+          a.js-preview-card-sync
+            i.fa.fa-refresh
+            | {{_ 'sync-preview-heading'}}
+        if canEditCardSyncSettings
+          li
+            a.js-card-sync-settings
+              i.fa.fa-cog
+              | {{_ 'list-sync-menu'}} · {{_ 'settings'}}
+      if canShowCardSyncHistory
+        li
+          a.js-card-sync-history
+            i.fa.fa-history
+            | {{_ 'sync-report-button'}}
     //- #1173: "Export" and "Import", as every other menu has them. Import
       writes, so it is asked for with the same permission question the popup
       itself asks.
@@ -1975,3 +1990,48 @@ template(name="openProjectTimeEntryRows")
           span.time-entry-who {{entry.author}}
         if entry.note
           span.time-entry-note {{entry.note}}
+
+
+template(name="cardSyncPreviewPopup")
+  with result
+    if error
+      p(role="alert")= error
+    else if success
+      p(role="status") {{_ 'list-sync-now-success'}}
+    else
+      if preview.blocked
+        p {{_ 'sync-preview-blocked'}}
+        ul
+          each conflicts
+            if archive
+              li {{_ 'sync-conflict-archive'}}
+            else
+              li
+                strong= field
+                if fingerprint
+                  p {{_ 'sync-conflict-local'}}
+                  pre= local
+                  p {{_ 'event-source'}}
+                  pre= incoming
+                  button.js-resolve-card-sync-conflict(type="button" data-choice="local" disabled=busy) {{_ 'sync-conflict-keep-local'}}
+                  button.js-resolve-card-sync-conflict(type="button" data-choice="source" disabled=busy) {{_ 'sync-conflict-use-source'}}
+      else
+        ul
+          each preview.items
+            li
+              strong {{_ actionLabel}}
+              ul
+                each fields
+                  li {{this}}
+          else
+            li {{_ 'no-results'}}
+        if canRunSync
+          if writeBack
+            p.quiet WeKan → {{writeBackProvider}}
+          button.js-apply-card-sync.primary(type="button" disabled=busy)
+            if busy
+              | {{_ 'list-sync-now-pending'}}
+            else
+              | {{_ 'list-sync-now'}}
+  else
+    p(role="status") {{_ 'loading'}}

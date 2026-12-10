@@ -186,16 +186,37 @@ test('OpenProject linked text coverage distinguishes titled links, unavailable t
   assert.equal(row(excluded, path + 'project', 'excluded').count, 2);
 });
 
-test('OpenProject source coverage uses legacy status text only when the status link is absent', () => {
+test('OpenProject source coverage uses local status and type names when their links lack titles', () => {
   const raw = { _embedded: { elements: [
     { id: 1, status: 'Private legacy status' },
     { id: 2, status: 'Private duplicate', _links: { status: { title: 'Private linked status' } } },
+    { id: 3, status: 'Private local status', type: 'Private local type',
+      _links: { status: { href: '/api/v3/statuses/1' }, type: { href: '/api/v3/types/1' } } },
   ] } };
-  const result = report('openproject', raw, ['status'], null, { status: {} });
-  assert.equal(row(result, '/_embedded/elements/*/status', 'converted').count, 1);
+  const result = report('openproject', raw, ['status', 'type'], null, { status: {}, type: {} });
+  assert.equal(row(result, '/_embedded/elements/*/status', 'converted').count, 2);
+  assert.equal(row(result, '/_embedded/elements/*/type', 'converted').count, 1);
   assert.equal(row(result, '/_embedded/elements/*/status', 'fallback').count, 1);
-  assert.equal(row(result, '/_embedded/elements/*/_links/status', 'converted').count, 1);
+  assert.equal(row(result, '/_embedded/elements/*/_links/status', 'converted').count, 2);
   assert.doesNotMatch(JSON.stringify(result), /Private/);
+});
+
+test('OpenProject reports native and exported schema references without exposing their values', () => {
+  const href = '/api/v3/work_packages/schemas/11-2';
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { schema: { href } }, wekanSourceSchema: href },
+    { id: 2, _links: { schema: { href: null } }, wekanSourceSchema: href },
+    { id: 3, wekanSourceSchema: 'https://other.example/schema' },
+    { id: 4, _links: { schema: { href: null } } },
+    { id: 5, _links: { schema: { href: 'https://other.example/schema' } }, wekanSourceSchema: href },
+  ] } };
+  const result = report('openproject', raw, ['schema'], null, { schema: {} });
+  const path = '/_embedded/elements/*/';
+  assert.equal(row(result, path + '_links/schema', 'converted').count, 1);
+  assert.equal(row(result, path + 'wekanSourceSchema', 'converted').count, 1);
+  assert.equal(row(result, path + 'wekanSourceSchema', 'fallback').count, 1);
+  assert.equal(row(result, path + 'wekanSourceSchema', 'unmapped').count, 2);
+  assert.doesNotMatch(JSON.stringify(result), /work_packages|other\.example/);
 });
 
 test('OpenProject planning coverage follows resolved assignments and explicit clears', () => {
@@ -226,4 +247,56 @@ test('Jira history coverage reports unavailable changelogs without source detail
   assert.deepEqual(row(selected, path, 'unmapped'), { path, target: 'jiraHistory', count: 1, reason: 'unmapped' });
   assert.equal(row(selected, path, 'converted').count, 1);
   assert.doesNotMatch(JSON.stringify(selected), /jiraHistoryUnavailable/);
+});
+
+test('Jira coverage counts the component catalog and valid option labels without exposing values', () => {
+  const raw = {
+    issues: [{ fields: {
+      priority: null,
+      components: [{ name: 'Private component' }],
+      fixVersions: [{ name: 'Private release' }],
+      versions: [{ id: '98' }],
+    } }],
+    jiraProjectComponents: new Map([['Private unassigned component', { description: 'Private description' }]]),
+  };
+  const labels = report('jira', raw, ['labels']);
+  for (const field of ['priority', 'components', 'fixVersions']) {
+    assert.equal(row(labels, `/issues/*/fields/${field}`, 'converted').target, 'labels');
+  }
+  assert.equal(row(labels, '/issues/*/fields/versions', 'unmapped').count, 1);
+  assert.deepEqual(row(labels, '/jiraProjectComponents', 'converted'),
+    { path: '/jiraProjectComponents', reason: 'converted', target: 'labels', count: 1 });
+  const releases = report('jira', raw, ['releases']);
+  assert.equal(row(releases, '/issues/*/fields/fixVersions', 'converted').target, 'releases');
+  assert.equal(row(releases, '/jiraProjectComponents', 'excluded').count, 1);
+  assert.doesNotMatch(JSON.stringify(labels), /Private|98/);
+});
+
+test('Jira coverage distinguishes unavailable catalogs and planning records Sync cannot apply', () => {
+  const raw = {
+    issues: [],
+    jiraProjectComponentsUnavailable: true,
+    jiraProjectVersions: [{ id: '52', name: 'Private release' }],
+    jiraProjectSprints: [
+      { id: 21, name: 'Private active', state: 'active' },
+      { id: 22, name: 'Private closed', state: 'closed' },
+    ],
+    jiraProjectSprintsUnavailable: true,
+  };
+  const result = report('jira', raw, ['labels', 'sprint', 'releases']);
+  assert.equal(row(result, '/jiraProjectComponents', 'unmapped').count, 1);
+  assert.equal(row(result, '/jiraProjectVersions', 'converted').count, 1);
+  assert.equal(row(result, '/jiraProjectSprints', 'converted').count, 2);
+  assert.equal(row(result, '/jiraProjectSprints', 'unmapped').count, 1);
+  assert.equal(row(report('jira', raw, ['title']), '/jiraProjectSprints', 'excluded').count, 2);
+  assert.doesNotMatch(JSON.stringify(result), /Private|Unavailable/);
+  const versionsUnavailable = report('jira', { issues: [], jiraProjectVersionsUnavailable: true }, ['releases']);
+  assert.equal(row(versionsUnavailable, '/jiraProjectVersions', 'unmapped').count, 1);
+});
+
+test('repository coverage reports selected assignee mapping without exposing profile data', () => {
+  const issues = [{ number: 7, title: 'Pump', assignees: [{ id: 20, login: 'private-example' }] }];
+  const selected = report('gitea', issues, ['title', 'repositoryPeople']);
+  assert.equal(row(selected, '/*/assignees', 'converted').target, 'repositoryPeople');
+  assert.ok(!JSON.stringify(selected).includes('private-example'));
 });

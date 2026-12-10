@@ -11,7 +11,8 @@ import { FlowRouter } from 'meteor/ostrio:flow-router-extra';
 import { ReactiveVar } from 'meteor/reactive-var';
 import { resolveShowCardLabelText } from '/client/lib/minicardLabelText';
 const { isCardFieldHiddenOnBoard } = require('/models/lib/cardFieldVisibility');
-const { syncSourceKey } = require('/models/lib/listSyncSourceIdentity');
+const { syncSourceKey, linkedSyncSource } = require('/models/lib/listSyncSourceIdentity');
+const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
 import { cardBoardView } from '/client/components/cards/cardAddFields';
 import { hasUnreadComments } from '/models/lib/unreadComments';
 import {
@@ -2056,7 +2057,71 @@ Template.inlinedCardDescription.events({
   },
 });
 
+Template.cardSyncPreviewPopup.onCreated(function () {
+  const card = Template.currentData();
+  this.result = new ReactiveVar(null);
+  this.busy = new ReactiveVar(false);
+  this.loadPreview = async () => {
+    this.result.set(null);
+    try {
+      const result = await Meteor.callAsync('previewCardListSync', card._id);
+      if (!this.view.isDestroyed) this.result.set(result);
+    } catch (error) {
+      if (!this.view.isDestroyed) this.result.set({ error: error.reason || error.message });
+    }
+  };
+  void this.loadPreview();
+});
+
+Template.cardSyncPreviewPopup.helpers({
+  result() { return Template.instance().result.get(); },
+  busy() { return Template.instance().busy.get(); },
+  canRunSync() { return this.canApply && (this.preview?.total || this.writeBack); },
+  actionLabel() { return `sync-preview-${this.action}`; },
+});
+
+Template.cardSyncPreviewPopup.events({
+  async 'click .js-resolve-card-sync-conflict, click .js-apply-card-sync'(event, tpl) {
+    const apply = event.currentTarget.classList.contains('js-apply-card-sync');
+    if (tpl.busy.get() || (!apply && this.cardId !== tpl.data._id)) return;
+    const resolution = { cardId: this.cardId, field: this.field, fingerprint: this.fingerprint,
+      choice: event.currentTarget.dataset.choice };
+    tpl.busy.set(true);
+    try {
+      const result = apply
+        ? await Meteor.callAsync('syncCardNow', tpl.data._id)
+        : await Meteor.callAsync('resolveListSyncConflict', tpl.data.listId, resolution);
+      if (tpl.view.isDestroyed) return;
+      if (apply && result && !result.error && !result.skipped) {
+        tpl.result.set({ success: true });
+      } else if (result?.resolved) await tpl.loadPreview();
+      else tpl.result.set({ error: result?.error || TAPi18n.__('sync-conflict-refresh') });
+    } catch (error) {
+      if (!tpl.view.isDestroyed) tpl.result.set({ error: error.reason || error.message });
+    } finally {
+      if (!tpl.view.isDestroyed) tpl.busy.set(false);
+    }
+  },
+});
+
 Template.cardDetailsActionsPopup.helpers({
+  canShowCardSyncHistory() {
+    const card = this.card || this;
+    const user = ReactiveCache.getCurrentUser();
+    return Boolean(card.syncExternalId && user && !user.isReadAssignedOnly() && Utils.canModifyCard(card));
+  },
+  canEditCardSyncSettings() {
+    return !(this.card || this).archived;
+  },
+  canPreviewCardSync() {
+    const card = this.card || this;
+    const list = card.list?.();
+    const user = ReactiveCache.getCurrentUser();
+    if (!card.syncExternalId || !card.syncSourceKey || (card.archived && !pendingTodoistOccurrence(card, list?.syncSource)) || card.deletedAt ||
+        !list || list.archived ||
+        !user || user.isReadAssignedOnly() || !Utils.canModifyCard(card)) return false;
+    return Boolean(linkedSyncSource(card.syncSourceKey, card.syncSourceType));
+  },
   // #6939: "Reset width" is offered when there is a dragged width to forget.
   hasCardDetailsWidth() {
     return hasCardDetailsWidth();
@@ -2183,6 +2248,21 @@ Template.cardDetailsActionsPopup.events({
   // entries for the two halves put the general one above the particular one and
   // made the menu ask which you wanted before you had seen either.
   // client/components/cards/cardCustomFields.jade
+  'click .js-card-sync-settings'(event) {
+    Popup.open('scopedSyncSettings', { titleKey: 'settings' })(event, {
+      dataContextIfCurrentDataIsUndefined: { type: 'card', id: (this.card || this)._id },
+    });
+  },
+  'click .js-card-sync-history'(event) {
+    Popup.open('scopedSyncHistory', { titleKey: 'sync-report-button' })(event, {
+      dataContextIfCurrentDataIsUndefined: { type: 'card', id: (this.card || this)._id },
+    });
+  },
+  'click .js-preview-card-sync'(event) {
+    Popup.open('cardSyncPreview', { titleKey: 'sync-preview-heading' })(event, {
+      dataContextIfCurrentDataIsUndefined: this.card || this,
+    });
+  },
   'click .js-export-card': Popup.open('exportCard'),
   'click .js-import-card': Popup.open('importCard'),
   'click .js-members': Popup.open('cardMembers'),

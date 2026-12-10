@@ -27,6 +27,32 @@ Each task has its own steps below: importing one board, importing many
 boards at once, exporting one board, exporting all boards at once, and the
 same from a script through the REST API.
 
+### Import a project directly from Teamwork
+
+1. Go to **All Boards → Add Board → Import** and select **Teamwork (API)**.
+2. Enter the HTTPS address of your Teamwork site, without a project path,
+   and an API key that can read the projects you want to import.
+3. List the available projects, select the projects to import, and run the
+   import. WeKan creates a board for each selected project with its Teamwork
+   task lists and cards. Select **Custom Fields** to keep task priority
+   and estimated time. Select **Labels** to import task tags. Select
+   **People** to import individual task assignees as card members using
+   the selected import people mode.
+
+### Sync a project with an existing list
+
+1. Open a list's menu, select **Sync Settings**, then select **Teamwork**.
+2. Enter your Teamwork site address and API key, find the project, and select
+   it. Choose the fields to sync, save, and run **Sync now**. To sync
+   estimated time, select **Estimate** and a numeric field on the board.
+   WeKan stores the estimate in hours. Select **Labels** to mirror the
+   task’s tags while retaining labels added in WeKan.
+3. Select **Subtasks** to import parent links where both tasks are in the sync.
+   Enable write-back to send title, completion, and selected estimate changes
+   from WeKan to the same Teamwork tasks. Enter estimates that correspond to
+   whole minutes. Clearing the numeric field in WeKan has no write-back
+   operation. The API key must have permission to edit the tasks.
+
 ### How to import
 
 1. In Teamwork.com, get the template: open a project, choose **List** or

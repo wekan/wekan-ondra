@@ -64,8 +64,22 @@ async function main() {
     assert.equal(t.parent_ref, parentRef(parsed.tasks), 'the parent link survives');
     assert.deepEqual([t.date_started, t.date_creation, t.owner_username, t.assignees, t.requested_by],
       ['2026-10-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', 'alice', ['bob'], 'carol']);
-    assert.deepEqual(t.custom_fields, { Pressure: 42, Room: 'B12', 'OpenProject source creation time': '2026-09-01T00:00:00.000Z', 'OpenProject work package status': 'Done' });
+    assert.deepEqual(t.custom_fields, { Pressure: 42, Room: 'B12', 'OpenProject author name': 'carol', 'OpenProject source creation time': '2026-09-01T00:00:00.000Z', 'OpenProject work package status': 'Done' });
     assert.deepEqual(t.comments, [{ text: 'Looks good', author: 'bob', date: '2026-09-02T00:00:00.000Z' }]);
+  }
+  {
+    for (const estimate of [0, 5, 2.5, '5']) {
+      const input = { ...collected, items: [{ ...collected.items[0], customFields: { 'Story points': estimate } }] };
+      const output = formatters.openproject(input);
+      const [workPackage] = output._embedded.elements;
+      if (Number.isInteger(estimate)) {
+        assert.equal(workPackage.storyPoints, estimate);
+        assert.equal(parsers.parseOpenProject(output).tasks[0].custom_fields['Story points'], estimate);
+      } else {
+        assert.equal(Object.hasOwn(workPackage, 'storyPoints'), false);
+        assert.equal(workPackage.customField1, estimate);
+      }
+    }
   }
   // GitLab (#2698).
   {
@@ -106,7 +120,9 @@ async function main() {
     const parentKey = exported.issues.find(i => i.fields.summary === 'Parent').key;
     const extras = jiraIssueExtras(issue, { names: exported.names, importedKeys: new Set(exported.issues.map(i => i.key)) });
     assert.equal(extras.parentKey, parentKey);
-    assert.deepEqual(extras.custom_fields, { Pressure: 42, Room: 'B12' });
+    assert.deepEqual(extras.custom_fields, {
+      Pressure: 42, Room: 'B12', 'Jira source creation time': '2026-09-01T00:00:00.000Z', 'Jira source status': 'Done',
+    });
     assert.deepEqual(extras.checklists[0].items, [{ title: 'Check valve', done: true }, { title: 'Test pump', done: false }]);
     assert.deepEqual(extras.comments.map(c => [c.text, c.author, c.date]), [['Looks good', 'bob', '2026-09-02T00:00:00.000Z']]);
     assert.deepEqual([issue.fields.created, issue.fields.assignee.name, issue.fields.reporter.displayName],

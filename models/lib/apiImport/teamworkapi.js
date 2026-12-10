@@ -20,7 +20,7 @@ function readV3(credentials, request) {
   return path => send('/projects/api/v3/' + path);
 }
 
-async function pages(get, path, key, query = {}) {
+async function pages(get, path, key, query = {}, readIncluded) {
   const items = [];
   const ids = new Set();
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -38,6 +38,7 @@ async function pages(get, path, key, query = {}) {
       ids.add(id);
       items.push(row);
     }
+    readIncluded?.(data.included);
     if (!info.hasMore) return items;
   }
   throw new Error('Teamwork result exceeded the page limit.');
@@ -48,7 +49,7 @@ export async function list(credentials, request) {
   return projects.map(project => ({ id: teamworkId(project.id), name: project.name }));
 }
 
-export async function fetch(credentials, id, request) {
+async function fetchProject(credentials, id, request, fields, syncPeople) {
   const projectId = teamworkId(id);
   if (!projectId) throw new Error('Choose a Teamwork project.');
   const get = readV3(credentials, request);
@@ -63,11 +64,60 @@ export async function fetch(credentials, id, request) {
   if (tasklists.some(list => teamworkId(list.projectId ?? list.project?.id) !== projectId)) {
     throw new Error('Teamwork returned a task list outside the selected project.');
   }
+  const includeLabels = !fields?.length || fields.includes('labels');
+  const includePeople = !fields?.length || fields.includes('people');
+  const include = [includeLabels && 'tags', (includePeople || syncPeople) && 'users'].filter(Boolean).join(',');
+  const tags = {};
+  const people = {};
+  const emails = new Map();
   const tasks = await pages(get, prefix + '/tasks.json', 'tasks', {
     includeCompletedTasks: 'true', showCompletedLists: 'true', includeTasksWithoutDueDates: 'true',
-    getSubTasks: 'true', nestSubTasks: 'false', orderBy: 'id',
-  });
-  return { project, tasks, tasklists };
+    getSubTasks: 'true', nestSubTasks: 'false', orderBy: 'id', ...(include ? { include } : {}),
+    ...(includePeople || syncPeople ? { 'fields[users]': syncPeople ? 'id,email' : 'id,firstName,lastName' } : {}),
+  }, include ? included => {
+    for (const [id, tag] of Object.entries(included?.tags || {})) {
+      if (teamworkId(tag?.id) !== id || typeof tag.name !== 'string' || !tag.name.trim()) continue;
+      const name = tag.name.trim();
+      tags[id] = Object.hasOwn(tags, id) && tags[id] !== name ? null : name;
+    }
+    for (const [id, person] of Object.entries(included?.users || {})) {
+      if (teamworkId(person?.id) !== id) continue;
+      if (syncPeople) {
+        const address = typeof person.email === 'string' ? person.email.trim().toLowerCase() : '';
+        if (address) emails.set(id, emails.has(id) && emails.get(id) !== address ? null : address);
+        continue;
+      }
+      const name = [person.firstName, person.lastName].filter(value => typeof value === 'string' && value.trim())
+        .map(value => value.trim()).join(' ');
+      if (name) people[id] = Object.hasOwn(people, id) && people[id] !== name ? null : name;
+    }
+  } : undefined);
+  const memberSnapshots = new Map();
+  if (syncPeople) {
+    for (const task of tasks) {
+      const ids = task.assigneeUserIds ??
+        (Array.isArray(task.assigneeUsers) ? task.assigneeUsers.map(user => user?.id) : undefined);
+      if (!Array.isArray(ids)) continue;
+      const addresses = ids.map(id => emails.get(teamworkId(id)));
+      memberSnapshots.set(teamworkId(task.id), { emails: addresses.filter(Boolean), complete: addresses.every(Boolean) });
+    }
+  }
+  return { project, tasks, tasklists, ...(includeLabels ? { tags } : {}),
+    ...(includePeople && !syncPeople ? { people } : {}), ...(syncPeople ? { memberSnapshots } : {}) };
+}
+
+export function fetch(credentials, id, request, fields) {
+  return fetchProject(credentials, id, request, fields, false);
+}
+
+export function fetchForSync(credentials, id, request, fields) {
+  return fetchProject(credentials, id, request, fields, fields?.includes('teamworkPeople'));
+}
+
+export function teamworkWriteEstimateMinutes(hours) {
+  if (typeof hours !== 'number' || hours < 0) return undefined;
+  const minutes = Math.round(hours * 60);
+  return Number.isSafeInteger(minutes) && minutes / 60 === hours ? minutes : undefined;
 }
 
 export async function updateTask(credentials, projectId, previous, request, changes, assertCurrent) {
@@ -78,11 +128,13 @@ export async function updateTask(credentials, projectId, previous, request, chan
       (previous.projectId !== undefined && teamworkId(previous.projectId) !== project)) {
     throw new Error('Invalid Teamwork task identity.');
   }
-  const { title, dueComplete } = changes;
-  if ((title === undefined && dueComplete === undefined) ||
+  const { title, dueComplete, estimate } = changes;
+  const estimateMinutes = teamworkWriteEstimateMinutes(estimate);
+  if ((title === undefined && dueComplete === undefined && estimate === undefined) ||
       (title !== undefined && (typeof title !== 'string' || !title.trim())) ||
       (dueComplete !== undefined && typeof dueComplete !== 'boolean') ||
-      Object.keys(changes).some(field => !['title', 'dueComplete'].includes(field))) {
+      (estimate !== undefined && estimateMinutes === undefined) ||
+      Object.keys(changes).some(field => !['title', 'dueComplete', 'estimate'].includes(field))) {
     throw new Error('Invalid Teamwork task update.');
   }
   const send = client(credentials, request);
@@ -91,7 +143,10 @@ export async function updateTask(credentials, projectId, previous, request, chan
     (task.projectId === undefined || teamworkId(task.projectId) === project);
   const readTask = async () => (await send(path))?.task;
   let current = await readTask();
+  const sameEstimate = task => Object.hasOwn(previous, 'estimateMinutes') &&
+    task.estimateMinutes === previous.estimateMinutes;
   if (!matches(current) || (title !== undefined && current.name !== previous.name) ||
+      (estimate !== undefined && !sameEstimate(current)) ||
       (dueComplete !== undefined && (teamworkTaskComplete(current) === undefined ||
         teamworkTaskComplete(current) !== teamworkTaskComplete(previous)))) return false;
   if (title !== undefined) {
@@ -108,6 +163,17 @@ export async function updateTask(credentials, projectId, previous, request, chan
     current = await readTask();
     if (!matches(current) || teamworkTaskComplete(current) !== dueComplete) {
       throw new Error('Teamwork did not confirm the task completion change.');
+    }
+  }
+  if (estimate !== undefined) {
+    if (!sameEstimate(current) || !await assertCurrent()) return false;
+    const result = await send('/tasks/' + id + '/estimatedtime.json', 'PUT', {
+      taskId: Number(id), taskEstimatedMinutes: estimateMinutes,
+    });
+    if (result?.STATUS !== 'OK') throw new Error('Teamwork refused the task estimate change.');
+    current = await readTask();
+    if (!matches(current) || current.estimateMinutes !== estimateMinutes) {
+      throw new Error('Teamwork did not confirm the task estimate.');
     }
   }
   return true;

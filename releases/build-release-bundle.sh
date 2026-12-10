@@ -27,7 +27,7 @@
 #                             mac-arm64, mac-x64, win64, win32, win-arm64)
 #     WEKAN_BUNDLE_REFRESH=1  ignore the download cache and fetch again
 #     WEKAN_BUNDLE_SKIP_SMOKE=1  skip the boot check (it is the point; do not)
-#     NODE_VERSION            the Node MAJOR to embed, default 26 — the same
+#     NODE_VERSION            the exact Node version to embed, from Dockerfile — the same
 #                             value .github/workflows/release-all.yml pins
 #
 # WHAT IT DOES NOT DO, on purpose: no zip, no checksum file, no provenance row,
@@ -53,7 +53,8 @@ ROOT="$(cd "$HERE/.." && pwd)"
 python3 "$ROOT/releases/check-telemetry.py" --source "$ROOT" || exit 1
 BUNDLE="${1:-$ROOT/.build/bundle}"
 BUNDLE="$(cd "$(dirname "$BUNDLE")" 2>/dev/null && pwd)/$(basename "$BUNDLE")"
-NODE_VERSION="${NODE_VERSION:-26}"
+NODE_VERSION="${NODE_VERSION:-$(sed -nE 's/.*NODE_VERSION=v([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$ROOT/Dockerfile")}"
+[[ "$NODE_VERSION" =~ ^v?26\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release Node.js version: $NODE_VERSION" >&2; exit 1; }
 CACHE_ROOT="${WEKAN_BUNDLE_CACHE:-$ROOT/.tools/bundle-binaries}"
 
 say()  { printf '\n==> %s\n' "$*"; }
@@ -247,12 +248,8 @@ esac
 # as the workflow tolerates it: the bundle is then MongoDB-only and the launcher
 # says so when it cannot find ./ferretdb.
 #
-# Which one is the workflow's own choice, releases/ferretdb-asset.sh: the
-# SQLite-only ferretdb-sqlite-<platform> from the newest wekan/FerretDB release
-# that has it, and the full ferretdb-<platform> of the newest release until one
-# does. Cached under the release's tag, so a newer release is downloaded again
-# instead of a week-old binary being reused under the same name.
-ferret_meta="$(bash "$ROOT/releases/ferretdb-asset.sh" "$PLATFORM")" \
+# Use the full FerretDB v1 release binary and cache it by its tag.
+ferret_meta="$(FERRETDB_VARIANT=full bash "$ROOT/releases/ferretdb-asset.sh" "$PLATFORM")" \
     || fail "could not tell which FerretDB binary $PLATFORM gets."
 eval "$ferret_meta"
 fetch_cached "$FERRET_URL" "${FERRET_TAG:-latest}-$FERRET_ASSET" "$BUNDLE/$FERRET_DEST"
@@ -291,6 +288,8 @@ if [ -n "$QEMU_NAME" ]; then
         echo "    warning: $QEMU_SRC is not installed (apt install qemu-user-static), so this bundle has no $QEMU_NAME."
     fi
 fi
+
+FERRET_TAG="${FERRET_TAG:-}" bash "$ROOT/releases/add-standalone-launcher.sh" "$BUNDLE" "$PLATFORM" || fail "launcher preparation failed."
 
 python3 "$ROOT/releases/check-telemetry.py" --bundle "$BUNDLE" || exit 1
 

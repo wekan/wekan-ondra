@@ -2,26 +2,97 @@ import { createHash } from 'node:crypto';
 import CustomFields from '/models/customFields';
 import Cards from '/models/cards';
 import { planImportedCustomFields } from '/models/lib/importedTaskPlan';
+import { sanitizeInput } from '/server/lib/inputSanitizer';
 import { fieldReadContext } from '/server/lib/adminFieldReadContext';
 const { exactFieldSelector } = require('/models/lib/exactFieldSelector');
 
-const isHierarchy = field => field.settings?.dropdownItems?.length &&
-  field.settings.dropdownItems.every(option => option?.openProjectHref?.startsWith('/api/v3/custom_field_items/'));
+export function openProjectChoiceResource(field) {
+  const options = field?.settings?.dropdownItems;
+  if (!Array.isArray(options)) return undefined;
+  if (!options.length) {
+    const resource = field.settings.openProjectEmptyChoiceResource;
+    return ['dropdown', 'dropdownMultiSelect'].includes(field.type) && ['principals', 'versions', 'custom_field_items', 'custom_options'].includes(resource)
+      ? resource : undefined;
+  }
+  const resourceOf = option => {
+    const resource = /^\/api\/v3\/(custom_field_items|custom_options|versions|users|groups|placeholder_users)\/[1-9]\d{0,15}$/
+      .exec(option?.openProjectHref)?.[1];
+    return ['users', 'groups', 'placeholder_users'].includes(resource) ? 'principals' : resource;
+  };
+  const resource = resourceOf(options[0]);
+  return resource && options.every(option => resourceOf(option) === resource) ? resource : undefined;
+}
 
 function importedChoiceId(fieldId, href) {
   return createHash('sha256').update(JSON.stringify([fieldId, href])).digest('hex');
 }
 
-export async function matchingOpenProjectHierarchyFields(boardId, tasks) {
-  const incoming = planImportedCustomFields(tasks).fields.filter(isHierarchy);
-  if (!incoming.length) return [];
+export async function matchingOpenProjectHierarchyFields(boardId, tasks, sourceKey) {
+  const choiceFields = new Map();
+  const selectedRefs = new Map();
+  for (const task of tasks) {
+    for (const [name, refs] of Object.entries(task.openProjectHierarchySelections || {})) {
+      const selected = selectedRefs.get(name) || new Set();
+      for (const ref of refs) selected.add(ref);
+      selectedRefs.set(name, selected);
+    }
+    for (const [name, { key, type, resource }] of Object.entries(task.openProjectChoiceFieldTypes || {})) {
+      const field = choiceFields.get(name) || { key, type, resource, refs: new Set() };
+      if (field.key !== key || field.type !== type || field.resource !== resource) field.ambiguous = true;
+      for (const ref of task.openProjectHierarchySelections[name]) field.refs.add(ref);
+      choiceFields.set(name, field);
+    }
+  }
+  const incoming = new Map(planImportedCustomFields(tasks).fields.flatMap(field => {
+    const resource = openProjectChoiceResource(field);
+    if (!resource) return [];
+    if (resource !== 'principals') return [[field.name, field]];
+    const selected = choiceFields.get(field.name)?.refs;
+    const dropdownItems = field.settings.dropdownItems.filter(option => selected?.has(option.openProjectHref));
+    return dropdownItems.length ? [[field.name, { ...field, settings: { ...field.settings, dropdownItems } }]] : [];
+  }));
+  const names = [...new Set([...incoming.keys(), ...choiceFields.keys()])];
+  if (!names.length) return [];
   const definitions = await CustomFields.find({ boardIds: [boardId], adminOnly: { $ne: true },
-    name: { $in: incoming.map(field => field.name) } }).fetchAsync();
-  return incoming.flatMap(source => {
-    const refs = new Set(source.settings.dropdownItems.map(option => option.openProjectHref));
-    const matches = definitions.filter(candidate => candidate.name === source.name && candidate.type === source.type &&
-      candidate.settings?.dropdownItems?.some(option => refs.has(option?.openProjectHref)));
-    return matches.length === 1 && isHierarchy(matches[0]) ? [{ source, destination: matches[0] }] : [];
+    name: { $in: names } }).fetchAsync();
+  return names.flatMap(name => {
+    const source = incoming.get(name);
+    const choice = choiceFields.get(name);
+    if (choice?.ambiguous) return [];
+    const resource = choice?.resource || openProjectChoiceResource(source);
+    if (source && openProjectChoiceResource(source) !== resource) return [];
+    const refs = source
+      ? new Set(source.settings.dropdownItems.map(option => option.openProjectHref)) : choice.refs;
+    const binding = sourceKey && choice?.key
+      ? createHash('sha256').update(JSON.stringify([sourceKey, choice.key])).digest('hex') : undefined;
+    const sharesOption = candidate => candidate.settings.dropdownItems.some(option => refs.has(option.openProjectHref));
+    const canBindEmpty = candidate => binding && refs.size && !candidate.settings.dropdownItems.length &&
+      !candidate.settings.openProjectChoiceBinding;
+    const matches = definitions.filter(candidate => {
+      if (candidate.name !== name || candidate.type !== (choice?.type || source.type) ||
+          openProjectChoiceResource(candidate) !== resource) return false;
+      const existing = candidate.settings.openProjectChoiceBinding;
+      return sharesOption(candidate) || (binding && existing === binding) || canBindEmpty(candidate) ||
+        (!existing && (resource === 'principals' || !refs.size));
+    });
+    if (matches.length !== 1) return [];
+    const destination = matches[0];
+    const overlaps = sharesOption(destination);
+    const requireBinding = !overlaps && binding && destination.settings.openProjectChoiceBinding === binding ? binding : undefined;
+    const bindEmpty = canBindEmpty(destination) ? binding : undefined;
+    let matchedSource = source || destination;
+    if ((requireBinding || bindEmpty) && source && resource === 'custom_field_items') {
+      // The parser can display an unresolved hierarchy reference as #ID.
+      // Such a placeholder is insufficient evidence for adding a new option.
+      const dropdownItems = source.settings.dropdownItems.filter(option =>
+        option.openProjectLabel || option.name !== '#' + option.openProjectHref.split('/').pop());
+      matchedSource = dropdownItems.length ? { ...source, settings: { ...source.settings, dropdownItems } } : destination;
+    }
+    return [{
+      source: matchedSource, destination, selected: selectedRefs.get(name) || new Set(), requireBinding, bindEmpty,
+      ...(binding && overlaps && !destination.settings.openProjectChoiceBinding
+        ? { bind: { value: binding, refs: [...refs] } } : {}),
+    }];
   });
 }
 
@@ -37,14 +108,41 @@ function hierarchyMetadataChanges(option, remote) {
   return { set, unset };
 }
 
-export async function mergeOpenProjectHierarchyChoices(boardId, source, destination, assertCurrent = async () => {}) {
-  const current = destination.settings?.dropdownItems;
-  if (destination.boardIds?.length !== 1 || !current?.length ||
-      !current.every(option => option?.openProjectHref?.startsWith('/api/v3/custom_field_items/'))) return destination;
+function incomingChoices(source, selected) {
+  return new Map(source.settings.dropdownItems.filter(option => !selected || selected.has(option.openProjectHref))
+    .map(option => [option.openProjectHref, option]));
+}
 
-  const field = { _id: destination._id, boardIds: [boardId], type: destination.type, name: destination.name };
-  const incoming = new Map(source.settings.dropdownItems.map(option => [option.openProjectHref, option]));
-  for (const [index, option] of current.entries()) {
+export async function mergeOpenProjectHierarchyChoices(boardId, source, destination, assertCurrent, { selected, bind, requireBinding, bindEmpty } = {}) {
+  const current = destination.settings?.dropdownItems;
+  const resource = openProjectChoiceResource(destination);
+  if (destination.boardIds?.length !== 1 || !resource ||
+      resource !== openProjectChoiceResource(source)) return { definition: destination, changed: false };
+
+  const field = { _id: destination._id, boardIds: [boardId], type: destination.type, name: destination.name,
+    ...(requireBinding ? { 'settings.openProjectChoiceBinding': requireBinding } : {}),
+  };
+  const incoming = incomingChoices(source, selected);
+  if (bindEmpty && incoming.size) {
+    const options = [...incoming].map(([href, option]) => ({ ...option, _id: importedChoiceId(destination._id, href) }));
+    const editableField = { ...field, adminOnly: { $ne: true } };
+    await assertCurrent();
+    const changed = await CustomFields.direct.updateAsync({
+      ...editableField, 'settings.openProjectChoiceBinding': { $exists: false },
+      'settings.openProjectEmptyChoiceResource': resource, 'settings.dropdownItems': { $size: 0 },
+    }, { $set: { 'settings.openProjectChoiceBinding': bindEmpty, 'settings.dropdownItems': options } });
+    return { definition: await CustomFields.findOneAsync({ ...editableField, 'settings.openProjectChoiceBinding': bindEmpty }), changed: Boolean(changed) };
+  }
+  if (bind) {
+    await assertCurrent();
+    await CustomFields.direct.updateAsync({
+      ...field,
+      'settings.openProjectChoiceBinding': { $exists: false },
+      'settings.dropdownItems.openProjectHref': { $in: bind.refs },
+    }, { $set: { 'settings.openProjectChoiceBinding': bind.value } });
+  }
+  let changed = false;
+  for (const [index, option] of selected ? [] : current.entries()) {
     const remote = incoming.get(option.openProjectHref);
     if (!remote) continue;
     const path = `settings.dropdownItems.${index}`;
@@ -52,9 +150,10 @@ export async function mergeOpenProjectHierarchyChoices(boardId, source, destinat
     const atPath = values => Object.fromEntries(Object.entries(values).map(([key, value]) => [`${path}.${key}`, value]));
     if (Object.keys(set).length || Object.keys(unset).length) {
       await assertCurrent();
-      await CustomFields.direct.updateAsync({
+      const updated = await CustomFields.direct.updateAsync({
         ...field, [`${path}._id`]: option._id, [`${path}.openProjectHref`]: option.openProjectHref,
       }, { ...(Object.keys(set).length ? { $set: atPath(set) } : {}), ...(Object.keys(unset).length ? { $unset: atPath(unset) } : {}) });
+      if (updated) changed = true;
     }
   }
   const known = new Set(current.map(option => option.openProjectHref));
@@ -63,19 +162,48 @@ export async function mergeOpenProjectHierarchyChoices(boardId, source, destinat
     // A conditional append retains concurrent edits and makes re-imports idempotent.
     const id = importedChoiceId(destination._id, href);
     await assertCurrent();
-    await CustomFields.direct.updateAsync({ ...field, 'settings.dropdownItems.openProjectHref': { $ne: href } },
+    const updated = await CustomFields.direct.updateAsync({ ...field, 'settings.dropdownItems.openProjectHref': { $ne: href } },
       { $push: { 'settings.dropdownItems': { ...option, _id: id } } });
+    if (updated) changed = true;
   }
-  return CustomFields.findOneAsync(field);
+  return { definition: await CustomFields.findOneAsync(field), changed };
 }
 
-function hierarchyCardFields(current, selections, definitions) {
+async function matchingScalarFields(boardId, tasks) {
+  const names = new Set(tasks.flatMap(task => Object.keys(task.openProjectScalarSelections || {})));
+  if (!names.size) return new Map();
+  const candidates = await CustomFields.find({ boardIds: [boardId], adminOnly: { $ne: true },
+    name: { $in: [...names] } }).fetchAsync();
+  const byName = new Map();
+  for (const field of candidates) {
+    const matches = byName.get(field.name) || [];
+    matches.push(field);
+    byName.set(field.name, matches);
+  }
+  return new Map([...byName].filter(([, matches]) => matches.length === 1).map(([name, [field]]) => [name, field]));
+}
+
+function scalarFieldValue(field, selection) {
+  const { type, localType, value } = selection;
+  if (field.type !== localType) return undefined;
+  const sourceType = field.settings?.openProjectScalarType;
+  if (localType === 'number' && sourceType && sourceType !== type) return undefined;
+  if (localType === 'text' && ((type === 'Link') !== Boolean(field.settings?.openProjectLink) ||
+      (type === 'Formattable') !== Boolean(field.settings?.openProjectFormattable))) return undefined;
+  if (localType === 'date' && (type === 'Date') !== Boolean(field.settings?.openProjectDateOnly)) return undefined;
+  if (value === null || type === 'Link') return value;
+  if (localType === 'text') return sanitizeInput(value);
+  if (localType === 'date') return new Date(value);
+  return value;
+}
+
+function customCardFields(current, task, definitions, scalarDefinitions) {
   const next = new Map(current.map(field => [field._id, field]));
-  for (const [name, refs] of Object.entries(selections || {})) {
+  for (const [name, refs] of Object.entries(task?.openProjectHierarchySelections || {})) {
     const field = definitions.get(name);
     if (!field) continue;
     if (!refs.length) {
-      next.delete(field._id);
+      next.set(field._id, { _id: field._id, value: field.type === 'dropdownMultiSelect' ? [] : '' });
       continue;
     }
     const options = field.settings.dropdownItems;
@@ -84,17 +212,26 @@ function hierarchyCardFields(current, selections, definitions) {
     const value = field.type === 'dropdown' ? ids[0] : [...new Set(ids)];
     if (JSON.stringify(next.get(field._id)?.value) !== JSON.stringify(value)) next.set(field._id, { _id: field._id, value });
   }
+  for (const [name, selection] of Object.entries(task?.openProjectScalarSelections || {})) {
+    const field = scalarDefinitions.get(name);
+    if (!field) continue;
+    const value = scalarFieldValue(field, selection);
+    if (value !== undefined && JSON.stringify(next.get(field._id)?.value) !== JSON.stringify(value)) {
+      next.set(field._id, { _id: field._id, value });
+    }
+  }
   return [...next.values()];
 }
 
-export async function previewOpenProjectHierarchySelections(boardId, tasks, cards, plan) {
-  const matches = await matchingOpenProjectHierarchyFields(boardId, tasks);
+export async function previewOpenProjectHierarchySelections(boardId, tasks, cards, plan, { scoped = false, sourceKey } = {}) {
+  const matches = await matchingOpenProjectHierarchyFields(boardId, tasks, sourceKey);
   let catalogsUpdated = 0;
-  const definitions = new Map(matches.map(({ source, destination }) => {
+  const definitions = new Map(matches.map(({ source, destination, selected }) => {
+    if (destination.boardIds?.length !== 1) return [source.name, destination];
     const dropdownItems = destination.settings.dropdownItems.slice();
     const known = new Set(dropdownItems.map(option => option.openProjectHref));
-    const incoming = new Map(source.settings.dropdownItems.map(option => [option.openProjectHref, option]));
-    let changed = dropdownItems.some(option => {
+    const incoming = incomingChoices(source, scoped ? selected : undefined);
+    let changed = !scoped && dropdownItems.some(option => {
       const remote = incoming.get(option.openProjectHref);
       if (!remote) return false;
       const { set, unset } = hierarchyMetadataChanges(option, remote);
@@ -108,31 +245,33 @@ export async function previewOpenProjectHierarchySelections(boardId, tasks, card
     if (changed) catalogsUpdated++;
     return [source.name, { ...destination, settings: { ...destination.settings, dropdownItems } }];
   }));
-  const byId = new Map(tasks.map(task => [String(task.externalId), task.openProjectHierarchySelections]));
+  const scalarDefinitions = await matchingScalarFields(boardId, tasks);
+  const byId = new Map(tasks.map(task => [String(task.externalId), task]));
   const archives = new Set(plan.toArchive);
   const updates = cards.filter(card => {
     if (card.archived || card.deletedAt != null || archives.has(card._id)) return false;
     const current = card.customFields || [];
-    return JSON.stringify(hierarchyCardFields(current, byId.get(String(card.syncExternalId)), definitions)) !== JSON.stringify(current);
+    return JSON.stringify(customCardFields(current, byId.get(String(card.syncExternalId)), definitions, scalarDefinitions)) !== JSON.stringify(current);
   }).map(card => card._id);
   const creations = new Set(plan.toCreate.filter(task =>
-    hierarchyCardFields([], byId.get(String(task.externalId)), definitions).length).map(task => String(task.externalId)));
+    customCardFields([], task, definitions, scalarDefinitions).length).map(task => String(task.externalId)));
   return { updates, creations, catalogsUpdated };
 }
 
-export async function syncOpenProjectHierarchySelections({ list, sourceKey, tasks, definitions, assertCurrent }) {
-  if (!definitions.size) return 0;
-  const byId = new Map(tasks.filter(task => task.openProjectHierarchySelections)
-    .map(task => [String(task.externalId), task.openProjectHierarchySelections]));
+export async function syncOpenProjectHierarchySelections({ list, sourceKey, tasks, definitions, assertCurrent, cardScope, markChanged }) {
+  const scalarDefinitions = await matchingScalarFields(list.boardId, tasks);
+  if (!definitions.size && !scalarDefinitions.size) return 0;
+  const byId = new Map(tasks.filter(task => task.openProjectHierarchySelections || task.openProjectScalarSelections)
+    .map(task => [String(task.externalId), task]));
   if (!byId.size) return 0;
   const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey,
-    syncSourceType: 'openproject', archived: { $ne: true }, deletedAt: null };
+    syncSourceType: 'openproject', archived: { $ne: true }, deletedAt: null, ...cardScope };
   const cards = await fieldReadContext.exit(() => Cards.find({ ...scope, syncExternalId: { $in: [...byId.keys()] } },
     { transform: null, fields: { syncExternalId: 1, customFields: 1 } }).fetchAsync());
   let updated = 0;
   for (const card of cards) {
     const current = card.customFields || [];
-    const customFields = hierarchyCardFields(current, byId.get(card.syncExternalId), definitions);
+    const customFields = customCardFields(current, byId.get(card.syncExternalId), definitions, scalarDefinitions);
     if (JSON.stringify(customFields) === JSON.stringify(current)) continue;
     await assertCurrent();
     const modified = await fieldReadContext.exit(() => Cards.updateAsync({
@@ -141,6 +280,7 @@ export async function syncOpenProjectHierarchySelections({ list, sourceKey, task
     }, { $set: { customFields } }));
     if (!modified) throw new Error('The synced card changed.');
     updated += 1;
+    markChanged?.(card._id);
   }
   return updated;
 }

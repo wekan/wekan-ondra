@@ -33,6 +33,7 @@ export TMPDIR="$root/.tools/tmp"
 export PATH="$root/musl-tools/bin:$PATH"
 export DO_NOT_TRACK=1 npm_config_update_notifier=false
 
+npm_config_prefix="$root/musl-tools" bash "$root/releases/use-release-npm.sh"
 echo "Node.js on $(cat /etc/alpine-release 2>/dev/null || uname -sr) $(uname -m): $(node --version), npm $(npm --version)"
 # This Node.js must be a musl one: glibcVersionRuntime is set only on glibc.
 node -e 'const h = process.report.getReport().header; if (h.glibcVersionRuntime) { console.error(`glibc ${h.glibcVersionRuntime}: not a musl Node.js`); process.exit(1); }'
@@ -43,6 +44,7 @@ bcrypt="$server/npm/node_modules/meteor/accounts-password/node_modules/bcrypt"
 if [ -d "$bcrypt" ]; then
   (cd "$bcrypt" && npm install --no-save node-addon-api@^8 >/dev/null 2>&1 || true)
 fi
+node "$root/releases/prepare-bundle-npm.mjs" "$root/bundle"
 (cd "$server" && bash "$root/releases/npm-retry.sh" npm install)
 node "$root/releases/prune-build-only-modules.mjs" "$root/bundle"
 node "$root/releases/bump-bundle-npm-deps.mjs" "$root/bundle"

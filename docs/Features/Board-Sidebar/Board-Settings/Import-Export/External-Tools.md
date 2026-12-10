@@ -64,6 +64,7 @@ sources of the format.
 | [Wrike (API)](./Wrike/README.md) | Import or synchronize a folder or project with its tasks, dates, completion and parent links | — |
 | [Wrike workflow](./Wrike/README.md) | Paste the JSON of Wrike's `GET /workflows` in Rules → Import / Export: statuses become lists, and status groups become rules | The board's lists as a Wrike workflow JSON (Export menu, or Rules → Import / Export) |
 | [Teamwork.com](./Teamwork/README.md) | The Excel template of its task import | Teamwork.com task import template (`.xlsx`) |
+| [Teamwork (API)](./Teamwork/README.md) | Import or synchronize project tasks and subtasks, with title and completion write-back | — |
 | [Businessmap (Kanbanize)](./Businessmap/README.md) | Advanced Search Excel export, or its import tool's workbook | Businessmap Excel workbook (`.xlsx`) |
 | [ClickUp](./ClickUp/README.md) | Workspace export CSV, or its Spreadsheets importer CSV | ClickUp CSV |
 | [ClickUp (API)](./ClickUp/README.md) | Choose a list with an API token | — |
@@ -75,6 +76,7 @@ sources of the format.
 | [Redmine (API)](./Redmine/README.md) | Choose a project with an API key | — |
 | [Fizzy](./Fizzy/README.md) | Account export or personal data export `.zip`, or one card's `.json` | Fizzy account export `.zip` (its account import reads it) |
 | [Plane](./Plane/README.md) | Workspace Settings → Exports `.zip` (CSV, JSON or XLSX inside), or one file from it | — (Plane has no file import) |
+| [Plane (API)](./Sync.md) | Import or synchronize workspace project work items by API ID | — |
 | [Taiga](./Taiga/README.md) | Project export (dump) JSON | Taiga project dump JSON, with sprints |
 | [Pivotal Tracker](./Pivotal-Tracker/README.md) | Stories CSV | Pivotal Tracker CSV |
 | [MeisterTask](./MeisterTask/README.md) | Project CSV | MeisterTask CSV |
@@ -85,6 +87,7 @@ sources of the format.
 | [Tasks.org](./Tasks-org/README.md) | Backup JSON | Tasks.org backup JSON |
 | [Super Productivity](./Super-Productivity/README.md) | Backup JSON | Super Productivity backup JSON |
 | [Vikunja](./Vikunja/README.md) | Data export `.zip` | Vikunja data export `.zip` |
+| [Vikunja (API)](./Sync.md) | Import or synchronize project tasks by API ID | — |
 | [Kanboard](./Kanboard/README.md) | Project JSON | Kanboard JSON |
 | [Nextcloud Deck](./Nextcloud-Deck/README.md) | Board with `stacks` | Deck board JSON |
 | [Focalboard](./Focalboard/README.md) | `board.jsonl` | Focalboard `.jsonl` |

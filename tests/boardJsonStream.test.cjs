@@ -156,6 +156,91 @@ function response() {
         title: 'Underlined H2O x2 Handbook',
       }]);
     }
+    const quote = '> **Review** <script>discard()</script>\n>\n> More';
+    for (const jiraCloud of [false, true]) {
+      const [result] = secureTransfer([{ description: quote, title: quote }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud,
+      });
+      assert.equal(result.description, '> **Review** \n>\n> More');
+      assert.match(result.title, /^&gt;/);
+    }
+    const quotedMacro = '> <!-- jira-quote:block -->\n>\n> <u>Safe</u>';
+    const [wikiQuote] = secureTransfer([{ description: quotedMacro }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: false,
+    });
+    assert.equal(wikiQuote.description, quotedMacro);
+    const [cloudQuote] = secureTransfer([{ description: quotedMacro }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.doesNotMatch(cloudQuote.description, /jira-quote/);
+    const { jiraCloudDescription, jiraDataCenterDescription } = require('../models/lib/jiraDescriptionWriteBack');
+    const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+    assert.equal(jiraCloudDescription(cloudQuote.description, null).content[0].type, 'blockquote');
+    assert.equal(jiraDataCenterDescription(wikiQuote.description, null, jiraWikiToMarkdown), '{quote}\n+Safe+\n{quote}');
+    for (const wiki of [
+      'Before.\nbq. +Review+ the changes.\nAfter.',
+      '{color:teal}\n+Review+ the changes.\n\n* First\n* Second\n{color}',
+      '{panel:title=Plan}  +Review+ {panel}',
+    ]) {
+      const description = jiraWikiToMarkdown(wiki);
+      const [result] = secureTransfer([{ description }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud: false,
+      });
+      assert.equal(jiraDataCenterDescription(result.description, null, jiraWikiToMarkdown), wiki);
+    }
+    const [exportedBreaks] = secureTransfer([{
+      description: '<u>First</u><br data-jira-hard-break-text="true"><br>Second',
+      environment: '<br onclick="discard()">',
+    }], { direction: 'export', source: 'export:jira-api', jiraCloud: false });
+    assert.equal(exportedBreaks.description, '<u>First</u><br /><br />Second');
+    assert.equal(exportedBreaks.environment, '<br />');
+    const forcedBreak = '\\\\';
+    assert.equal(jiraDataCenterDescription(exportedBreaks.description, null, jiraWikiToMarkdown),
+      '+First+' + forcedBreak + forcedBreak + 'Second');
+    assert.equal(jiraDataCenterDescription(exportedBreaks.environment, null, jiraWikiToMarkdown), forcedBreak);
+    for (const color of ['teal', '#b0d', 'navy', 'fuchsia']) {
+      const wiki = `{color:${color}}+Review+{color}`;
+      const description = jiraWikiToMarkdown(wiki);
+      const [dataCenter] = secureTransfer([{ description }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud: false,
+      });
+      assert.equal(jiraDataCenterDescription(dataCenter.description, null, jiraWikiToMarkdown), wiki);
+      const [cloud] = secureTransfer([{ description }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud: true,
+      });
+      assert.equal(cloud.description, '<u>Review</u>');
+    }
+    const anchoredWiki = '[Build|#検証]\n\n{anchor:検証}+Review+';
+    const anchoredMarkdown = jiraWikiToMarkdown(anchoredWiki);
+    const [exportedAnchor] = secureTransfer([{ description: anchoredMarkdown,
+      title: '<span data-jira-anchor="build"></span>Title' }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: false,
+    });
+    assert.equal(exportedAnchor.title, 'Title');
+    assert.equal(jiraDataCenterDescription(exportedAnchor.description, null, jiraWikiToMarkdown), anchoredWiki);
+    const [unsafeAnchor] = secureTransfer([{
+      description: '<span data-jira-anchor="build" onclick="discard()"></span>Review',
+    }], { direction: 'export', source: 'export:jira-api', jiraCloud: false });
+    assert.equal(unsafeAnchor.description, 'Review');
+    const url = 'https://example.test/guide_(new)?q=1&copy;=2';
+    const linkMarkdown = '[Guide](<https://example.test/guide_(new)?q=1&amp;copy;=2>) <u>Notes</u>';
+    for (const jiraCloud of [false, true]) {
+      const [result] = secureTransfer([{ description: linkMarkdown }], {
+        direction: 'export', source: 'export:jira-api', jiraCloud,
+      });
+      assert.equal(result.description, linkMarkdown);
+      if (jiraCloud) {
+        const [link] = jiraCloudDescription(result.description, null).content[0].content;
+        assert.equal(link.marks[0].attrs.href, url);
+      } else {
+        const wiki = jiraDataCenterDescription(result.description, null, jiraWikiToMarkdown);
+        assert.equal(wiki, `[Guide|${url}] +Notes+`);
+      }
+    }
+    const [unsafeUrl] = secureTransfer([{ description: '[Bad](<javascript:alert(1)>) <u>Notes</u>' }], {
+      direction: 'export', source: 'export:jira-api', jiraCloud: true,
+    });
+    assert.doesNotMatch(unsafeUrl.description, /javascript:/i);
     const panel = '<!-- jira-panel:title%3DNotes -->\n\n<u>Safe</u>\n\n<!-- /jira-panel -->';
     for (const jiraCloud of [false, true]) {
       const [result] = secureTransfer([{ description: panel, title: panel }], {
@@ -214,7 +299,6 @@ function response() {
     });
     assert.equal(exportedStatus.description, status);
     assert.equal(exportedStatus.title, 'Needs \\*review\\* &amp; testing');
-    const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
     assert.deepEqual(jiraCloudDescription(exportedStatus.description, null).content[0].content[0], {
       type: 'status', attrs: { color: 'yellow', text: 'Needs *review* & testing' },
     });

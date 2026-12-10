@@ -1,6 +1,6 @@
 import { JIRA_SYNC_TEXT_FIELDS } from '/models/lib/jiraSyncTextFields';
 import { OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_BACKLOG_POSITION_FIELD, OPENPROJECT_TEXT_FIELDS } from '/models/lib/openProjectDurations';
-import { JIRA_VOTES_FIELD } from '/models/lib/jiraVotes';
+import { JIRA_COUNT_FIELDS } from '/models/lib/jiraVotes';
 import { titlesFromComposer } from '/client/components/forms/multilineTitleChoice';
 import { relativePosition } from '/models/lib/relativePosition';
 import { formatDateForDisplay } from '/client/lib/dateDisplay';
@@ -937,20 +937,142 @@ function clearProjectLookup(tpl) {
   tpl.syncFinding.set(false);
 }
 
-const syncFieldLabel = field => ({ notionPeople: 'members', taskOrder: 'sort', timeEntries: 'time-entries', openProjectHierarchy: 'custom-fields', dueDate: 'due-date', dueComplete: 'due-complete', startDate: 'card-start', comments: 'comments', subtasks: 'subtasks', dependencies: 'card-dependencies', spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
+const syncFieldLabel = field => ({ notionPeople: 'members', teamworkPeople: 'members', asanaPeople: 'members', clickupPeople: 'members', linearPeople: 'members', plankaPeople: 'members', wrikePeople: 'members', mondayPeople: 'members', repositoryPeople: 'members', taigaPeople: 'members', kanboardPeople: 'members', redminePeople: 'members', basecampPeople: 'members', planePeople: 'members', deckPeople: 'members', todoistPeople: 'members', kanbanflowPeople: 'members', trelloPeople: 'members', jiraPeople: 'members', openProjectPeople: 'members', openProjectWatchers: 'watching', taskOrder: 'sort', timeEntries: 'time-entries', issueDetails: 'sync-issue-details', openProjectHierarchy: 'custom-fields', dueDate: 'due-date', dueComplete: 'due-complete', startDate: 'card-start', comments: 'comments', subtasks: 'subtasks', dependencies: 'card-dependencies', spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
   originalEstimate: 'sync-original-time', remainingEstimate: 'sync-remaining-time',
   // Scrum planning (models/lib/listSyncPlanning.js); `scrum` is how a preview
   // names a card whose planning changes.
   sprint: 'sync-planning-sprint', releases: 'sync-planning-releases', scrum: 'sync-planning-fields' })[field] || field;
 const openProjectDerivedNames = { ...OPENPROJECT_READ_ONLY_WORK_NAMES, ...OPENPROJECT_DERIVED_DATES, ...OPENPROJECT_BOOLEAN_FIELDS, ...Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS).map(([field, { name }]) => [field, name])), openProjectMilestone: OPENPROJECT_MILESTONE_FIELD, position: OPENPROJECT_BACKLOG_POSITION_FIELD };
 function syncFieldText(field) {
+  if (field === 'openProjectResponsiblePeople') return `OpenProject responsible · ${TAPi18n.__('members')}`;
   if (field === 'reminderDate') return 'Microsoft To Do · Reminder';
   if (Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field)) return JIRA_SYNC_TEXT_FIELDS[field].name;
-  if (field === 'jiraVotes') return JIRA_VOTES_FIELD;
+  if (Object.hasOwn(JIRA_COUNT_FIELDS, field)) return JIRA_COUNT_FIELDS[field].name;
   if (field === 'jiraHistory') return `Jira · ${TAPi18n.__('history')}`;
   if (field === 'jiraVoterIdentities') return `Jira · ${TAPi18n.__('vote-public')}`;
   return openProjectDerivedNames[field] || TAPi18n.__(syncFieldLabel(field));
 }
+Template.scopedSyncSettingsPopup.onCreated(function () {
+  const { type, id } = Template.currentData();
+  this.settings = new ReactiveVar(null);
+  this.message = new ReactiveVar(null);
+  this.busy = new ReactiveVar(false);
+  this.draftSources = new ReactiveVar({});
+  void Meteor.callAsync('getScopedSyncSettings', type, id).then(
+    rows => { if (!this.view.isDestroyed) this.settings.set(rows); },
+    error => { if (!this.view.isDestroyed) this.message.set({ error: error.reason || error.message }); },
+  );
+});
+
+function scopedDraftChoice(tpl, row) {
+  const key = tpl.draftSources.get()[row.listId] ?? row.sourceKey;
+  return row.sourceChoices?.find(choice => choice.key === key);
+}
+
+Template.scopedSyncSettingsPopup.helpers({
+  settings() { return Template.instance().settings.get(); },
+  settingsLoaded() { return Template.instance().settings.get() !== null; },
+  message() { return Template.instance().message.get(); },
+  busy() { return Template.instance().busy.get(); },
+  hasSourceChoices() { return this.sourceChoices?.length > 0; },
+  scopeCanArchive() { return scopedDraftChoice(Template.instance(), this)?.canArchive ?? this.canArchive; },
+  scopeCanWriteBack() { return scopedDraftChoice(Template.instance(), this)?.canWriteBack ?? this.canWriteBack; },
+  scopeArchiveSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return (!choice || choice.key === this.sourceKey || choice.usesListPolicy) && this.archiveCards;
+  },
+  scopeWriteBackSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return (!choice || choice.key === this.sourceKey || choice.usesListPolicy) && this.writeBack;
+  },
+  scopeEstimateFields() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.estimateFields?.map(field => ({ ...field,
+      selected: choice.key === this.sourceKey && field._id === this.estimateSettings?.estimateCustomFieldId })) || [];
+  },
+  scopeEstimateSources() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    if (!choice?.gitlabEstimate) return [];
+    const selected = choice.key === this.sourceKey ? this.estimateSettings?.estimateSourceField : undefined;
+    return [
+      { value: 'weight', label: 'sync-estimate-source-weight', selected: selected !== 'time_estimate' },
+      { value: 'time_estimate', label: 'sync-estimate-source-time', selected: selected === 'time_estimate' },
+    ];
+  },
+  fieldChoices() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    const available = choice?.fields || this.availableFields;
+    const selected = choice && choice.key !== this.sourceKey && !choice.usesListPolicy
+      ? ['title', 'description'] : this.fields;
+    return available.map(field => ({
+      field, name: syncFieldText(field), selected: selected.includes(field),
+    }));
+  },
+});
+
+Template.scopedSyncSettingsPopup.events({
+  'change [name="sourceKey"]'(event, tpl) {
+    tpl.draftSources.set({ ...tpl.draftSources.get(), [this.listId]: event.currentTarget.value });
+  },
+  async 'submit .js-scoped-sync-settings'(event, tpl) {
+    event.preventDefault();
+    if (tpl.busy.get()) return;
+    const form = event.currentTarget;
+    const entries = new FormData(form);
+    const fields = entries.getAll('fields');
+    const sourceKey = entries.get('sourceKey');
+    const estimateCustomFieldId = entries.get('estimateCustomFieldId');
+    const estimateSourceField = entries.get('estimateSourceField');
+    const archiveCards = entries.has('archiveCards');
+    const writeBack = entries.has('writeBack');
+    const token = entries.has('removeCredential') ? null : entries.get('token') || undefined;
+    const username = entries.get('username') || undefined;
+    tpl.busy.set(true);
+    tpl.message.set(null);
+    try {
+      await Meteor.callAsync('setScopedSyncSettings', tpl.data.type, tpl.data.id, this.listId, {
+        key: this.key, version: this.version, fields, archiveCards, writeBack,
+        ...(sourceKey === null ? {} : { sourceKey }),
+        ...(estimateCustomFieldId === null ? {} : { estimateCustomFieldId }),
+        ...(estimateSourceField ? { estimateSourceField } : {}),
+        ...(token === undefined ? {} : { token, ...(username ? { username } : {}) }),
+      });
+      if (tpl.view.isDestroyed) return;
+      for (const name of ['token', 'username']) {
+        const input = form.elements.namedItem(name);
+        if (input) input.value = '';
+      }
+      const remove = form.elements.namedItem('removeCredential');
+      if (remove) remove.checked = false;
+      const rows = await Meteor.callAsync('getScopedSyncSettings', tpl.data.type, tpl.data.id);
+      if (tpl.view.isDestroyed) return;
+      tpl.draftSources.set({});
+      tpl.settings.set(rows);
+      tpl.message.set({ saved: true });
+    } catch (error) {
+      if (!tpl.view.isDestroyed) tpl.message.set({ error: error.reason || error.message });
+    } finally {
+      if (!tpl.view.isDestroyed) tpl.busy.set(false);
+    }
+  },
+});
+
+Template.scopedSyncHistoryPopup.onCreated(function () {
+  const { type, id } = Template.currentData();
+  this.result = new ReactiveVar(null);
+  Meteor.callAsync('scopedSyncRunReports', type, id).then(
+    reports => { if (!this.view.isDestroyed) this.result.set({ reports }); },
+    error => { if (!this.view.isDestroyed) this.result.set({ error: error.reason || error.message }); },
+  );
+});
+
+Template.scopedSyncHistoryPopup.helpers({
+  result() { return Template.instance().result.get(); },
+  when() { return new Date(this.startedAt).toLocaleString(); },
+  statusLabel() { return `sync-report-${this.status}`; },
+  hasCounts() { return Number.isSafeInteger(this.updated) && Number.isSafeInteger(this.archived); },
+});
+
 Template.listSyncPopup.onCreated(function () {
   const tpl = this;
   const list = Template.currentData();
@@ -1069,7 +1191,9 @@ Template.listSyncPopup.helpers({
     const provider = listSyncProvider(type);
     return [
       { operation: 'createCards', label: 'add-card', checked: selected.createCards },
-      { operation: 'archiveCards', label: 'archive-card', checked: selected.archiveCards },
+      ...(provider?.archiveMissing === false ? [] : [
+        { operation: 'archiveCards', label: 'archive-card', checked: selected.archiveCards },
+      ]),
       // GitHub, GitLab, Gitea and Forgejo issues: their comments, labels,
       // state and files too (models/lib/listSyncIssueDetails.js).
       ...(ISSUE_DETAIL_SOURCES.includes(type)
@@ -1091,10 +1215,10 @@ Template.listSyncPopup.helpers({
     ];
   },
   syncEstimateEnabled() {
-    return ['jira', 'gitlab', 'openproject', 'notionapi'].includes(Template.instance().selectedSyncType.get()) &&
+    return ['jira', 'gitlab', 'openproject', 'notionapi', 'teamworkapi'].includes(Template.instance().selectedSyncType.get()) &&
       Template.instance().selectedSyncFields.get().includes('estimate');
   },
-  syncEstimateBoardNumber() { return ['openproject', 'notionapi'].includes(Template.instance().selectedSyncType.get()); },
+  syncEstimateBoardNumber() { return ['openproject', 'notionapi', 'teamworkapi'].includes(Template.instance().selectedSyncType.get()); },
   syncEstimateGitlab() { return Template.instance().selectedSyncType.get() === 'gitlab'; },
   syncEstimateSources() {
     const selected = Template.instance().selectedEstimateSource.get();
@@ -1107,7 +1231,7 @@ Template.listSyncPopup.helpers({
     const type = Template.instance().selectedSyncType.get();
     const fields = ReactiveCache.getCustomFields({ boardIds: Template.currentData().boardId, type: 'number' });
     // GitLab writes into any numeric field the administrator picks.
-    if (['openproject', 'notionapi'].includes(type)) return fields.filter(field => !field.adminOnly)
+    if (['openproject', 'notionapi', 'teamworkapi'].includes(type)) return fields.filter(field => !field.adminOnly)
       .map(field => ({ _id: field._id, selected: field._id === selected, name: field.name }));
     if (type === 'gitlab') return fields.map(field => ({ _id: field._id, selected: field._id === selected, name: field.name }));
     return fields
@@ -1406,7 +1530,7 @@ Template.listSyncPopup.events({
         ? { openProjectTimeActivityId: tpl.find('.js-openproject-time-activity-id')?.value || '' } : {}),
       enabled: tpl.selectedSyncEnabled.get(),
       fields: tpl.selectedSyncFields.get(),
-      ...(['jira', 'gitlab', 'openproject', 'notionapi'].includes(type) && tpl.selectedSyncFields.get().includes('estimate')
+      ...(['jira', 'gitlab', 'openproject', 'notionapi', 'teamworkapi'].includes(type) && tpl.selectedSyncFields.get().includes('estimate')
         ? { estimateCustomFieldId: tpl.selectedEstimateField.get(),
           ...(type === 'gitlab' ? { estimateSourceField: tpl.selectedEstimateSource.get() } : {}) } : {}),
       ...tpl.selectedSyncOperations.get(),

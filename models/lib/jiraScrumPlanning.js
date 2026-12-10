@@ -83,7 +83,7 @@ function parseJiraSprint(value) {
   };
   const goal = typeof raw.goal === 'string' && raw.goal !== '<null>' ? raw.goal : '';
   return { id, name: name.slice(0, 200), state, goal, startDate: when(raw.startDate), endDate: when(raw.endDate),
-    completeDate: when(raw.completeDate) };
+    activatedDate: when(raw.activatedDate), completeDate: when(raw.completeDate) };
 }
 
 function jiraSprintCatalog(values) {
@@ -97,21 +97,49 @@ function jiraSprintCatalog(values) {
 
 function jiraIssueSprint(value, catalog) {
   const id = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
-  return parseJiraSprint(value) || (/^\d+$/.test(id) ? catalog.get(id) : null);
+  return parseJiraSprint(value) || (/^\d+$/.test(id) ? catalog?.get(id) : null);
+}
+
+// Jira Software responses can split the current sprint and closed memberships
+// into named fields. Platform search and exports can use the custom field.
+function jiraIssueSprintField(fields, customField) {
+  return customField && Object.hasOwn(fields, customField) ? customField : 'sprint';
+}
+
+function jiraIssueClosedSprints(fields, catalog) {
+  return (Array.isArray(fields.closedSprints) ? fields.closedSprints : [])
+    .map(value => jiraIssueSprint(value, catalog)).filter(sprint => sprint?.state === 'closed');
+}
+
+function jiraHistoryFieldMatches(item, name, fieldId) {
+  if (fieldId && typeof item?.fieldId === 'string' && item.fieldId) return item.fieldId === fieldId;
+  const field = typeof item?.field === 'string' ? item.field.trim().toLowerCase() : undefined;
+  return field === name || (fieldId === 'issuetype' && field === 'issuetype');
+}
+
+function jiraChangelogIncomplete(changelog) {
+  if (changelog == null) return false;
+  const { histories, startAt, total } = changelog;
+  if (!Array.isArray(histories) || (startAt !== undefined && startAt !== 0) ||
+      (total !== undefined && total !== histories.length)) return true;
+  const ids = new Set();
+  for (const history of histories) {
+    if (history?.id == null) continue;
+    const id = String(history.id);
+    if (ids.has(id)) return true;
+    ids.add(id);
+  }
+  return false;
 }
 
 // A Jira field's value at a moment, from the issue's change history
 // (search with expand=changelog - documented): start from the value now and
 // undo every change made after that moment, newest first. `undefined` when
 // the issue carries no change history.
-function jiraHistoryFieldMatches(item, name, fieldId) {
-  if (fieldId && typeof item?.fieldId === 'string' && item.fieldId) return item.fieldId === fieldId;
-  return typeof item?.field === 'string' && item.field.trim().toLowerCase() === name;
-}
-
 function jiraHistoryNewestFirst(issue) {
-  const histories = issue && issue.changelog && Array.isArray(issue.changelog.histories) ? issue.changelog.histories : null;
-  if (!histories) return undefined;
+  const changelog = issue?.changelog;
+  if (changelog == null || jiraChangelogIncomplete(changelog)) return undefined;
+  const { histories } = changelog;
   // The Cloud changelog endpoint delivers oldest-first history. Undo ties
   // in reverse source order instead of relying on the timestamp alone.
   const oldestFirst = issue.changelog.oldestFirst === true;
@@ -123,12 +151,24 @@ function jiraHistoryNewestFirst(issue) {
 
 function jiraHistoryValueAt(histories, fieldName, at, current, numericNames, sourceFieldId) {
   if (!histories) return undefined;
+  const matches = item => item && (fieldName.startsWith('customfield_')
+    ? jiraNumericHistoryId(item, numericNames) === fieldName : jiraHistoryFieldMatches(item, fieldName, sourceFieldId));
   let value = current;
   for (const history of histories) {
-    if (!(history.created > at)) break;
-    for (const item of history.items) {
-      if (item && (fieldName.startsWith('customfield_') ? jiraNumericHistoryId(item, numericNames) === fieldName : jiraHistoryFieldMatches(item, fieldName, sourceFieldId))) {
-        value = { id: item.from, name: item.fromString };
+    if (history.created <= at) {
+      if (value !== undefined) break;
+      // When the issue response omits a field, the nearest earlier change
+      // supplies its value at the boundary, including an explicit clear.
+      const item = history.items.findLast(matches);
+      if (item) return { id: item.to, name: item.toString };
+    } else {
+      for (const item of history.items) {
+        if (matches(item)) {
+          // A missing previous value is an evidence gap. An explicit null
+          // is a recorded clear and must not fall back to an older value.
+          value = item.from === undefined && item.fromString === undefined
+            ? undefined : { id: item.from, name: item.fromString };
+        }
       }
     }
   }
@@ -140,6 +180,40 @@ function jiraValueAt(issue, fieldName, at, current, numericNames, sourceFieldId)
 }
 // The sprint ids a changelog value names ("12, 14").
 const sprintIdsOf = value => new Set(String((value && value.id) || '').split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id)));
+
+function jiraSprintIdsByName(sprints, ids = new Map()) {
+  for (const sprint of sprints) {
+    if (!sprint || sprint.name.includes(',')) continue;
+    if (!ids.has(sprint.name)) ids.set(sprint.name, sprint.id);
+    else if (ids.get(sprint.name) !== sprint.id) ids.set(sprint.name, null);
+  }
+  return ids;
+}
+
+function jiraSprintMembershipIds(value, idsByName, onUnresolved) {
+  if (value.id !== undefined && value.id !== null && String(value.id).trim()) return sprintIdsOf(value);
+  const name = typeof value.name === 'string' ? value.name.trim() : '';
+  if (!name) return [];
+  const id = idsByName.get(name);
+  if (!id) onUnresolved?.();
+  return id ? [id] : [];
+}
+
+function jiraSprintHistoryIds(issue, fieldId, idsByName) {
+  const ids = new Set();
+  const histories = issue.changelog?.histories;
+  if (issue.fields?.security !== null || issue.jiraHistoryUnavailable === true || !Array.isArray(histories)) return ids;
+  for (const history of histories) {
+    if (!Number.isFinite(Date.parse(history?.created)) || !Array.isArray(history.items)) continue;
+    for (const item of history.items) {
+      if (!jiraHistoryFieldMatches(item, 'sprint', fieldId)) continue;
+      for (const value of [{ id: item.from, name: item.fromString }, { id: item.to, name: item.toString }]) {
+        for (const id of jiraSprintMembershipIds(value, idsByName)) ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
 
 const sprintId = id => `jira-sprint-${id}`;
 const releaseId = id => `jira-version-${id}`;
@@ -162,11 +236,41 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
   const sprints = new Map(), releases = new Map(), losses = [], cards = [], epicParents = {};
   // Closed sprints, rebuilt from the issues (closedSprintRecords below).
   const closed = new Map();
+  const mergeSprintRecords = (preferred, fallback, clearGoal = false) => ({
+    ...preferred,
+    goal: clearGoal ? '' : preferred.goal || fallback?.goal || '',
+    startDate: preferred.startDate || fallback?.startDate,
+    endDate: preferred.endDate || fallback?.endDate,
+    activatedDate: preferred.activatedDate || fallback?.activatedDate,
+    completeDate: preferred.completeDate || fallback?.completeDate,
+  });
+  const rememberSprint = sprint => {
+    const previous = closed.get(sprint.id) || sprints.get(sprint.id);
+    const preferNew = !previous || (previous.state !== 'closed' &&
+      (sprint.state === 'closed' || (sprint.state === 'active' && previous.state === 'future')));
+    const record = preferNew ? mergeSprintRecords(sprint, previous) : mergeSprintRecords(previous, sprint);
+    if (record.state === 'closed') closed.set(record.id, record);
+    sprints.set(record.id, record.state === 'closed' ? null : record);
+  };
   const lost = (path, reason) => losses.push({ path, reason });
-  const unavailableHistory = issues.filter(issue => issue.jiraHistoryUnavailable === true).length;
+  const unavailableHistory = issues.filter(issue =>
+    issue.jiraHistoryUnavailable === true || jiraChangelogIncomplete(issue.changelog)).length;
   if (unavailableHistory) {
-    lost('issues/changelog', `Jira changelogs unavailable for imported issues (count: ${unavailableHistory}). Their historical sprint membership and estimates could not be reconstructed.`);
+    lost('issues/changelog', `Jira changelogs unavailable or incomplete for imported issues (count: ${unavailableHistory}). Snapshots omit boundaries that cannot be established from the available issue data.`);
   }
+  const localRelease = version => {
+    const local = data?.wekanTextFormat === 'markdown' && typeof version.id === 'string' &&
+      /^wekan-[A-Za-z0-9_-]{1,160}$/.test(version.id) && version.wekanRelease;
+    if (!local || typeof local.recordId !== 'string' || !local.recordId.trim() || local.recordId.length > 500 ||
+        local.recordId.includes('\0') || !['planned', 'released', 'cancelled'].includes(local.state)) return undefined;
+    const dates = Object.fromEntries(['plannedStart', 'plannedEnd', 'releasedAt'].flatMap(field => {
+      const raw = local[field];
+      const date = typeof raw === 'string' ? new Date(raw) : null;
+      return date && Number.isFinite(date.getTime()) && date.toISOString() === raw ? [[field, date]] : [];
+    }));
+    if (dates.plannedStart && dates.plannedEnd && dates.plannedStart > dates.plannedEnd) delete dates.plannedStart;
+    return { ...dates, state: local.state, provenance: { system: 'wekan', recordId: local.recordId } };
+  };
   const addRelease = version => {
     const id = String(version.id);
     if (releases.has(id)) return;
@@ -176,20 +280,23 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
       ? new Date(releaseDate) : null;
     const start = typeof startDate === 'string' && Number.isFinite(new Date(startDate).getTime())
       ? new Date(startDate) : null;
-    releases.set(id, { _id: releaseId(id), name: version.name.trim().slice(0, 200),
-      notes: typeof version.description === 'string' ? version.description : '',
+    const local = localRelease(version);
+    const jira = {
       state: version.released === true ? 'released' : 'planned',
       ...(start && (!date || start <= date) ? { plannedStart: start } : {}),
       ...(date ? { plannedEnd: date } : {}), ...(date && version.released === true ? { releasedAt: date } : {}),
       provenance: { system: 'jira', recordId: id, ...(sourceUrl ? { projectId: sourceUrl } : {}),
-        ...(typeof version.archived === 'boolean' ? { jiraArchived: version.archived } : {}) } });
+        ...(typeof version.archived === 'boolean' ? { jiraArchived: version.archived } : {}) },
+    };
+    releases.set(id, { _id: releaseId(id), name: version.name.trim().slice(0, 200),
+      notes: typeof version.description === 'string' ? version.description : '', ...(local || jira) });
   };
   if (includeProjectPlanning && data?.jiraProjectVersionsUnavailable === true) {
     lost('jiraProjectVersions', 'Jira did not allow reading project versions. Versions attached to imported issues are still included.');
   }
   if (includeProjectPlanning && Array.isArray(data?.jiraProjectVersions)) {
     for (const version of data.jiraProjectVersions) {
-      if (version && /^[1-9]\d{0,15}$/.test(String(version.id)) &&
+      if (version && (/^[1-9]\d{0,15}$/.test(String(version.id)) || localRelease(version)) &&
           typeof version.name === 'string' && version.name.trim()) addRelease(version);
     }
   }
@@ -200,26 +307,24 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
     const at = `issues[${index}]`;
     const scrum = { ...jiraScrumMetadata(f).card };
     // Sprints.
-    const listed = fields.sprint ? (Array.isArray(f[fields.sprint]) ? f[fields.sprint] : f[fields.sprint] ? [f[fields.sprint]] : []) : [];
+    const field = jiraIssueSprintField(f, fields.sprint);
+    const value = f[field];
+    const listed = Array.isArray(value) ? value : value == null ? [] : [value];
     const currentSprints = [];
+    const sprintIds = new Set();
     currentSprintsByIssue.set(issue, currentSprints);
     let open = null;
-    for (const value of listed) {
-      const sprint = jiraIssueSprint(value, sprintCatalog);
-      if (!sprint) { lost(`${at}/${fields.sprint}`, 'a sprint value Jira gave in an unknown form'); continue; }
+    const parsed = listed.map(value => jiraIssueSprint(value, sprintCatalog));
+    if (parsed.some(sprint => !sprint)) lost(`${at}/${field}`, 'a sprint value Jira gave in an unknown form');
+    for (const sprint of [...parsed.filter(Boolean), ...jiraIssueClosedSprints(f, sprintCatalog)]) {
+      rememberSprint(sprint);
+      if (sprintIds.has(sprint.id)) continue;
+      sprintIds.add(sprint.id);
       currentSprints.push(sprint);
       if (sprint.state === 'closed') {
-        if (!sprints.has(sprint.id)) sprints.set(sprint.id, null);
-        if (!closed.has(sprint.id)) closed.set(sprint.id, sprint);
         if (!scrum.pastSprintIds) scrum.pastSprintIds = [];
         scrum.pastSprintIds.push(sprintId(sprint.id));
         continue;
-      }
-      if (!sprints.get(sprint.id)) {
-        sprints.set(sprint.id, sprint);
-        if (sprint.state === 'active') {
-          lost(`sprint/${sprint.id}`, `active sprint "${sprint.name}" is imported as planned: the export has no commitment snapshot; start it in WeKan to begin measuring`);
-        }
       }
       open = sprint;
     }
@@ -229,8 +334,7 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
     for (const value of Array.isArray(issue.wekanPastSprints) ? issue.wekanPastSprints : []) {
       const sprint = parseJiraSprint(value);
       if (sprint?.state !== 'closed') continue;
-      if (!sprints.has(sprint.id)) sprints.set(sprint.id, null);
-      if (!closed.has(sprint.id)) closed.set(sprint.id, sprint);
+      rememberSprint(sprint);
       if (!scrum.pastSprintIds) scrum.pastSprintIds = [];
       scrum.pastSprintIds.push(sprintId(sprint.id));
     }
@@ -268,21 +372,13 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
       const sprint = parseJiraSprint(value);
       if (!sprint) continue;
       const previous = closed.get(sprint.id) || sprints.get(sprint.id);
-      const record = { ...sprint,
-        goal: value?.goal === '' ? '' : sprint.goal || previous?.goal || '',
-        startDate: sprint.startDate || previous?.startDate,
-        endDate: sprint.endDate || previous?.endDate,
-        completeDate: sprint.completeDate || previous?.completeDate,
-      };
+      const record = mergeSprintRecords(sprint, previous, value?.goal === '');
       if (sprint.state === 'closed') {
         closed.set(sprint.id, record);
         sprints.set(sprint.id, null);
         continue;
       }
       if (closed.has(sprint.id)) continue;
-      if (sprint.state === 'active' && previous?.state !== 'active') {
-        lost(`sprint/${sprint.id}`, `active sprint "${sprint.name}" is imported as planned: Jira did not provide a commitment snapshot`);
-      }
       sprints.set(sprint.id, record);
     }
   }
@@ -295,22 +391,66 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
     provenance: { system: 'jira', recordId: sprint.id } }));
   const settings = { ...(planned.length || releases.size || closed.size ? { enabled: true } : {}),
     ...(estimate ? { estimateSource: 'customField', estimateCustomFieldId: estimate.sourceId, estimateUnit: estimate.unit } : {}) };
-  const done = closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, fields, settings, estimate, lost, projectStatuses: data?.jiraProjectStatuses,
+  const snapshots = new Map((includeProjectPlanning && Array.isArray(data?.wekanSprintSnapshots) ? data.wekanSprintSnapshots : [])
+    .map(row => [String(row?.id), row]));
+  const metadataOnly = new Set([...snapshots].filter(([, row]) => row?.metadataOnly === true &&
+    !row.startSnapshot && !row.closeSnapshot).map(([id]) => id));
+  const active = new Map([...sprints].filter(([, sprint]) => sprint?.state === 'active' && !closed.has(sprint.id)));
+  const records = closedSprintRecords({ closed, active, sprints, issues, currentSprintsByIssue, fields, settings, estimate, lost, metadataOnly,
+    projectStatuses: data?.jiraProjectStatuses, projectIssueTypes: data?.board?.projectIdentity?.issueTypes,
     numericNames: estimate ? jiraNumericHistoryNames(data) : undefined });
-  if (includeProjectPlanning && Array.isArray(data?.wekanSprintSnapshots)) {
-    const snapshots = new Map(data.wekanSprintSnapshots.map(row => [String(row?.id), row]));
-    const statuses = new Set(issues.map(issue => issue.fields?.status?.name || 'Imported'));
-    for (const sprint of done) {
-      const row = snapshots.get(sprint.provenance.recordId);
-      if (!row || !sprint.startSnapshot || !sprint.closeSnapshot) continue;
-      const pair = [row.startSnapshot, row.closeSnapshot];
-      if (!pair.every(snapshot => Array.isArray(snapshot?.cards) &&
-          snapshot.cards.every(card => keys.has(card?.cardId) && statuses.has(card?.listId)) &&
-          (snapshot.estimateSource !== 'customField' || snapshot.estimateCustomFieldId === estimate?.sourceId))) continue;
-      [sprint.startSnapshot, sprint.closeSnapshot] = pair;
-      const path = `sprint/${sprint.provenance.recordId}`;
-      const lossIndex = losses.findIndex(loss => loss.path === path);
+  const done = records.filter(record => record.state === 'closed');
+  const started = records.filter(record => record.state === 'active');
+  const startedById = new Map(started.map(record => [record._id, record]));
+  const statuses = new Set(issues.map(issue => issue.fields?.status?.name || 'Imported'));
+  const historicalListNames = new Set();
+  if (snapshots.size) {
+    const exportedLists = new Set(Array.isArray(data.wekanSprintSnapshotLists)
+      ? data.wekanSprintSnapshotLists.filter(name => typeof name === 'string' && name.trim() && name.length <= 200 && !name.includes('\0'))
+      : []);
+    const matchesImport = (snapshot, at) => at && Array.isArray(snapshot?.cards) &&
+      new Date(snapshot.at).getTime() === at.getTime() &&
+      snapshot.cards.every(card => keys.has(card?.cardId) && (statuses.has(card?.listId) || exportedLists.has(card?.listId))) &&
+      (snapshot.estimateSource !== 'customField' || snapshot.estimateCustomFieldId === estimate?.sourceId);
+    const keepHistoricalLists = snapshot => {
+      for (const { listId } of snapshot.cards) if (!statuses.has(listId)) historicalListNames.add(listId);
+      return snapshot;
+    };
+    const removeReconstructionLoss = id => {
+      const lossIndex = losses.findIndex(loss => loss.path === `sprint/${id}`);
       if (lossIndex !== -1) losses.splice(lossIndex, 1);
+    };
+    for (const sprint of done) {
+      const id = sprint.provenance.recordId;
+      const row = snapshots.get(id);
+      if (!row) continue;
+      const restoreStart = matchesImport(row.startSnapshot, sprint.startedAt);
+      const restoreClose = matchesImport(row.closeSnapshot, sprint.completedAt);
+      if (restoreStart) sprint.startSnapshot = keepHistoricalLists(row.startSnapshot);
+      if (restoreClose) sprint.closeSnapshot = keepHistoricalLists(row.closeSnapshot);
+      if (restoreStart && restoreClose) removeReconstructionLoss(id);
+    }
+    for (const plannedSprint of planned) {
+      const id = plannedSprint.provenance.recordId;
+      const source = active.get(id);
+      const startedAt = source?.activatedDate || source?.startDate;
+      const saved = snapshots.get(id)?.startSnapshot;
+      if (!matchesImport(saved, startedAt)) continue;
+      const startSnapshot = keepHistoricalLists(saved);
+      const reconstructed = startedById.get(plannedSprint._id);
+      if (reconstructed) {
+        reconstructed.startSnapshot = startSnapshot;
+        removeReconstructionLoss(id);
+      } else {
+        const record = { ...plannedSprint, state: 'active', startedAt, startSnapshot };
+        started.push(record);
+        startedById.set(record._id, record);
+      }
+    }
+  }
+  for (const sprint of active.values()) {
+    if (!startedById.has(sprintId(sprint.id))) {
+      lost(`sprint/${sprint.id}`, `active sprint "${sprint.name}" is imported as planned: Jira did not provide a commitment snapshot`);
     }
   }
   const importedClosed = new Set(done.map(sprint => sprint._id));
@@ -325,15 +465,37 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
   }
   for (const card of cards) {
     const past = (card.scrum.pastSprintIds || []).filter(id => importedClosed.has(id));
+    if (importedClosed.has(card.scrum.sprintId)) {
+      past.push(card.scrum.sprintId);
+      delete card.scrum.sprintId;
+    }
     const historical = historicalSprintsByCard.get(card._id) || [];
     const ids = [...new Set([...past, ...historical])];
     if (ids.length) card.scrum.pastSprintIds = ids;
     else delete card.scrum.pastSprintIds;
   }
   const any = planned.length > 0 || done.length > 0 || releases.size > 0 || ranks.length > 0;
-  const transfer = any ? { format: 'wekan-scrum-2', settings, sprints: [...planned, ...done], releases: [...releases.values()],
+  const exportedLocal = new Map(includeProjectPlanning && data?.wekanTextFormat === 'markdown' &&
+    Array.isArray(data.wekanLocalSprintIds) ? data.wekanLocalSprintIds.flatMap(row =>
+      typeof row?.id === 'string' && /^\d+$/.test(row.id) && typeof row.recordId === 'string' &&
+      row.recordId.trim() && row.recordId.length <= 500 && !row.recordId.includes('\0')
+        ? [[row.id, row.recordId]] : []) : []);
+  const reconstructedHistoricalListNames = new Set();
+  const sprintRecords = [...planned.filter(sprint => !startedById.has(sprint._id)), ...started, ...done];
+  for (const sprint of sprintRecords) {
+    const recordId = exportedLocal.get(sprint.provenance.recordId);
+    if (recordId) sprint.provenance = { system: 'wekan', recordId };
+    for (const snapshot of [sprint.startSnapshot, sprint.closeSnapshot]) {
+      for (const { listId } of snapshot?.cards || []) {
+        if (!statuses.has(listId) && !historicalListNames.has(listId)) reconstructedHistoricalListNames.add(listId);
+      }
+    }
+  }
+  const transfer = any ? { format: 'wekan-scrum-2', settings, sprints: sprintRecords, releases: [...releases.values()],
     events: [], cards: cards.filter(card => Object.keys(card.scrum).length), lists: [], swimlanes: [] } : null;
   return { fields, transfer, losses, epicParents,
+    historicalListNames: [...historicalListNames, ...reconstructedHistoricalListNames],
+    reconstructedHistoricalListNames: [...reconstructedHistoricalListNames],
     // The importer leaves these out of its generic custom fields: they are
     // planning data now.
     skipFields: [fields.sprint, fields.rank, fields.epicLink].filter(Boolean) };
@@ -354,106 +516,152 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
 // Every snapshot is marked `partial`: a rebuilt one cannot know an issue added
 // and removed again between two history entries. Without a usable timeline
 // only the sprint metadata is imported.
-function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, fields, settings, estimate, lost, projectStatuses, numericNames }) {
-  if (!closed.size) return [];
-  const sprintByName = new Map();
-  const indexSprint = sprint => {
-    if (!sprint || sprint.name.includes(',')) return;
-    if (!sprintByName.has(sprint.name)) sprintByName.set(sprint.name, sprint.id);
-    else if (sprintByName.get(sprint.name) !== sprint.id) sprintByName.set(sprint.name, null);
-  };
-  for (const sprint of closed.values()) indexSprint(sprint);
-  for (const sprint of sprints.values()) indexSprint(sprint);
-  for (const current of currentSprintsByIssue.values()) {
-    for (const sprint of current) indexSprint(sprint);
-  }
+function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, fields, settings, estimate, lost, projectStatuses, projectIssueTypes, numericNames, metadataOnly = new Set(), active = new Map() }) {
+  if (!closed.size && !active.size) return [];
+  const sprintByName = jiraSprintIdsByName(closed.values());
+  jiraSprintIdsByName(sprints.values(), sprintByName);
+  for (const current of currentSprintsByIssue.values()) jiraSprintIdsByName(current, sprintByName);
   const unresolvedSprintNames = new Set();
-  const membershipIds = (issue, value) => {
-    if (value.id !== undefined && value.id !== null && String(value.id).trim()) return sprintIdsOf(value);
-    const name = typeof value.name === 'string' ? value.name.trim() : '';
-    if (!name) return [];
-    const id = sprintByName.get(name);
-    if (!id) unresolvedSprintNames.add(issue.key);
-    return id ? [id] : [];
-  };
-  // Only current membership or a previous Sprint value can place an issue
-  // in a closed sprint. Index those candidates once before taking snapshots.
-  const candidatesBySprint = new Map([...closed.keys()].map(id => [id, []]));
+  const membershipIds = (issue, value) =>
+    jiraSprintMembershipIds(value, sprintByName, () => unresolvedSprintNames.add(issue.key));
+  // Index current membership and sprint changes once before taking snapshots.
+  // Destination values can recover membership when the Sprint field is omitted.
+  const candidatesBySprint = new Map([...closed.keys(), ...active.keys()].map(id => [id, []]));
   // An issue can contribute to several boundaries and fields. Order its
   // changelog once, using the same tie order for every historical value.
   const historyByIssue = new Map();
+  const sprintChangesByIssue = new Map();
+  // Current fields can establish a boundary only if Jira reports no
+  // issue update after it. Restricted issues stay out of this fallback.
+  const updatedWithoutHistory = new Map();
   for (const issue of issues) {
-    if (!issue.fields || issue.jiraHistoryUnavailable === true) continue;
+    if (!issue.fields) continue;
+    const historyUnavailable = issue.jiraHistoryUnavailable === true;
+    const history = historyUnavailable ? undefined : jiraHistoryNewestFirst(issue);
+    if (!history) {
+      const { created, updated, security } = issue.fields;
+      const createdAt = typeof created === 'string' ? Date.parse(created) : NaN;
+      const updatedAt = typeof updated === 'string' ? Date.parse(updated) : NaN;
+      if (security === null && Number.isFinite(createdAt) && Number.isFinite(updatedAt) && updatedAt >= createdAt) {
+        updatedWithoutHistory.set(issue, updatedAt);
+      } else if (historyUnavailable || issue.changelog != null) continue;
+    }
     const ids = new Set(currentSprintsByIssue.get(issue).map(sprint => sprint.id));
-    const histories = issue.changelog?.histories;
-    for (const history of Array.isArray(histories) ? histories : []) {
-      if (!Number.isFinite(Date.parse(history?.created))) continue;
-      for (const item of Array.isArray(history.items) ? history.items : []) {
+    const hasCurrent = Object.hasOwn(issue.fields, jiraIssueSprintField(issue.fields, fields.sprint)) ||
+      Array.isArray(issue.fields.closedSprints);
+    const histories = updatedWithoutHistory.has(issue) ? [] : history;
+    const changes = [];
+    for (const history of histories || []) {
+      for (const item of history.items) {
         if (!jiraHistoryFieldMatches(item, 'sprint', fields.sprint)) continue;
         for (const id of membershipIds(issue, { id: item.from, name: item.fromString })) ids.add(id);
+        if (!hasCurrent) {
+          changes.push({ at: history.created, item });
+          for (const id of membershipIds(issue, { id: item.to, name: item.toString })) ids.add(id);
+        }
       }
     }
     for (const id of ids) {
       if (!candidatesBySprint.has(id)) continue;
       candidatesBySprint.get(id).push(issue);
-      if (!historyByIssue.has(issue)) historyByIssue.set(issue, jiraHistoryNewestFirst(issue));
+      historyByIssue.set(issue, histories);
+      if (!hasCurrent) sprintChangesByIssue.set(issue, changes);
     }
   }
   const valueAt = (issue, field, at, current, numericFields, fieldId) =>
     jiraHistoryValueAt(historyByIssue.get(issue), field, at, current, numericFields, fieldId);
-  const statusLists = new Set(issues.map(issue => issue.fields && issue.fields.status && issue.fields.status.name).filter(Boolean));
   const doneById = new Map();
+  const doneByTypeAndId = new Map();
   const doneByName = new Map();
-  const collectCategory = (map, key, done) => {
-    map.set(key, !map.has(key) || map.get(key) === done ? done : null);
+  const collectEvidence = (map, key, value) => {
+    map.set(key, !map.has(key) || map.get(key) === value ? value : null);
   };
   const collectStatus = (id, category) => {
     if (!/^\d{1,16}$/.test(id) || !['new', 'indeterminate', 'done'].includes(category)) return;
-    collectCategory(doneById, id, category === 'done');
+    collectEvidence(doneById, id, category === 'done');
   };
-  for (const status of Array.isArray(projectStatuses) ? projectStatuses : []) {
-    collectStatus(String(status?.id ?? ''), status?.category);
+  const issueTypeByName = new Map();
+  const collectIssueType = (id, name) => {
+    if (/^\d{1,16}$/.test(id) && typeof name === 'string' && name.trim() && name.length <= 256) {
+      collectEvidence(issueTypeByName, name.trim(), id);
+    }
+  };
+  if (Array.isArray(projectIssueTypes)) {
+    for (const type of projectIssueTypes) collectIssueType(String(type?.id ?? ''), type?.name);
   }
   const statusListById = new Map();
+  const statusListByTypeAndId = new Map();
+  const validHistoricalList = name => typeof name === 'string' && name.trim() && name.length <= 200 && !name.includes('\0');
+  const collectList = (id, name) => {
+    if (!/^\d{1,16}$/.test(id) || !validHistoricalList(name)) return;
+    collectEvidence(statusListById, id, name);
+  };
+  for (const status of Array.isArray(projectStatuses) ? projectStatuses : []) {
+    const id = String(status?.id ?? '');
+    collectStatus(id, status?.category);
+    const issueTypeId = String(status?.issueTypeId ?? '');
+    collectIssueType(issueTypeId, status?.issueTypeName);
+    if (/^\d{1,16}$/.test(issueTypeId) && /^\d{1,16}$/.test(id)) {
+      const typedStatus = `${issueTypeId}/${id}`;
+      if (['new', 'indeterminate', 'done'].includes(status.category)) {
+        collectEvidence(doneByTypeAndId, typedStatus, status.category === 'done');
+      }
+      if (validHistoricalList(status.name)) collectEvidence(statusListByTypeAndId, typedStatus, status.name);
+    }
+    collectList(id, status?.name);
+    if (/^\d{1,16}$/.test(id) && typeof status?.name === 'string' && status.name &&
+        ['new', 'indeterminate', 'done'].includes(status.category)) {
+      collectEvidence(doneByName, status.name, status.category === 'done');
+    }
+  }
   for (const issue of issues) {
     const status = issue.fields?.status;
     const id = String(status?.id ?? '');
     collectStatus(id, status?.statusCategory?.key);
     const category = status?.statusCategory?.key;
     if (status?.name && ['new', 'indeterminate', 'done'].includes(category)) {
-      collectCategory(doneByName, status.name, category === 'done');
+      collectEvidence(doneByName, status.name, category === 'done');
     }
-    if (!/^\d{1,16}$/.test(id) || typeof status?.name !== 'string' || !status.name) continue;
-    if (!statusListById.has(id)) statusListById.set(id, status.name);
-    else if (statusListById.get(id) !== status.name) statusListById.set(id, null);
+    collectList(id, status?.name);
   }
   const estimateOf = (issue, at) => {
     if (!estimate?.mapping) return null;
-    const current = jiraEstimateValue(issue.fields || {}, estimate.mapping);
-    const previous = valueAt(issue, estimate.mapping.estimateFieldId, at, { name: current }, numericNames);
-    const raw = previous === undefined ? current : previous.name ?? previous.id;
+    const field = estimate.mapping.estimateFieldId;
+    const current = jiraEstimateValue(issue.fields, estimate.mapping);
+    const previous = valueAt(issue, field, at, Object.hasOwn(issue.fields, field) ? { name: current } : undefined, numericNames);
+    const raw = historyByIssue.get(issue) === undefined ? current : previous?.name ?? previous?.id;
     const value = typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw) : raw;
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12 ? value : null;
   };
   const records = [];
-  for (const sprint of closed.values()) {
-    const startedAt = sprint.startDate;
-    const completedAt = sprint.completeDate || sprint.endDate;
-    if (!startedAt || !completedAt || completedAt < startedAt) {
-      records.push({ _id: sprintId(sprint.id), name: sprint.name, goal: sprint.goal, state: 'closed',
-        ...(startedAt ? { startedAt, plannedStart: startedAt } : {}),
-        ...(sprint.endDate && (!startedAt || sprint.endDate >= startedAt) ? { plannedEnd: sprint.endDate } : {}),
-        ...(!startedAt && sprint.completeDate ? { completedAt: sprint.completeDate } : {}),
-        provenance: { system: 'jira', recordId: sprint.id } });
-      lost(`sprint/${sprint.id}`, `closed sprint "${sprint.name}" is imported without snapshots: Jira gives no usable start and completion dates`);
-      continue;
-    }
+  for (const sprint of [...closed.values(), ...active.values()]) {
+    const startedAt = sprint.activatedDate || sprint.startDate;
+    const planned = {
+      ...(sprint.startDate ? { plannedStart: sprint.startDate } : {}),
+      ...(sprint.endDate && (!sprint.startDate || sprint.endDate >= sprint.startDate) ? { plannedEnd: sprint.endDate } : {}),
+    };
+    const completedAt = sprint.completeDate && (!startedAt || sprint.completeDate >= startedAt)
+      ? sprint.completeDate : null;
     const inSprintAt = (issue, at) => {
+      if (updatedWithoutHistory.get(issue) > at) return false;
       const created = issue.fields.created;
       if (typeof created === 'string' && new Date(created) > at) return false;
-      const now = currentSprintsByIssue.get(issue);
-      const current = { id: now.map(s => s.id).join(',') };
-      const value = valueAt(issue, 'sprint', at, current, undefined, fields.sprint) ?? current;
+      const changes = sprintChangesByIssue.get(issue);
+      let value;
+      if (changes) {
+        const previous = changes.find(change => change.at <= at);
+        // Without a current field, the closest transition at or before the
+        // boundary supplies its resulting membership. Before the first
+        // recorded transition only its previous value is available.
+        const earliest = changes[changes.length - 1];
+        value = previous ? { id: previous.item.to, name: previous.item.toString }
+          : { id: earliest?.item.from, name: earliest?.item.fromString };
+      } else {
+        const current = { id: currentSprintsByIssue.get(issue).map(sprint => sprint.id).join(',') };
+        value = historyByIssue.get(issue) === undefined ? current
+          : valueAt(issue, 'sprint', at, current, undefined, fields.sprint);
+      }
+      if (!value) return false;
       for (const id of membershipIds(issue, value)) {
         if (id === sprint.id) return true;
       }
@@ -461,14 +669,40 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
     };
     const row = (issue, at) => {
       const current = (issue.fields.status && issue.fields.status.name) || 'Imported';
-      const then = valueAt(issue, 'status', at, { id: issue.fields.status?.id, name: current }, undefined, 'status');
+      const currentStatus = issue.fields.status;
+      const unchangedAtBoundary = updatedWithoutHistory.get(issue) <= at;
+      const observedCategory = unchangedAtBoundary ? currentStatus?.statusCategory?.key : undefined;
+      const then = valueAt(issue, 'status', at,
+        currentStatus ? { id: currentStatus.id, name: currentStatus.name } : undefined, undefined, 'status');
       const historicalId = String(then?.id ?? '');
-      const status = statusListById.get(historicalId) || (then && statusLists.has(then.name) ? then.name : current);
       let isDone;
-      const historicalDone = doneById.get(historicalId) ?? doneByName.get(then?.name);
-      if (typeof historicalDone === 'boolean') isDone = historicalDone;
+      const { statuscategorychangedate: categoryChangedAt, created } = issue.fields;
+      const categoryChanged = typeof categoryChangedAt === 'string' ? Date.parse(categoryChangedAt) : NaN;
+      const createdAt = typeof created === 'string' ? Date.parse(created) : NaN;
+      // The category can be known even when there is no evidence for the
+      // exact historical status within that category.
+      const currentCategory = !then && !issue.fields.security && Number.isFinite(categoryChanged) &&
+        categoryChanged <= at && !(categoryChanged < createdAt) ? currentStatus?.statusCategory?.key : undefined;
+      const issueType = issue.fields.issuetype;
+      const historicalType = (doneByTypeAndId.size || statusListByTypeAndId.size) && historicalId
+        ? valueAt(issue, 'issue type', at, issueType ? { id: issueType.id, name: issueType.name } : undefined, undefined, 'issuetype')
+        : undefined;
+      const typeId = historicalType?.id == null && typeof historicalType?.name === 'string'
+        ? issueTypeByName.get(historicalType.name.trim()) : historicalType?.id;
+      const typedStatus = typeId == null ? undefined : `${typeId}/${historicalId}`;
+      const typedList = statusListByTypeAndId.get(typedStatus);
+      const knownList = typedList !== undefined ? typedList : statusListById.get(historicalId);
+      const status = unchangedAtBoundary && validHistoricalList(currentStatus?.name)
+        ? currentStatus.name : knownList || (validHistoricalList(then?.name) ? then.name : current);
+      const doneForType = doneByTypeAndId.get(typedStatus);
+      const historicalDone = doneForType ?? doneById.get(historicalId) ?? doneByName.get(then?.name) ??
+        (['new', 'indeterminate', 'done'].includes(currentCategory) ? currentCategory === 'done' : undefined);
+      if (['new', 'indeterminate', 'done'].includes(observedCategory)) isDone = observedCategory === 'done';
+      else if (typeof historicalDone === 'boolean') isDone = historicalDone;
       else {
-        const resolution = valueAt(issue, 'resolution', at, undefined, undefined, 'resolution');
+        const currentResolution = unchangedAtBoundary ? issue.fields.resolution : undefined;
+        const resolution = currentResolution === null ? { id: null } : currentResolution ??
+          valueAt(issue, 'resolution', at, undefined, undefined, 'resolution');
         if (resolution?.id !== undefined) isDone = Boolean(String(resolution.id ?? '').trim());
         else if (typeof resolution?.name === 'string') {
           const name = resolution.name.trim();
@@ -485,14 +719,34 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
         totalEstimate: cards.reduce((sum, c) => sum + (c.estimate ?? 0), 0), partial: true };
     };
     const candidates = candidatesBySprint.get(sprint.id);
-    const startSnapshot = snapshot(startedAt, candidates.filter(issue => inSprintAt(issue, startedAt)));
-    const closeSnapshot = snapshot(completedAt, candidates.filter(issue => inSprintAt(issue, completedAt)));
+    if (sprint.state === 'active') {
+      if (!startedAt) continue;
+      const committed = candidates.filter(issue => issue.fields.security === null &&
+        historyByIssue.get(issue) && inSprintAt(issue, startedAt));
+      if (!committed.length) continue;
+      records.push({ _id: sprintId(sprint.id), name: sprint.name, goal: sprint.goal, state: 'active',
+        ...planned, startedAt, startSnapshot: snapshot(startedAt, committed),
+        provenance: { system: 'jira', recordId: sprint.id } });
+      lost(`sprint/${sprint.id}`, `active sprint "${sprint.name}" is imported with a partial commitment snapshot rebuilt from the issues`);
+      continue;
+    }
+    const takeSnapshot = at => at ? snapshot(at, candidates.filter(issue => inSprintAt(issue, at))) : undefined;
+    const omitSnapshots = metadataOnly.has(sprint.id);
+    const startSnapshot = omitSnapshots ? undefined : takeSnapshot(startedAt);
+    const closeSnapshot = omitSnapshots ? undefined : takeSnapshot(completedAt);
     records.push({ _id: sprintId(sprint.id), name: sprint.name, goal: sprint.goal, state: 'closed',
-      plannedStart: startedAt, ...(sprint.endDate && sprint.endDate >= startedAt ? { plannedEnd: sprint.endDate } : {}),
-      startedAt, completedAt,
-      startSnapshot, closeSnapshot,
+      ...planned,
+      ...(startedAt ? { startedAt } : {}),
+      ...(startSnapshot ? { startSnapshot } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...(closeSnapshot ? { closeSnapshot } : {}),
       provenance: { system: 'jira', recordId: sprint.id } });
-    const history = startSnapshot.cards.length || closeSnapshot.cards.length
+    let history;
+    if (omitSnapshots) history = 'is imported without snapshots because the WeKan export has only its metadata';
+    else if (!startSnapshot && !closeSnapshot) history = 'is imported without snapshots: Jira gives no usable start or completion date';
+    else if (!closeSnapshot) history = 'is imported with a partial commitment snapshot: Jira gives no usable completion date';
+    else if (!startSnapshot) history = 'is imported with a partial close snapshot: Jira gives no usable start date';
+    else history = startSnapshot.cards.length || closeSnapshot.cards.length
       ? "is imported with its commitment and close rebuilt from the issues (partial): Jira's sprint report has no documented API"
       : 'is imported with partial snapshots: no imported issues establish its commitment or close';
     lost(`sprint/${sprint.id}`, `closed sprint "${sprint.name}" ${history}`);
@@ -503,4 +757,4 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
   return records;
 }
 
-module.exports = { jiraHistoryFieldMatches, jiraVersionDateValue, jiraPlanningFields, parseJiraSprint, jiraSprintCatalog, jiraIssueSprint, jiraScrumPlanning, jiraValueAt, closedSprintRecords, JIRA_PLANNING_SCHEMA: SCHEMA };
+module.exports = { jiraHistoryFieldMatches, jiraVersionDateValue, jiraPlanningFields, parseJiraSprint, jiraSprintCatalog, jiraIssueSprint, jiraIssueSprintField, jiraIssueClosedSprints, jiraSprintIdsByName, jiraSprintHistoryIds, jiraScrumPlanning, jiraValueAt, closedSprintRecords, JIRA_PLANNING_SCHEMA: SCHEMA };

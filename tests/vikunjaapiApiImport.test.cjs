@@ -1,0 +1,201 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+test('Vikunja API import and Sync read every page from an unfiltered project view', async () => {
+  const { list, fetch } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const { parseVikunjaApi } = await import('../models/lib/vikunjaFormat.js');
+  const credentials = { url: 'https://vikunja.example.test/service', token: 'test-token' };
+  const views = [
+    { id: 3, project_id: 12, view_kind: 'list', filter: { filter: 'done = false' } },
+    { id: 5, project_id: 12, view_kind: 'kanban', filter: null },
+    { id: 6, project_id: 12, view_kind: 'table', filter: null },
+  ];
+  const tasks = [
+    { id: 21, project_id: 12, title: 'Open', description: '<p>Draft</p>', done: false,
+      start_date: '2027-01-02T03:04:05+02:00', due_date: '0001-01-01T00:00:00Z' },
+    { id: 22, project_id: 12, title: 'Done', done: true, due_date: '2027-01-03T03:04:05Z' },
+  ];
+  const gets = [];
+  const page = (data, totalPages) => ({ data, totalPages, resultCount: data.length });
+  let invalid;
+  const request = async (address, options) => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'https://vikunja.example.test');
+    assert.ok(!address.includes(credentials.token));
+    assert.equal(options.headers.Authorization, 'Bearer test-token');
+    assert.equal(options.method, 'GET');
+    const pageNumber = Number(url.searchParams.get('page'));
+    gets.push([url.pathname, pageNumber, options.pagination]);
+    if (url.pathname === '/service/api/v1/projects') {
+      return page(pageNumber === 1 ? [{ id: -1 }, { id: 12, title: 'Project' }] : [{ id: 13, is_archived: true }], 2);
+    }
+    if (url.pathname === '/service/api/v1/projects/12') {
+      return { id: 12, title: 'Project', views: invalid === 'filtered' ? views.slice(0, 2) : views };
+    }
+    assert.equal(url.pathname, '/service/api/v1/projects/12/views/6/tasks');
+    if (invalid === 'wrong-project') return page([{ ...tasks[0], project_id: 99 }], 1);
+    if (invalid === 'unconfirmed') return { data: [] };
+    if (invalid === 'repeat') return page([tasks[0]], 2);
+    return page([tasks[pageNumber - 1]], 2);
+  };
+  assert.deepEqual(await list(credentials, request), [{ id: '12', name: 'Project' }]);
+  const raw = await fetch(credentials, '12', request, ['description']);
+  const parsed = parseVikunjaApi(raw);
+  assert.deepEqual(parsed.tasks.map(task => task.externalId), ['21', '22']);
+  assert.equal(parsed.tasks[0].description, 'Draft');
+  assert.equal(parsed.tasks[0].startDate, '2027-01-02T01:04:05.000Z');
+  assert.equal(parsed.tasks[0].dueDate, '');
+  assert.equal(parsed.tasks[0].dueComplete, false);
+  assert.equal(parsed.tasks[1].dueComplete, true);
+  assert.equal(parsed.tasks[1].startDate, undefined);
+  assert.deepEqual(gets.slice(-2).map(([, pageNumber, pagination]) => [pageNumber, pagination]), [[1, true], [2, true]]);
+  for (const [mode, error] of [['wrong-project', /out-of-scope/], ['unconfirmed', /invalid collection/],
+    ['repeat', /repeated/], ['filtered', /unfiltered/]]) {
+    invalid = mode;
+    await assert.rejects(fetch(credentials, '12', request, ['description']), error);
+  }
+  await assert.rejects(fetch(credentials, '../12', request), /Choose a Vikunja project/);
+});
+
+test('Vikunja Sync checks selected label and relation snapshots before clearing relationships', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const { parseVikunjaApi } = await import('../models/lib/vikunjaFormat.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'test-token' };
+  const views = [{ id: 5, project_id: 12, view_kind: 'table' }];
+  const first = { id: 21, project_id: 12, title: 'First', position: 99, labels: null,
+    related_tasks: { blocking: [{ id: 22 }], subtask: [{ id: 22 }] } };
+  const second = { id: 22, project_id: 12, title: 'Second', position: 1, labels: [{ title: 'Needed' }],
+    related_tasks: { blocked: [{ id: 21 }], parenttask: [{ id: 21 }] } };
+  const request = async address => address.endsWith('/projects/12')
+    ? { id: 12, title: 'Project', views } : { data: [second, first], totalPages: 1, resultCount: 2 };
+  const fields = ['labels', 'subtasks', 'dependencies'];
+  const read = () => fetchForSync(credentials, '12', request, fields);
+  const { tasks } = parseVikunjaApi(await read());
+  assert.deepEqual(tasks.map(task => [task.externalId, task.parent_ref, task.dependencies, task.tags]), [
+    ['21', null, [{ ref: '22', type: 'blocks' }], []],
+    ['22', '21', [], ['Needed']],
+  ]);
+  delete first.labels;
+  await assert.rejects(read(), /incomplete task labels/);
+  first.labels = [];
+  delete first.related_tasks;
+  await assert.rejects(read(), /incomplete task relations/);
+  first.related_tasks = { subtask: [{ id: '../22' }] };
+  await assert.rejects(read(), /incomplete task relations/);
+  first.related_tasks = second.related_tasks = {};
+  assert.ok(parseVikunjaApi(await read()).tasks.every(task =>
+    task.parent_ref === null && task.dependencies.length === 0));
+});
+
+test('Vikunja reads complete comment pages and preserves inaccessible comment snapshots', async () => {
+  const { fetch, fetchForSync } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const { parseVikunjaApi } = await import('../models/lib/vikunjaFormat.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'test-token' };
+  const views = [{ id: 5, project_id: 12, view_kind: 'table' }];
+  const tasks = [21, 22, 23].map(id => ({
+    id, project_id: 12, title: 'Task ' + id, comments: [{ id: 99, comment: 'Embedded and incomplete' }],
+  }));
+  const requests = [];
+  const page = (data, totalPages) => ({ data, totalPages, resultCount: data.length });
+  let repeated = false;
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname === '/api/v1/projects/12') return { id: 12, title: 'Project', views };
+    if (url.pathname === '/api/v1/projects/12/views/5/tasks') return page(tasks, 1);
+    const number = Number(url.searchParams.get('page'));
+    requests.push([url.pathname, number]);
+    if (url.pathname === '/api/v1/tasks/22/comments') throw Object.assign(new Error('Forbidden'), { status: 403 });
+    if (url.pathname === '/api/v1/tasks/23/comments') return page([], 0);
+    assert.equal(url.pathname, '/api/v1/tasks/21/comments');
+    return page([{ id: repeated ? 1 : number, comment: '<p>Note ' + number + '</p>',
+      author: { username: 'pat' }, created: '2027-01-03T03:04:05Z' }], 2);
+  };
+  const noComments = await fetchForSync(credentials, '12', request, ['title']);
+  assert.ok(noComments.tasks.every(task => !Object.hasOwn(task, 'comments')));
+  assert.deepEqual(requests, []);
+  const parsed = parseVikunjaApi(await fetch(credentials, '12', request, ['comments']));
+  assert.deepEqual(parsed.tasks[0].comments, [1, 2].map(number => ({
+    externalId: 'vikunja:' + number, author: 'pat', text: 'Note ' + number, date: '2027-01-03T03:04:05.000Z',
+  })));
+  assert.equal(parsed.tasks[1].comments, undefined);
+  assert.deepEqual(parsed.tasks[2].comments, []);
+  assert.ok(requests.some(([path, pageNumber]) => path.endsWith('/21/comments') && pageNumber === 2));
+  repeated = true;
+  await assert.rejects(fetchForSync(credentials, '12', request, ['comments']), /repeated/);
+});
+
+test('Vikunja v2 write-back patches only selected fields and checks the task identity and previous values', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const credentials = { url: 'https://vikunja.example.test/service', token: 'test-token' };
+  const old = { id: 21, project_id: 12, title: 'Old', due_date: '2027-01-03T03:04:05Z' };
+  let checked = false;
+  const calls = [];
+  const request = async (url, options) => {
+    assert.equal(url, 'https://vikunja.example.test/service/api/v2/tasks/21');
+    assert.equal(options.headers.Authorization, 'Bearer test-token');
+    assert.equal(options.method, 'PATCH');
+    assert.equal(options.jsonPatch, true);
+    assert.equal(checked, true);
+    calls.push(options.body);
+    return { ...old, title: 'New', due_date: '0001-01-01T00:00:00Z' };
+  };
+  await updateTask(credentials, '12', old, request, { title: 'New', dueDate: '' }, async () => { checked = true; });
+  assert.deepEqual(calls, [[
+    { op: 'test', path: '/id', value: 21 },
+    { op: 'test', path: '/project_id', value: 12 },
+    { op: 'test', path: '/title', value: 'Old' },
+    { op: 'test', path: '/due_date', value: '2027-01-03T03:04:05Z' },
+    { op: 'replace', path: '/title', value: 'New' },
+    { op: 'replace', path: '/due_date', value: '0001-01-01T00:00:00Z' },
+  ]]);
+  await assert.rejects(updateTask(credentials, '13', old, request, { title: 'New' }, assert.fail), /Invalid Vikunja task or project/);
+  await assert.rejects(updateTask(credentials, '12', old, request, { project_id: 13 }, assert.fail), /Invalid Vikunja task changes/);
+  await assert.rejects(updateTask(credentials, '12', old, request, { title: 'New' }, async () => {
+    throw new Error('Card changed');
+  }), /Card changed/);
+  assert.equal(calls.length, 1);
+  await assert.rejects(updateTask(credentials, '12', old, async () => old, { title: 'New' }, async () => {}),
+    /did not confirm/);
+});
+
+test('Vikunja completion patches test recurrence and verify the resulting boolean', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'test-token' };
+  const existing = { id: 21, project_id: 12, done: true, repeat_after: 0, repeat_mode: 0 };
+  const ready = async () => {};
+  await updateTask(credentials, '12', existing, async (_address, { body }) => {
+    assert.deepEqual(body.slice(2), [
+      { op: 'test', path: '/done', value: true },
+      { op: 'test', path: '/repeat_after', value: 0 },
+      { op: 'test', path: '/repeat_mode', value: 0 },
+      { op: 'replace', path: '/done', value: false },
+    ]);
+    return { ...existing, done: false };
+  }, { dueComplete: false }, ready);
+  for (const repeat of [{ repeat_after: 86400 }, { repeat_mode: 1 }, { repeat_mode: undefined }]) {
+    await assert.rejects(updateTask(credentials, '12', { ...existing, ...repeat }, assert.fail,
+      { dueComplete: false }, ready), /Invalid Vikunja task changes/);
+  }
+  await assert.rejects(updateTask(credentials, '12', existing, async () => existing, { dueComplete: false }, ready),
+    /did not confirm/);
+});
+
+test('Vikunja description patches escape text and retain the existing checklist when clearing prose', async () => {
+  const { updateTask } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'test-token' };
+  const checklist = '<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><p>Review</p></li></ul>';
+  const before = { id: 21, project_id: 12, description: '<p>Draft</p>' + checklist };
+  const ready = async () => {};
+  const request = async (_address, { body }) => {
+    assert.deepEqual(body[2], { op: 'test', path: '/description', value: before.description });
+    assert.equal(body[3].path, '/description');
+    assert.equal(body[3].op, 'replace');
+    return { ...before, description: body[3].value };
+  };
+  const edited = await updateTask(credentials, '12', before, request, { description: 'Code <tag> & notes' }, ready);
+  assert.equal(edited.description, '<p>Code &lt;tag&gt; &amp; notes</p>' + checklist);
+  const cleared = await updateTask(credentials, '12', before, request, { description: '' }, ready);
+  assert.equal(cleared.description, checklist);
+  await assert.rejects(updateTask(credentials, '12', before, async () => ({ ...before, description: '' }),
+    { description: '' }, ready), /did not confirm/);
+});

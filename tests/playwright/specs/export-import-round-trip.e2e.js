@@ -185,15 +185,84 @@ test('every tool WeKan exports to and imports from: the card comes back, and wha
   expect(differ, 'each tool keeps what KEEPS says, no less and no more').toEqual([]);
 });
 
+test('OpenProject cleared scalar fields survive board JSON round trip', async ({ request, user }) => {
+  const title = 'Cleared effort';
+  const effort = { estimatedTime: null, remainingTime: null, percentageDone: null };
+  const scalarSchema = {
+    customField1: { name: 'Count', type: 'Integer' },
+    customField2: { name: 'Rate', type: 'Float' },
+    customField3: { name: 'Approved', type: 'Boolean' },
+    customField4: { name: 'Summary', type: 'String' },
+    customField5: { name: 'Review day', type: 'Date' },
+    customField6: { name: 'Timestamp', type: 'DateTime' },
+    customField7: { name: 'Link', type: 'Link' },
+    customField8: { name: 'Notes', type: 'Formattable' },
+  };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    boardIds.push(_id);
+    return _id;
+  };
+  const checkCard = boardId => {
+    const card = db.findOne('cards', { boardId, title });
+    const definitions = [
+      { name: 'Estimated time (hours)' }, { name: 'Remaining time (hours)' },
+      { name: 'Progress (%)' }, ...Object.values(scalarSchema),
+    ];
+    for (const { name, type } of definitions) {
+      const field = db.findOne('customFields', { boardIds: boardId, name });
+      const localTypes = { Boolean: 'checkbox', String: 'text', Date: 'date', DateTime: 'date',
+        Link: 'text', Formattable: 'text' };
+      const settings = { Date: { openProjectDateOnly: true }, Link: { openProjectLink: true },
+        Formattable: { openProjectFormattable: true } };
+      expect(field).toMatchObject({ type: localTypes[type] || 'number' });
+      if (settings[type]) expect(field.settings).toMatchObject(settings[type]);
+      else if (['Integer', 'Float', 'Boolean', 'String'].includes(type)) {
+        expect(field.settings.openProjectScalarType).toBe(type);
+      }
+      expect(card.customFields).toContainEqual({ _id: field._id, value: null });
+    }
+  };
+
+  try {
+    const boardId = await importBoard({ _embedded: {
+      schemas: [scalarSchema],
+      elements: [{ id: 1, subject: title, ...effort,
+        ...Object.fromEntries(Object.keys(scalarSchema).map(key => [key, null])) }],
+    } });
+    checkCard(boardId);
+    const response = await request.get(`/api/boards/${boardId}/export/openproject?fields=custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    expect(exported._embedded.elements).toMatchObject([effort]);
+    const [schema] = exported._embedded.schemas;
+    for (const definition of Object.values(scalarSchema)) {
+      const field = Object.keys(schema).find(key => schema[key].name === definition.name);
+      expect(schema[field]).toMatchObject(definition);
+      expect(exported._embedded.elements[0][field]).toBeNull();
+    }
+    checkCard(await importBoard(exported));
+  } finally {
+    db.cleanup({ boardIds });
+  }
+});
+
 test('OpenProject work package values survive import and export', async ({ request, user }) => {
+  const overview = '**Workspace notes**\n\nKeep the rollout schedule current.';
   const source = {
     id: 24, subject: 'OpenProject totals', updatedAt: '2028-02-29T13:14:15.123456+02:00', duration: 'P2D', estimatedTime: 'PT1H1S', remainingTime: 'PT0S', percentageDone: 25,
     _links: {
       budget: { href: '/api/v3/budgets/7', title: 'Operating budget' },
       project: { href: '/api/v3/projects/12', title: 'Delivery' },
       category: { href: '/api/v3/categories/5', title: 'Operations' },
+      status: { href: '/api/v3/statuses/4' }, type: { href: '/api/v3/types/2' },
     },
-    status: 'In progress', position: 137,
+    status: 'In progress', type: 'Feature', position: 137,
     scheduleManually: false, ignoreNonWorkingDays: true,
     startDate: '2028-02-20', dueDate: '2028-03-04',
     derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02',
@@ -201,11 +270,12 @@ test('OpenProject work package values survive import and export', async ({ reque
   };
   const imported = await request.post('/api/boards/import/openproject', {
     headers: headers(user.token),
-    data: { board: { _links: { self: { title: 'Combined work' } }, _embedded: { elements: [source] } }, membersMode: 'me' },
+    data: { board: { _links: { self: { title: 'Combined work' } }, description: { raw: overview }, _embedded: { elements: [source] } }, membersMode: 'me' },
   });
   expect(imported.status()).toBe(200);
   const { _id: boardId } = await imported.json();
   expect(boardId).toBeTruthy();
+  expect(db.findOne('boards', { _id: boardId }).description).toBe(overview);
   let reimportedBoardId;
   try {
     const card = db.findOne('cards', { boardId, title: source.subject });
@@ -220,6 +290,7 @@ test('OpenProject work package values survive import and export', async ({ reque
       'OpenProject budget name': 'Operating budget',
       'OpenProject workspace name': 'Delivery',
       'OpenProject work package status': 'In progress',
+      'OpenProject work package type': 'Feature',
       'OpenProject manual scheduling': false, 'OpenProject allow non-working days': true,
       'Estimated time (hours)': 3601 / 3600, 'Remaining time (hours)': 0, 'Progress (%)': 25,
       'Total estimated time (hours)': 5.5, 'Total remaining time (hours)': 0, 'Total progress (%)': 100,
@@ -234,6 +305,7 @@ test('OpenProject work package values survive import and export', async ({ reque
     const exported = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}`);
     expect(exported.status()).toBe(200);
     const document = await exported.json();
+    expect(document.description).toEqual({ raw: overview });
     const { _links, _embedded: { elements } } = document;
     expect(_links.self.title).toBe('Combined work');
     expect(elements).toHaveLength(1);
@@ -247,8 +319,9 @@ test('OpenProject work package values survive import and export', async ({ reque
     expect(elements[0]._links.budget).toEqual({ title: 'Operating budget' });
     expect(elements[0]._links.project).toEqual({ title: 'Delivery' });
     expect(elements[0]._links.status).toEqual({ title: 'In progress' });
+    expect(elements[0]._links.type).toEqual({ title: 'Feature' });
     expect(elements[0]._links.category).toEqual({ title: 'Operations' });
-    expect(elements[0]._links.categories).toEqual([{ title: 'Operations' }]);
+    expect(elements[0]._links.categories).toBeUndefined();
     const reimported = await request.post('/api/boards/import/openproject', {
       headers: headers(user.token), data: { board: document, membersMode: 'me' },
     });
@@ -260,13 +333,18 @@ test('OpenProject work package values survive import and export', async ({ reque
     const status = db.findOne('customFields', { boardIds: reimportedBoardId, name: 'OpenProject work package status' });
     expect(db.findOne('lists', { _id: restored.listId }).title).toBe('This week');
     expect(restored.customFields).toContainEqual({ _id: status._id, value: 'In progress' });
+    const category = db.findOne('customFields', { boardIds: reimportedBoardId, name: 'OpenProject work package category' });
+    expect(restored.customFields).toContainEqual({ _id: category._id, value: 'Operations' });
     const restoredBoard = db.findOne('boards', { _id: reimportedBoardId });
+    expect(restoredBoard.description).toBe(overview);
     const categoryLabels = restoredBoard.labels.filter(label => restored.labelIds.includes(label._id) &&
       label.name?.includes('Operations'));
     expect(categoryLabels.map(label => label.name)).toEqual(['OpenProject category: Operations']);
     const datesOnly = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}&fields=dates`);
     expect(datesOnly.status()).toBe(200);
-    const dates = (await datesOnly.json())._embedded.elements[0];
+    const datesDocument = await datesOnly.json();
+    expect(datesDocument.description).toBeUndefined();
+    const dates = datesDocument._embedded.elements[0];
     expect(dates.updatedAt).toBe(source.updatedAt);
     expect(dates._links).not.toHaveProperty('budget');
     const customOnly = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}&fields=custom-fields`);
@@ -281,26 +359,40 @@ test('OpenProject work package values survive import and export', async ({ reque
   }
 });
 
-test('OpenProject selective import respects the Dates, Custom Fields and People selections', async ({ loggedInPage: page }) => {
+test('OpenProject selective import respects the selected work package fields', async ({ loggedInPage: page }) => {
   const boardIds = [];
   const doc = { _embedded: { elements: [{
-    id: 1, subject: 'Scheduling choice', dueDate: '2028-03-04', derivedStartDate: '2028-02-29',
-    _links: { assignee: { href: '/api/v3/users/11', title: 'Source assignee' },
+    id: 1, subject: 'Scheduling choice', description: { raw: 'Work package text' }, dueDate: '2028-03-04', derivedStartDate: '2028-02-29',
+    _links: { type: { title: 'Feature' }, labels: [{ title: 'Source label' }],
+      parent: { href: '/api/v3/work_packages/2', displayId: 'SCHED-2' },
+      budget: { href: '/api/v3/budgets/1', title: 'Operating budget' },
+      projectPhaseDefinition: { href: '/api/v3/project_phase_definitions/2', title: 'Delivery phase' },
+      assignee: { href: '/api/v3/users/11', title: 'Source assignee' },
       responsible: { href: '/api/v3/users/12', title: 'Source responsible' },
       author: { href: '/api/v3/users/13', title: 'Source author' } },
+    position: 137, displayId: 'SCHED-1', originSource: 'Jira', originId: 'OLD-1',
     duration: 'P2D', derivedEstimatedTime: 'PT2H', readonly: false,
-  }] } };
+  }, { id: 2, subject: 'Parent package' }] } };
   try {
-    for (const field of ['dates', 'custom-fields', 'people']) {
+    for (const field of ['description', 'dates', 'custom-fields', 'people', 'subtasks', 'labels']) {
       const boardId = await page.evaluate(({ doc, field }) => Meteor.callAsync('importBoard', doc,
         { importFields: [field], membersMode: 'me' }, 'openproject'), { doc, field });
       boardIds.push(boardId);
       const card = db.findOne('cards', { boardId, title: 'Scheduling choice' });
       const names = db.find('customFields', { boardIds: boardId }).map(definition => definition.name);
+      const parent = db.findOne('cards', { boardId, title: 'Parent package' });
+      expect(card.parentId || null).toBe(field === 'subtasks' ? parent._id : null);
+      expect(card.description).toBe(field === 'description' ? 'Work package text' : '');
+      expect(card.labelIds).toHaveLength(field === 'labels' ? 2 : 0);
+      if (['description', 'subtasks', 'labels'].includes(field)) {
+        expect(names).toEqual([]);
+        continue;
+      }
       if (field === 'people') {
         expect(card.assignees).toEqual([card.userId]);
         expect(card.requestedBy).toBe('Source author');
-        expect(names).toEqual([]);
+        expect(names.sort()).toEqual(['OpenProject assignee reference', 'OpenProject author name',
+          'OpenProject responsible reference']);
         continue;
       }
       expect(card.assignees).toEqual([]);
@@ -311,8 +403,10 @@ test('OpenProject selective import respects the Dates, Custom Fields and People 
         expect(names).toEqual([]);
       } else {
         expect(card.dueAt ?? null).toBeNull();
-        expect(names.sort()).toEqual(['Derived start date', 'OpenProject read-only status',
-          'OpenProject scheduled duration', 'Total estimated time (hours)']);
+        expect(names.sort()).toEqual(['Derived start date', 'OpenProject backlog position', 'OpenProject budget name', 'OpenProject origin identifier', 'OpenProject origin source',
+          'OpenProject phase definition name',
+          'OpenProject read-only status', 'OpenProject scheduled duration', 'OpenProject source parent identifier',
+          'OpenProject work package identifier', 'OpenProject work package type', 'Total estimated time (hours)']);
       }
     }
   } finally {
@@ -386,8 +480,8 @@ test('OpenProject milestone dates and target versions survive import and JSON ex
   const source = { _embedded: { elements: [
     { id: 1, subject: 'Scheduled milestone', date: '2028-02-29',
       _links: { version: { title: 'Spring' } } },
-    { id: 2, subject: 'Unscheduled milestone', date: null },
-    { id: 3, subject: 'Ordinary work', dueDate: '2028-03-01', _links: {
+    { id: 2, subject: 'Unscheduled milestone', date: null, openProjectStatusClosed: true },
+    { id: 3, subject: 'Ordinary work', dueDate: '2028-03-01', openProjectStatusClosed: false, _links: {
       observedInVersions: [{ href: '/api/v3/versions/2', title: 'Preview' }], targetVersions: [
       { href: '/api/v3/versions/4' }, { href: '/api/v3/versions/5' },
     ] }, _embedded: { targetVersions: [
@@ -400,6 +494,7 @@ test('OpenProject milestone dates and target versions survive import and JSON ex
   expect(imported.status()).toBe(200);
   const { _id: boardId } = await imported.json();
   expect(boardId).toBeTruthy();
+  let reimportedId;
   try {
     const marker = db.findOne('customFields', { boardIds: boardId, name: 'OpenProject milestone' });
     expect(marker.type).toBe('checkbox');
@@ -413,6 +508,19 @@ test('OpenProject milestone dates and target versions survive import and JSON ex
     expect(rows['Scheduled milestone'].date).toBe('2028-02-29');
     expect(rows['Scheduled milestone'].dueDate).toBeUndefined();
     expect(rows['Unscheduled milestone'].date).toBeNull();
+    expect(rows['Unscheduled milestone'].wekanDueComplete).toBe(true);
+    expect(rows['Ordinary work'].wekanDueComplete).toBe(false);
+    const reimported = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board: { _embedded: { elements } }, membersMode: 'me' },
+    });
+    expect(reimported.status()).toBe(200);
+    reimportedId = (await reimported.json())._id;
+    const complete = db.findOne('cards', { boardId: reimportedId, title: 'Unscheduled milestone' });
+    expect(complete.dueComplete).toBe(true);
+    expect(complete.dueAt ?? null).toBeNull();
+    const datesExcluded = await request.get(`/api/boards/${boardId}/export/openproject?fields=description&authToken=${encodeURIComponent(user.token)}`);
+    expect(datesExcluded.status()).toBe(200);
+    expect((await datesExcluded.json())._embedded.elements.every(row => !Object.hasOwn(row, 'wekanDueComplete'))).toBe(true);
     expect(rows['Ordinary work'].date).toBeUndefined();
     expect(rows['Ordinary work'].dueDate).toBe('2028-03-01T00:00:00.000Z');
     expect(rows['Ordinary work']._links.targetVersions.map(link => link.title)).toEqual(['Spring', 'Summer']);
@@ -421,7 +529,7 @@ test('OpenProject milestone dates and target versions survive import and JSON ex
     expect(rows['Ordinary work']._links.observedInVersions).toEqual([{ title: 'Preview' }]);
   } finally {
     db.deleteMany('customFields', { boardIds: boardId });
-    db.cleanup({ boardIds: [boardId] });
+    db.cleanup({ boardIds: [boardId, reimportedId].filter(Boolean) });
   }
 });
 
@@ -553,10 +661,11 @@ test('External JSON exports follow list, swimlane and card scopes', async ({ pag
 });
 
 test('OpenProject board JSON preserves planning records with no work package assignments', async ({ request, user, loggedInPage: page }) => {
+  const { openBoard } = require('../helpers/auth');
   const boardIds = [];
   const source = { planningCatalogUnavailable: ['sprints'], _embedded: {
     elements: [{ id: 1, subject: 'Unassigned work package' }],
-    versions: [{ id: 2, name: 'Unassigned version', status: 'open' }],
+    versions: [{ id: 2, name: 'Unassigned version', status: 'locked', sharing: 'tree' }],
     sprints: [{ id: 3, name: 'Unassigned sprint', _links: {
       status: { href: 'urn:openproject-org:api:v3:sprints:status:in_planning' },
     } }],
@@ -574,6 +683,15 @@ test('OpenProject board JSON preserves planning records with no work package ass
     const boardId = await importBoard(source);
     const readReport = id => page.evaluate(boardId => Meteor.callAsync('importReportForBoard', boardId), id);
     expect(JSON.stringify(await readReport(boardId))).toContain("did not allow reading the project's sprints catalog");
+    const board = db.findOne('boards', { _id: boardId });
+    const release = db.findOne('scrumReleases', { boardId, name: 'Unassigned version' });
+    await openBoard(page, boardId, board.slug);
+    await page.locator('.js-toggle-board-view').first().click();
+    await page.locator('.pop-over .js-open-sprints-view').click();
+    const details = page.locator(`.scrum-release-openproject[data-release-id="${release._id}"]`);
+    await expect(details).toContainText('OpenProject');
+    await expect(details).toContainText('Status: locked');
+    await expect(details).toContainText('Visibility: tree');
     const omittedId = await page.evaluate(document => Meteor.callAsync('importBoard', document,
       { importFields: ['dates'], membersMode: 'me' }, 'openproject'), source);
     boardIds.push(omittedId);
@@ -584,7 +702,10 @@ test('OpenProject board JSON preserves planning records with no work package ass
     expect(exported.status()).toBe(200);
     const restoredId = await importBoard(await exported.json());
     expect(db.find('scrumSprints', { boardId: restoredId }).map(row => row.name)).toEqual(['Unassigned sprint']);
-    expect(db.find('scrumReleases', { boardId: restoredId }).map(row => row.name)).toEqual(['Unassigned version']);
+    expect(db.find('scrumReleases', { boardId: restoredId })).toMatchObject([{
+      name: 'Unassigned version',
+      provenance: { system: 'openproject', openProjectVersionLocked: true, openProjectVersionSharing: 'tree' },
+    }]);
     expect(db.findOne('cards', { boardId: restoredId }).scrum?.sprintId).toBeFalsy();
     expect(db.findOne('cards', { boardId: restoredId }).scrum?.releaseId).toBeFalsy();
   } finally {
@@ -598,6 +719,45 @@ test('OpenProject board JSON preserves planning records with no work package ass
 
 
 const westernTimeZoneTest = test.extend({ timezoneId: 'America/Los_Angeles' });
+test('OpenProject scoped import restores and merges unselected list and version catalogs', async ({ loggedInPage: page, board }) => {
+  const scope = { boardId: board.boardId, listId: board.listIds[0] };
+  const option = (href, title) => ({ _links: { self: { href, title } } });
+  const source = { _embedded: { schemas: [{
+    customField7: { name: 'Material', type: 'CustomOption' },
+    customField8: { name: 'Versions', type: '[]Version' },
+  }], customFieldCatalogs: {
+    customField7: [option('/api/v3/custom_options/23', 'Steel')],
+    customField8: [option('/api/v3/versions/71', 'Next')],
+  }, elements: [] } };
+  const runImport = () => page.evaluate(({ scope, source }) =>
+    Meteor.callAsync('importScoped', scope, source, ['custom-fields']), { scope, source });
+  const field = name => db.findOne('customFields', { boardIds: board.boardId, name });
+  try {
+    expect(await runImport()).toMatchObject({ cards: 0 });
+    const material = field('Material');
+    const versions = field('Versions');
+    source._embedded.customFieldCatalogs.customField7.push(option('/api/v3/custom_options/24', 'Copper'));
+    source._embedded.customFieldCatalogs.customField8.push(option('/api/v3/versions/72', 'Later'));
+    expect(await runImport()).toMatchObject({ cards: 0 });
+    expect(await runImport()).toMatchObject({ cards: 0 });
+    const materialItems = field('Material').settings.dropdownItems;
+    const versionItems = field('Versions').settings.dropdownItems;
+    expect(materialItems[0]).toEqual(material.settings.dropdownItems[0]);
+    expect(versionItems[0]).toEqual(versions.settings.dropdownItems[0]);
+    expect(materialItems.map(item => item.name)).toEqual(['Steel', 'Copper']);
+    expect(versionItems.map(item => item.name)).toEqual(['Next', 'Later']);
+    source._embedded.elements = [{ id: 1, subject: 'Scoped catalog choices', _links: {
+      customField7: { href: '/api/v3/custom_options/24' }, customField8: [{ href: '/api/v3/versions/72' }],
+    } }];
+    expect(await runImport()).toMatchObject({ cards: 1 });
+    expect(db.findOne('cards', { boardId: board.boardId, title: 'Scoped catalog choices' }).customFields)
+      .toEqual(expect.arrayContaining([{ _id: material._id, value: materialItems[1]._id },
+        { _id: versions._id, value: [versionItems[1]._id] }]));
+  } finally {
+    db.deleteMany('customFields', { boardIds: board.boardId, name: { $in: ['Material', 'Versions'] } });
+  }
+});
+
 westernTimeZoneTest('OpenProject import resolves custom fields with the same display name', async ({ request, user, loggedInPage, board: destination }) => {
   const numeric = '/api/v3/work_packages/schemas/1-2';
   const date = '/api/v3/work_packages/schemas/1-3';
@@ -735,7 +895,7 @@ westernTimeZoneTest('OpenProject import resolves custom fields with the same dis
       .toEqual([{ title: 'Doe, Jane' }, { title: 'Doe, Jane' }]);
     expect(limited._embedded.elements.find(item => item.subject === 'Numeric schema')._links[leadKey]).toEqual({ title: 'Doe, Jane' });
     expect(db.findOne('cards', { boardId, title: 'Date schema' }).customFields)
-      .toEqual([{ _id: review._id, value: '2028-02-29T00:00:00.000Z' }]);
+      .toContainEqual({ _id: review._id, value: '2028-02-29T00:00:00.000Z' });
     const { openBoard } = require('../helpers/auth');
     const BoardPage = require('../pages/BoardPage');
     const CardPage = require('../pages/CardPage');
@@ -856,7 +1016,7 @@ westernTimeZoneTest('OpenProject import resolves custom fields with the same dis
     await editor.locator('button[type="submit"]').click();
     await expect.poll(() => db.getCard(dateCard._id).customFields[0].value).toBe('2028-03-01T00:00:00.000Z');
     const updatedDates = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}`);
-    expect(updatedDates.status()).toBe(200);
+    expect(updatedDates.status(), await updatedDates.text()).toBe(200);
     expect((await updatedDates.json())._embedded.elements.find(item => item.subject === 'Date schema')[dayKey])
       .toBe('2028-03-01');
   } finally {

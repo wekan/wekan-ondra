@@ -418,6 +418,46 @@ Cards.attachSchema(
     'syncDependencyKeys.$': { type: String },
     notionSyncedMemberIds: { type: Array, optional: true },
     'notionSyncedMemberIds.$': { type: String },
+    teamworkSyncedMemberIds: { type: Array, optional: true },
+    'teamworkSyncedMemberIds.$': { type: String },
+    asanaSyncedMemberIds: { type: Array, optional: true },
+    'asanaSyncedMemberIds.$': { type: String },
+    clickupSyncedMemberIds: { type: Array, optional: true },
+    'clickupSyncedMemberIds.$': { type: String },
+    linearSyncedMemberIds: { type: Array, optional: true },
+    'linearSyncedMemberIds.$': { type: String },
+    plankaSyncedMemberIds: { type: Array, optional: true },
+    'plankaSyncedMemberIds.$': { type: String },
+    wrikeSyncedMemberIds: { type: Array, optional: true },
+    'wrikeSyncedMemberIds.$': { type: String },
+    mondaySyncedMemberIds: { type: Array, optional: true },
+    'mondaySyncedMemberIds.$': { type: String },
+    repositorySyncedMemberIds: { type: Array, optional: true },
+    'repositorySyncedMemberIds.$': { type: String },
+    taigaSyncedMemberIds: { type: Array, optional: true },
+    'taigaSyncedMemberIds.$': { type: String },
+    kanboardSyncedMemberIds: { type: Array, optional: true },
+    'kanboardSyncedMemberIds.$': { type: String },
+    redmineSyncedMemberIds: { type: Array, optional: true },
+    'redmineSyncedMemberIds.$': { type: String },
+    basecampSyncedMemberIds: { type: Array, optional: true },
+    'basecampSyncedMemberIds.$': { type: String },
+    planeSyncedMemberIds: { type: Array, optional: true },
+    'planeSyncedMemberIds.$': { type: String },
+    deckSyncedMemberIds: { type: Array, optional: true },
+    'deckSyncedMemberIds.$': { type: String },
+    todoistSyncedMemberIds: { type: Array, optional: true },
+    'todoistSyncedMemberIds.$': { type: String },
+    kanbanflowSyncedMemberIds: { type: Array, optional: true },
+    'kanbanflowSyncedMemberIds.$': { type: String },
+    trelloSyncedMemberIds: { type: Array, optional: true },
+    'trelloSyncedMemberIds.$': { type: String },
+    jiraSyncedMemberIds: { type: Array, optional: true },
+    'jiraSyncedMemberIds.$': { type: String },
+    openProjectSyncedMemberIds: { type: Array, optional: true },
+    'openProjectSyncedMemberIds.$': { type: String },
+    openProjectSyncedWatcherIds: { type: Array, optional: true },
+    'openProjectSyncedWatcherIds.$': { type: String },
     syncLabelIds: { type: Array, optional: true },
     'syncLabelIds.$': { type: String },
     plankaLabelBaseline: { type: Object, optional: true },
@@ -486,19 +526,29 @@ Cards.attachSchema(
     'syncLastSource.originalEstimate': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.remainingEstimate': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.originalEstimateMapping': { type: String, optional: true },
+    'syncLastSource.jiraWatchCount': { type: SimpleSchema.Integer, optional: true, min: 0, max: 1e12 },
     'syncLastSource.jiraVotes': { type: SimpleSchema.Integer, optional: true, min: 0, max: 1e12 },
     'syncLastSource.jiraEnvironment': { type: String, optional: true, max: 10000 },
     'syncLastSource.jiraEnvironmentMapping': { type: String, optional: true },
     'syncLastSource.jiraIssueType': { type: String, optional: true, max: 255 },
     'syncLastSource.jiraIssueTypeMapping': { type: String, optional: true },
+    'syncLastSource.jiraStatus': { type: String, optional: true, max: 255 },
+    'syncLastSource.jiraStatusMapping': { type: String, optional: true },
+    'syncLastSource.jiraStatusCategory': { type: String, optional: true, allowedValues: ['new', 'indeterminate', 'done'] },
+    'syncLastSource.jiraStatusCategoryMapping': { type: String, optional: true },
     'syncLastSource.jiraResolution': { type: String, optional: true, max: 255 },
     'syncLastSource.jiraResolutionMapping': { type: String, optional: true },
+    'syncLastSource.jiraCreatedTimestamp': { type: String, optional: true, max: 64 },
+    'syncLastSource.jiraCreatedTimestampMapping': { type: String, optional: true },
+    'syncLastSource.jiraUpdatedTimestamp': { type: String, optional: true, max: 64 },
+    'syncLastSource.jiraUpdatedTimestampMapping': { type: String, optional: true },
     'syncLastSource.jiraResolutionTimestamp': { type: String, optional: true, max: 64 },
     'syncLastSource.jiraResolutionTimestampMapping': { type: String, optional: true },
     'syncLastSource.jiraAssignee': { type: String, optional: true, max: 255 },
     'syncLastSource.jiraAssigneeMapping': { type: String, optional: true },
     'syncLastSource.jiraReporter': { type: String, optional: true, max: 255 },
     'syncLastSource.jiraReporterMapping': { type: String, optional: true },
+    'syncLastSource.jiraWatchCountMapping': { type: String, optional: true },
     'syncLastSource.jiraVotesMapping': { type: String, optional: true },
     'syncLastSource.progress': { type: Number, optional: true, min: 0, max: 100 },
     'syncLastSource.derivedStartDate': { type: String, optional: true },
@@ -521,6 +571,8 @@ Cards.attachSchema(
     'syncLastSource.assigneeMapping': { type: String, optional: true },
     'syncLastSource.author': { type: String, optional: true, max: 256 },
     'syncLastSource.authorMapping': { type: String, optional: true },
+    'syncLastSource.reporter': { type: String, optional: true, max: 256 },
+    'syncLastSource.reporterMapping': { type: String, optional: true },
     'syncLastSource.responsible': { type: String, optional: true, max: 256 },
     'syncLastSource.responsibleMapping': { type: String, optional: true },
     'syncLastSource.projectPhaseMapping': { type: String, optional: true },
@@ -538,6 +590,34 @@ Cards.attachSchema(
     'syncLastSource.categoryMapping': { type: String, optional: true },
     'syncLastSource.displayId': { type: String, optional: true, max: 128 },
     'syncLastSource.displayIdMapping': { type: String, optional: true },
+    'syncLastSource.parentDisplayId': { type: String, optional: true, max: 128 },
+    'syncLastSource.parentDisplayIdMapping': { type: String, optional: true },
+    'syncLastSource.ancestors': { type: String, optional: true, max: 10000 },
+    'syncLastSource.ancestorsMapping': { type: String, optional: true },
+    'syncLastSource.children': { type: String, optional: true, max: 10000 },
+    'syncLastSource.childrenMapping': { type: String, optional: true },
+    'syncLastSource.allocatedPrincipals': { type: String, optional: true, max: 10000 },
+    'syncLastSource.allocatedPrincipalsMapping': { type: String, optional: true },
+    'syncLastSource.schema': { type: String, optional: true, max: 64 },
+    'syncLastSource.schemaMapping': { type: String, optional: true },
+    'syncLastSource.self': { type: String, optional: true, max: 64 },
+    'syncLastSource.selfMapping': { type: String, optional: true },
+    'syncLastSource.customActions': { type: String, optional: true, max: 10000 },
+    'syncLastSource.customActionsMapping': { type: String, optional: true },
+    'syncLastSource.revisionRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.revisionRecordsMapping': { type: String, optional: true },
+    'syncLastSource.revisions': { type: String, optional: true, max: 64 },
+    'syncLastSource.revisionsMapping': { type: String, optional: true },
+    'syncLastSource.markdown': { type: String, optional: true, max: 512 },
+    'syncLastSource.markdownMapping': { type: String, optional: true },
+    'syncLastSource.originSource': { type: String, optional: true, max: 256 },
+    'syncLastSource.originSourceMapping': { type: String, optional: true },
+    'syncLastSource.originId': { type: String, optional: true, max: 256 },
+    'syncLastSource.originIdMapping': { type: String, optional: true },
+    'syncLastSource.originHost': { type: String, optional: true, max: 256 },
+    'syncLastSource.originHostMapping': { type: String, optional: true },
+    'syncLastSource.originUrl': { type: String, optional: true, max: 2048 },
+    'syncLastSource.originUrlMapping': { type: String, optional: true },
     'syncLastSource.duration': { type: String, optional: true },
     'syncLastSource.durationMapping': { type: String, optional: true },
     'syncLastSource.readonly': { type: Boolean, optional: true },
@@ -547,6 +627,8 @@ Cards.attachSchema(
     'syncLastSource.ignoreNonWorkingDaysMapping': { type: String, optional: true },
     'syncLastSource.allocatedTime': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.allocatedTimeMapping': { type: String, optional: true },
+    'syncLastSource.lockVersion': { type: SimpleSchema.Integer, optional: true, min: 0, max: 1e12 },
+    'syncLastSource.lockVersionMapping': { type: String, optional: true },
     'syncLastSource.position': { type: Number, optional: true, min: 0, max: 1e12 },
     'syncLastSource.positionMapping': { type: String, optional: true },
     'syncLastSource.derivedEstimatedTime': { type: Number, optional: true, min: 0, max: 1e12 },
@@ -562,6 +644,8 @@ Cards.attachSchema(
     // The planning Sync last applied (models/lib/listSyncPlanning.js), in this
     // board's record ids; '' is "no sprint".
     'syncLastSource.sprint': { type: String, optional: true },
+    'syncLastSource.pastSprints': { type: Array, optional: true },
+    'syncLastSource.pastSprints.$': { type: String },
     'syncLastSource.releases': { type: Array, optional: true },
     'syncLastSource.releases.$': { type: String },
     syncExternalId: {
@@ -1446,6 +1530,26 @@ Cards.helpers({
     delete cardData.openProjectTimeEntriesOmitted;
     delete cardData.syncDependencyKeys;
     delete cardData.notionSyncedMemberIds;
+    delete cardData.teamworkSyncedMemberIds;
+    delete cardData.asanaSyncedMemberIds;
+    delete cardData.clickupSyncedMemberIds;
+    delete cardData.linearSyncedMemberIds;
+    delete cardData.plankaSyncedMemberIds;
+    delete cardData.wrikeSyncedMemberIds;
+    delete cardData.mondaySyncedMemberIds;
+    delete cardData.repositorySyncedMemberIds;
+    delete cardData.taigaSyncedMemberIds;
+    delete cardData.kanboardSyncedMemberIds;
+    delete cardData.redmineSyncedMemberIds;
+    delete cardData.basecampSyncedMemberIds;
+    delete cardData.planeSyncedMemberIds;
+    delete cardData.deckSyncedMemberIds;
+    delete cardData.todoistSyncedMemberIds;
+    delete cardData.kanbanflowSyncedMemberIds;
+    delete cardData.trelloSyncedMemberIds;
+    delete cardData.jiraSyncedMemberIds;
+    delete cardData.openProjectSyncedMemberIds;
+    delete cardData.openProjectSyncedWatcherIds;
     delete cardData.syncParentId;
     delete cardData.googleTaskOrderBaseline;
     delete cardData.googleTaskParentBaseline;
@@ -4535,11 +4639,15 @@ export default Cards;
 
 // Prevent direct DDP writes bypassing Scrum reference and lifecycle validation.
 if (Meteor.isServer) {
+  const memberOwnershipFields = ['notionSyncedMemberIds', 'teamworkSyncedMemberIds', 'asanaSyncedMemberIds',
+    'clickupSyncedMemberIds', 'linearSyncedMemberIds', 'plankaSyncedMemberIds', 'wrikeSyncedMemberIds', 'mondaySyncedMemberIds', 'repositorySyncedMemberIds', 'taigaSyncedMemberIds', 'kanboardSyncedMemberIds', 'redmineSyncedMemberIds', 'basecampSyncedMemberIds', 'planeSyncedMemberIds', 'deckSyncedMemberIds', 'todoistSyncedMemberIds', 'kanbanflowSyncedMemberIds', 'trelloSyncedMemberIds', 'jiraSyncedMemberIds',
+    'openProjectSyncedMemberIds', 'openProjectSyncedWatcherIds'];
   Cards.deny({
-    insert(userId, doc) { return doc.assigneeEffort !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined || doc.googleTaskOrderBaseline !== undefined || doc.googleTaskParentBaseline !== undefined || doc.syncTodoistOccurrence !== undefined || doc.plankaLabelBaseline !== undefined || doc.msTodoLabelBaseline !== undefined || doc.jiraLabelBaseline !== undefined || doc.jiraIssueHistory !== undefined || doc.jiraSyncedVoterIds !== undefined || doc.notionSyncedMemberIds !== undefined || doc.openProjectTimeEntries !== undefined || doc.openProjectTimeEntriesOmitted !== undefined; },
+    insert(userId, doc) { return doc.assigneeEffort !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined || doc.googleTaskOrderBaseline !== undefined || doc.googleTaskParentBaseline !== undefined || doc.syncTodoistOccurrence !== undefined || doc.plankaLabelBaseline !== undefined || doc.msTodoLabelBaseline !== undefined || doc.jiraLabelBaseline !== undefined || doc.jiraIssueHistory !== undefined || doc.jiraSyncedVoterIds !== undefined || memberOwnershipFields.some(field => doc[field] !== undefined) || doc.openProjectTimeEntries !== undefined || doc.openProjectTimeEntriesOmitted !== undefined; },
     update(userId, doc, fields, modifier) {
-      if (Object.values(modifier?.$rename || {}).some(field => field === 'notionSyncedMemberIds' ||
-          (typeof field === 'string' && field.startsWith('notionSyncedMemberIds.')))) return true;
+      const isMemberOwnership = field => typeof field === 'string' &&
+        memberOwnershipFields.some(name => field === name || field.startsWith(name + '.'));
+      if (Object.values(modifier?.$rename || {}).some(isMemberOwnership)) return true;
       return fields.some(field => field === 'assigneeEffort' || field.startsWith('assigneeEffort.') || field === 'scrum' || field.startsWith('scrum.') || field === 'scrumRevision'
         // The flow fields' who and when are the server's (server/lib/cardFlowMethod.js).
         || field === 'flow' || field.startsWith('flow.')
@@ -4550,7 +4658,7 @@ if (Meteor.isServer) {
         || field === 'msTodoLabelBaseline' || field.startsWith('msTodoLabelBaseline.')
         || field === 'jiraLabelBaseline' || field.startsWith('jiraLabelBaseline.')
         || field === 'jiraIssueHistory' || field.startsWith('jiraIssueHistory.')
-        || field === 'notionSyncedMemberIds' || field.startsWith('notionSyncedMemberIds.')
+        || isMemberOwnership(field)
         || field === 'jiraSyncedVoterIds' || field.startsWith('jiraSyncedVoterIds.')
         || field === 'openProjectTimeEntriesOmitted' || field === 'openProjectTimeEntries' || field.startsWith('openProjectTimeEntries.'));
     },

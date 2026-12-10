@@ -22,6 +22,14 @@
 // self-hosted one; a hosted service's address is fixed in its client.
 
 const API_IMPORT_SERVICES = [
+  { key: 'planeapi', name: 'Plane', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'vikunjaapi', name: 'Vikunja', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
   { key: 'kanboard', name: 'Kanboard', fields: [
     { name: 'url', label: 'api-import-url', required: true },
     { name: 'username', label: 'api-import-username', required: true },
@@ -70,7 +78,9 @@ const API_IMPORT_SERVICES = [
     directExport: {
       listMethod: 'apiExportListOpenProject',
       writeMethod: 'apiExportOpenProject',
-      fields: ['description', 'dates', 'labels', 'people', 'custom-fields', 'subtasks', 'dependencies'],
+      createVersions: true,
+      preserveVersionSharing: true,
+      fields: ['description', 'dates', 'labels', 'people', 'comments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
     },
     fields: [
     { name: 'url', label: 'api-import-url', required: true },
@@ -100,8 +110,10 @@ const API_IMPORT_SERVICES = [
     directExport: {
       listMethod: 'apiExportListJira',
       writeMethod: 'apiExportJira',
+      updateProjectCategory: true,
       issueTypes: true,
-      fields: ['description', 'dates', 'labels', 'custom-fields', 'subtasks', 'dependencies'],
+      createVersions: true,
+      fields: ['description', 'dates', 'labels', 'people', 'comments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
     },
     fields: [
     { name: 'url', label: 'api-import-url', required: true },

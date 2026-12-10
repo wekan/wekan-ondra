@@ -110,7 +110,7 @@ const SNAPSHOT_FIELDS = ['_id', 'boardId', 'listId', 'swimlaneId', 'title', 'des
 const PLANNING_SNAPSHOT_FIELDS = ['scrum', 'scrumRevision'];
 // Fields the direct path compares against its fetched snapshot before writing.
 const COMPARED_FIELDS = ['title', 'description', 'spentTime', 'archived', 'syncExternalId', 'syncSourceType',
-  'syncSourceKey', 'syncLastSource', 'dueAt', 'dueComplete', 'startAt', 'scrum', 'scrumRevision'];
+  'syncSourceKey', 'syncLastSource', 'dueAt', 'dueComplete', 'startAt', 'reminderAt', 'scrum', 'scrumRevision'];
 
 function durableSyncEligibility({ list, board, trigger, flags, ruleActionTypes, actorId }) {
   if (!['manual', 'scheduled'].includes(trigger)) return { eligible: false, reason: 'trigger' };
@@ -149,7 +149,7 @@ function changed() { return Object.assign(new Error('sync-card-changed'), { code
 //   archives:  plan.toArchive           [cardId]
 //   fetched:   the cards as the run fetched and compared them (existingCards)
 //   current:   the stored cards now, by id
-function buildListSyncSteps({ creations, updates, archives, fetched, current, estimateMapping, timeMappings = {}, now }) {
+function buildListSyncSteps({ creations, updates, archives, fetched, current, estimateMapping, timeMappings = {}, now, scoped = false }) {
   const fetchedById = new Map(fetched.map(card => [card._id, card]));
   const before = (cardId, withCustomFields) => {
     const stored = current.get(cardId), seen = fetchedById.get(cardId);
@@ -158,7 +158,13 @@ function buildListSyncSteps({ creations, updates, archives, fetched, current, es
     // conditional update would.
     for (const field of COMPARED_FIELDS) if (Object.hasOwn(seen, field) && !same(stored[field], seen[field])) throw changed();
     if (withCustomFields && !same(stored.customFields, seen.customFields)) throw changed();
-    return snapshot(stored, withCustomFields, Object.hasOwn(seen, 'scrum'));
+    const previous = snapshot(stored, withCustomFields, Object.hasOwn(seen, 'scrum'));
+    if (Object.hasOwn(seen, 'reminderAt') && stored.reminderAt !== undefined) previous.reminderAt = stored.reminderAt;
+    if (scoped) {
+      if (stored.swimlaneId !== seen.swimlaneId) throw changed();
+      previous.deletedAt = null;
+    }
+    return previous;
   };
   const steps = [];
   for (const { cardId, document } of creations) {

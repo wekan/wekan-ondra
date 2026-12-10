@@ -356,11 +356,20 @@ the imported file; missing keys cannot resolve to JavaScript object properties.
 
 These mappings follow the [Jira issue field representation](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/)
 and [stable status category keys](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-workflow-status-categories/).
-Sprint snapshots, multiple fix versions, epic relationships and
-automatic schema mapping remain separate implementation work. In particular,
-an external sprint's current membership cannot reconstruct its original
-commitment snapshot. Native WeKan export retains imported issue types and list
-categories through the existing Scrum transfer format.
+Native WeKan export retains imported issue types and list categories
+through the Scrum transfer format.
+
+#### Project category
+
+With **Description** selected, Jira API import preserves the project
+category name, ID, and description, including for projects with no issues.
+The category appears in the board sidebar. Whole-board Jira JSON and
+native WeKan JSON preserve the category for reimport. A WeKan board admin
+can select **Change Category** in whole-board Jira API export. WeKan uses
+the category with the same name on the destination Jira site and confirms
+the update after exporting the cards. The Jira credential needs permission
+to administer the destination project.
+[Jira project API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/)
 
 #### Sprints, fix versions, rank and epics
 
@@ -372,11 +381,27 @@ names; it never guesses a `customfield_*` number. Then:
 | Jira | WeKan |
 | --- | --- |
 | Future sprint | Planned sprint with its goal and dates; the card's sprint |
-| Active sprint | Planned sprint, reported in Admin Panel → Problems → Recovery: issue search has no commitment snapshot, so start it in WeKan to begin measuring |
+| Active sprint | Active when the import can establish a starting snapshot. Otherwise it is imported as planned and reported under Admin Panel → Problems → Recovery. |
 | Closed sprint | A closed sprint, with its start and close snapshots rebuilt from the issues and marked partial (below); one without a start and completion date is reported instead |
 | Fix version | Release, released with its date or planned. Every fix version is one of the card's releases (a card can be in several since 2026-10-08). Versions still also become `version:` labels |
 | Rank | Backlog order: backlog rank 1, 2, ... in Jira's rank order |
 | Epic Link | The card's parent when the epic is imported too; otherwise reported. Newer Jira's `parent` was already followed |
+
+Jira JSON export includes sprints created in WeKan as well as Jira sprints.
+WeKan assigns local sprints numeric IDs for the file and keeps their WeKan
+identity on import. Planned and actual activation dates are stored separately.
+
+A WeKan Jira JSON export can include separate sprint snapshots. Import
+prefers each saved boundary when its timestamp matches the sprint's
+activation or completion, and its cards, statuses and estimate field
+are present in the import. Each remaining usable boundary is rebuilt
+from available Jira history and marked partial. Jira JSON export checks
+the estimate mapping for each boundary separately. A snapshot that uses
+a custom estimate field is included when that field is in the export.
+Whole-board Jira JSON also carries the names of empty lists referenced
+by exported sprint snapshots. Import restores those lists so the snapshot
+rows still point to the list the card occupied at the time. A referenced
+archived list is restored in the archive.
 
 Both of Jira's sprint forms are read: sprint objects, and the older
 `com.atlassian.greenhopper.service.sprint.Sprint@...[id=...,state=...]`
@@ -387,7 +412,9 @@ Jira export writes each of a card's releases as one of its `fixVersions` when
 Scrum is selected: the original Jira version id when the release came from
 Jira (the WeKan release id otherwise), whether it is released, its planned end
 as `releaseDate` and its notes as `description`. Importing that file gives the
-card the same releases again.
+card the same releases again. Whole-board Jira JSON also includes releases
+with no assigned cards. A release created in WeKan retains its identity,
+state, and exact planned and actual timestamps when imported back.
 
 #### Duplicate issue links
 
@@ -472,8 +499,10 @@ stop the import before the board is created.
 Assignees who are not mapped do not become card members. Only the first
 assignee is read.
 
-The export leaves out archived cards and lists, swimlanes, issue links,
-attachments and checklists other than as sub-task entries. Several checklists
+Whole-board Jira JSON includes archived cards and lists referenced by
+exported sprint snapshots and restores their archive state on import.
+Jira JSON leaves out other archived cards and lists, swimlanes, issue
+links, attachments and checklists other than as sub-task entries. Several checklists
 are flattened into one sub-task list.
 
 ### Attachment files

@@ -3,7 +3,11 @@ import { MAX_NOTION_IMPORT_MARKDOWN_BYTES } from '/models/lib/notionApiFormat';
 import { sanitizeInput } from '/server/lib/inputSanitizer';
 import { randomUUID } from 'node:crypto';
 
-const jiraPanelLine = /^<!-- (?:jira-panel:[a-z0-9%_.!~*'()-]{0,6144}|\/jira-panel) -->$/gmi;
+const jiraWikiBlockMarkers = /^[ \t]*(?:>[ \t]*)*(?:<!-- (?:jira-panel(?:-inline)?:[a-z0-9%_.!~*'():-]{0,6144}|\/jira-panel|jira-color-block:[a-z0-9#:-]{1,64}|\/jira-color-block) -->|<div data-jira-quote-paragraph="[01]:[01]"><\/div>)[ \t]*$/gmi;
+const jiraAngledUrl = /<(https?:\/\/[^<>"'\s\\]+|mailto:[^<>"'\s\\]+|ftp:\/\/[^<>"'\s\\]+)>/gi;
+const jiraQuotePrefixes = /^[ \t]*(?:>[ \t]*)+/gm;
+const jiraWikiQuoteMarkers = /^([ \t]*(?:>[ \t]*)+)<!-- jira-quote:[a-z0-9%:-]{1,256} -->[ \t]*$/gmi;
+const jiraWikiAnchor = /<span data-jira-anchor="[A-Za-z0-9%_.-]+"><\/span>/g;
 const jiraCloudTableMarkers = /^<!-- jira-adf-table(?:-body)?:[A-Za-z0-9%_-]{1,512} -->$|<!-- jira-adf-cell:[A-Za-z0-9%_!~*'().-]{1,32768} -->/gm;
 
 const jiraCellCodeTextPath = /^\/issues\/\d+\/fields\/description((?:\/content\/\d+){5,})\/text$/;
@@ -50,16 +54,23 @@ export function secureTransfer(value, context = {}) {
         if (path === '' && context.direction === 'import' &&
             (context.source === 'import:wordpress' || context.source === 'import:blogger')) return input;
         const jiraDescription = context.direction === 'export' && context.source === 'export:jira-api' &&
-          /^\/\d+\/(?:description|environment)$/.test(path);
+          /^\/\d+\/(?:description|environment|comments\/\d+\/text)$/.test(path);
         // sanitize-html removes comments. Keep the standalone markers the
         // Jira converters need while sanitizing the surrounding markup.
         const jiraMarkers = new Map();
+        const protectMarker = marker => {
+          const placeholder = `JIRAMARKUP${randomUUID()}`;
+          jiraMarkers.set(placeholder, marker);
+          return placeholder;
+        };
         const text = jiraDescription
-          ? input.replace(context.jiraCloud === true ? jiraCloudTableMarkers : jiraPanelLine, marker => {
-            const placeholder = `JIRAMARKUP${randomUUID()}`;
-            jiraMarkers.set(placeholder, marker);
-            return placeholder;
-          })
+          ? (context.jiraCloud === true
+            ? input.replace(jiraCloudTableMarkers, protectMarker)
+            : input.replace(jiraWikiBlockMarkers, protectMarker)
+              .replace(jiraWikiQuoteMarkers, protectMarker)
+              .replace(jiraWikiAnchor, protectMarker))
+            .replace(jiraQuotePrefixes, protectMarker)
+            .replace(jiraAngledUrl, (_match, url) => protectMarker('<') + url + protectMarker('>'))
           : input;
         const clean = sanitizeInput(text, {
           allowJiraTextColor: jiraDescription,

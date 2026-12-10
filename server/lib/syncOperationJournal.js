@@ -25,6 +25,7 @@ function identity(scope) {
 }
 const plain = value => value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const estimateFields = ['estimate', ...MAPPED_FIELDS];
+const { JIRA_COUNT_FIELDS } = require('../../models/lib/jiraVotes');
 const OPENPROJECT_ESTIMATES = {
   estimate: ['openproject:storyPoints', 'points'],
   ...Object.fromEntries(Object.entries(OPENPROJECT_READ_ONLY_FIELDS).map(([key, spec]) => [key, [spec.remote, spec.identityUnit || spec.unit]])),
@@ -49,8 +50,8 @@ function estimateIdentity(value, field = 'estimate', sourceType) {
       if (sourceType !== 'jira' || JSON.stringify([parts[0], field, 'text']) !== value) throw new Error();
       return parts[0];
     }
-    if (field === 'jiraVotes') {
-      if (sourceType !== 'jira' || JSON.stringify([parts[0], 'jiraVotes', 'count']) !== value) throw new Error();
+    if (Object.hasOwn(JIRA_COUNT_FIELDS, field)) {
+      if (sourceType !== 'jira' || JSON.stringify([parts[0], field, 'count']) !== value) throw new Error();
       return parts[0];
     }
     if (Object.hasOwn(OPENPROJECT_READ_ONLY_FIELDS, field)) throw new Error();
@@ -114,8 +115,8 @@ function validateStep(step) {
   // `scrum` and `scrumRevision` only with a planning mapping
   // (models/lib/listSyncPlanning.js validatePlanningChange).
   const allowed = new Set(['_id','boardId','listId','swimlaneId','title','description','spentTime','archived',
-    'archivedAt','dueAt','dueComplete','startAt','syncArchivedFromSourceAt','dateLastActivity','sort','customFields','syncExternalId','syncSourceType','syncSourceKey','syncLastSource',
-    'scrum','scrumRevision']);
+    'archivedAt','dueAt','dueComplete','startAt','reminderAt','syncArchivedFromSourceAt','dateLastActivity','sort','customFields','syncExternalId','syncSourceType','syncSourceKey','syncLastSource',
+    'scrum','scrumRevision','deletedAt']);
   for (const snapshot of [step.before, step.after]) {
     if (!snapshot) continue;
     if (snapshot._id !== step.cardId || !['boardId','listId'].every(key => typeof snapshot[key] === 'string' && snapshot[key])) fail('invalid-sync-operation-card');
@@ -128,18 +129,18 @@ function validateStep(step) {
     }
     if (snapshot.archived !== undefined && snapshot.archived !== null && typeof snapshot.archived !== 'boolean') fail('invalid-sync-operation-archive');
     if (Object.hasOwn(snapshot, 'dueComplete') && typeof snapshot.dueComplete !== 'boolean') fail('invalid-sync-operation-value');
-    for (const key of ['archivedAt','dueAt','startAt','syncArchivedFromSourceAt','dateLastActivity']) {
+    for (const key of ['archivedAt','dueAt','startAt','reminderAt','syncArchivedFromSourceAt','dateLastActivity']) {
       if (snapshot[key] !== undefined && snapshot[key] !== null && (!(snapshot[key] instanceof Date) || !Number.isFinite(snapshot[key].getTime()))) fail('invalid-sync-operation-date');
     }
     if (Object.hasOwn(snapshot, 'customFields')) validateCustomFields(snapshot.customFields);
     if (Object.hasOwn(snapshot, 'scrum') && !validStepScrum(snapshot.scrum)) fail('invalid-sync-operation-planning');
     if (Object.hasOwn(snapshot, 'scrumRevision') && (!Number.isSafeInteger(snapshot.scrumRevision) || snapshot.scrumRevision < 0)) fail('invalid-sync-operation-planning');
-    if (snapshot.syncLastSource !== undefined && snapshot.syncLastSource !== null && (!plain(snapshot.syncLastSource) || Object.keys(snapshot.syncLastSource).some(key => !['title','description','descriptionHash','spentTime','dueDate','dueComplete','startDate','sprint','releases', ...estimateFields, ...estimateFields.map(field => `${field}Mapping`)].includes(key)))) fail('invalid-sync-operation-baseline');
+    if (snapshot.syncLastSource !== undefined && snapshot.syncLastSource !== null && (!plain(snapshot.syncLastSource) || Object.keys(snapshot.syncLastSource).some(key => !['title','description','descriptionHash','spentTime','dueDate','dueComplete','startDate','reminderDate','sprint','pastSprints','releases', ...estimateFields, ...estimateFields.map(field => `${field}Mapping`)].includes(key)))) fail('invalid-sync-operation-baseline');
   }
   for (const snapshot of [step.before, step.after]) {
     const ids = new Set();
     for (const [key, value] of Object.entries(snapshot?.syncLastSource || {})) {
-      if (key === 'sprint' || key === 'releases') {
+      if (key === 'sprint' || key === 'pastSprints' || key === 'releases') {
         if (!validPlanningBaseline(key, value)) fail('invalid-sync-operation-baseline-value');
       } else if (estimateFields.some(field => key === `${field}Mapping`)) {
         const id = estimateIdentity(value, key.slice(0, -'Mapping'.length), snapshot.syncSourceType);
@@ -153,7 +154,7 @@ function validateStep(step) {
           : typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12;
         if (value !== null && !valid) fail('invalid-sync-operation-estimate');
         if (value !== null && ((OPENPROJECT_READ_ONLY_FIELDS[key]?.unit === 'percent' && (!Number.isInteger(value) || value > 100)) ||
-            ((unit === 'rank' || key === 'jiraVotes' || (key === 'estimate' && snapshot.syncSourceType === 'openproject')) && !Number.isSafeInteger(value)))) {
+            ((['rank', 'integer'].includes(unit) || Object.hasOwn(JIRA_COUNT_FIELDS, key) || (key === 'estimate' && snapshot.syncSourceType === 'openproject')) && !Number.isSafeInteger(value)))) {
           fail('invalid-sync-operation-estimate');
         }
         estimateIdentity(snapshot.syncLastSource[`${key}Mapping`], key, snapshot.syncSourceType);
@@ -164,6 +165,9 @@ function validateStep(step) {
         if (typeof value !== 'boolean') fail('invalid-sync-operation-baseline-value');
       } else if (key === 'spentTime' ? typeof value !== 'number' || !Number.isFinite(value) : typeof value !== 'string') fail('invalid-sync-operation-baseline-value');
     }
+  }
+  if (Object.hasOwn(step.before || {}, 'deletedAt') || Object.hasOwn(step.after, 'deletedAt')) {
+    if (step.before?.deletedAt !== null || step.after.deletedAt !== null) fail('invalid-sync-operation-delete-state');
   }
   validateEstimateChange(step);
   validatePlanningChange(step, fail);

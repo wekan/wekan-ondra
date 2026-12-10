@@ -7,6 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fixtures = path.resolve(__dirname, '../../fixtures/import-formats');
 const expected = require('../../fixtures/import-formats/expectations.json');
+const openProjectAncestors = [{ href: '/api/v3/work_packages/9', title: 'Source parent' }];
+const allocatedPrincipals = [
+  { href: '/api/v3/users/5', title: 'Visible allocation' },
+  { href: 'urn:openproject-org:api:v3:undisclosed' },
+];
 const { waitForImportedBoard } = require('../helpers/import');
 const sources = ['jira', 'kanboard', 'deck', 'openproject', 'github', 'gitlab', 'gitea', 'forgejo', 'asana', 'zenkit'];
 const read = source => JSON.parse(fs.readFileSync(path.join(fixtures, `${source === 'zenkit' ? 'zenkit-adapter' : source}.json`)));
@@ -131,14 +136,22 @@ const FIDELITY = {
       const byId = Object.fromEntries(fields.map(f => [f._id, f]));
       const values = Object.fromEntries(card.customFields.map(({ _id, value }) => {
         const field = byId[_id];
-        const displayValue = field.type === 'dropdown'
+        const displayValue = field.type === 'dropdown' && value !== ''
           ? field.settings.dropdownItems.find(option => option._id === value)?.name
           : value;
         return [field.name, displayValue];
       }));
       expect(values).toEqual({
         'Audit text field': 'Audit value', 'Audit list field': 'Option B',
-        'Estimated time (hours)': 3, 'Progress (%)': 40,
+        'Empty release choices': [],
+        'Empty material choice': '',
+        'Estimated time (hours)': 3, 'Progress (%)': 40, 'Story points': 0,
+        'OpenProject assignee reference': '/api/v3/users/5',
+        'OpenProject author name': 'op-author',
+        'OpenProject responsible reference': '/api/v3/users/6',
+        'OpenProject source ancestors': JSON.stringify(openProjectAncestors),
+        'OpenProject allocated people': JSON.stringify(allocatedPrincipals),
+        'OpenProject source children': '[]',
         'OpenProject source creation time': '2026-08-01T10:00:00Z',
         'OpenProject work package priority': 'High',
         'OpenProject work package status': 'Audit list',
@@ -181,7 +194,10 @@ const FIDELITY = {
     card: card => {
       const fields = Object.fromEntries(db.find('customFields', { boardIds: card.boardId }).map(f => [f._id, f.name]));
       expect(Object.fromEntries(card.customFields.map(v => [fields[v._id], v.value])))
-        .toEqual({ 'Audit points': 5, 'Audit team': 'Blue' });
+        .toEqual({
+          'Audit points': 5, 'Audit team': 'Blue',
+          'Jira reporter': 'dummy', 'Jira source status': 'Audit list',
+        });
       expect(card.sort).toBe(0);
     },
     labels: [expected.label, 'priority:High', 'Audit component', 'version:1.0'],
@@ -290,6 +306,16 @@ for (const [source, want] of Object.entries(FIDELITY)) {
       await navigateInApp(page, `/import/${source}`);
       const input = read(source);
       if (source === 'asana') input.data[0].actual_time_minutes = 75;
+      if (source === 'openproject') {
+        const [workPackage] = input._embedded.elements;
+        workPackage.storyPoints = 0;
+        workPackage._embedded.schema.customField5 = { name: 'Empty release choices', type: '[]Version' };
+        workPackage._embedded.schema.customField6 = { name: 'Unselected versions', type: '[]Version',
+          _links: { allowedValues: [{ href: '/api/v3/versions/71', title: 'Next release' }] } };
+        workPackage._embedded.schema.customField7 = { name: 'Empty material choice', type: 'CustomOption' };
+        workPackage._embedded.schema.customField4._links = { allowedValues: [{ href: '/api/v3/custom_options/77', title: 'Unselected option' }] };
+        Object.assign(workPackage._links, { ancestors: openProjectAncestors, children: [], allocatedPrincipals, customField5: [], customField7: { href: null } });
+      }
       await page.locator('#import-textarea').fill(JSON.stringify(input));
       await page.locator('.js-import-without-mapping').click();
       await waitForImportedBoard(page);
@@ -316,6 +342,58 @@ for (const [source, want] of Object.entries(FIDELITY)) {
       const board = db.findOne('boards', { _id: boardId });
       const names = board.labels.filter(l => card.labelIds.includes(l._id)).map(l => l.name);
       for (const label of want.labels) expect(names).toContain(label);
+      if (source === 'openproject') {
+        const response = await exportFields(page, `/api/boards/${boardId}/export/openproject`, 'custom-fields', user);
+        expect(response.status()).toBe(200);
+        const { _embedded: { elements: [workPackage], schemas: [schema], customFieldCatalogs } } = await response.json();
+        expect(workPackage.storyPoints).toBe(0);
+        expect(workPackage._links).toMatchObject({ ancestors: openProjectAncestors, children: [] });
+        const releaseField = Object.keys(schema).find(key => schema[key].name === 'Empty release choices');
+        expect(schema[releaseField].type).toBe('[]Version');
+        expect(workPackage._links[releaseField]).toEqual([]);
+        const emptyMaterial = Object.keys(schema).find(key => schema[key].name === 'Empty material choice');
+        expect(schema[emptyMaterial].type).toBe('CustomOption');
+        expect(workPackage._links[emptyMaterial]).toEqual({ href: null });
+        const versionCatalog = Object.keys(schema).find(key => schema[key].name === 'Unselected versions');
+        expect(customFieldCatalogs[versionCatalog]).toEqual([{ _links: { self: { href: '/api/v3/versions/71', title: 'Next release' } } }]);
+        expect(workPackage._links).not.toHaveProperty(versionCatalog);
+        const material = Object.keys(schema).find(key => schema[key].name === 'Audit list field');
+        expect(customFieldCatalogs[material]).toContainEqual({ _links: { self: { href: '/api/v3/custom_options/77', title: 'Unselected option' } } });
+        for (const [scope, id] of Object.entries({ cardId: card._id, listId: card.listId, swimlaneId: card.swimlaneId })) {
+          const scoped = await exportFields(page, `/api/boards/${boardId}/export/openproject?${scope}=${id}`, 'custom-fields', user);
+          expect(scoped.status()).toBe(200);
+          const { _embedded: { schemas: [scopedSchema], customFieldCatalogs: scopedCatalogs, elements: [scopedPackage] } } = await scoped.json();
+          const scopedMaterial = Object.keys(scopedSchema).find(key => scopedSchema[key].name === 'Audit list field');
+          expect(scopedCatalogs[scopedMaterial]).toEqual(customFieldCatalogs[material]);
+          expect(scopedPackage._links[scopedMaterial]).toEqual({ href: '/api/v3/custom_options/9', title: 'Option B' });
+          expect(Object.values(scopedSchema)).not.toContainEqual(expect.objectContaining({ name: 'Unselected versions' }));
+        }
+        for (const field of ['allocatedPrincipals', 'assignee', 'responsible', 'author']) {
+          expect(workPackage._links).not.toHaveProperty(field);
+        }
+        const people = await exportFields(page, `/api/boards/${boardId}/export/openproject`, 'people', user);
+        expect(people.status()).toBe(200);
+        const { _embedded: { elements: [withPeople] } } = await people.json();
+        expect(withPeople).not.toHaveProperty('storyPoints');
+        expect(withPeople._links).toMatchObject({ allocatedPrincipals,
+          assignee: { href: '/api/v3/users/5' }, responsible: { href: '/api/v3/users/6' }, author: { title: 'op-author' } });
+        const clearedFields = [
+          { key: 'budget', name: 'OpenProject budget name' },
+          { key: 'category', name: 'OpenProject work package category' },
+        ];
+        const baseline = {};
+        for (const { key, name } of clearedFields) {
+          const _id = db.uid(`cleared-${key}`);
+          db.insertMany('customFields', [{ _id, boardIds: [boardId], name, type: 'text' }]);
+          baseline[key] = null;
+          baseline[`${key}Mapping`] = JSON.stringify([_id, key, 'text']);
+        }
+        db.updateOne('cards', { _id: card._id }, { $set: { syncSourceType: 'openproject', syncLastSource: baseline } });
+        const cleared = await exportFields(page, `/api/boards/${boardId}/export/openproject`, 'custom-fields', user);
+        expect(cleared.status()).toBe(200);
+        const { _embedded: { elements: [withClears] } } = await cleared.json();
+        expect(withClears._links).toMatchObject({ category: { href: null }, budget: { href: null } });
+      }
       if (source === 'asana') {
         expect(card.spentTime).toBe(1.25);
         const href = `/api/boards/${boardId}/export/asana`;

@@ -63,6 +63,11 @@ function record(kind, value) {
   for (const key of [...audit, ...(kind === 'sprint' ? lifecycle : [])]) {
     if (own(fields, key)) { extras[key] = fields[key]; delete fields[key]; }
   }
+  // A queued provider write belongs to the board that authorized it.
+  if (fields.provenance && own(fields.provenance, 'syncCatalogEdits')) {
+    const { syncCatalogEdits, ...portableProvenance } = fields.provenance;
+    fields.provenance = portableProvenance;
+  }
   const result = { _id, ...normalizeScrumRecord(kind, fields) };
   if (kind !== 'event' && !result.name) fail('record name is required');
   for (const key of audit) if (own(extras, key)) result[key] = key.endsWith('At') ? date(extras[key]) : id(extras[key]);
@@ -74,23 +79,23 @@ function record(kind, value) {
     if (own(extras, 'cancellationReason')) result.cancellationReason = normalizeScrumRecord('sprint', { goal: extras.cancellationReason }).goal;
     if (own(extras, 'rolloverSprintId')) result.rolloverSprintId = extras.rolloverSprintId === null ? null : id(extras.rolloverSprintId);
     for (const key of ['startSnapshot', 'closeSnapshot']) if (own(extras, key)) result[key] = snapshot(extras[key]);
-    const jiraMetadataOnly = result.state === 'closed' && result.provenance?.system === 'jira' &&
-      !result.startSnapshot && !result.closeSnapshot && !result.rolloverSprintId &&
-      (!result.startedAt || !result.completedAt);
-    if (!jiraMetadataOnly && ['active', 'closed'].includes(result.state) &&
+    // Jira history may establish just one boundary, or only lifecycle dates.
+    const jiraIncompleteHistory = result.state === 'closed' && result.provenance?.system === 'jira' &&
+      !(result.startSnapshot && result.closeSnapshot) && !result.rolloverSprintId;
+    if (!jiraIncompleteHistory && ['active', 'closed'].includes(result.state) &&
         (!result.startSnapshot || !result.startedAt)) fail('started sprint requires a start snapshot');
-    if (!jiraMetadataOnly && result.state === 'closed' &&
+    if (!jiraIncompleteHistory && result.state === 'closed' &&
         (!result.closeSnapshot || !result.completedAt)) fail('closed sprint requires a close snapshot');
     // Native lifecycle methods capture snapshots at the same instant as their
     // lifecycle timestamps. Transfers must not invent another report timeline.
-    if ((!jiraMetadataOnly && Boolean(result.startSnapshot) !== Boolean(result.startedAt)) ||
+    if ((!jiraIncompleteHistory && Boolean(result.startSnapshot) !== Boolean(result.startedAt)) ||
         (result.state === 'planned' && result.startedAt) ||
         (result.state !== 'closed' && (result.closeSnapshot || result.completedAt || result.rolloverSprintId)) ||
         (result.state !== 'cancelled' && (result.cancelledAt || result.cancellationReason))) {
       fail('inconsistent sprint lifecycle');
     }
     for (const [snapshotKey, timestampKey] of [['startSnapshot', 'startedAt'], ['closeSnapshot', 'completedAt']]) {
-      if (result[snapshotKey] && result[snapshotKey].at.getTime() !== result[timestampKey].getTime()) {
+      if (result[snapshotKey] && result[snapshotKey].at.getTime() !== result[timestampKey]?.getTime()) {
         fail(`inconsistent ${snapshotKey} snapshot timestamp`);
       }
     }

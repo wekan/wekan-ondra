@@ -1,11 +1,11 @@
 'use strict';
-const { isoDurationHours, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('./openProjectDurations');
+const { isoDurationHours, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, validOpenProjectWorkValue, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('./openProjectDurations');
 const { isCalendarDate } = require('./listSyncIssueDueDates');
 const { cardSyncEstimate, estimateChanges } = require('./listSyncEstimate');
-const { JIRA_VOTES_FIELD } = require('./jiraVotes');
+const { JIRA_COUNT_FIELDS, validJiraCount } = require('./jiraVotes');
 const { validJiraEnvironment } = require('./jiraEnvironment');
 const { validJiraIssueType } = require('./jiraIssueType');
-const { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_PEOPLE_FIELDS } = require('./jiraSyncTextFields');
+const { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_PEOPLE_FIELDS, JIRA_SYNC_TIMESTAMPS } = require('./jiraSyncTextFields');
 const TIME_FIELDS = {
   originalEstimate: { key: 'original', nested: 'originalEstimateSeconds', flat: 'timeoriginalestimate' },
   remainingEstimate: { key: 'remaining', nested: 'remainingEstimateSeconds', flat: 'timeestimate' },
@@ -21,12 +21,12 @@ const OPENPROJECT_READ_ONLY_FIELDS = {
       ...(remote === 'duration' ? { identityUnit: 'duration' } : {}) }])),
   progress: { ...OPENPROJECT_PROGRESS_FIELD, unit: 'percent' },
   position: { remote: 'position', name: OPENPROJECT_BACKLOG_POSITION_FIELD, unit: 'rank' },
-  ...Object.fromEntries(OPENPROJECT_READ_ONLY_WORK_FIELDS.map(spec => [spec.remote, { ...spec, unit: spec.duration ? 'hours' : 'percent' }])),
+  ...Object.fromEntries(OPENPROJECT_READ_ONLY_WORK_FIELDS.map(spec => [spec.remote, { ...spec, unit: spec.unit ?? (spec.duration ? 'hours' : 'percent') }])),
 };
-const MAPPED_FIELDS = [...Object.keys(TIME_FIELDS), ...Object.keys(OPENPROJECT_READ_ONLY_FIELDS), 'jiraVotes', ...Object.keys(JIRA_SYNC_TEXT_FIELDS)];
+const MAPPED_FIELDS = [...Object.keys(TIME_FIELDS), ...Object.keys(OPENPROJECT_READ_ONLY_FIELDS), ...Object.keys(JIRA_COUNT_FIELDS), ...Object.keys(JIRA_SYNC_TEXT_FIELDS)];
 function syncTimeFieldSelector(type) {
   return type === 'openproject' ? { name: { $in: [...Object.values(OPENPROJECT_TIME_FIELDS), ...Object.values(OPENPROJECT_READ_ONLY_FIELDS)].map(spec => spec.name) } }
-    : { $or: [{ 'settings.jiraTimeField': { $in: ['original', 'remaining'] } }, { name: { $in: [JIRA_VOTES_FIELD, ...Object.values(JIRA_SYNC_TEXT_FIELDS).map(spec => spec.name)] } }] };
+    : { $or: [{ 'settings.jiraTimeField': { $in: ['original', 'remaining'] } }, { name: { $in: [...Object.values(JIRA_COUNT_FIELDS), ...Object.values(JIRA_SYNC_TEXT_FIELDS)].map(spec => spec.name) } }] };
 }
 function invalid(message) {
   const error = new Error(message); error.code = 'sync-time-estimate-invalid'; throw error;
@@ -49,14 +49,15 @@ function syncTimeMappings(source, definitions = [], estimateMapping = null) {
         ...(readOnly || matches[0].readOnly ? { jiraReadOnly: true } : {}) };
       continue;
     }
-    if (field === 'jiraVotes') {
-      const matches = definitions.filter(definition => definition.name === JIRA_VOTES_FIELD && definition.type === 'number');
+    if (Object.hasOwn(JIRA_COUNT_FIELDS, field)) {
+      const { name } = JIRA_COUNT_FIELDS[field];
+      const matches = definitions.filter(definition => definition.name === name && definition.type === 'number');
       const localFieldId = matches[0]?._id;
       if (source.type !== 'jira' || matches.length !== 1 || matches[0].adminOnly ||
           typeof localFieldId !== 'string' || !localFieldId || localFieldId === estimateMapping?.localFieldId) {
-        invalid(`Sync Jira votes requires exactly one board-visible numeric field named "${JIRA_VOTES_FIELD}".`);
+        invalid(`Sync requires exactly one board-visible numeric field named "${name}".`);
       }
-      mappings[field] = { localFieldId, identity: JSON.stringify([localFieldId, 'jiraVotes', 'count']) };
+      mappings[field] = { localFieldId, identity: JSON.stringify([localFieldId, field, 'count']) };
       continue;
     }
     const readOnly = OPENPROJECT_READ_ONLY_FIELDS[field];
@@ -82,7 +83,7 @@ function syncTimeMappings(source, definitions = [], estimateMapping = null) {
     const identityUnit = openProject?.identityUnit || openProject?.unit || 'hours';
     mappings[field] = openProject
       ? { ...openProject, localFieldId, identity: JSON.stringify([localFieldId, openProject.remote, identityUnit]),
-        ...(['status', 'priority', 'type', 'budget', 'category', 'projectPhase', 'assignee', 'responsible'].includes(field) && matches[0].readOnly ? { openProjectReadOnly: true } : {}) }
+        ...(matches[0].readOnly ? { openProjectReadOnly: true } : {}) }
       : { ...spec, localFieldId, ...(matches[0].adminOnly || matches[0].readOnly ? { jiraReadOnly: true } : {}), identity: JSON.stringify([localFieldId, spec.key, 'hours']) };
   }
   return mappings;
@@ -121,15 +122,21 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
         result[field] = markdown.trim() ? markdown : null;
         continue;
       }
-      if (field === 'jiraResolutionTimestamp') {
-        if (source.resolutiondate === null || JIRA_SYNC_TEXT_FIELDS[field].valid(source.resolutiondate)) {
-          result[field] = source.resolutiondate;
-        }
+      if (Object.hasOwn(JIRA_SYNC_TIMESTAMPS, field)) {
+        const value = source[JIRA_SYNC_TIMESTAMPS[field].sourceField];
+        if (value === null || JIRA_SYNC_TEXT_FIELDS[field].valid(value)) result[field] = value;
         continue;
       }
-      if (field === 'jiraResolution') {
-        if (source.resolution === null) result[field] = null;
-        else if (JIRA_SYNC_TEXT_FIELDS[field].valid(source.resolution?.name)) result[field] = source.resolution.name;
+      if (field === 'jiraStatusCategory') {
+        const category = source.status?.statusCategory;
+        if (source.status === null || category === null) result[field] = null;
+        else if (JIRA_SYNC_TEXT_FIELDS[field].valid(category?.key)) result[field] = category.key;
+        continue;
+      }
+      if (field === 'jiraResolution' || field === 'jiraStatus') {
+        const link = field === 'jiraStatus' ? source.status : source.resolution;
+        if (link === null) result[field] = null;
+        else if (JIRA_SYNC_TEXT_FIELDS[field].valid(link?.name)) result[field] = link.name;
         continue;
       }
       if (field === 'jiraIssueType') {
@@ -147,10 +154,10 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
         else if (valid(id)) result[field] = id;
         continue;
       }
-      if (field === 'jiraVotes') {
-        const value = source.votes?.votes;
+      if (Object.hasOwn(JIRA_COUNT_FIELDS, field)) {
+        const value = JIRA_COUNT_FIELDS[field].read(source);
         if (value === undefined) continue;
-        if (!Number.isSafeInteger(value) || value < 0 || value > 1e12) invalid('Invalid Jira vote count.');
+        if (!validJiraCount(value)) invalid(`Invalid ${JIRA_COUNT_FIELDS[field].name}.`);
         result[field] = value;
         continue;
       }
@@ -192,6 +199,13 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
         if (mapping.unit === 'rank') {
           if (value !== null && !validOpenProjectBacklogPosition(value)) {
             invalid('Invalid OpenProject backlog position: expected a nonnegative integer or null.');
+          }
+          result[field] = value;
+          continue;
+        }
+        if (mapping.unit === 'integer') {
+          if (value !== null && !validOpenProjectWorkValue(value, false, mapping.unit)) {
+            invalid(`Invalid OpenProject ${mapping.remote}: expected a nonnegative integer or null.`);
           }
           result[field] = value;
           continue;

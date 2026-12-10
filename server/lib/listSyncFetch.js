@@ -19,16 +19,22 @@ import { fetchSafe } from '/server/lib/ssrfGuard';
 // Powerbox grant a board member gave the list's tracker (server/sandstormEgress.js).
 import { isSandstormServer, syncFetch } from '/server/sandstormEgress';
 import { validateAttachmentUrl } from '/models/lib/attachmentUrlValidation';
-import { attachRepositoryComments, rateLimitWait } from '/models/lib/listSyncIssueDetails';
+import { attachRepositoryComments, repositoryMemberSnapshots, rateLimitWait } from '/models/lib/listSyncIssueDetails';
 // The services' API clients, as the API import uses them (server/apiImport.js).
 import { apiImportRequest } from '/server/lib/apiImportRequest';
-import { openProjectBudgetLinks, openProjectCategoryLinks, openProjectSchemaPath, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails } from '/models/lib/apiImport/openproject';
+import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails } from '/models/lib/apiImport/openproject';
+import { catalogReleaseNotes, catalogReleaseState, catalogReleaseDates, catalogDateRangeValid, CATALOG_DATE_KEYS, catalogReleaseProviderMetadata } from '/models/lib/listSyncPlanning';
 import { openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId, isOpenProjectCategoryCollection } from '/models/lib/openProjectVersions';
 import { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PEOPLE_FIELDS, isoDurationHours, sameOpenProjectDuration } from '/models/lib/openProjectDurations';
-import { readJiraSyncComments, readJiraCloudIssueHistories, completeJiraDataCenterHistories, readJiraProjectSprints } from '/models/lib/apiImport/jira';
+import { readJiraSyncComments, readJiraCloudIssueHistories, completeJiraDataCenterHistories, readJiraProjectComponents, readJiraProjectSprints, readJiraProjectVersions } from '/models/lib/apiImport/jira';
+import { jiraProjectComponents } from '/models/lib/jiraProjectComponents';
 import { jiraPersonUpdate } from '/models/lib/jiraSyncTextFields';
+import { applyJiraStatusTransition } from '/models/lib/jiraStatusTransition';
 import { readJiraSyncVoters } from '/models/lib/jiraIssueVoters';
 import * as mstodoClient from '/models/lib/apiImport/mstodo';
+import * as onenoteClient from '/models/lib/apiImport/onenote';
+import * as googlekeepClient from '/models/lib/apiImport/googlekeep';
+import * as teamsClient from '/models/lib/apiImport/teams';
 import * as googletasksClient from '/models/lib/apiImport/googletasks';
 import * as linearapiClient from '/models/lib/apiImport/linearapi';
 import * as clickupapiClient from '/models/lib/apiImport/clickupapi';
@@ -41,6 +47,8 @@ import * as basecampClient from '/models/lib/apiImport/basecamp';
 import * as kanbanflowClient from '/models/lib/apiImport/kanbanflow';
 import * as kanboardClient from '/models/lib/apiImport/kanboard';
 import * as deckClient from '/models/lib/apiImport/deck';
+import * as planeapiClient from '/models/lib/apiImport/planeapi';
+import * as vikunjaapiClient from '/models/lib/apiImport/vikunjaapi';
 import * as plankaClient from '/models/lib/apiImport/planka';
 import * as notionapiClient from '/models/lib/apiImport/notionapi';
 import * as taigaClient from '/models/lib/apiImport/taiga';
@@ -227,8 +235,23 @@ async function fetchJiraStartDateField(get, version) {
   return ids.values().next().value;
 }
 
+function appendJiraIssuePage(issues, keys, ids, rows) {
+  for (const issue of rows) {
+    if (typeof issue?.key !== 'string' || !issue.key.trim() || keys.has(issue.key)) {
+      throw new Error('Invalid or repeated Jira issue key during pagination');
+    }
+    if (issue.id != null) {
+      const id = String(issue.id);
+      if (ids.has(id)) throw new Error('Repeated Jira issue ID during pagination');
+      ids.add(id);
+    }
+    keys.add(issue.key);
+    issues.push(issue);
+  }
+}
+
 async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, planning = {}) {
-  const issues = [], tokens = new Set();
+  const issues = [], tokens = new Set(), keys = new Set(), ids = new Set();
   const url = new URL(`${base}/rest/api/3/search/jql`);
   url.searchParams.set('jql', jql);
   url.searchParams.set('maxResults', '200');
@@ -245,17 +268,19 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
   if (planning.releases || planning.labels) fields.push('fixVersions');
   if (planning.dependencies) fields.push('issuelinks');
   if (planning.subtasks) fields.push('parent');
-  if (planning.comments || planning.voterIdentities || planning.history) fields.push('security');
+  if (planning.comments || planning.people || planning.voterIdentities || planning.history) fields.push('security');
   if (planning.votes) fields.push('votes');
+  if (planning.watchCount) fields.push('watches');
   if (planning.environment) fields.push('environment');
   if (planning.resolution) fields.push('resolution');
   if (planning.resolutionTimestamp) fields.push('resolutiondate');
+  fields.push(...planning.sourceTimestamps || []);
   if (planning.issueType && !fields.includes('issuetype')) fields.push('issuetype');
   url.searchParams.set('fields', fields.join(','));
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
     const { body } = await fetchJson(url.href, headers);
     if (!body || !Array.isArray(body.issues) || typeof body.isLast !== 'boolean') throw new Error('Invalid Jira Cloud pagination');
-    issues.push(...body.issues);
+    appendJiraIssuePage(issues, keys, ids, body.issues);
     if (issues.length > MAX_SYNC_ITEMS) throw new Error('Sync item limit exceeded');
     if (body.isLast) return planning.sprintField ? { issues, schema: sprintSchema(planning.sprintField) } : { issues };
     const token = body.nextPageToken;
@@ -315,36 +340,40 @@ export async function fetchJiraIssues(syncSource, credential) {
       ? { ...withComments, issues: await readJiraCloudIssueHistories(get, syncSource.projectKey, withComments.issues) }
       : withComments;
     const catalogEligible = !scoped && /^[A-Za-z0-9_]{1,100}$/.test(syncSource.projectKey);
-    let projectVersions;
-    if (fields.includes('releases') && catalogEligible) {
-      try {
-        projectVersions = await get(`/rest/api/${apiVersion}/project/${encodeURIComponent(syncSource.projectKey)}/versions`);
-        if (!Array.isArray(projectVersions) || projectVersions.length > MAX_SYNC_ITEMS) throw new Error('Invalid Jira project versions');
-      } catch (error) {
-        if (![403, 404].includes(error.status)) throw error;
-      }
+    const projectCatalogs = {};
+    if (catalogEligible && fields.includes('releases')) {
+      const versions = await readJiraProjectVersions(get, cloud, syncSource.projectKey, MAX_SYNC_ITEMS);
+      if (versions === undefined) projectCatalogs.jiraProjectVersionsUnavailable = true;
+      else projectCatalogs.jiraProjectVersions = versions;
+    }
+    if (catalogEligible && labels) {
+      const components = await readJiraProjectComponents(get, cloud, syncSource.projectKey);
+      if (components === undefined) projectCatalogs.jiraProjectComponentsUnavailable = true;
+      else projectCatalogs.jiraProjectComponents = jiraProjectComponents(components);
     }
     return {
       ...withHistory,
+      ...projectCatalogs,
       ...(startDateField ? { jiraStartDateFieldId: startDateField } : {}),
-      ...(projectVersions ? { jiraProjectVersions: projectVersions } : {}),
       ...(fields.includes('sprint') && catalogEligible ? await readJiraProjectSprints(get, syncSource.projectKey) : {}),
       ...(voterIdentities ? { jiraVoterSnapshots: await readJiraSyncVoters(get, apiVersion, syncSource.projectKey, result.issues) } : {}),
     };
   };
   const planning = { startDateField, labels, releases: fields.includes('releases'), dependencies: fields.includes('dependencies'), comments, voterIdentities, history,
-    subtasks: fields.includes('subtasks'), environment: fields.includes('jiraEnvironment'), votes: fields.includes('jiraVotes'), issueType: fields.includes('jiraIssueType'),
-    assignee: fields.includes('jiraAssignee'), reporter: fields.includes('jiraReporter'), resolution: fields.includes('jiraResolution'),
+    subtasks: fields.includes('subtasks'), environment: fields.includes('jiraEnvironment'), votes: fields.includes('jiraVotes'), watchCount: fields.includes('jiraWatchCount'), issueType: fields.includes('jiraIssueType'),
+    people: fields.includes('jiraPeople'), assignee: fields.includes('jiraAssignee'), reporter: fields.includes('jiraReporter'), resolution: fields.includes('jiraResolution'),
     resolutionTimestamp: fields.includes('jiraResolutionTimestamp'),
+    sourceTimestamps: [fields.includes('jiraCreatedTimestamp') && 'created', fields.includes('jiraUpdatedTimestamp') && 'updated'].filter(Boolean),
     sprintField: fields.includes('sprint') ? await fetchJiraSprintField(base, headers) : null };
   if (cloud) {
     return complete(await fetchJiraCloudIssues(base, query, headers, syncSource.estimateFieldId, planning));
   }
   const estimateFieldId = syncSource.estimateFieldId;
   if (estimateFieldId !== undefined && !/^customfield_\d{1,20}$/.test(estimateFieldId)) throw new Error('Invalid Jira estimate field');
-  const extraFields = [...(startDateField ? [startDateField] : []), ...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'fixVersions', 'versions'] : []), ...(planning.votes ? ['votes'] : []), ...(planning.environment ? ['environment'] : []), ...(planning.resolution ? ['resolution'] : []), ...(planning.resolutionTimestamp ? ['resolutiondate'] : []), ...(planning.issueType ? ['issuetype'] : []), ...(planning.assignee ? ['assignee'] : []), ...(planning.reporter ? ['reporter'] : [])];
+  const extraFields = [...(planning.sprintField ? [planning.sprintField] : []), ...(startDateField ? [startDateField] : []), ...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || planning.people || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'versions'] : []), ...(labels || planning.releases ? ['fixVersions'] : []), ...(planning.votes ? ['votes'] : []), ...(planning.watchCount ? ['watches'] : []), ...((fields.includes('jiraStatus') || fields.includes('jiraStatusCategory')) ? ['status'] : []), ...(planning.environment ? ['environment'] : []), ...(planning.resolution ? ['resolution'] : []), ...(planning.resolutionTimestamp ? ['resolutiondate'] : []), ...planning.sourceTimestamps, ...(planning.issueType ? ['issuetype'] : []), ...(planning.assignee || planning.people ? ['assignee'] : []), ...(planning.reporter ? ['reporter'] : [])];
   const selectedFields = extraFields.length ? `&fields=*navigable,${extraFields.join(',')}` : '';
-  const issues = []; let total;
+  const issues = [], keys = new Set(), ids = new Set();
+  let total;
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
     const { body } = await fetchJson(`${url}&startAt=${issues.length}${selectedFields}${history ? '&expand=changelog' : ''}`, headers);
     if (!body || !Array.isArray(body.issues) || !Number.isSafeInteger(body.total) || body.total < 0 || body.startAt !== issues.length) throw new Error('Invalid Jira pagination');
@@ -352,7 +381,7 @@ export async function fetchJiraIssues(syncSource, credential) {
     total = body.total;
     if (total > MAX_SYNC_ITEMS) throw new Error('Sync item limit exceeded');
     if (!body.issues.length && issues.length < total) throw new Error('Incomplete Jira pagination');
-    issues.push(...body.issues);
+    appendJiraIssuePage(issues, keys, ids, body.issues);
     if (issues.length > total) throw new Error('Invalid Jira result count');
     // Jira Server/Data Center returns every navigable field, the Sprint field
     // and fixVersions included; the field list names which one is the Sprint.
@@ -384,13 +413,24 @@ export async function fetchGithubApiPages(pathAndQuery, token) {
 // GET /repos/{owner}/{repo}/issues/comments - every comment of the repository
 // in one paged list, each naming its issue - rather than one call per issue
 // (models/lib/listSyncIssueDetails.js).
+async function withRepositoryMembers(source, issues, readProfile) {
+  if (source.fields?.includes('repositoryPeople')) {
+    // Keep the issue array shape the import parsers and write-back paths use.
+    issues.memberSnapshots = await repositoryMemberSnapshots(issues, source.type, readProfile);
+  }
+  return issues;
+}
+
 export async function fetchGithubIssues(syncSource, credential) {
   const url = `https://api.github.com/repos/${syncSource.projectKey}/issues?state=all&per_page=100`;
   const headers = githubHeaders(credential.token);
-  const issues = await fetchArrayPages(url, headers);
-  if (!syncSource.issueDetails) return issues;
-  const comments = await fetchArrayPages(`https://api.github.com/repos/${syncSource.projectKey}/issues/comments?per_page=100`, headers);
-  return attachRepositoryComments(issues, comments);
+  let issues = await fetchArrayPages(url, headers);
+  if (syncSource.issueDetails) {
+    const comments = await fetchArrayPages(`https://api.github.com/repos/${syncSource.projectKey}/issues/comments?per_page=100`, headers);
+    issues = attachRepositoryComments(issues, comments);
+  }
+  return withRepositoryMembers(syncSource, issues,
+    id => fetchGithubApi('/user/' + id, credential.token));
 }
 
 // GET /projects/{id-or-path}/issues?state=all - Gitea shares GitHub's issue shape.
@@ -400,10 +440,13 @@ export async function fetchGiteaIssues(syncSource, credential) {
   const base = String(syncSource.url || '').replace(/\/+$/, '');
   const url = `${base}/api/v1/repos/${syncSource.projectKey}/issues?state=all&type=issues&limit=100`;
   const headers = { Authorization: `token ${credential.token}` };
-  const issues = await fetchArrayPages(url, headers);
-  if (!syncSource.issueDetails) return issues;
-  const comments = await fetchArrayPages(`${base}/api/v1/repos/${syncSource.projectKey}/issues/comments?limit=100`, headers);
-  return attachRepositoryComments(issues, comments);
+  let issues = await fetchArrayPages(url, headers);
+  if (syncSource.issueDetails) {
+    const comments = await fetchArrayPages(`${base}/api/v1/repos/${syncSource.projectKey}/issues/comments?limit=100`, headers);
+    issues = attachRepositoryComments(issues, comments);
+  }
+  return withRepositoryMembers(syncSource, issues,
+    async login => (await fetchJson(`${base}/api/v1/users/${encodeURIComponent(login)}`, headers)).body);
 }
 
 // GET /projects/{id}/issues - GitLab, project id or URL-encoded path.
@@ -416,7 +459,8 @@ export async function fetchGitlabIssues(syncSource, credential) {
   const query = grain && credential.token ? `&private_token=${encodeURIComponent(credential.token)}` : '';
   const headers = grain ? {} : { 'PRIVATE-TOKEN': credential.token };
   const issues = await fetchArrayPages(`${base}/api/v4/projects/${project}/issues?per_page=100${query}`, headers);
-  if (!syncSource.issueDetails) return issues;
+  const readProfile = async id => (await fetchJson(`${base}/api/v4/users/${id}${query ? '?' + query.slice(1) : ''}`, headers)).body;
+  if (!syncSource.issueDetails) return withRepositoryMembers(syncSource, issues, readProfile);
   // GitLab has no project-wide notes list: GET .../issues/{iid}/notes, only
   // for the issues that have comments, as Gitea's migration does.
   const withNotes = [];
@@ -429,7 +473,7 @@ export async function fetchGitlabIssues(syncSource, credential) {
     const notes = await fetchArrayPages(`${base}/api/v4/projects/${project}/issues/${Number(issue.iid)}/notes?per_page=100&sort=asc${query}`, headers);
     withNotes.push({ ...issue, notes });
   }
-  return withNotes;
+  return withRepositoryMembers(syncSource, withNotes, readProfile);
 }
 
 // #2698 write-back: one JSON request to a GitLab project's API, PUT or POST,
@@ -473,7 +517,7 @@ export function isJiraCloud(url) {
   return new URL(url).hostname.endsWith('.atlassian.net');
 }
 
-export async function updateJiraIssue(source, credential, issue, fields, assertCurrent, timetracking, startDateField) {
+export async function updateJiraIssue(source, credential, issue, fields, assertCurrent, timetracking, startDateField, estimateField) {
   if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
   if (!/^[1-9]\d{0,19}$/.test(String(issue.id))) throw new Error('Invalid Jira issue ID.');
   const base = String(source.url || '').replace(/\/+$/, '');
@@ -482,16 +526,42 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
   const auth = { Authorization: jiraAuthorization(base, credential) };
   const { isDeepStrictEqual } = require('node:util');
   let skippedStartDate = false;
+  let skippedDueDate = false;
   let skippedEnvironment = false;
+  let skippedDescription = false;
+  let skippedTitle = false;
   let skippedIssueType = false;
+  let skippedResolution = false;
+  let skippedFixVersions = false;
   let skippedPeople = 0;
+  let skippedEstimates = 0;
+  const personKey = version === 3 ? 'accountId' : 'name';
+  let confirmedIssueType;
+  let unconfirmedIssueType = false;
   const personFields = ['assignee', 'reporter'].filter(field => Object.hasOwn(fields, field));
-  if (startDateField || Object.hasOwn(fields, 'environment') || Object.hasOwn(fields, 'issuetype') || personFields.length) {
+  const wantsResolution = Object.hasOwn(fields, 'resolution');
+  const wantsFixVersions = Object.hasOwn(fields, 'fixVersions');
+  if (wantsFixVersions || wantsResolution || startDateField || Object.hasOwn(fields, 'environment') || Object.hasOwn(fields, 'issuetype') || personFields.length) {
     const { body: metadata } = await fetchJson(`${url}/editmeta`, { ...auth, Accept: 'application/json' })
       .catch(error => {
         if ([403, 404].includes(error.status)) return {};
         throw error;
       });
+    if (wantsFixVersions) {
+      const field = metadata?.fields?.fixVersions;
+      const versions = fields.fixVersions;
+      const attached = new Set((Array.isArray(issue.fields?.fixVersions) ? issue.fields.fixVersions : [])
+        .map(row => String(row?.id ?? '')));
+      const allowed = new Set((Array.isArray(field?.allowedValues) ? field.allowedValues : [])
+        .filter(row => row?.archived !== true).map(row => String(row?.id ?? '')));
+      if (!Array.isArray(field?.operations) || !field.operations.includes('set') || !Array.isArray(versions) ||
+          (!versions.length && field.required !== false) || versions.some(row =>
+            !/^[1-9]\d{0,15}$/.test(row?.id) || (!attached.has(row.id) && !allowed.has(row.id)))) {
+        fields = { ...fields };
+        delete fields.fixVersions;
+        skippedFixVersions = true;
+      }
+    }
     const date = metadata?.fields?.[startDateField];
     if (startDateField && (date?.schema?.type !== 'date' || !Array.isArray(date.operations) ||
         !date.operations.includes('set') || (fields[startDateField] === null && date.required !== false))) {
@@ -516,9 +586,23 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
         skippedIssueType = true;
       }
     }
+    if (wantsResolution) {
+      const { jiraResolutionOption, validJiraResolution } = require('/models/lib/jiraSyncTextFields');
+      const resolution = metadata?.fields?.resolution;
+      // Changing whether an issue is resolved belongs to its Jira workflow.
+      const option = !Object.hasOwn(fields, 'issuetype') && validJiraResolution(issue.fields?.resolution?.name) &&
+        Array.isArray(resolution?.operations) && resolution.operations.includes('set') &&
+        jiraResolutionOption(fields.resolution, resolution.allowedValues);
+      fields = { ...fields };
+      if (option) fields.resolution = option;
+      else {
+        delete fields.resolution;
+        skippedResolution = true;
+      }
+    }
     if (personFields.length) fields = { ...fields };
     for (const field of personFields) {
-      const value = jiraPersonUpdate(fields[field], version === 3 ? 'accountId' : 'name', metadata?.fields?.[field]);
+      const value = jiraPersonUpdate(fields[field], personKey, metadata?.fields?.[field]);
       if (value !== undefined) fields[field] = value;
       else {
         delete fields[field];
@@ -527,8 +611,14 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
     }
   }
   const result = updated => ({ updated, skippedStartDate,
+    ...(skippedDueDate ? { skippedDueDate } : {}),
+    ...(skippedDescription ? { skippedDescription } : {}),
+    ...(skippedTitle ? { skippedTitle } : {}),
+    ...(confirmedIssueType ? { confirmedIssueType } : {}), ...(unconfirmedIssueType ? { unconfirmedIssueType } : {}),
     ...(skippedEnvironment ? { skippedEnvironment } : {}), ...(skippedIssueType ? { skippedIssueType } : {}),
-    ...(skippedPeople ? { skippedPeople } : {}) });
+    ...(skippedPeople ? { skippedPeople } : {}), ...(skippedResolution ? { skippedResolution } : {}),
+    ...(skippedFixVersions ? { skippedFixVersions } : {}),
+    ...(skippedEstimates ? { skippedEstimates } : {}) });
   if (!Object.keys(fields).length && !timetracking) return result(false);
   const selected = Object.keys(fields);
   const requested = timetracking ? [...selected, 'timetracking'] : selected;
@@ -545,11 +635,184 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
     if (changed) return result(false);
   }
   if (!await assertCurrent()) return result(false);
-  await writeSyncJson(url, 'PUT', auth, {
-    ...(Object.keys(fields).length ? { fields } : {}),
-    ...(timetracking ? { update: { timetracking: [{ edit: timetracking }] } } : {}),
-  }, true);
+  try {
+    await writeSyncJson(url, 'PUT', auth, {
+      ...(Object.keys(fields).length ? { fields } : {}),
+      ...(timetracking ? { update: { timetracking: [{ edit: timetracking }] } } : {}),
+    }, true);
+  } catch (error) {
+    if (![400, 409, 422].includes(error.status)) throw error;
+    return { ...result(false), rejectedStatus: error.status };
+  }
+  const confirmFields = ['summary', 'issuetype', 'resolution', 'duedate', startDateField, 'description', 'environment', 'fixVersions', estimateField, ...personFields]
+    .filter(field => field && Object.hasOwn(fields, field));
+  if (timetracking) confirmFields.push('timetracking');
+  if (confirmFields.length) {
+    const saved = await fetchJson(`${url}?fields=${[...confirmFields, 'project'].join(',')}`, { ...auth, Accept: 'application/json' })
+      .then(result => result.body).catch(() => undefined);
+    const sameIssue = String(saved?.id) === String(issue.id) && saved.key === issue.key &&
+      saved.fields?.project?.key?.toUpperCase() === source.projectKey?.toUpperCase();
+    if (fields.issuetype) {
+      if (sameIssue && saved.fields?.issuetype?.id === fields.issuetype.id) confirmedIssueType = fields.issuetype.id;
+      else {
+        skippedIssueType = true;
+        unconfirmedIssueType = true;
+      }
+    }
+    if (fields.resolution && (!sameIssue || saved.fields?.resolution?.id !== fields.resolution.id)) skippedResolution = true;
+    if (Object.hasOwn(fields, 'duedate') && (!sameIssue || saved.fields?.duedate !== fields.duedate)) skippedDueDate = true;
+    if (startDateField && Object.hasOwn(fields, startDateField) && (!sameIssue || saved.fields?.[startDateField] !== fields[startDateField])) {
+      skippedStartDate = true;
+    }
+    if (Object.hasOwn(fields, 'summary') && (!sameIssue || saved.fields?.summary !== fields.summary)) {
+      skippedTitle = true;
+    }
+    if (Object.hasOwn(fields, 'description') && (!sameIssue || !isDeepStrictEqual(saved.fields?.description, fields.description))) {
+      skippedDescription = true;
+    }
+    if (Object.hasOwn(fields, 'environment') && (!sameIssue || !isDeepStrictEqual(saved.fields?.environment, fields.environment))) {
+      skippedEnvironment = true;
+    }
+    if (Object.hasOwn(fields, 'fixVersions')) {
+      const actual = saved?.fields?.fixVersions;
+      const expected = fields.fixVersions.map(version => version.id).sort();
+      skippedFixVersions = !sameIssue || !Array.isArray(actual) ||
+        !isDeepStrictEqual(actual.map(version => String(version?.id ?? '')).sort(), expected);
+    }
+    if (estimateField && Object.hasOwn(fields, estimateField) &&
+        (!sameIssue || saved.fields?.[estimateField] !== fields[estimateField])) skippedEstimates += 1;
+    for (const [field, duration] of Object.entries(timetracking || {})) {
+      const expectedSeconds = Number.parseInt(duration, 10) * 60;
+      if (!sameIssue || saved.fields?.timetracking?.[field + 'Seconds'] !== expectedSeconds) skippedEstimates += 1;
+    }
+    for (const field of personFields) {
+      if (!Object.hasOwn(fields, field)) continue;
+      const expected = fields[field];
+      const actual = saved?.fields?.[field];
+      if (!sameIssue || (expected === null ? actual !== null : actual?.[personKey] !== expected[personKey])) skippedPeople += 1;
+    }
+  }
   return result(true);
+}
+
+export async function moveJiraIssueSprint(source, credential, issue, fieldId, { expected, desired }, catalog, stillCurrent) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  if (!/^[1-9]\d{0,19}$/.test(String(issue.id)) || !/^customfield_\d{1,20}$/.test(fieldId) ||
+      [expected, desired].some(id => id !== '' && !/^[1-9]\d{0,15}$/.test(id))) {
+    throw new Error('Invalid Jira sprint or issue identity.');
+  }
+  const { jiraOpenSprintId } = require('/models/lib/listSyncWriteBack');
+  const base = source.url.replace(/\/+$/, '');
+  const version = isJiraCloud(base) ? 3 : 2;
+  const readUrl = base + '/rest/api/' + version + '/issue/' + issue.id + '?fields=project,' + fieldId;
+  const auth = { Authorization: jiraAuthorization(base, credential), Accept: 'application/json' };
+  const matches = async sprintId => {
+    const { body } = await fetchJson(readUrl, auth);
+    return String(body?.id) === String(issue.id) && body.key === issue.key &&
+      body.fields?.project?.key?.toUpperCase() === source.projectKey?.toUpperCase() &&
+      jiraOpenSprintId(body.fields, fieldId, catalog) === sprintId;
+  };
+  if (!await matches(expected) || !await stillCurrent()) return { attempted: false };
+  const path = desired ? '/rest/agile/1.0/sprint/' + desired + '/issue' : '/rest/agile/1.0/backlog/issue';
+  try {
+    await writeSyncJson(base + path, 'POST', auth, { issues: [String(issue.id)] }, true);
+  } catch (error) {
+    if (![400, 409, 422].includes(error.status)) throw error;
+    return { attempted: true, warning: `Jira refused the sprint edit for issue ${issue.id} with HTTP ${error.status}.` };
+  }
+  if (!await matches(desired)) {
+    return { attempted: true, warning: `Jira did not confirm the sprint edit for issue ${issue.id}.` };
+  }
+  return { attempted: true, confirmed: true };
+}
+
+export async function updateSyncCatalogVersion(source, credential, row, { before, fields }, projectId, stillCurrent) {
+  if (inGrain()) throw new Error('Catalog write-back is not available in Sandstorm.');
+  const id = String(row.id);
+  if (!/^[1-9]\d{0,15}$/.test(id)) return false;
+  const jira = source.type === 'jira';
+  const base = source.url.replace(/\/+$/, '');
+  const owner = item => jira ? item.projectId ?? item.project
+    : /^\/api\/v3\/(?:workspaces|projects)\/([1-9]\d*)$/.exec(item._links?.definingProject?.href)?.[1];
+  const expectedOwner = String(owner(row) ?? '');
+  if (!jira && (!expectedOwner || expectedOwner !== String(projectId))) return false;
+  const auth = { Authorization: jira ? jiraAuthorization(base, credential)
+    : 'Basic ' + Buffer.from('apikey:' + credential.token).toString('base64'), Accept: 'application/json' };
+  const path = jira ? '/rest/api/' + (isJiraCloud(base) ? 3 : 2) + '/version/' + id : '/api/v3/versions/' + id;
+  const url = base + path;
+  const dateKeys = Object.entries(CATALOG_DATE_KEYS[source.type]);
+  const payload = {
+    ...Object.fromEntries(dateKeys.filter(([field]) => Object.hasOwn(fields, field))
+      .map(([field, key]) => [key, fields[field]])),
+    ...(fields.name === undefined ? {} : { name: fields.name }),
+    ...(fields.notes === undefined ? {} : { description: jira ? fields.notes : { raw: fields.notes } }),
+    ...(fields.jiraArchived === undefined ? {} : { archived: fields.jiraArchived }),
+    ...(fields.openProjectVersionSharing === undefined ? {} : { sharing: fields.openProjectVersionSharing }),
+    ...(fields.openProjectVersionLocked === undefined ? {} : { status: fields.openProjectVersionLocked ? 'locked' : 'open' }),
+    ...(fields.state === undefined ? {} : jira ? { released: fields.state === 'released' }
+      : { status: fields.state === 'released' ? 'closed' : 'open' }),
+  };
+  const matchesFields = (item, expected) =>
+    (expected.name === undefined || item?.name?.trim() === expected.name) &&
+    (expected.notes === undefined || catalogReleaseNotes(source.type, item) === expected.notes) &&
+    (expected.state === undefined || catalogReleaseState(source.type, item) === expected.state) &&
+    ['jiraArchived', 'openProjectVersionLocked', 'openProjectVersionSharing'].every(field =>
+      !Object.hasOwn(expected, field) || catalogReleaseProviderMetadata(source.type, item)[field] === expected[field]) &&
+    dateKeys.every(([field]) => !Object.hasOwn(expected, field) ||
+      catalogReleaseDates(source.type, item)[field] === expected[field]);
+  const matches = (item, expected) => String(item?.id) === id && matchesFields(item, expected) &&
+    (!expectedOwner || String(owner(item) ?? '') === expectedOwner);
+  if (!jira) {
+    const form = await writeSyncJson(url + '/form', 'POST', auth, payload);
+    if (form?._type !== 'Form' || Object.keys(form._embedded?.validationErrors || {}).length ||
+        !matchesFields(form._embedded?.payload, fields)) return false;
+  }
+  const { body: current } = await fetchJson(url, auth);
+  if (!matches(current, before) || !catalogDateRangeValid(catalogReleaseDates(source.type, current), fields) ||
+      !await stillCurrent()) return false;
+  const saved = await writeSyncJson(url, jira ? 'PUT' : 'PATCH', auth, payload);
+  if (!matches(saved, fields)) {
+    const error = new Error('The provider did not confirm the release catalog update.');
+    error.code = 'catalog-version-unconfirmed';
+    throw error;
+  }
+  return true;
+}
+
+export async function transitionJiraIssue(source, credential, issue, name, stillCurrent, resolution, issueTypeId) {
+  if (inGrain()) throw new Error('Writing back to Jira is not available in Sandstorm.');
+  const id = String(issue?.id);
+  if (source.statusId || source.filterId || !/^[1-9]\d{0,19}$/.test(id)) return { status: false, resolution: false };
+
+  const base = source.url.replace(/\/+$/, '');
+  const issuePath = `/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${id}`;
+  const auth = { Authorization: jiraAuthorization(base, credential), Accept: 'application/json' };
+  const get = async path => (await fetchJson(base + path, auth)).body;
+  if (issueTypeId && issueTypeId !== issue.fields?.issuetype?.id) {
+    const saved = await get(issuePath + '?fields=status,project,issuetype' + (resolution !== undefined ? ',resolution' : ''));
+    const status = saved?.fields?.status;
+    if (String(saved?.id) !== id || saved.key !== issue.key ||
+        saved.fields?.project?.key?.toUpperCase() !== source.projectKey?.toUpperCase() ||
+        saved.fields?.issuetype?.id !== issueTypeId || !/^[1-9]\d{0,19}$/.test(String(status?.id))) {
+      return { status: false, resolution: false };
+    }
+    if (status.name === name && await stillCurrent()) {
+      const currentResolution = saved.fields.resolution;
+      return { status: true, resolution: resolution === null ? currentResolution === null :
+        typeof resolution === 'string' && currentResolution?.name?.toLowerCase() === resolution.toLowerCase() };
+    }
+    if (String(status.id) !== String(issue.fields?.status?.id) || status.name !== issue.fields?.status?.name) {
+      return { status: false, resolution: false };
+    }
+  }
+  return applyJiraStatusTransition({
+    get,
+    post: (path, body) => writeSyncJson(base + path, 'POST', auth, body, true),
+    issuePath, projectKey: source.projectKey, issue, name, stillCurrent, resolution, requireCurrentResolution: true, issueTypeId,
+  }).catch(error => {
+    if (error.code !== 'jira-transition-unconfirmed') throw error;
+    return { status: false, resolution: false };
+  });
 }
 
 export async function updateJiraIssuePriority(source, credential, issue, name, assertCurrent) {
@@ -591,27 +854,38 @@ export async function updateJiraIssueOptions(source, credential, issue, optionCh
   const headers = { ...auth, Accept: 'application/json' };
   const { body: metadata } = await fetchJson(`${url}/editmeta`, headers);
   const { JIRA_OPTION_MARKERS, jiraOptionIds, jiraOptionWriteBackIds } = require('/models/lib/jiraLabelWriteBack');
-  const idsByField = {};
+  const optionIds = {};
+  const skippedOptions = [];
   for (const [field, names] of Object.entries(optionChanges)) {
     if (!Object.hasOwn(JIRA_OPTION_MARKERS, field)) continue;
     const spec = metadata?.fields?.[field];
-    if (!Array.isArray(spec?.operations) || !spec.operations.includes('set')) continue;
-    if (!names.length && spec.required !== false) continue;
-    const ids = jiraOptionWriteBackIds(names, spec.allowedValues, issue.fields[field]);
-    if (ids) idsByField[field] = ids;
+    const attached = issue.fields[field];
+    const ids = jiraOptionWriteBackIds(names, spec?.allowedValues, attached);
+    const removesRemoteOption = attached.some(option => !names.includes(option.name.trim().toLowerCase()));
+    if (ids && Array.isArray(spec?.operations) && spec.operations.includes('set') && (names.length || spec.required === false)) {
+      optionIds[field] = ids;
+    } else if (ids || removesRemoteOption) {
+      skippedOptions.push(field);
+    }
   }
-  const candidateFields = Object.keys(idsByField);
-  if (!candidateFields.length) return {};
+  const candidateFields = Object.keys(optionIds);
+  if (!candidateFields.length) return { optionIds, skippedOptions };
   const { body: current } = await fetchJson(`${url}?fields=${['project', ...candidateFields].join(',')}`, headers);
   if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
-      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase()) return {};
-  for (const field of candidateFields) {
-    if (JSON.stringify(jiraOptionIds(current.fields[field])) !== JSON.stringify(jiraOptionIds(issue.fields[field]))) delete idsByField[field];
+      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase()) {
+    return { optionIds: {}, skippedOptions: [...skippedOptions, ...candidateFields] };
   }
-  const fields = Object.fromEntries(Object.entries(idsByField).map(([field, ids]) => [field, ids.map(id => ({ id }))]));
-  if (!Object.keys(fields).length || !await assertCurrent()) return {};
+  for (const field of candidateFields) {
+    if (JSON.stringify(jiraOptionIds(current.fields[field])) !== JSON.stringify(jiraOptionIds(issue.fields[field]))) {
+      delete optionIds[field];
+      skippedOptions.push(field);
+    }
+  }
+  const fields = Object.fromEntries(Object.entries(optionIds).map(([field, ids]) => [field, ids.map(id => ({ id }))]));
+  if (!Object.keys(fields).length) return { optionIds, skippedOptions };
+  if (!await assertCurrent()) return { optionIds: {}, skippedOptions: [...skippedOptions, ...Object.keys(fields)] };
   await writeSyncJson(url, 'PUT', auth, { fields }, true);
-  return idsByField;
+  return { optionIds, skippedOptions };
 }
 
 export async function updateJiraIssueLabels(source, credential, issue, operations, assertCurrent) {
@@ -807,6 +1081,15 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     throw new Error('Invalid OpenProject work package identity or version.');
   }
   const base = source.url.replace(/\/+$/, '');
+  const warnings = [];
+  if (workPackage.readonly === true) {
+    const statusFields = Object.fromEntries(Object.entries(fields)
+      .filter(([field]) => field === 'status' || field === 'dueComplete'));
+    if (Object.keys(statusFields).length !== Object.keys(fields).length) {
+      warnings.push('OpenProject only allows status changes on this read-only work package.');
+    }
+    fields = statusFields;
+  }
   const dueField = Object.hasOwn(workPackage, 'date') ? 'date' : 'dueDate';
   const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
   const payload = { lockVersion,
@@ -820,27 +1103,80 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     if (typeof fields[field] !== 'boolean') throw new Error(`OpenProject ${field} requires a boolean.`);
     payload[field] = fields[field];
   }
-  if (Object.hasOwn(fields, 'duration')) {
-    if (typeof fields.duration !== 'string' || !/^P[1-9]\d{0,8}D$/.test(fields.duration)) {
-      throw new Error('OpenProject scheduled duration requires whole days, for example P2D.');
+  let schemaPromise;
+  const readSchema = () => {
+    const path = workPackage._links?.schema && openProjectSchemaPath(workPackage._links.schema);
+    return path ? (schemaPromise ||= fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })
+      .then(({ body }) => body).catch(error => {
+        if (![403, 404, 410].includes(error.status)) throw error;
+        return undefined;
+      })) : undefined;
+  };
+  const scalarFields = ['subject', 'description', 'startDate', dueField]
+    .filter(field => Object.hasOwn(payload, field));
+  if (scalarFields.length && workPackage._links?.schema) {
+    const schema = await readSchema();
+    if (stillCurrent && !await stillCurrent()) return;
+    for (const field of scalarFields) {
+      const property = schema?.[field];
+      if (property?.writable === false) {
+        warnings.push(`OpenProject reports this ${field} as read-only.`);
+      } else if (payload[field] === null && property?.required === true) {
+        warnings.push(`OpenProject requires ${field} and cannot clear it.`);
+      } else {
+        continue;
+      }
+      delete payload[field];
     }
+  }
+  if (Object.hasOwn(fields, 'duration')) {
+    const days = isoDurationHours(fields.duration, 3600) / 24;
+    const duration = `P${days}D`;
     const start = Object.hasOwn(payload, 'startDate') ? payload.startDate : workPackage.startDate;
     const due = Object.hasOwn(payload, 'dueDate') ? payload.dueDate : workPackage.dueDate;
-    if (dueField === 'date' || (!start && !due)) {
-      throw new Error('OpenProject scheduled duration requires a dated work package other than a milestone.');
+    if (dueField === 'date') {
+      warnings.push('OpenProject milestones do not have an editable duration.');
+    } else if (fields.duration === null && start && due) {
+      warnings.push('OpenProject derives duration when both schedule dates are set.');
+    } else if (fields.duration === null) {
+      payload.duration = null;
+    } else if (!/^P[1-9]\d{0,8}D$/.test(duration) || !sameOpenProjectDuration(fields.duration, duration)) {
+      warnings.push('OpenProject scheduled duration requires whole days, for example P2D.');
+    } else {
+      payload.duration = duration;
     }
-    payload.duration = fields.duration;
+  }
+  const schedulingFields = ['scheduleManually', 'ignoreNonWorkingDays', 'duration']
+    .filter(field => Object.hasOwn(payload, field));
+  if (schedulingFields.length && (workPackage._links?.schema || payload.duration === null)) {
+    const schema = await readSchema();
+    if (stillCurrent && !await stillCurrent()) return;
+    for (const field of schedulingFields) {
+      const property = schema?.[field];
+      if (field === 'duration' && payload.duration === null) {
+        if (property?.writable === true && property.required === false) continue;
+        warnings.push('OpenProject does not report duration as writable and optional.');
+      } else {
+        if (property?.writable !== false) continue;
+        warnings.push(`OpenProject reports ${field} as read-only.`);
+      }
+      delete payload[field];
+    }
   }
   if (Object.hasOwn(fields, 'estimate')) {
     const points = fields.estimate;
     if (points !== null && (!Number.isSafeInteger(points) || points < 0 || points > 1e12)) {
-      throw new Error('OpenProject story points must be nonnegative whole numbers.');
+      warnings.push('OpenProject story points must be nonnegative whole numbers.');
+    } else {
+      payload.storyPoints = points;
     }
-    payload.storyPoints = points;
   }
-  const warnings = [];
   if (dueField === 'date' && fields.startDate) {
     warnings.push('OpenProject milestones do not have a start date.');
+  }
+  const completion = Object.hasOwn(fields, 'dueComplete');
+  if (completion && (typeof fields.dueComplete !== 'boolean' || source.statusId || source.filterId)) {
+    throw new Error('OpenProject completion requires a boolean on an unfiltered list.');
   }
   const linkFields = [
     ['budget', /^\/api\/v3\/budgets\/[1-9]\d*$/],
@@ -849,9 +1185,11 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     ['priority', /^\/api\/v3\/priorities\/[1-9]\d*$/],
     ['category', /^\/api\/v3\/categories\/[1-9]\d*$/],
     ['projectPhase', /^\/api\/v3\/project_phases\/[1-9]\d*$/],
-  ].filter(([field]) => Object.hasOwn(fields, field));
+  ].filter(([field]) => Object.hasOwn(fields, field) || (field === 'status' && completion));
+  let previewStatus = false;
   if (linkFields.length) {
     if (source.statusId || source.filterId || linkFields.some(([field]) =>
+        (field !== 'status' || Object.hasOwn(fields, 'status')) &&
         !(['budget', 'category', 'projectPhase'].includes(field) && fields[field] === null) && (typeof fields[field] !== 'string' || !fields[field].trim()))) {
       throw new Error('OpenProject link fields require an allowed value on an unfiltered list.');
     }
@@ -865,16 +1203,16 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         warnings.push('OpenProject uses multiple categories on this work package.');
         continue;
       }
-      if (field === 'projectPhase' && property?.writable === true && property.required !== true && fields.projectPhase === null) {
-        (payload._links ||= {}).projectPhase = { href: null };
+      if (['budget', 'category', 'projectPhase'].includes(field) && fields[field] === null) {
+        if (property?.writable === true && property.required === false) {
+          (payload._links ||= {})[field] = { href: null };
+        } else {
+          warnings.push(`OpenProject does not report this ${field} as writable and optional.`);
+        }
         continue;
       }
       let links = property?._links?.allowedValues;
       if (field === 'budget' && property?.writable === true) {
-        if (fields.budget === null) {
-          (payload._links ||= {}).budget = { href: null };
-          continue;
-        }
         const project = workPackage._links?.project?.href;
         const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
         const budgetsPath = projectId ? `/api/v3/projects/${projectId}/budgets` : undefined;
@@ -885,10 +1223,6 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         }
       }
       if (field === 'category' && property?.writable === true) {
-        if (fields.category === null) {
-          (payload._links ||= {}).category = { href: null };
-          continue;
-        }
         const project = workPackage._links?.project?.href;
         const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
         const categoriesPath = links?.href;
@@ -898,7 +1232,53 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
           if (stillCurrent && !await stillCurrent()) return;
         }
       }
-      const embedded = property?._embedded?.allowedValues;
+      let embedded = property?._embedded?.allowedValues;
+      if (field === 'status' && completion) {
+        if (form?._type === 'Form' && property?.writable === true) {
+          const catalog = await fetchJson(base + '/api/v3/statuses', { ...auth, Accept: 'application/hal+json' })
+            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses'))
+            .catch(error => {
+              if (![403, 404, 410].includes(error.status)) throw error;
+              return undefined;
+            });
+          if (stillCurrent && !await stillCurrent()) return;
+          const link = openProjectCompletionStatus(property, catalog, fields.dueComplete, fields.status);
+          if (link) {
+            (payload._links ||= {}).status = link;
+            previewStatus = true;
+            continue;
+          }
+        }
+        warnings.push('OpenProject does not report a unique allowed status for the requested completion.');
+        continue;
+      }
+      if (field === 'status' && property?.writable === true && links?.href === '/api/v3/statuses') {
+        const choices = await fetchJson(base + '/api/v3/statuses', { ...auth, Accept: 'application/hal+json' })
+          .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses')).catch(() => undefined);
+        if (stillCurrent && !await stillCurrent()) return;
+        if (choices) {
+          embedded = choices;
+          previewStatus = true;
+        }
+      }
+      if (field === 'priority' && property?.writable === true && links?.href === '/api/v3/priorities') {
+        const choices = await fetchJson(base + '/api/v3/priorities', { ...auth, Accept: 'application/hal+json' })
+          .then(({ body }) => openProjectPriorityChoices(body)).catch(() => undefined);
+        if (stillCurrent && !await stillCurrent()) return;
+        if (choices) embedded = choices;
+      }
+      if (field === 'type' && property?.writable === true) {
+        const project = workPackage._links?.project?.href;
+        const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
+        const typesPath = links?.href;
+        if (projectId && (typesPath === `/api/v3/projects/${projectId}/types` ||
+            typesPath === `/api/v3/workspaces/${projectId}/types`)) {
+          const choices = await fetchJson(base + typesPath, { ...auth, Accept: 'application/hal+json' })
+            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Type', 'types')).catch(() => undefined);
+          if (stillCurrent && !await stillCurrent()) return;
+          if (choices) embedded = choices;
+        }
+      }
       const candidates = [
         ...(Array.isArray(links) ? links : []),
         ...(Array.isArray(embedded) ? embedded.map(value => ({ title: field === 'budget' ? value?.subject : value?.name, href: value?._links?.self?.href })) : []),
@@ -915,14 +1295,17 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
   }
   if (Object.hasOwn(fields, 'progress')) {
-    if (!Number.isInteger(fields.progress) || fields.progress < 0 || fields.progress > 100) {
-      throw new Error('OpenProject progress requires a whole percentage from 0 to 100.');
+    const progress = fields.progress;
+    if (progress !== null && (!Number.isInteger(progress) || progress < 0 || progress > 100)) {
+      warnings.push('OpenProject progress requires a whole percentage from 0 to 100.');
+    } else {
+      const schema = await readSchema();
+      if (stillCurrent && !await stillCurrent()) return;
+      const property = schema?.percentageDone;
+      if (property?.writable !== true) warnings.push('OpenProject does not report this progress field as writable.');
+      else if (progress === null && property.required !== false) warnings.push('OpenProject does not report this progress field as optional.');
+      else payload.percentageDone = progress;
     }
-    const path = openProjectSchemaPath(workPackage._links?.schema);
-    const schema = path ? (await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })).body : null;
-    if (stillCurrent && !await stillCurrent()) return;
-    if (schema?.percentageDone?.writable === true) payload.percentageDone = fields.progress;
-    else warnings.push('OpenProject does not report this progress field as writable.');
   }
   const estimates = [];
   for (const field of ['originalEstimate', 'remainingEstimate']) {
@@ -931,11 +1314,29 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const seconds = value === null ? null : Math.round(value * 3600);
     if (value !== null && (typeof value !== 'number' || value < 0 || value > 1e12 ||
         !Number.isSafeInteger(seconds) || Math.abs(seconds / 3600 - value) > Number.EPSILON * Math.max(1, value))) {
-      throw new Error('OpenProject requires work estimates with whole-second precision.');
+      warnings.push(`OpenProject ${OPENPROJECT_TIME_FIELDS[field].name} requires whole-second precision.`);
+      continue;
     }
     const { remote } = OPENPROJECT_TIME_FIELDS[field];
     payload[remote] = seconds === null ? null : `PT${seconds}S`;
     estimates.push([remote, value]);
+  }
+  const effortFields = ['storyPoints', ...estimates.map(([remote]) => remote)]
+    .filter(field => Object.hasOwn(payload, field));
+  if (effortFields.length && workPackage._links?.schema) {
+    const schema = await readSchema();
+    if (stillCurrent && !await stillCurrent()) return;
+    for (const field of effortFields) {
+      const property = schema?.[field];
+      if (property?.writable === false) {
+        warnings.push(`OpenProject reports ${field} as read-only.`);
+      } else if (payload[field] === null && property?.required === true) {
+        warnings.push(`OpenProject requires ${field} and cannot clear it.`);
+      } else {
+        continue;
+      }
+      delete payload[field];
+    }
   }
   for (const [field, { valid }] of Object.entries(OPENPROJECT_PEOPLE_FIELDS)) {
     if (!Object.hasOwn(fields, field)) continue;
@@ -956,6 +1357,23 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       warnings.push('OpenProject did not allow this ' + field + ' assignment.');
     }
   }
+  const status = payload._links?.status;
+  if (previewStatus && status) {
+    // A name in the global catalog does not establish a workflow transition.
+    const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, payload)
+      .catch(error => {
+        if (![400, 403, 422].includes(error.status)) throw error;
+        return null;
+      });
+    if (stillCurrent && !await stillCurrent()) return;
+    const { payload: preview, validationErrors } = form?._embedded || {};
+    if (form?._type !== 'Form' || preview?._links?.status?.href !== status.href ||
+        Object.keys(validationErrors || {}).length) {
+      delete payload._links.status;
+      if (!Object.keys(payload._links).length) delete payload._links;
+      warnings.push('OpenProject did not confirm the requested status transition.');
+    }
+  }
   const type = payload._links?.type;
   if (type) {
     // Changing type can change fields and workflow. Preview the full update,
@@ -972,23 +1390,86 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       warnings.push('OpenProject did not confirm a compatible work package type.');
     }
   }
-  const warning = warnings.join(' ') || undefined;
-  if (Object.keys(payload).length === 1) return warning;
-  const updated = await writeSyncJson(`${base}/api/v3/work_packages/${id}`, 'PATCH',
-    auth, payload);
+  const confirmPlanningLink = async (field, link, matches) => {
+    const proposed = { ...payload, _links: { ...payload._links, [field]: link } };
+    if (stillCurrent && !await stillCurrent()) return;
+    let form;
+    try {
+      form = await writeSyncJson(base + '/api/v3/work_packages/' + id + '/form', 'POST', auth, proposed);
+    } catch (error) {
+      if (![403, 404, 405, 422].includes(error.status)) throw error;
+    }
+    if (stillCurrent && !await stillCurrent()) return;
+    const { payload: preview, validationErrors } = form?._embedded || {};
+    const confirmed = form?._type === 'Form' && !Object.keys(validationErrors || {}).length && matches(preview);
+    if (confirmed) payload._links = proposed._links;
+    return confirmed;
+  };
+  const sameSprint = item => {
+    const link = item?._links?.sprint;
+    return (link === null ? null : link?.href) === fields.sprint;
+  };
+  if (Object.hasOwn(fields, 'sprint')) {
+    if (!Object.hasOwn(workPackage._links || {}, 'sprint') ||
+        (fields.sprint !== null && !/^\/api\/v3\/sprints\/[1-9]\d{0,15}$/.test(fields.sprint))) {
+      warnings.push('OpenProject could not represent the requested sprint.');
+    } else {
+      const confirmed = await confirmPlanningLink('sprint', { href: fields.sprint }, sameSprint);
+      if (confirmed === undefined) return;
+      if (!confirmed) warnings.push('OpenProject did not confirm the requested sprint.');
+    }
+  }
+  const sameVersions = item => {
+    const links = openProjectVersionLinks(item);
+    const expected = fields.targetVersions;
+    return Array.isArray(links) && links.length === expected.length &&
+      expected.every(href => links.some(link => link?.href === href));
+  };
+  if (Object.hasOwn(fields, 'targetVersions')) {
+    const versions = fields.targetVersions;
+    const multi = Object.hasOwn(workPackage._links || {}, 'targetVersions');
+    if (!Array.isArray(versions) || new Set(versions).size !== versions.length ||
+        versions.some(href => !/^\/api\/v3\/versions\/[1-9]\d{0,15}$/.test(href)) ||
+        (!multi && (versions.length > 1 || !Object.hasOwn(workPackage._links || {}, 'version')))) {
+      warnings.push('OpenProject could not represent the requested target versions.');
+    } else {
+      const field = multi ? 'targetVersions' : 'version';
+      const link = multi ? versions.map(href => ({ href })) : { href: versions[0] || null };
+      const confirmed = await confirmPlanningLink(field, link, sameVersions);
+      if (confirmed === undefined) return;
+      if (!confirmed) warnings.push('OpenProject did not confirm the requested target versions.');
+    }
+  }
+  if (Object.keys(payload).length === 1) return warnings.join(' ') || undefined;
+  let updated;
+  try {
+    updated = await writeSyncJson(`${base}/api/v3/work_packages/${id}`, 'PATCH', auth, payload);
+  } catch (error) {
+    if (![409, 422].includes(error.status)) throw error;
+    warnings.push(`OpenProject refused the update for work package ${id} with HTTP ${error.status}.`);
+    return warnings.join(' ');
+  }
   if (updated?.id !== id || (payload.subject !== undefined && updated.subject !== payload.subject) ||
       (payload.description && updated.description?.raw !== payload.description.raw) ||
       ['startDate', dueField, 'storyPoints', 'percentageDone', 'scheduleManually', 'ignoreNonWorkingDays'].some(field => Object.hasOwn(payload, field) && updated[field] !== payload[field]) ||
-      (payload.duration && !sameOpenProjectDuration(updated.duration, payload.duration)) ||
+      (Object.hasOwn(payload, 'duration') && !sameOpenProjectDuration(updated.duration, payload.duration)) ||
       Object.entries(payload._links || {}).some(([field, link]) => {
+        if (field === 'targetVersions' || field === 'version') return !sameVersions(updated);
+        if (field === 'sprint') return !sameSprint(updated);
         const confirmed = updated._links?.[field];
-        return !((['category', 'projectPhase'].includes(field) || Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, field)) && link.href === null && confirmed === null) && confirmed?.href !== link.href;
+        return !((['budget', 'category', 'projectPhase'].includes(field) || Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, field)) && link.href === null && confirmed === null) && confirmed?.href !== link.href;
       }) ||
-      estimates.some(([remote, expected]) => expected === null
-        ? updated[remote] !== null : isoDurationHours(updated[remote], 3600) !== isoDurationHours(payload[remote], 3600))) {
-    throw new Error('OpenProject did not confirm the work package update.');
+      estimates.some(([remote, expected]) => {
+        if (!Object.hasOwn(payload, remote)) return false;
+        if (expected === null) return updated[remote] !== null;
+        const actualHours = isoDurationHours(updated[remote], null);
+        const sentHours = isoDurationHours(payload[remote], null);
+        return actualHours === undefined ||
+          Math.abs(actualHours - sentHours) > Number.EPSILON * Math.max(1, sentHours);
+      })) {
+    warnings.push(`OpenProject did not confirm the update for work package ${id}.`);
   }
-  return warning;
+  return warnings.join(' ') || undefined;
 }
 
 // OpenProject: GET /api/v3/projects/<id or identifier>/work_packages, every
@@ -1035,6 +1516,7 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
   const filters = statusId ? [{ status_id: { operator: '=', values: [statusId] } }] : [];
   let workPackagePath = `${projectPath}/work_packages`;
   const elements = [];
+  const workPackageIds = new Set();
   let total;
   for (let page = 1; page <= MAX_SYNC_PAGES; page += 1) {
     const paging = `pageSize=100&offset=${page}`;
@@ -1059,10 +1541,21 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
     }
     const rows = body && body._embedded && body._embedded.elements;
     if (!Array.isArray(rows) || !Number.isSafeInteger(body.total) || body.total < 0 ||
-        (filterId && body.offset !== undefined && body.offset !== page)) throw new Error('Invalid OpenProject page');
+        (body.offset !== undefined && body.offset !== page) ||
+        (body.count !== undefined && body.count !== rows.length)) throw new Error('Invalid OpenProject page');
     if (total !== undefined && total !== body.total) throw new Error('OpenProject results changed during pagination; retry sync');
     total = body.total;
     if (total > MAX_SYNC_ITEMS) throw new Error('Sync item limit exceeded');
+    for (const row of rows) {
+      const id = row?.id;
+      if ((typeof id !== 'number' && typeof id !== 'string') ||
+          !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))) {
+        throw new Error('Invalid OpenProject work package ID');
+      }
+      const key = String(id);
+      if (workPackageIds.has(key)) throw new Error('OpenProject returned a repeated work package ID');
+      workPackageIds.add(key);
+    }
     elements.push(...rows);
     if (elements.length > total) throw new Error('Invalid OpenProject result count');
     if (elements.length === total) {
@@ -1086,27 +1579,38 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
       };
       const [sprints, versions, workPackages, timeEntries, openProjectPlanningCatalog, openProjectPlanningLookup] = await Promise.all([
         fields.includes('sprint') ? readOpenProjectPlanning(get, elements, 'sprint') : [],
-        fields.includes('releases') ? readOpenProjectPlanning(get, elements, 'version') : [],
+        fields.includes('releases') || fields.includes('labels')
+          ? readOpenProjectPlanning(get, elements, 'version', { onlyUntitled: !fields.includes('releases') }) : [],
         fields.includes('dependencies') ? readOpenProjectRelations(get, elements) : elements,
         needsTimeEntries ? readOpenProjectTimeEntries(get, projectId, elements.map(row => row?.id)) : undefined,
         catalogEligible ? readOpenProjectPlanningCatalog(get, projectId, fields) : undefined,
         readLookup(),
       ]);
-      const withComments = fields.includes('comments')
-        ? await readOpenProjectWorkPackageDetails(get, workPackages, ['comments'], { requireComplete: true }) : workPackages;
+      const detailFields = fields.filter(field => field === 'comments' || field === 'revisionRecords');
+      const withDetails = detailFields.length
+        ? await readOpenProjectWorkPackageDetails(get, workPackages, detailFields, { requireComplete: true }) : workPackages;
       const linkFields = fields.includes('labels')
         ? ['labels', 'categories', 'category', 'priority', 'projectPhase', 'observedInVersions'] : [];
-      for (const field of ['status', 'type', 'priority', 'category', 'budget', 'projectPhase', 'projectPhaseDefinition']) {
+      for (const field of ['status', 'type', 'priority', 'category', 'budget', 'projectPhase', 'projectPhaseDefinition', 'project', 'author', 'reporter']) {
         if (fields.includes(field) && !linkFields.includes(field)) linkFields.push(field);
       }
-      const withLinkTitles = linkFields.length ? await readOpenProjectLinkTitles(get, withComments, linkFields) : withComments;
+      const withLinkTitles = linkFields.length ? await readOpenProjectLinkTitles(get, withDetails, linkFields) : withDetails;
       if (needsHierarchy && !/^[1-9]\d{0,15}$/.test(projectId)) throw new Error('Invalid OpenProject project ID');
       const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = needsHierarchy
         ? await readOpenProjectHierarchyMetadata(get, projectId, withLinkTitles) : {};
-      return { _type: 'WorkPackageCollection', total, count: total, ...hierarchyWarnings, ...(timeEntries ? { timeEntries } : {}),
-        ...(openProjectPlanningCatalog ? { openProjectPlanningCatalog } : {}),
+      const withCompletion = fields.includes('dueComplete')
+        ? await readOpenProjectCompletion(get, withLinkTitles) : withLinkTitles;
+      const memberRoles = [];
+      if (fields.includes('openProjectPeople')) memberRoles.push('assignee');
+      if (fields.includes('openProjectResponsiblePeople')) memberRoles.push('responsible');
+      const memberSnapshots = memberRoles.length ? await readOpenProjectMemberSnapshots(get, withCompletion, memberRoles) : undefined;
+      const watcherSnapshots = fields.includes('openProjectWatchers')
+        ? await readOpenProjectWatcherSnapshots(get, withCompletion) : undefined;
+      return { _type: 'WorkPackageCollection', total, count: total, ...hierarchyWarnings,
+        ...(watcherSnapshots ? { watcherSnapshots } : {}), ...(memberSnapshots ? { memberSnapshots } : {}), ...(timeEntries ? { timeEntries } : {}),
+        ...(openProjectPlanningCatalog ? { openProjectPlanningCatalog: { ...openProjectPlanningCatalog, projectId } } : {}),
         ...(openProjectPlanningLookup ? { openProjectPlanningLookup } : {}), _embedded: {
-        elements: withLinkTitles, ...hierarchyEmbedded, ...(sprints.length ? { sprints } : {}), ...(versions.length ? { versions } : {}),
+        elements: withCompletion, ...hierarchyEmbedded, ...(sprints.length ? { sprints } : {}), ...(versions.length ? { versions } : {}),
       } };
     }
     if (!rows.length) throw new Error('Incomplete OpenProject pagination');
@@ -1129,7 +1633,7 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
     const sign = cleanApiImportCredentials(type, apiSyncCredentials(type, syncSource, credential));
     try {
       const api = client();
-      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['todoistapi', 'notionapi', 'planka'].includes(type)
+      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['todoistapi', 'notionapi', 'planka', 'kanboard', 'basecamp', 'deck', 'kanbanflow', 'trellolist', 'teams'].includes(type)
         ? [syncSource.fields] : [];
       if (type === 'notionapi') fields.push(syncSource.notionBodyAfter, notionBodyResume, notionRollupResume);
       return await (api.fetchForSync || api.fetch)(sign, String(syncSource.projectKey || ''), request(), ...fields);
@@ -1141,6 +1645,9 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
 
 export const LIST_SYNC_FETCHERS = {
   mstodo: apiSyncFetcher('mstodo', () => mstodoClient),
+  onenote: apiSyncFetcher('onenote', () => onenoteClient),
+  googlekeep: apiSyncFetcher('googlekeep', () => googlekeepClient),
+  teams: apiSyncFetcher('teams', () => teamsClient),
   googletasks: apiSyncFetcher('googletasks', () => googletasksClient),
   linearapi: apiSyncFetcher('linearapi', () => linearapiClient),
   clickupapi: apiSyncFetcher('clickupapi', () => clickupapiClient),
@@ -1154,6 +1661,8 @@ export const LIST_SYNC_FETCHERS = {
   kanbanflow: apiSyncFetcher('kanbanflow', () => kanbanflowClient),
   kanboard: apiSyncFetcher('kanboard', () => kanboardClient),
   deck: apiSyncFetcher('deck', () => deckClient),
+  planeapi: apiSyncFetcher('planeapi', () => planeapiClient),
+  vikunjaapi: apiSyncFetcher('vikunjaapi', () => vikunjaapiClient),
   planka: apiSyncFetcher('planka', () => plankaClient),
   notionapi: apiSyncFetcher('notionapi', () => notionapiClient),
   taiga: apiSyncFetcher('taiga', () => taigaClient),

@@ -740,6 +740,17 @@ Template.directApiExport.helpers({
       ? (Template.instance().state.get('issueTypes') || []).filter(type => type.subtask)
       : [];
   },
+  canUpdateProjectCategory() {
+    const { directExport, target } = Template.currentData();
+    const board = Utils.getCurrentBoard();
+    return directExport.updateProjectCategory && !target.cardId && !target.listId && !target.swimlaneId &&
+      board?.jiraProjectCategory?.name && board.hasAdmin(Meteor.userId());
+  },
+  projectCategoryResult(outcome) {
+    const status = { updated: 'completed', unchanged: 'completed', skipped: 'sync-report-skipped', unknown: 'flow-unknown' }[outcome];
+    return status ? `${TAPi18n.__('event-category')} — ${TAPi18n.__(status)}` : '';
+  },
+  createVersionsSelected() { return Template.instance().state.get('createVersions'); },
   canSubmitExport() {
     return !Template.currentData().directExport.issueTypes || Template.instance().state.get('issueTypes')?.some(type => !type.subtask);
   },
@@ -766,12 +777,17 @@ async function runDirectExportRequest(template, request, onFailure = 'error') {
 }
 
 Template.directApiExport.events({
-  'input input'(event, template) {
-    template.state.set({ projects: [], issueTypes: [] });
+  'change input[name="createVersions"]'(event, template) {
+    template.state.set('createVersions', event.currentTarget.checked);
+  },
+  'input input:not([type="checkbox"])'(event, template) {
+    template.state.set({ projects: [], issueTypes: [], createVersions: false });
   },
   async 'change select[name=project]'(event, template) {
     const { fields: credentialFields, directExport, target: { boardId, ...scope } } = Template.currentData();
     if (!directExport.issueTypes || template.state.get('busy')) return;
+    const category = event.currentTarget.form.elements.namedItem('updateProjectCategory');
+    if (category) category.checked = false;
     const project = event.currentTarget.value;
     template.state.set('issueTypes', []);
     if (!project) {
@@ -792,7 +808,7 @@ Template.directApiExport.events({
     const { fields: credentialFields, directExport, target: { boardId, ...scope } } = Template.currentData();
     const credentials = directExportCredentials(form, credentialFields);
     if (submitter?.value !== 'export') {
-      template.state.set({ projects: [], issueTypes: [] });
+      template.state.set({ projects: [], issueTypes: [], createVersions: false });
       await runDirectExportRequest(template, async () => {
         const projects = await Meteor.callAsync(directExport.listMethod, boardId, scope, credentials);
         return { projects, message: projects.length ? '' : 'no-results' };
@@ -803,14 +819,19 @@ Template.directApiExport.events({
     const projectId = form.elements.namedItem('project')?.value;
     const issueType = form.elements.namedItem('issueType')?.value;
     const subtaskType = form.elements.namedItem('subtaskType')?.value;
+    const createVersions = Boolean(form.elements.namedItem('createVersions')?.checked);
+    const preserveVersionSharing = Boolean(form.elements.namedItem('preserveVersionSharing')?.checked);
     if (!projectId || (directExport.issueTypes && !issueType)) return;
     for (const { name, secret } of credentialFields) {
       if (secret) form.elements.namedItem(name).value = '';
     }
-    template.state.set({ projects: [], issueTypes: [] });
+    template.state.set({ projects: [], issueTypes: [], createVersions: false });
     const fields = ['title', ...selectedFields().filter(field => directExport.fields.includes(field))];
     const args = [boardId, scope, credentials, projectId, ...(directExport.issueTypes ? [issueType] : []), fields];
-    if (directExport.issueTypes && subtaskType) args.push(subtaskType);
+    if (directExport.issueTypes && (subtaskType || directExport.createVersions)) args.push(subtaskType || '');
+    if (directExport.createVersions) args.push(createVersions);
+    if (directExport.updateProjectCategory) args.push(Boolean(form.elements.namedItem('updateProjectCategory')?.checked));
+    if (directExport.preserveVersionSharing) args.push(preserveVersionSharing);
     await runDirectExportRequest(template, async () => {
       const result = await Meteor.applyAsync(directExport.writeMethod, args, {
         noRetry: true,

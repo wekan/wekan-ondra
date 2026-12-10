@@ -1,0 +1,170 @@
+import { MAX_VIKUNJA_TASKS, vikunjaDate, vikunjaHtml, vikunjaHtmlToText } from '../vikunjaFormat.js';
+
+const MAX_PAGES = 1000;
+const PAGE_SIZE = 100;
+const MAX_COMMENT_TASKS = 5000;
+const MAX_COMMENTS = 20000;
+const viewKinds = new Set(['list', 'table', 'gantt']);
+const idOf = value => {
+  const id = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value;
+  return typeof id === 'string' && /^[1-9]\d{0,14}$/.test(id) ? id : undefined;
+};
+
+function client({ url, token }, request, version = 'v1') {
+  const root = new URL(url);
+  if (!['http:', 'https:'].includes(root.protocol) || root.username || root.password || root.search || root.hash ||
+      typeof token !== 'string' || !token.trim()) throw new Error('Provide a Vikunja instance URL and API token.');
+  const base = root.href.replace(/\/+$/, '') + '/api/' + version;
+  const headers = { Authorization: 'Bearer ' + token.trim(), Accept: 'application/json' };
+  return (path, options = {}) => request(base + path, { method: 'GET', headers, ...options });
+}
+
+async function collection(get, path, limit, identify) {
+  const rows = [];
+  const seen = new Set();
+  let totalPages;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const result = await get(`${path}?page=${page}&per_page=${PAGE_SIZE}`, { pagination: true });
+    const items = result?.data;
+    const pages = result?.totalPages;
+    if (!Array.isArray(items) || !Number.isSafeInteger(pages) || pages < 0 || pages > MAX_PAGES ||
+        (totalPages !== undefined && pages !== totalPages) || result.resultCount !== items.length ||
+        (items.length ? page > pages : pages > 1 || page > 1)) {
+      throw new Error('Vikunja returned an incomplete or invalid collection.');
+    }
+    totalPages = pages;
+    for (const item of items) {
+      const key = identify(item);
+      if (!key || seen.has(key)) throw new Error('Vikunja returned a missing, repeated or out-of-scope item.');
+      seen.add(key);
+      rows.push(item);
+    }
+    if (rows.length > limit) throw new Error('Vikunja returned too many items.');
+    if (page >= totalPages) return rows;
+  }
+  throw new Error('Vikunja pagination did not finish.');
+}
+
+export async function list(credentials, request) {
+  const projects = await collection(client(credentials, request), '/projects', 5000,
+    project => Number.isSafeInteger(project?.id) && project.id !== 0 ? String(project.id) : undefined);
+  return projects.filter(project => idOf(project.id) && project.is_archived !== true)
+    .map(project => ({ id: String(project.id), name: project.title || String(project.id) }));
+}
+
+async function fetchProject(get, id) {
+  const projectId = idOf(id);
+  if (!projectId) throw new Error('Choose a Vikunja project.');
+  const project = await get(`/projects/${projectId}`);
+  if (idOf(project?.id) !== projectId || project.is_archived === true || typeof project.title !== 'string') {
+    throw new Error('Vikunja did not confirm the selected active project.');
+  }
+  const view = Array.isArray(project.views) && project.views.find(item => idOf(item?.id) &&
+    idOf(item.project_id) === projectId && viewKinds.has(item.view_kind) &&
+    (item.filter == null || item.filter.filter === ''));
+  if (!view) throw new Error('The Vikunja project needs an unfiltered List, Table or Gantt view.');
+  const tasks = await collection(get, `/projects/${projectId}/views/${view.id}/tasks`, MAX_VIKUNJA_TASKS,
+    task => idOf(task?.project_id) === projectId && typeof task.title === 'string' && task.title.trim() ? idOf(task.id) : undefined);
+  return { vikunjaApi: true, project: { id: project.id, title: project.title },
+    tasks: tasks.map(({ comments, ...task }) => task) };
+}
+
+async function readTaskComments(get, tasks) {
+  if (tasks.length > MAX_COMMENT_TASKS) throw new Error('Vikunja returned too many tasks to read comments.');
+  let count = 0;
+  const concurrency = 6;
+  for (let offset = 0; offset < tasks.length; offset += concurrency) {
+    await Promise.all(tasks.slice(offset, offset + concurrency).map(async task => {
+      let comments;
+      try {
+        comments = await collection(get, `/tasks/${idOf(task.id)}/comments`, MAX_COMMENTS,
+          comment => typeof comment?.comment === 'string' ? idOf(comment.id) : undefined);
+      } catch (error) {
+        if (error?.status === 403 || error?.status === 404) return;
+        throw error;
+      }
+      count += comments.length;
+      if (count > MAX_COMMENTS) throw new Error('Vikunja returned too many comments.');
+      task.comments = comments;
+    }));
+  }
+}
+
+export async function fetch(credentials, id, request, fields = []) {
+  const get = client(credentials, request);
+  const data = await fetchProject(get, id);
+  if (!fields.length || fields.includes('comments')) await readTaskComments(get, data.tasks);
+  return data;
+}
+
+export async function fetchForSync(credentials, id, request, fields = []) {
+  const get = client(credentials, request);
+  const data = await fetchProject(get, id);
+  if (fields.includes('labels') && data.tasks.some(task => task.labels !== null &&
+      (!Array.isArray(task.labels) || task.labels.some(label => typeof label?.title !== 'string' || !label.title.trim())))) {
+    throw new Error('Vikunja returned incomplete task labels.');
+  }
+  if (fields.includes('subtasks') || fields.includes('dependencies')) {
+    if (data.tasks.some(task => {
+      const relations = task.related_tasks;
+      return !relations || typeof relations !== 'object' || Array.isArray(relations) ||
+        Object.values(relations).some(rows => !Array.isArray(rows) || rows.some(item => !idOf(item?.id)));
+    })) throw new Error('Vikunja returned incomplete task relations.');
+    // Choose a stable owner for reciprocal relations regardless of view order.
+    data.tasks = data.tasks.slice().sort((left, right) => Number(left.id) - Number(right.id))
+      .map(({ position, kanban_position, ...task }) => task);
+  }
+  if (fields.includes('comments')) await readTaskComments(get, data.tasks);
+  return data;
+}
+
+const dateFields = { startDate: 'start_date', dueDate: 'due_date' };
+const taskFields = { title: 'title', description: 'description', ...dateFields, dueComplete: 'done' };
+const zeroDate = '0001-01-01T00:00:00Z';
+
+export function vikunjaCanWriteCompletion(task) {
+  return typeof task?.done === 'boolean' && task.repeat_after === 0 && [0, 2].includes(task.repeat_mode);
+}
+
+export async function updateTask(credentials, projectId, previous, request, changes, assertCurrent) {
+  const id = idOf(previous?.id);
+  if (!id || !idOf(projectId) || idOf(previous.project_id) !== idOf(projectId)) {
+    throw new Error('Invalid Vikunja task or project ID.');
+  }
+  const fields = Object.keys(changes);
+  if (!fields.length || fields.some(field => !Object.hasOwn(taskFields, field) ||
+      !Object.hasOwn(previous, taskFields[field]) ||
+      (field === 'title' ? typeof changes[field] !== 'string' || !changes[field].trim()
+        : field === 'dueComplete' ? typeof changes[field] !== 'boolean' || !vikunjaCanWriteCompletion(previous)
+          : field === 'description' ? typeof changes[field] !== 'string' || typeof previous.description !== 'string'
+            : changes[field] !== '' && vikunjaDate(changes[field]) !== changes[field]))) {
+    throw new Error('Invalid Vikunja task changes.');
+  }
+  const get = client(credentials, request, 'v2');
+  const tests = [
+    { op: 'test', path: '/id', value: previous.id },
+    { op: 'test', path: '/project_id', value: previous.project_id },
+    ...fields.map(field => ({ op: 'test', path: '/' + taskFields[field], value: previous[taskFields[field]] })),
+    ...(fields.includes('dueComplete') ? ['repeat_after', 'repeat_mode']
+      .map(field => ({ op: 'test', path: '/' + field, value: previous[field] })) : []),
+  ];
+  const values = { ...changes };
+  if (fields.includes('description')) {
+    values.description = vikunjaHtml(changes.description, vikunjaHtmlToText(previous.description).checklists);
+  }
+  const replacements = fields.map(field => ({
+    op: 'replace', path: '/' + taskFields[field],
+    value: Object.hasOwn(dateFields, field) && values[field] === '' ? zeroDate : values[field],
+  }));
+  await assertCurrent();
+  const task = await get(`/tasks/${id}`, { method: 'PATCH', jsonPatch: true, body: [...tests, ...replacements] });
+  if (idOf(task?.id) !== id || idOf(task.project_id) !== idOf(projectId) ||
+      fields.some(field => {
+        const value = task[taskFields[field]];
+        return !Object.hasOwn(dateFields, field) ? value !== values[field]
+          : changes[field] === '' ? value !== null && value !== zeroDate : vikunjaDate(value) !== changes[field];
+      })) {
+    throw new Error('Vikunja did not confirm the task update.');
+  }
+  return task;
+}

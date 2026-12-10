@@ -16,7 +16,15 @@ const root = path.join(__dirname, '..');
 const load = rel => import(pathToFileURL(path.join(root, rel)).href);
 const apiSync = require('../models/lib/apiSyncSources.js');
 
+const planeProject = '00000000-0000-4000-8000-000000000001';
 const documents = {
+  planeapi: { project: { id: planeProject, name: 'Plane' }, states: [], tasks: [
+    { id: '00000000-0000-4000-8000-000000000002', project_id: planeProject, name: 'First' },
+    { id: '00000000-0000-4000-8000-000000000003', project_id: planeProject, name: 'Second' },
+  ] },
+  vikunjaapi: { vikunjaApi: true, project: { id: 7, title: 'Vikunja' }, tasks: [
+    { id: 1, project_id: 7, title: 'First' }, { id: 2, project_id: 7, title: 'Second', done: true },
+  ] },
   kanboard: { board: { id: 7, name: 'Board' }, columns: [{ id: 1, title: 'Doing' }], tasks: [
     { id: 101, title: 'Buy milk', column_id: 1, date_due: '1796112000', is_active: '1' },
     { id: 102, title: 'Post a letter', column_id: 1, date_due: 0, date_started: null, is_active: '0' },
@@ -44,6 +52,13 @@ const documents = {
       { id: '902', name: 'Post a letter', group: { id: 'todo' } }] },
   teamworkapi: { project: { id: 70, name: 'Errands' }, tasklists: [{ id: 71, name: 'Milestones' }],
     tasks: [{ id: 72, tasklistId: 71, name: 'Buy milk' }, { id: 73, tasklistId: 71, name: 'Post a letter' }] },
+  googlekeep: { googlekeep: true, notes: [{ name: 'notes/N1', title: 'First note' },
+    { name: 'notes/N2', title: 'Second note' }] },
+  teams: { teams: true, chats: [{ id: 'C1', topic: 'First chat', messages: [] },
+    { id: 'C2', topic: 'Second chat', messages: [] }] },
+  onenote: { onenote: true, notebooks: [{ id: 'N1', sections: [
+    { id: 'S1', pages: [{ id: 'P1', title: 'First note' }, { id: 'P2', title: 'Second note' }] },
+  ] }] },
   wrikeapi: { folder: { id: 'Folder1', name: 'Errands' }, tasks: [{ id: 'Task1', title: 'Buy milk', status: 'Active' }, { id: 'Task2', title: 'Post a letter', status: 'Active' }] },
   redmineapi: { project: { id: 1, name: 'Errands' }, issues: [{ id: 1, subject: 'Buy milk' }, { id: 2, subject: 'Post a letter' }] },
   todoistapi: { project: { id: 'P1', name: 'Errands' }, sections: [],
@@ -75,11 +90,16 @@ test('each service is a Sync source, and its parser gives every task its id as e
   const { tasks: taigaTasks } = EXTERNAL_PARSERS.taiga(documents.taiga);
   assert.deepEqual(taigaTasks.map(task => [task.externalId, task.parent_ref]),
     [['us-1', undefined], ['task-2', 'us-1']]);
-  assert.deepEqual(apiSync.listSyncFields('taiga'), ['title', 'description', 'subtasks', 'comments', 'attachments']);
+  assert.deepEqual(apiSync.listSyncFields('taiga'), ['title', 'description', 'subtasks', 'comments', 'attachments', 'taigaPeople']);
   assert.deepEqual(apiSync.apiSyncCredentials('taiga', { url: 'https://taiga.example' }, { token: 'fixture' }),
     { url: 'https://taiga.example', token: 'fixture' });
-  // Negative: Teams, OneNote and Keep are imported only.
-  for (const type of ['teams', 'onenote', 'googlekeep']) assert.ok(!SYNC_CAPABLE_SOURCES.includes(type), type);
+  assert.deepEqual(apiSync.listSyncFields('onenote'), ['title', 'description', 'subtasks']);
+  assert.ok(!apiSync.WRITE_BACK_SOURCES.includes('onenote'));
+  assert.deepEqual(apiSync.listSyncFields('teams'), ['title', 'description', 'comments']);
+  assert.ok(!apiSync.WRITE_BACK_SOURCES.includes('teams'));
+  assert.ok(SYNC_CAPABLE_SOURCES.includes('googlekeep'));
+  assert.deepEqual(apiSync.listSyncFields('googlekeep'), ['title', 'description']);
+  assert.ok(!apiSync.WRITE_BACK_SOURCES.includes('googlekeep'));
 });
 
 test('Trello: a list\'s cards, the key and token only in the Authorization header', async () => {
@@ -137,7 +157,7 @@ test('Basecamp Sync binds the token and project to a validated account address',
   const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
   const source = normalizeSyncSource({ type: 'basecamp', url: 'https://3.basecampapi.com/123/', projectKey: '77' });
   assert.deepEqual(apiSync.apiSyncCredentials('basecamp', source, { token: 'fixture' }), { account: '123', token: 'fixture' });
-  assert.deepEqual(apiSync.listSyncFields('basecamp'), ['title', 'description', 'dueDate', 'startDate']);
+  assert.deepEqual(apiSync.listSyncFields('basecamp'), ['title', 'description', 'basecampPeople', 'dueDate', 'startDate']);
   assert.notEqual(syncSourceKey(source), syncSourceKey({ ...source, url: 'https://3.basecampapi.com/124' }));
   for (const url of ['https://3.basecampapi.com.evil.test/123', 'https://3.basecampapi.com/123?account=2',
     'https://someone@3.basecampapi.com/123', 'http://3.basecampapi.com/123', 'https://3.basecampapi.com/123/projects/77']) {
@@ -181,6 +201,48 @@ test('the coverage report counts the items and the Sync popup offers the service
   assert.match(jade, /unless syncFixedUrl\n\s+label \{\{_ 'list-sync-url'\}\}/);
 });
 
+test('Trello member Sync reads only the authorized account and the selected list', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/trellolist.js');
+  const listId = 'a'.repeat(24);
+  const own = 'b'.repeat(24);
+  const other = 'c'.repeat(24);
+  const card = (digit, idMembers, idList = listId) => ({ id: digit.repeat(24), idList, idMembers });
+  const calls = [];
+  let noAccountScope = false;
+  const request = async address => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'https://api.trello.com');
+    if (url.pathname === `/1/lists/${listId}`) return { name: 'Project' };
+    if (url.pathname === `/1/lists/${listId}/cards`) {
+      calls.push(url.searchParams.get('fields').split(','));
+      return [card('1', [own]), card('2', [own, other]), card('3', [other]),
+        card('4', []), card('5', undefined), card('6', [own], other)];
+    }
+    assert.equal(url.pathname, '/1/members/me');
+    assert.equal(url.searchParams.get('fields'), 'id,email');
+    calls.push('me');
+    if (noAccountScope) throw Object.assign(new Error('Unauthorized'), { status: 401 });
+    return { id: own, email: ' Pat@Example.Test ' };
+  };
+  const credentials = { key: 'key', token: 'token' };
+  const ordinarySync = await fetchForSync(credentials, listId, request, ['title']);
+  assert.equal(ordinarySync.memberSnapshots, undefined);
+  assert.ok(!calls[0].includes('idMembers'));
+  assert.equal(calls.length, 1);
+  const synced = await fetchForSync(credentials, listId, request, ['trelloPeople']);
+  assert.deepEqual(calls[1].slice(-2), ['idMembers', 'idList']);
+  assert.equal(calls[2], 'me');
+  assert.deepEqual(synced.memberSnapshots, new Map([
+    ['1'.repeat(24), { emails: ['pat@example.test'], complete: true }],
+    ['2'.repeat(24), { emails: ['pat@example.test'], complete: false }],
+    ['3'.repeat(24), { emails: [], complete: false }],
+    ['4'.repeat(24), { emails: [], complete: true }],
+  ]));
+  noAccountScope = true;
+  const hidden = await fetchForSync(credentials, listId, request, ['trelloPeople']);
+  assert.deepEqual(hidden.memberSnapshots.get('1'.repeat(24)), { emails: [], complete: false });
+});
+
 test('Trello write-back verifies the selected list before updating a card', async () => {
   const { updateCard } = await import('../models/lib/apiImport/trellolist.js');
   const credentials = { key: 'fixture-key', token: 'fixture-token' };
@@ -215,13 +277,13 @@ test('Trello Sync timestamps retain the time and distinguish missing and cleared
 
 test('list Sync uses the same supported fields in its picker, save method and schema', async () => {
   const { SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, LIST_SYNC_FIELDS, listSyncFields } = await load('models/lib/apiSyncSources.js');
-  assert.deepEqual(listSyncFields('onenote'), []);
+  assert.deepEqual(listSyncFields('onenote'), ['title', 'description', 'subtasks']);
   assert.ok(listSyncFields('jira').includes('labels'));
   assert.ok(listSyncFields('openproject').includes('labels'));
   assert.ok(listSyncFields('openproject').includes('budget'));
   assert.ok(listSyncFields('openproject').includes('derivedDueDate'));
-  assert.deepEqual(listSyncFields('trellolist'), ['title', 'description', 'startDate', 'dueDate']);
-  assert.deepEqual(listSyncFields('planka'), ['title', 'description', 'comments', 'labels', 'dueDate', 'dueComplete', 'spentTime', 'checklists']);
+  assert.deepEqual(listSyncFields('trellolist'), ['title', 'description', 'startDate', 'dueDate', 'trelloPeople']);
+  assert.deepEqual(listSyncFields('planka'), ['title', 'description', 'comments', 'labels', 'dueDate', 'dueComplete', 'spentTime', 'checklists', 'plankaPeople']);
   assert.ok(WRITE_BACK_SOURCES.every(type => SYNC_CAPABLE_SOURCES.includes(type)));
   assert.deepEqual(LIST_SYNC_FIELDS, [...new Set(SYNC_CAPABLE_SOURCES.flatMap(listSyncFields))]);
 });
@@ -237,7 +299,7 @@ test('Sync provider capabilities reuse API import lookup and keep directions con
   }
   assert.equal(apiSync.listSyncProvider('github').writeBack, undefined);
   assert.deepEqual(apiSync.listSyncProvider('gitlab').writeBack, []);
-  assert.equal(apiSync.listSyncProvider('googlekeep'), null);
+  assert.equal(apiSync.listSyncProvider('googlekeep').archiveMissing, false);
   assert.equal(apiSync.listSyncProvider('constructor'), null);
 });
 

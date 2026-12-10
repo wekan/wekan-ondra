@@ -1,3 +1,4 @@
+import { JIRA_PROJECT_STATUS_CATEGORIES } from './lib/jiraProjectStatuses';
 import { JIRA_COMPONENT_ASSIGNEE_TYPES, JIRA_COMPONENT_ROLES, jiraComponentMetadata } from './lib/jiraProjectComponents';
 import { normalizeBoardCopyOptions } from '/models/lib/boardCopyOptions';
 import { Meteor } from 'meteor/meteor';
@@ -705,6 +706,33 @@ Boards.attachSchema(
       type: String,
       optional: true,
     },
+    jiraProjectStatuses: { type: Array, optional: true, maxCount: 20000 },
+    'jiraProjectStatuses.$': { type: Object },
+    'jiraProjectStatuses.$.id': { type: String, max: 16 },
+    'jiraProjectStatuses.$.category': { type: String, allowedValues: JIRA_PROJECT_STATUS_CATEGORIES },
+    'jiraProjectStatuses.$.name': { type: String, optional: true, max: 256 },
+    'jiraProjectStatuses.$.issueTypeId': { type: String, optional: true, max: 16 },
+    'jiraProjectStatuses.$.issueTypeName': { type: String, optional: true, max: 256 },
+    jiraProjectIdentity: { type: Object, optional: true },
+    'jiraProjectIdentity.key': { type: String, max: 100 },
+    'jiraProjectIdentity.id': { type: String, max: 16, optional: true },
+    'jiraProjectIdentity.projectTypeKey': { type: String, max: 64, optional: true },
+    'jiraProjectIdentity.name': { type: String, max: 256, optional: true },
+    'jiraProjectIdentity.style': { type: String, max: 32, optional: true },
+    'jiraProjectIdentity.simplified': { type: Boolean, optional: true },
+    'jiraProjectIdentity.assigneeType': { type: String, allowedValues: ['PROJECT_LEAD', 'UNASSIGNED'], optional: true },
+    'jiraProjectIdentity.url': { type: String, max: 2048, optional: true },
+    'jiraProjectIdentity.issueTypes': { type: Array, optional: true, maxCount: 1000 },
+    'jiraProjectIdentity.issueTypes.$': { type: Object },
+    'jiraProjectIdentity.issueTypes.$.id': { type: String, max: 16 },
+    'jiraProjectIdentity.issueTypes.$.name': { type: String, max: 256 },
+    'jiraProjectIdentity.issueTypes.$.description': { type: String, max: 4000, optional: true },
+    'jiraProjectIdentity.issueTypes.$.subtask': { type: Boolean, optional: true },
+    'jiraProjectIdentity.issueTypes.$.hierarchyLevel': { type: SimpleSchema.Integer, min: -1, optional: true },
+    jiraProjectCategory: { type: Object, optional: true },
+    'jiraProjectCategory.id': { type: String, optional: true, max: 16 },
+    'jiraProjectCategory.name': { type: String, max: 256 },
+    'jiraProjectCategory.description': { type: String, optional: true, max: 4000 },
     subtasksDefaultBoardId: {
       /**
        * The default board ID assigned to subtasks.

@@ -20,11 +20,13 @@ import { runStoredSyncActivityDelivery } from '/server/notifications/storedActiv
 import { withListSyncLease } from '/server/lib/listSyncLease';
 import Lists from '/models/lists';
 import RecoveryEvents from '/models/recoveryEvents';
-import { runStoredListSyncOperation, readPendingListSyncOperation, discardPreparingListSyncOperation,
+import { runStoredListSyncOperation, readPendingListSyncOperation, assertNoPendingListSyncOperation,
+  discardPreparingListSyncOperation,
   listPendingListSyncOperations, readListSyncOperationIntent, markStuckListSyncOperation,
   completeDecidedListSyncDiscard } from '/server/lib/listSyncOperations';
 const { randomUUID } = require('node:crypto');
 const { memberCan } = require('/models/lib/boardRoleCapabilities');
+const { listCan } = require('/models/lib/listPermissions');
 const { ruleActionIds } = require('/models/lib/ruleParts');
 const { isAssignedOnlyMember } = require('/models/lib/boardCardScope');
 const { durableSyncEligibility, durableRuleActionTypes, followableActionIds, buildListSyncSteps } = require('/server/lib/listSyncSteps');
@@ -80,10 +82,10 @@ export async function durableSyncDecision({ list, board, trigger, actorId }) {
 }
 
 // Only a full-list writer runs Sync; checked again on every guard.
-async function assertListWriter({ board, userId }) {
+async function assertListWriter({ board, list, userId }) {
   const user = await Meteor.users.findOneAsync(userId, { fields: { loginDisabled: 1 } });
   return !!user && !user.loginDisabled && !!board && memberCan(board.members, userId, 'write') &&
-    !isAssignedOnlyMember(board, userId);
+    !isAssignedOnlyMember(board, userId) && listCan(board, list, userId, 'write');
 }
 
 function scopeOf(list) {
@@ -183,8 +185,12 @@ export async function inspectListSyncOperation(row) {
 // The durable write phase of one reconcile. `lease` is the list lease the run
 // holds, with its mapping checks folded into assertCurrent.
 export async function runDurableListSync({ list, trigger, actorId, lease, plan, creations, fetched,
-  estimateMapping, timeMappings, now = new Date() }) {
-  await resumePending({ listId: list._id, lease });
+  estimateMapping, timeMappings, now = new Date(), scoped = false }) {
+  if (scoped) {
+    await assertNoPendingListSyncOperation(list._id);
+  } else {
+    await resumePending({ listId: list._id, lease });
+  }
   const policy = await readPolicy();
   const scope = scopeOf(list);
   return runStoredListSyncOperation({ scope, actorId, trigger, intentId: randomUUID(), lease,
@@ -192,10 +198,11 @@ export async function runDurableListSync({ list, trigger, actorId, lease, plan, 
     build: async ({ assertCurrent }) => {
       await assertCurrent();
       const ids = [...plan.toUpdate.map(row => row.cardId), ...plan.toArchive];
-      const cards = ids.length ? await Cards.find({ _id: { $in: ids }, boardId: list.boardId, listId: list._id },
+      const cards = ids.length ? await Cards.find({ _id: { $in: ids }, boardId: list.boardId, listId: list._id,
+        ...(scoped ? { deletedAt: null } : {}) },
         { transform: null }).fetchAsync() : [];
       const steps = buildListSyncSteps({ creations, updates: plan.toUpdate, archives: plan.toArchive, fetched,
-        current: new Map(cards.map(card => [card._id, card])), estimateMapping, timeMappings, now });
+        current: new Map(cards.map(card => [card._id, card])), estimateMapping, timeMappings, now, scoped });
       await assertCurrent();
       return steps;
     },

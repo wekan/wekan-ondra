@@ -3,15 +3,17 @@
 // or copying their values. Known containers (for example Jira time tracking)
 // are inspected so unused siblings cannot hide beside one mapped field.
 // `sprint` and `releases`: Scrum planning (models/lib/listSyncPlanning.js).
-const { JIRA_SYNC_TEXT_FIELDS } = require('../../models/lib/jiraSyncTextFields');
-const { OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('../../models/lib/openProjectDurations');
+const { JIRA_OPTION_MARKERS, jiraSyncFieldLabels } = require('../../models/lib/jiraLabelWriteBack');
+const { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_TIMESTAMPS } = require('../../models/lib/jiraSyncTextFields');
+const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, openProjectTextValue } = require('../../models/lib/openProjectDurations');
 const openProjectLinkedText = Object.keys(OPENPROJECT_TEXT_FIELDS).filter(field => OPENPROJECT_TEXT_FIELDS[field].linked);
 
 const WRITABLE_FIELDS = new Set(['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'progress',
-  'derivedStartDate', 'derivedDueDate', 'derivedEstimatedTime', 'derivedRemainingTime', 'allocatedTime', 'derivedPercentageDone', 'position',
-  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', ...openProjectLinkedText,
-  'sprint', 'releases', 'jiraHistory', 'dueDate', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', ...Object.keys(JIRA_SYNC_TEXT_FIELDS), 'openProjectHierarchy']);
-const { jiraPlanningFields } = require('../../models/lib/jiraScrumPlanning');
+  'derivedStartDate', 'derivedDueDate', 'derivedEstimatedTime', 'derivedRemainingTime', 'allocatedTime', 'derivedPercentageDone', 'position', 'lockVersion',
+  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', ...openProjectLinkedText, ...Object.keys(OPENPROJECT_ORIGIN_FIELDS),
+  'sprint', 'releases', 'jiraHistory', 'dueDate', 'dueComplete', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', 'jiraWatchCount', 'repositoryPeople', 'parentDisplayId', ...Object.keys(JIRA_SYNC_TEXT_FIELDS), 'openProjectHierarchy']);
+const { jiraPlanningFields, jiraIssueSprintField, jiraIssueClosedSprints } = require('../../models/lib/jiraScrumPlanning');
+const { sourceProjectPlanning } = require('../../models/lib/listSyncPlanning');
 const mapped = (target, converted = false) => ({ target, converted });
 const unusedFallback = { reason: 'fallback' };
 const present = value => value !== undefined && value !== null && value !== '' &&
@@ -33,23 +35,47 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       .filter(key => /^customField\d+$/.test(key))
       .map(key => [key, link('custom_fields')]));
     const linkedText = Object.fromEntries(openProjectLinkedText.map(field => {
-      const value = openProjectTextValue(issue, field);
-      if (value !== null && !OPENPROJECT_TEXT_FIELDS[field].valid(value)) return [field, { reason: 'unmapped' }];
+      const { sourceHrefProperty, valid } = OPENPROJECT_TEXT_FIELDS[field];
+      const value = sourceHrefProperty ? issue._links?.[field]?.href ?? undefined : openProjectTextValue(issue, field);
+      if (value !== null && !valid(value)) return [field, { reason: 'unmapped' }];
       if (!timeMappings[field]) return [field, link(field === 'status' ? 'column_name' : 'custom_fields')];
-      return [field, { ...link(field), includeEmpty: value === null }];
+      return [field, { ...link(field), includeEmpty: value === null || Array.isArray(issue._links?.[field]) }];
     }));
+    const sourceReferences = Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS)
+      .filter(([, spec]) => spec.sourceHrefProperty)
+      .map(([field, { sourceHrefProperty, valid }]) => [sourceHrefProperty,
+        valid(issue._links?.[field]?.href) ? unusedFallback : !valid(openProjectTextValue(issue, field)) ? { reason: 'unmapped' }
+          : link(timeMappings[field] ? field : 'custom_fields')]));
+    const parentIdentifier = openProjectTextValue(issue, 'parentDisplayId');
+    const parentDisplayId = { ...mapped(timeMappings.parentDisplayId ? 'parentDisplayId' : 'custom_fields'),
+      includeEmpty: Boolean(timeMappings.parentDisplayId && parentIdentifier === null) };
     return { ...customProperties, id: mapped('externalId'), subject: mapped('title'),
-      wekanListName: mapped('column_name'),
-      status: Object.hasOwn(issue._links || {}, 'status') ? unusedFallback : linkedText.status,
+      parentDisplayId: parentIdentifier === null || OPENPROJECT_TEXT_FIELDS.parentDisplayId.valid(parentIdentifier)
+        ? parentDisplayId : { reason: 'unmapped' },
+      ...sourceReferences,
+      wekanListName: mapped('column_name'), openProjectStatusClosed: mapped('dueComplete', true),
+      ...Object.fromEntries(['status', 'type'].map(field => {
+        const { valid } = OPENPROJECT_TEXT_FIELDS[field];
+        const link = issue._links?.[field];
+        const usesLocalName = link !== null && link?.href !== null && !valid(link?.title) && valid(issue[field]);
+        return [field, usesLocalName ? linkedText[field] : unusedFallback];
+      })),
       description: { raw: mapped('description'), html: issue.description && issue.description.raw ? unusedFallback : mapped('description', true) },
       dueDate: Object.hasOwn(issue, 'date') ? unusedFallback : mapped('dueDate', true),
       date: mapped('dueDate', true), startDate: mapped('startDate', true), createdAt: mapped(timeMappings.createdAt ? 'createdAt' : 'date_creation'),
       spentTime: mapped('spentTime', true), estimatedTime: mapped(timeMappings.originalEstimate ? 'originalEstimate' : 'custom_fields', true),
-      remainingTime: mapped(timeMappings.remainingEstimate ? 'remainingEstimate' : 'custom_fields', true), percentageDone: mapped(timeMappings.progress ? 'progress' : 'custom_fields'),
+      remainingTime: mapped(timeMappings.remainingEstimate ? 'remainingEstimate' : 'custom_fields', true),
+      percentageDone: { ...mapped(timeMappings.progress ? 'progress' : 'custom_fields'),
+        includeEmpty: Boolean(timeMappings.progress && issue.percentageDone === null) },
       scheduleManually: mapped(timeMappings.scheduleManually ? 'scheduleManually' : 'custom_fields'),
       ignoreNonWorkingDays: mapped(timeMappings.ignoreNonWorkingDays ? 'ignoreNonWorkingDays' : 'custom_fields'),
       updatedAt: mapped(timeMappings.updatedAt ? 'updatedAt' : 'date_modified'),
       displayId: mapped(timeMappings.displayId ? 'displayId' : 'custom_fields'),
+      ...Object.fromEntries(Object.entries(OPENPROJECT_ORIGIN_FIELDS).map(([field, { valid }]) => {
+        const target = timeMappings[field] ? field : 'custom_fields';
+        if (issue[field] === null && timeMappings[field]) return [field, { ...mapped(target), includeEmpty: true }];
+        return [field, valid(issue[field]) ? mapped(target) : { reason: 'unmapped' }];
+      })),
       duration: mapped(timeMappings.duration ? 'duration' : 'custom_fields'),
       readonly: mapped(timeMappings.readonly ? 'readonly' : 'custom_fields'),
       hasProjectAttributes: mapped(timeMappings.hasProjectAttributes ? 'hasProjectAttributes' : 'custom_fields'),
@@ -60,6 +86,8 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       derivedEstimatedTime: mapped(timeMappings.derivedEstimatedTime ? 'derivedEstimatedTime' : 'custom_fields', true),
       derivedRemainingTime: mapped(timeMappings.derivedRemainingTime ? 'derivedRemainingTime' : 'custom_fields', true),
       derivedPercentageDone: mapped(timeMappings.derivedPercentageDone ? 'derivedPercentageDone' : 'custom_fields'),
+      lockVersion: { ...mapped(timeMappings.lockVersion ? 'lockVersion' : 'custom_fields'),
+        includeEmpty: Boolean(timeMappings.lockVersion && issue.lockVersion === null) },
       position: { ...mapped(timeMappings.position ? 'position' : null), includeEmpty: Boolean(timeMappings.position && issue.position === null) },
       storyPoints: mapped(estimateMapping?.provider === 'openproject' ? 'estimate' : 'custom_fields'),
       _embedded: { relations: mapped('dependencies', true) },
@@ -70,16 +98,24 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
         version: hasTargets ? unusedFallback : versions,
         ...(Array.isArray(issue._links?.targetVersions) ? { targetVersions: versions } : {}),
         projectPhase: timeMappings.projectPhase ? linkedText.projectPhase : planning('labels', link('tags')), observedInVersions: planning('labels', link('tags')), labels: planning('labels', link('tags')), categories: planning('labels', link('tags')),
-        sprint: planning('sprint', undefined), parent: link('subtasks') } };
+        sprint: planning('sprint', undefined), parent: Object.hasOwn(issue._links?.parent || {}, 'displayId') ? {
+          href: { ...link('subtasks'), includeEmpty: issue._links.parent.href === null },
+          displayId: Object.hasOwn(issue, 'parentDisplayId') ? unusedFallback
+            : OPENPROJECT_TEXT_FIELDS.parentDisplayId.valid(parentIdentifier) ? parentDisplayId : { reason: 'unmapped' },
+        } : link('subtasks') } };
   }
   if (type === 'jira') {
     const fields = issue.fields || {};
+    const labelValues = jiraSyncFieldLabels(fields);
+    const optionLabels = Object.fromEntries(Object.entries({ priority: 'priority:', ...JIRA_OPTION_MARKERS })
+      .filter(([, prefix]) => Object.hasOwn(labelValues, prefix))
+      .map(([field]) => [field, { ...mapped('labels', true), includeEmpty: true }]));
     const resolutionRule = (field, value) => value === null
       ? { ...mapped(field, true), includeEmpty: true }
       : JIRA_SYNC_TEXT_FIELDS[field].valid(value) ? mapped(field, true) : { reason: 'unmapped' };
     const timeRules = {}, trackingRules = { timeSpentSeconds: mapped('spentTime', true) };
     for (const [field, mapping] of Object.entries(timeMappings)) {
-      if (field === 'jiraVotes' || Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field)) continue;
+      if (['jiraVotes', 'jiraWatchCount'].includes(field) || Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field)) continue;
       timeRules[mapping.flat] = Object.hasOwn(fields.timetracking || {}, mapping.nested) ? unusedFallback : mapped(field, true);
       trackingRules[mapping.nested] = mapped(field, true);
     }
@@ -89,7 +125,15 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       // ADF (Cloud v3) and wiki markup (Server, Data Center, v2) are both
       // converted; only WeKan's own Markdown export is read as it is.
       description: mapped('description', typeof fields.description === 'object' || !markdown),
-      status: mapped('column_name'), labels: mapped('labels'),
+      status: timeMappings.jiraStatusCategory && fields.status !== null ? {
+        name: mapped(timeMappings.jiraStatus ? 'jiraStatus' : 'column_name'),
+        statusCategory: fields.status?.statusCategory === null ? resolutionRule('jiraStatusCategory', null)
+          : { key: resolutionRule('jiraStatusCategory', fields.status?.statusCategory?.key) },
+      } : timeMappings.jiraStatus && fields.status === null ? resolutionRule('jiraStatus', null)
+        : timeMappings.jiraStatusCategory && fields.status === null ? resolutionRule('jiraStatusCategory', null)
+          : timeMappings.jiraStatus && JIRA_SYNC_TEXT_FIELDS.jiraStatus.valid(fields.status?.name)
+            ? mapped('jiraStatus') : mapped('column_name'),
+      labels: mapped('labels'), ...optionLabels,
       comment: Array.isArray(issue.syncComments) ? unusedFallback : selected.has('comments') ? undefined : mapped('comments'),
       ...(selected.has('comments') ? { security: mapped('externalId') } : {}),
       duedate: mapped('dueDate', true),
@@ -99,12 +143,17 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       timespent: fields.timetracking?.timeSpentSeconds == null ? mapped('spentTime', true) : unusedFallback,
       ...timeRules, timetracking: trackingRules,
       ...(timeMappings.jiraEnvironment ? { environment: { ...mapped('jiraEnvironment', true), includeEmpty: true } } : {}),
-      ...(timeMappings.jiraResolutionTimestamp ? { resolutiondate: resolutionRule('jiraResolutionTimestamp', fields.resolutiondate) } : {}),
+      ...Object.fromEntries(Object.entries(JIRA_SYNC_TIMESTAMPS).filter(([field]) => timeMappings[field])
+        .map(([field, { sourceField }]) => [sourceField, resolutionRule(field, fields[sourceField])])),
       ...(timeMappings.jiraResolution ? { resolution: resolutionRule('jiraResolution', fields.resolution === null ? null : fields.resolution?.name) } : {}),
       ...(timeMappings.jiraIssueType ? { issuetype: mapped('jiraIssueType', true) } : {}),
+      ...(timeMappings.jiraWatchCount ? { watches: { watchCount: mapped('jiraWatchCount') }, watcher: { watchCount: mapped('jiraWatchCount') } } : {}),
       ...(timeMappings.jiraVotes ? { votes: { votes: mapped('jiraVotes') } } : {}),
       ...(selected.has('releases') ? { fixVersions: mapped('releases', true) } : {}),
-      ...(sprintField && selected.has('sprint') ? { [sprintField]: mapped('sprint', true) } : {}),
+      ...(selected.has('sprint') ? {
+        [jiraIssueSprintField(fields, sprintField)]: mapped('sprint', true),
+        ...(jiraIssueClosedSprints(fields).length ? { closedSprints: mapped('sprint', true) } : {}),
+      } : {}),
     } };
   }
   if (type === 'gitlab') {
@@ -116,7 +165,8 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       iteration: planning('sprint', mapped('tags')),
       issue_type: mapped('tags'), confidential: mapped('tags'),
       assignee: Array.isArray(issue.assignees) && issue.assignees.length ? unusedFallback : mapped('owner_username'),
-      assignees: mapped('owner_username'), author: mapped('requested_by'), labels: mapped('tags'),
+      assignees: selected.has('repositoryPeople') ? { ...mapped('repositoryPeople', true), includeEmpty: true }
+        : mapped('owner_username'), author: mapped('requested_by'), labels: mapped('tags'),
       references: mapped('description', true), web_url: mapped('description', true),
       created_at: mapped('date_creation'), closed_at: mapped('date_end'),
       // The estimate Sync reads, when one is mapped (models/lib/listSyncEstimate.js).
@@ -133,7 +183,8 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
     html_url: mapped('description', true), url: issue.html_url ? unusedFallback : mapped('description', true),
     comments_data: mapped('description', true),
     state: mapped('column_name'), state_reason: mapped('tags'), labels: mapped('tags'),
-    assignee: mapped('owner_username'), assignees: mapped('tags'),
+    assignee: mapped('owner_username'),
+    assignees: selected.has('repositoryPeople') ? { ...mapped('repositoryPeople', true), includeEmpty: true } : mapped('tags'),
     user: mapped('requested_by'), author: mapped('requested_by'),
     milestone: planning('releases', mapped('tags')), due_date: mapped('date_due') };
 }
@@ -222,6 +273,9 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
           ? { ...mapped(field, true), includeEmpty: true }
           : { reason: 'unmapped' };
       }
+      for (const key of openProjectDetails?.scalarFieldKeys?.get(index) || []) {
+        rules[key] = { ...mapped('openProjectHierarchy'), includeEmpty: true };
+      }
       for (const key of openProjectDetails?.hierarchyLinkKeys?.get(index) || []) {
         rules._links[key] = mapped('openProjectHierarchy', true);
       }
@@ -261,6 +315,25 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
       wekanTextFormat: mapped('externalId'), jiraStartDateFieldId: mapped('externalId'),
       // Which field is the Sprint (server/lib/listSyncFetch.js), not issue data.
       ...(sprintField ? { schema: mapped('externalId') } : {}) };
+    if (type === 'jira') {
+      const planning = sourceProjectPlanning('jira', raw, ['sprint', 'releases']);
+      for (const [key, field, total, converted] of [
+        ['jiraProjectComponents', 'labels', raw.jiraProjectComponents?.size, raw.jiraProjectComponents?.size],
+        ['jiraProjectVersions', 'releases', raw.jiraProjectVersions?.length, planning.filter(record => record.kind === 'release').length],
+        ['jiraProjectSprints', 'sprint', raw.jiraProjectSprints?.length, planning.filter(record => record.kind === 'sprint').length],
+      ]) {
+        const path = '/' + key;
+        const unavailable = key + 'Unavailable';
+        envelope[key] = envelope[unavailable] = mapped('externalId');
+        if (selected.has(field)) {
+          add(path, 'converted', field, converted || 0);
+          add(path, 'unmapped', field, (total || 0) - (converted || 0));
+          if (raw[unavailable] === true) add(path, 'unmapped', field);
+        } else {
+          add(path, 'excluded', field, total || 0);
+        }
+      }
+    }
     inspect(raw, envelope, '');
   }
   return { rows: [...rows.values()].sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason)),

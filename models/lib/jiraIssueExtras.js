@@ -43,14 +43,15 @@ function jiraName(value) {
   return undefined;
 }
 
-import { JIRA_VOTES_FIELD } from './jiraVotes.js';
+import { JIRA_VOTES_FIELD, JIRA_WATCH_COUNT_FIELD, JIRA_COUNT_FIELDS, validJiraCount } from './jiraVotes.js';
 export { JIRA_VOTES_FIELD };
 import { JIRA_ENVIRONMENT_FIELD } from './jiraEnvironment.js';
 export { JIRA_ENVIRONMENT_FIELD };
-import { JIRA_RESOLUTION_FIELD, validJiraResolution, JIRA_RESOLUTION_TIMESTAMP_FIELD, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
+import { validJiraStatusCategory } from './jiraScrumMetadata.js';
+import { JIRA_SYNC_PEOPLE_FIELDS, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 export const JIRA_AFFECTED_VERSION_PREFIX = 'affects:';
 
-export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), skipFields = [], markdown = false } = {}) {
+export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), skipFields = [], markdown = false, includePeopleReferences = false } = {}) {
   const textOptions = { markdown, baseUrl: jiraWikiBaseUrl(issue) };
   const text = value => jiraTextToMarkdown(value, adfPlainText, textOptions);
   const fields = (issue && issue.fields) || {};
@@ -125,24 +126,52 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
     .filter(sub => sub.title);
 
   const custom = {};
+  const peopleNames = new Set(Object.values(JIRA_SYNC_PEOPLE_FIELDS).map(field => field.name));
   // The source count remains useful when Jira hides voter identities.
   if (fields.votes && Number.isSafeInteger(fields.votes.votes) && fields.votes.votes > 0) custom[JIRA_VOTES_FIELD] = fields.votes.votes;
+  const watchCount = JIRA_COUNT_FIELDS.jiraWatchCount.read(fields);
+  if (validJiraCount(watchCount)) custom[JIRA_WATCH_COUNT_FIELD] = watchCount;
   const skip = new Set(skipFields);
   const environment = text(fields.environment);
   const resolution = fields.resolution?.name;
-  const resolutionTimestamp = validJiraResolutionTimestamp(fields.resolutiondate) ? fields.resolutiondate : undefined;
+  const status = fields.status?.name;
+  const statusCategory = fields.status?.statusCategory?.key;
+  const hasStatusCategory = validJiraStatusCategory(statusCategory);
+  const timestamps = Object.fromEntries(Object.values(JIRA_SYNC_TIMESTAMPS)
+    .filter(({ sourceField }) => validJiraResolutionTimestamp(fields[sourceField]))
+    .map(({ name, sourceField }) => [name, fields[sourceField]]));
   Object.keys(fields).filter(key => /^customfield_\d+$/.test(key) && !skip.has(key)).forEach(key => {
     const value = jiraName(fields[key]);
     if (value === undefined || value === '') return;
     const name = typeof names[key] === 'string' && names[key] ? names[key] : key;
+    if (!includePeopleReferences && peopleNames.has(name)) return;
     custom[(environment.trim() && name === JIRA_ENVIRONMENT_FIELD) ||
+      (validJiraCount(watchCount) && name === JIRA_WATCH_COUNT_FIELD) ||
+      (validJiraResolution(status) && name === JIRA_STATUS_FIELD) ||
+      (hasStatusCategory && name === JIRA_STATUS_CATEGORY_FIELD) ||
       (validJiraResolution(resolution) && name === JIRA_RESOLUTION_FIELD) ||
-      (resolutionTimestamp && name === JIRA_RESOLUTION_TIMESTAMP_FIELD) ? key : name] = value;
+      Object.hasOwn(timestamps, name) ? key : name] = value;
   });
 
   if (environment.trim()) custom[JIRA_ENVIRONMENT_FIELD] = environment;
+  if (validJiraResolution(status)) custom[JIRA_STATUS_FIELD] = status;
+  if (hasStatusCategory) custom[JIRA_STATUS_CATEGORY_FIELD] = statusCategory;
   if (validJiraResolution(resolution)) custom[JIRA_RESOLUTION_FIELD] = resolution;
-  if (resolutionTimestamp) custom[JIRA_RESOLUTION_TIMESTAMP_FIELD] = resolutionTimestamp;
+  Object.assign(custom, timestamps);
+  if (includePeopleReferences) {
+    for (const { remote, name, valid } of Object.values(JIRA_SYNC_PEOPLE_FIELDS)) {
+      const person = fields[remote];
+      // Jira JSON produced by WeKan uses local usernames in these links.
+      // Its source references are carried separately as named custom fields.
+      if (markdown) {
+        if (!valid(custom[name])) delete custom[name];
+        continue;
+      }
+      const id = person?.accountId || person?.name;
+      if (valid(id)) custom[name] = id;
+      else if (!valid(custom[name])) delete custom[name];
+    }
+  }
 
   // Each attachment's `content` is Jira's documented download address
   // (/rest/api/3/attachment/content/<id>); JiraCreator downloads it with the

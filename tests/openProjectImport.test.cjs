@@ -28,7 +28,10 @@ async function main() {
   assert.equal(isoDurationHours('PT1H30M'), 1.5);
   assert.equal(isoDurationHours('P1DT2H'), 26);
   assert.equal(isoDurationHours('PT45S'), 0.01);
-  for (const bad of ['P', 'PT', '1H', 'PT1X', 5, null]) assert.equal(isoDurationHours(bad), undefined);
+  assert.equal(isoDurationHours('P1D'), 24);
+  for (const bad of ['P', 'PT', 'P1DT', '1H', 'PT1X', `PT${'9'.repeat(310)}H`, 5, null]) {
+    assert.equal(isoDurationHours(bad), undefined);
+  }
 
   const parsed = parseOpenProject(fixture);
   assert.equal(parsed.board.name, 'Audit project');
@@ -197,6 +200,38 @@ async function main() {
     assert.equal(parseOpenProject(document).tasks[0].custom_fields['OpenProject assignee reference'], '/api/v3/users/5');
     assert.equal(parseOpenProject(document).tasks[0].custom_fields['OpenProject author name'], 'Source Author');
   }
+  {
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const document = formatters.openproject({ items: [{ cardId: 'ref', title: 'Cleared work',
+      labels: ['OpenProject category: Old category'],
+      customFields: { 'OpenProject budget name': null, 'OpenProject work package category': null } }] });
+    const [row] = document._embedded.elements;
+    assert.deepEqual(row._links.budget, { href: null });
+    assert.deepEqual(row._links.category, { href: null });
+    assert.equal(Object.hasOwn(row._links, 'categories'), false);
+    assert.ok(!parseOpenProject(document).tasks[0].tags.includes('OpenProject category: Old category'));
+  }
+  {
+    const empty = { id: 1, subject: 'Empty flags', _links: { customField7: [], customField8: [] },
+      _embedded: { schema: { customField7: { type: '[]Version', name: 'Release flags' } } } };
+    const [task] = parseOpenProject([empty]).tasks;
+    const { fields } = planImportedCustomFields([task]);
+    assert.deepEqual(fields, [{ name: 'Release flags', type: 'dropdownMultiSelect', settings: {
+      openProjectEmptyChoiceResource: 'versions', dropdownItems: [],
+    } }]);
+    assert.deepEqual(importedCustomFieldValues(task, fields), [{ name: 'Release flags', value: [] }]);
+    const { openProjectExportChoiceFields } = await import('../models/lib/openProjectApiExport.js');
+    assert.deepEqual(openProjectExportChoiceFields({ customFields: [{ _id: 'flags', value: [] }] },
+      [{ ...fields[0], _id: 'flags' }]), [{ name: 'Release flags', multi: true, choices: [], clearType: 'Version' }]);
+  }
+  {
+    const empty = { id: 1, subject: 'Empty material', _links: { customField7: { href: null } },
+      _embedded: { schema: { customField7: { type: 'CustomOption', name: 'Material' } } } };
+    const [task] = parseOpenProject([empty]).tasks;
+    const { fields } = planImportedCustomFields([task]);
+    assert.deepEqual(importedCustomFieldValues(task, fields), [{ name: 'Material', value: '' }]);
+    assert.equal(fields[0].settings.openProjectEmptyChoiceResource, 'custom_options');
+  }
   // Remaining time in; spent time out and back.
   {
     const { formatters } = await import('../models/lib/externalExportFormatters.js');
@@ -214,8 +249,125 @@ async function main() {
   }
   {
     const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const { pruneImportDocument } = await import('../models/lib/importParts.js');
+    const { openProjectExportScalarFields } = await import('../models/lib/openProjectApiExport.js');
+    const ancestors = [{ href: '/api/v3/work_packages/9', title: 'Root', displayId: 'ROOT-9' },
+      { href: '/api/v3/work_packages/11' }];
+    const children = [{ href: '/api/v3/work_packages/12', displayId: 'CHILD-12' }];
+    const allocatedPrincipals = [
+      { href: '/api/v3/users/9', title: 'Visible allocation' },
+      { href: '/api/v3/placeholder_users/14' },
+      { href: 'urn:openproject-org:api:v3:undisclosed' },
+    ];
+    const schema = { href: '/api/v3/work_packages/schemas/11-2' };
+    const action = { href: '/api/v3/work_packages/16/custom_actions/4/execute', title: 'Send for review' };
+    const actionResource = { href: '/api/v3/custom_actions/4', title: 'Send for review' };
+    const customActions = [actionResource, { ...action, method: 'post' }];
+    const self = { href: '/api/v3/work_packages/16' };
+    const markdown = { href: '/tracker/work_packages/SE-16.md', type: 'text/markdown' };
+    const parent = { href: '/api/v3/work_packages/22', displayId: 'ROOT-22' };
+    const revisions = { href: '/api/v3/work_packages/16/revisions' };
+    const source = { id: 16, subject: 'Linked package',
+      _links: { ancestors, children, allocatedPrincipals, schema, self, markdown, customActions, parent, revisions } };
+    const { custom_fields: customFields } = parseOpenProject([source]).tasks[0];
+    assert.deepEqual(customFields, {
+      'OpenProject source ancestors': JSON.stringify(ancestors), 'OpenProject source children': JSON.stringify(children),
+      'OpenProject allocated people': JSON.stringify(allocatedPrincipals),
+      'OpenProject source schema': schema.href,
+      'OpenProject source work package': self.href,
+      'OpenProject source parent identifier': parent.displayId,
+      'OpenProject source Markdown path': markdown.href,
+      'OpenProject source revisions path': revisions.href,
+      'OpenProject custom action references': JSON.stringify([actionResource, action]),
+    });
+    const output = formatters.openproject({ items: [{ cardId: 'card', title: source.subject, customFields }] });
+    const [row] = output._embedded.elements;
+    assert.deepEqual(row._links.ancestors, ancestors);
+    assert.deepEqual(row._links.children, children);
+    assert.deepEqual(parseOpenProject(output).tasks[0].custom_fields, customFields);
+    assert.deepEqual(row._links.allocatedPrincipals, allocatedPrincipals);
+    assert.deepEqual(row._links.customActions, [actionResource, action]);
+    assert.equal(row.wekanSourceSchema, schema.href);
+    assert.equal(row.wekanSourceRevisions, revisions.href);
+    assert.equal(parseOpenProject([{ id: 16, subject: 'Unsafe revisions reference',
+      _links: { revisions: { href: 'https://other.example/api/v3/work_packages/16/revisions' } },
+    }]).tasks[0].custom_fields?.['OpenProject source revisions path'], undefined);
+    assert.equal(row.wekanSourceWorkPackage, self.href);
+    assert.equal(row.parentDisplayId, parent.displayId);
+    const cleared = formatters.openproject({ items: [{ cardId: 'card', title: 'Child',
+      customFields: { 'OpenProject source parent identifier': null } }] });
+    assert.equal(cleared._embedded.elements[0].parentDisplayId, null);
+    assert.equal(cleared._embedded.elements[0]._links.parent, undefined);
+    assert.equal(parseOpenProject([{ id: 16, subject: 'Child', _links: { parent } }])
+      .tasks[0].custom_fields['OpenProject source parent identifier'], parent.displayId);
+    const parentWithoutCustom = pruneImportDocument([{ id: 16, subject: 'Child', _links: { parent: { ...parent } } }],
+      ['subtasks'], 'openproject');
+    const [parentWithoutCustomTask] = parseOpenProject(parentWithoutCustom).tasks;
+    assert.equal(parentWithoutCustomTask.parent_ref, '22');
+    assert.equal(parentWithoutCustomTask.custom_fields['OpenProject source parent identifier'], undefined);
+    assert.equal(row.wekanSourceMarkdown, markdown.href);
+    assert.equal(parseOpenProject(output).tasks[0].custom_fields['OpenProject source Markdown path'], markdown.href);
+    for (const href of ['//other.example/work_packages/16.md', '/work_packages/16.md?key=secret',
+      '/tracker/../work_packages/16.md', '/work_packages/16.md#details']) {
+      assert.equal(parseOpenProject([{ ...source, _links: { markdown: { href } } }])
+        .tasks[0].custom_fields['OpenProject source Markdown path'], undefined);
+    }
+    for (const document of [output, [source]]) {
+      const pruned = pruneImportDocument(structuredClone(document), ['description'], 'openproject');
+      assert.equal(parseOpenProject(pruned).tasks[0].custom_fields['OpenProject source Markdown path'], undefined);
+    }
+    assert.notEqual(row.id, source.id);
+    assert.equal(parseOpenProject([{ ...source, _links: { self: { href: 'https://other.invalid' + self.href } } }])
+      .tasks[0].custom_fields['OpenProject source work package'], undefined);
+    assert.equal(parseOpenProject(output).tasks[0].custom_fields['OpenProject source schema'], schema.href);
+    const withCustomDate = formatters.openproject({ items: [{ cardId: 'card', title: source.subject,
+      customFields: { ...customFields, Review: '2026-12-09' }, customFieldTypes: { Review: 'openProjectDate' } }] });
+    assert.equal(parseOpenProject(withCustomDate).tasks[0].custom_field_types.Review, 'openProjectDate');
+    assert.equal(parseOpenProject([{ ...source, _links: { schema: { href: '//other.example' + schema.href } } }])
+      .tasks[0].custom_fields['OpenProject source schema'], undefined);
+    const withoutPeople = pruneImportDocument(structuredClone(output), ['custom-fields'], 'openproject');
+    assert.equal(parseOpenProject(withoutPeople).tasks[0].custom_fields['OpenProject allocated people'], undefined);
+    const { isImportedPersonField, redactImportedPersonFields } = await import('../models/lib/importExportSecurity.js');
+    const personFields = { allocatedPrincipals: 'OpenProject allocated people', author: 'OpenProject author name',
+      reporter: 'OpenProject reporter name', assignee: 'OpenProject assignee reference', responsible: 'OpenProject responsible reference',
+      revisionRecords: 'OpenProject source revisions' };
+    const definitionsWithPeople = Object.entries(personFields).map(([_id, name]) => ({ _id, name }));
+    const revisionPath = { _id: 'revisions', name: 'OpenProject source revisions path', value: revisions.href };
+    const anon = {
+      customFields: [...definitionsWithPeople.map(({ _id }) => ({ _id, value: 'private' })), revisionPath],
+      syncLastSource: {
+        ...Object.fromEntries(Object.keys(personFields).flatMap(key => [[key, 'private'], [key + 'Mapping', 'mapping']])),
+        revisions: revisions.href,
+      },
+    };
+    redactImportedPersonFields(anon, new Set([...definitionsWithPeople, revisionPath].filter(isImportedPersonField).map(field => field._id)));
+    assert.deepEqual(anon, { customFields: [revisionPath], syncLastSource: { revisions: revisions.href } });
+    assert.deepEqual(parseOpenProject(output).tasks[0].custom_fields, customFields);
+    const withoutCustom = pruneImportDocument(structuredClone(output), ['description'], 'openproject');
+    assert.equal(parseOpenProject(withoutCustom).tasks[0].custom_fields['OpenProject source ancestors'], undefined);
+    assert.equal(parseOpenProject(withoutCustom).tasks[0].custom_fields['OpenProject source schema'], undefined);
+    assert.equal(parseOpenProject(withoutCustom).tasks[0].custom_fields['OpenProject source work package'], undefined);
+    assert.equal(parseOpenProject(withoutCustom).tasks[0].custom_fields['OpenProject custom action references'], undefined);
+    const definitions = Object.keys(customFields).map(name => ({ _id: name, name, type: 'text' }));
+    const card = { customFields: definitions.map(({ _id }) => ({ _id, value: customFields[_id] })) };
+    assert.deepEqual(openProjectExportScalarFields(card, definitions), []);
+    const invalidLinks = [{ href: '/api/v3/users/9', title: 'Wrong resource' }];
+    assert.deepEqual(parseOpenProject([{ ...source, _links: { ancestors: invalidLinks } }]).tasks[0].custom_fields, {});
+  }
+  {
+    const { pruneImportDocument } = await import('../models/lib/importParts.js');
+    const parseSelection = (record, field) => parseOpenProject(pruneImportDocument(
+      [{ id: 17, subject: 'Position', ...record }], [field], 'openproject')).tasks[0];
+    for (const source of [{ position: 137 }, { position: 1, wekanSourceBacklogPosition: 137 }]) {
+      assert.equal(parseSelection(source, 'custom-fields').custom_fields['OpenProject backlog position'], 137);
+      assert.equal(parseSelection(source, 'dates').custom_fields['OpenProject backlog position'], undefined);
+      assert.equal(parseSelection(source, 'dates').externalId, '17');
+    }
+  }
+  {
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
     const source = { id: 1, subject: 'Rollup', duration: 'P2D', estimatedTime: 'PT1H1S', remainingTime: 'PT0S', percentageDone: 25,
-      derivedEstimatedTime: 'PT2H1S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100, allocatedTime: 'PT15M',
+      derivedEstimatedTime: 'PT2H1S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100, allocatedTime: 'PT15M', lockVersion: 0,
       derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02', scheduleManually: false, ignoreNonWorkingDays: true, readonly: false };
     const { custom_fields: customFields, custom_field_types: customFieldTypes } = parseOpenProject([source]).tasks[0];
     assert.equal(customFields['Estimated time (hours)'], 3601 / 3600);
@@ -230,6 +382,16 @@ async function main() {
     assert.equal(row.percentageDone, 25);
     assert.equal(row.derivedEstimatedTime, 'PT7201S');
     assert.equal(row.allocatedTime, 'PT900S');
+    assert.equal(row.lockVersion, 0);
+    assert.equal(customFields['OpenProject source revision'], 0);
+    const { pruneImportDocument } = await import('../models/lib/importParts.js');
+    const withoutCustom = pruneImportDocument(structuredClone(document), ['description'], 'openproject');
+    assert.equal(parseOpenProject(withoutCustom).tasks[0].custom_fields['OpenProject source revision'], undefined);
+    const { openProjectExportScalarFields } = await import('../models/lib/openProjectApiExport.js');
+    assert.deepEqual(openProjectExportScalarFields(
+      { customFields: [{ _id: 'revision', value: 0 }] },
+      [{ _id: 'revision', type: 'number', name: 'OpenProject source revision' }],
+    ), []);
     assert.equal(row.derivedRemainingTime, 'PT0S');
     assert.equal(row.derivedPercentageDone, 100);
     assert.equal(row.scheduleManually, false);
@@ -239,9 +401,60 @@ async function main() {
     assert.equal(row.derivedDueDate, '2028-03-02');
     assert.deepEqual(customFieldTypes, { 'Derived start date': 'date', 'Derived due date': 'date' });
     assert.deepEqual(parseOpenProject(document).tasks[0].custom_fields, customFields);
-    assert.deepEqual(parseOpenProject([{ ...source, duration: 'P2DT', estimatedTime: null, remainingTime: null, percentageDone: 101, derivedEstimatedTime: 'invalid', allocatedTime: 'invalid',
-      derivedRemainingTime: null, derivedPercentageDone: 101, derivedStartDate: '2028-02-30', derivedDueDate: null, scheduleManually: 'false', ignoreNonWorkingDays: null, readonly: null }]).tasks[0].custom_fields, {});
+    assert.deepEqual(parseOpenProject([{ ...source, duration: 'P2DT', estimatedTime: null, remainingTime: null, percentageDone: 101, derivedEstimatedTime: 'invalid', allocatedTime: 'invalid', lockVersion: 1.5,
+      derivedRemainingTime: null, derivedPercentageDone: 101, derivedStartDate: '2028-02-30', derivedDueDate: null, scheduleManually: 'false', ignoreNonWorkingDays: null, readonly: null }]).tasks[0].custom_fields,
+    { 'Estimated time (hours)': null, 'Remaining time (hours)': null });
     console.log('  ok - OpenProject descendant totals round-trip separately from own work');
+    const [cleared] = parseOpenProject([{ id: 2, subject: 'Cleared', estimatedTime: null,
+      remainingTime: null, percentageDone: null }]).tasks;
+    const { fields } = planImportedCustomFields([cleared]);
+    const values = importedCustomFieldValues(cleared, fields);
+    assert.deepEqual(fields.map(field => field.type), ['number', 'number', 'number']);
+    assert.equal(values.length, 3);
+    const clearedDocument = formatters.openproject({ items: [{ cardId: 'cleared', title: 'Cleared',
+      customFields: Object.fromEntries(values.map(({ name, value }) => [name, value])) }] });
+    const [clearedRow] = clearedDocument._embedded.elements;
+    assert.equal(clearedRow.estimatedTime, null);
+    assert.equal(clearedRow.remainingTime, null);
+    assert.equal(clearedRow.percentageDone, null);
+    assert.deepEqual(parseOpenProject(clearedDocument).tasks[0].custom_fields, cleared.custom_fields);
+
+    const scalarDocument = { _embedded: {
+      schemas: [{
+        customField1: { name: 'Count', type: 'Integer' }, customField2: { name: 'Rate', type: 'Float' },
+        customField3: { name: 'Approved', type: 'Boolean' }, customField4: { name: 'Summary', type: 'String' },
+        customField5: { name: 'Blank', type: 'String' }, customField6: { name: 'Declined', type: 'Boolean' },
+        customField7: { name: 'Review day', type: 'Date' }, customField8: { name: 'Timestamp', type: 'DateTime' },
+        customField9: { name: 'Link', type: 'Link' }, customField10: { name: 'Notes', type: 'Formattable' },
+      }],
+      elements: [{ id: 3, subject: 'Cleared custom values', customField1: null, customField2: null,
+        customField3: null, customField4: null, customField5: '', customField6: false,
+        customField7: null, customField8: null, customField9: null, customField10: null }],
+    } };
+    const [scalar] = parseOpenProject(scalarDocument).tasks;
+    const { fields: scalarFields } = planImportedCustomFields([scalar]);
+    assert.deepEqual(scalarFields, [
+      { name: 'Count', type: 'number', settings: { openProjectScalarType: 'Integer' } },
+      { name: 'Rate', type: 'number', settings: { openProjectScalarType: 'Float' } },
+      { name: 'Approved', type: 'checkbox', settings: { openProjectScalarType: 'Boolean' } },
+      { name: 'Summary', type: 'text', settings: { openProjectScalarType: 'String' } },
+      { name: 'Blank', type: 'text', settings: { openProjectScalarType: 'String' } },
+      { name: 'Declined', type: 'checkbox', settings: { openProjectScalarType: 'Boolean' } },
+      { name: 'Review day', type: 'date', settings: { openProjectDateOnly: true } },
+      { name: 'Timestamp', type: 'date' },
+      { name: 'Link', type: 'text', settings: { openProjectLink: true } },
+      { name: 'Notes', type: 'text', settings: { openProjectFormattable: true } },
+    ]);
+    const scalarValues = importedCustomFieldValues(scalar, scalarFields);
+    assert.deepEqual(Object.fromEntries(scalarValues.map(({ name, value }) => [name, value])),
+      { Count: null, Rate: null, Approved: null, Summary: null, Blank: '', Declined: false,
+        'Review day': null, Timestamp: null, Link: null, Notes: null });
+    const scalarExport = formatters.openproject({ items: [{ cardId: 'scalar', title: 'Cleared custom values',
+      customFields: Object.fromEntries(scalarValues.map(({ name, value }) => [name, value])),
+      customFieldTypes: scalar.custom_field_types }] });
+    const [restored] = parseOpenProject(scalarExport).tasks;
+    assert.deepEqual(restored.custom_fields, scalar.custom_fields);
+    assert.deepEqual(restored.custom_field_types, scalar.custom_field_types);
   }
   {
     const { formatters } = await import('../models/lib/externalExportFormatters.js');
@@ -264,6 +477,33 @@ async function main() {
   }
 
 
+  {
+    const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+    const schema = {
+      customField1: { name: 'Owner', type: 'User' },
+      customField2: { name: 'Reviewers', type: '[]User' },
+    };
+    const task = (owner, reviewers) => parseOpenProject([{
+      id: 1, subject: 'Review',
+      _embedded: { schema },
+      _links: { customField1: owner, customField2: reviewers },
+    }]).tasks[0];
+    const selected = task({ href: '/api/v3/users/23', title: 'Owner' }, [
+      { href: '/api/v3/groups/23', title: 'Review team' },
+      { href: '/api/v3/placeholder_users/4', title: 'Triage' },
+    ]);
+    assert.deepEqual({ ...selected.openProjectHierarchySelections }, {
+      Owner: ['/api/v3/users/23'],
+      Reviewers: ['/api/v3/groups/23', '/api/v3/placeholder_users/4'],
+    });
+    assert.deepEqual({ ...selected.openProjectChoiceFieldTypes }, {
+      Owner: { key: 'customField1', type: 'dropdown', resource: 'principals' },
+      Reviewers: { key: 'customField2', type: 'dropdownMultiSelect', resource: 'principals' },
+    });
+    assert.deepEqual({ ...task({ href: null }, []).openProjectHierarchySelections }, { Owner: [], Reviewers: [] });
+    assert.equal(task({ href: '/api/v3/versions/23' }, { href: '/api/v3/users/23' }).openProjectHierarchySelections, undefined);
+    console.log('  ok - OpenProject sync parses single and multi-person fields and explicit clears');
+  }
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

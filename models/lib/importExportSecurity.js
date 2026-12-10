@@ -10,6 +10,12 @@
 // The placeholder word ("user") is translatable, so a Finnish user gets
 // "käyttäjä1", "käyttäjä2", etc.
 
+import { isJiraPersonField } from './jiraSyncTextFields.js';
+import { OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_TEXT_FIELDS } from './openProjectDurations.js';
+
+const openProjectIdentityFields = [...OPENPROJECT_PERSON_FIELD_KEYS, 'revisionRecords'];
+const openProjectPersonFieldNames = new Set(openProjectIdentityFields.map(key => OPENPROJECT_TEXT_FIELDS[key].name));
+
 // Read the import/export security settings once. Server-side only.
 export async function getImportExportSecuritySettings() {
   const Settings = require('/models/settings').default;
@@ -157,6 +163,21 @@ export function anonymizeIdentityValue(value, byUsername) {
 // Apply mention/identity rewriting to a board's card + comment text arrays in
 // place, using an already-built byUsername map. Shared by export (build()) and
 // import so both scrub the same free-text fields.
+export function isImportedPersonField(field) {
+  return isJiraPersonField(field) || openProjectPersonFieldNames.has(field?.name);
+}
+
+export function redactImportedPersonFields(card, fieldIds) {
+  if (Array.isArray(card.customFields)) card.customFields = card.customFields.filter(field => !fieldIds.has(field._id));
+  if (card.syncLastSource) {
+    card.syncLastSource = { ...card.syncLastSource };
+    for (const key of ['jiraAssignee', 'jiraReporter', ...openProjectIdentityFields]) {
+      delete card.syncLastSource[key];
+      delete card.syncLastSource[key + 'Mapping'];
+    }
+  }
+}
+
 export function anonymizeBoardTextInPlace(board, byUsername) {
   if (!board) return;
   // ReactiveCache board documents also expose cards()/swimlanes() helpers.

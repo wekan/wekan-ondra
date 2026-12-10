@@ -97,6 +97,22 @@ test('GitLab: weight or time estimate into a picked numeric field', () => {
   assert.ok(!rows.some(row => row.path.endsWith('/weight')), 'the weight is mapped, not reported as unmapped');
 });
 
+test('Teamwork estimates convert minutes to hours and distinguish omissions from clears', () => {
+  const source = { type: 'teamworkapi', fields: ['estimate'], estimateCustomFieldId: 'local' };
+  const mapping = syncEstimateMapping(source, definition);
+  assert.equal(mapping.estimateUnit, 'hours');
+  const apply = values => addSyncEstimates([{ externalId: '73' }],
+    { tasks: [{ id: 73, ...values }] }, mapping)[0];
+  assert.equal(apply({ estimateMinutes: 31 }).estimate, 31 / 60);
+  assert.equal(apply({ estimateMinutes: 0 }).estimate, 0);
+  assert.equal(apply({ estimateMinutes: null }).estimate, null);
+  assert.equal(Object.hasOwn(apply({}), 'estimate'), false);
+  for (const estimateMinutes of [-1, 0.5, '31']) {
+    assert.throws(() => apply({ estimateMinutes }), /Invalid Teamwork estimate/);
+  }
+  assert.throws(() => syncEstimateMapping(source, { ...definition, adminOnly: true }), /board-visible/);
+});
+
 test('OpenProject story points require a visible numeric field and preserve null and zero', () => {
   const { syncEstimateMapping, addSyncEstimates } = require('../models/lib/listSyncEstimate');
   const source = { type: 'openproject', fields: ['estimate'], estimateCustomFieldId: 'local' };
@@ -120,4 +136,24 @@ test('Jira estimate write-back refuses an administrator-only field', () => {
     settings: { jiraEstimateFieldId: 'customfield_100', jiraEstimateUnit: 'points' } };
   assert.doesNotThrow(() => syncEstimateMapping(source, definition));
   assert.throws(() => syncEstimateMapping({ ...source, writeBack: true }, definition), /administrator-only/);
+});
+
+test('OpenProject keeps a read-only story point mapping available for inbound Sync', () => {
+  const config = { ...source, type: 'openproject' };
+  const editable = syncEstimateMapping(config, definition);
+  const restricted = syncEstimateMapping(config, { ...definition, readOnly: true });
+  assert.equal(restricted.readOnly, true);
+  assert.equal(restricted.identity, editable.identity);
+  const [task] = addSyncEstimates([{ externalId: '5' }],
+    { _embedded: { elements: [{ id: 5, storyPoints: 8 }] } }, restricted);
+  assert.equal(task.estimate, 8);
+});
+
+test('Jira keeps a read-only story point mapping available for inbound Sync', () => {
+  const restricted = syncEstimateMapping(source, { ...definition, readOnly: true });
+  assert.equal(restricted.readOnly, true);
+  assert.equal(restricted.identity, mapping.identity);
+  const [task] = addSyncEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields: { customfield_100: 13 } }] }, restricted);
+  assert.equal(task.estimate, 13);
 });

@@ -1,12 +1,16 @@
+import { applyJiraStatusTransition } from './jiraStatusTransition.js';
 import { exportDay, planExportDependencies } from './exportFields.js';
-import { jiraApiClient, listCreateIssueTypes, listJiraCloudCreateHierarchy } from './apiImport/jira.js';
+import { jiraApiClient, jiraCreateMetadataTotal, listCreateIssueTypes, listJiraCloudCreateHierarchy, readJiraProjectVersions } from './apiImport/jira.js';
 import { jiraCloudDescription, jiraDataCenterDescription } from './jiraDescriptionWriteBack.js';
 import { jiraWikiToMarkdown } from './jiraWikiMarkup.js';
 import { cardParentIds } from './cardParents.js';
 import { planImportedLinks } from './importedTaskPlan.js';
+import { jiraPersonUpdate, jiraResolutionOption, validJiraResolution } from './jiraSyncTextFields.js';
+import { isJiraStoryPointsField } from './jiraEstimateMapping.js';
 
 const optionLabels = { fixVersions: 'version:', versions: 'affects:', components: 'component:' };
-const optionFields = new Set(['priority', ...Object.keys(optionLabels)]);
+const peopleFields = ['assignee', 'reporter'];
+const optionFields = new Set(['priority', 'resolution', ...Object.keys(optionLabels)]);
 
 function validLabel(name) {
   return typeof name === 'string' && name.length <= 255 && /^\S+$/u.test(name);
@@ -22,25 +26,34 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
   const available = new Map();
   const startDates = new Set();
   const wantsStart = requested.has('startDate');
+  const pointFields = new Set();
+  const wantsPoints = requested.has('storyPoints');
   function registerField(field, metadata) {
     const canSet = metadata?.operations === undefined ||
       (Array.isArray(metadata.operations) && metadata.operations.includes('set'));
-    if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
+    if (peopleFields.includes(field) && requested.has(field) && Array.isArray(metadata?.operations) &&
+        metadata.operations.includes('set')) {
+      available.set(field, metadata);
+    } else if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
       available.set(field, metadata.allowedValues);
-    } else if (!optionFields.has(field) && field !== 'startDate' && requested.has(field) && (!['timetracking', 'parent', 'environment'].includes(field) || canSet)) {
+    } else if (!optionFields.has(field) && field !== 'startDate' && field !== 'storyPoints' && !peopleFields.includes(field) && requested.has(field) && canSet) {
       available.set(field, field);
     }
     if (wantsStart && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
         typeof metadata?.name === 'string' && metadata.name.trim().toLowerCase() === 'start date' &&
         metadata.schema?.type === 'date' &&
         canSet) startDates.add(field);
+    if (wantsPoints && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
+        canSet && isJiraStoryPointsField(metadata?.schema, metadata?.name)) pointFields.add(field);
   }
   function finish() {
     if (startDates.size === 1) available.set('startDate', [...startDates][0]);
+    if (pointFields.size === 1) available.set('storyPoints', [...pointFields][0]);
     return available;
   }
   const base = `/rest/api/${cloud ? '3' : '2'}/issue/createmeta`;
-  let offset = 0;
+  let offset = 0, total;
+  const seenFields = new Set();
   for (let page = 0; page < 200; page += 1) {
     let result;
     try {
@@ -55,18 +68,17 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
       return finish();
     }
     const rows = cloud ? result?.fields : result?.values;
-    const start = cloud ? result?.startAt : (result?.startAt ?? result?.start);
-    if (!Array.isArray(rows) || start !== offset ||
-        (!Number.isSafeInteger(result.total) && (cloud || typeof result.last !== 'boolean')) ||
-        (Number.isSafeInteger(result.total) && result.total < offset + rows.length)) {
-      throw new Error('Invalid Jira create field metadata');
-    }
+    total = jiraCreateMetadataTotal(result, rows, cloud, offset, total, 'create field');
     for (const row of rows) {
       const field = row?.fieldId ?? row?.key ?? row?.schema?.system;
+      if (typeof field !== 'string' || !field.trim() || seenFields.has(field)) {
+        throw new Error('Invalid or repeated Jira create field metadata');
+      }
+      seenFields.add(field);
       registerField(field, row);
     }
     offset += rows.length;
-    if ((!wantsStart && available.size === requested.size) || result.last === true || offset === result.total) return finish();
+    if (result.last === true || offset === total) return finish();
     if (!rows.length) throw new Error('Incomplete Jira create field metadata');
   }
   throw new Error('Jira create field pagination did not finish');
@@ -194,7 +206,189 @@ async function planJiraCloudHierarchy(cards, fallback, levels, issueTypeId, subt
     skippedParents: cards.reduce((count, card) => count + cardParentIds(card).length, 0) - parentOf.size };
 }
 
-export async function createJiraIssues(credentials, projectKey, issueTypeId, cards, request, subtaskTypeId) {
+function jiraCreatePerson(client, base, projectKey, field, id, metadata, lookups) {
+  const identity = client.cloud ? 'accountId' : 'name';
+  const submitted = jiraPersonUpdate(id, identity, metadata);
+  if (!submitted) return undefined;
+  const matches = user => user?.[identity] === id && user.active !== false;
+  if (Array.isArray(metadata.allowedValues) && metadata.allowedValues.length) {
+    return metadata.allowedValues.some(matches) ? submitted : undefined;
+  }
+  const lookupKey = JSON.stringify([field, id]);
+  if (!lookups.has(lookupKey)) {
+    const parameter = client.cloud ? 'accountId' : 'username';
+    const query = new URLSearchParams({ [parameter]: id });
+    if (field === 'assignee') query.set('project', projectKey);
+    const path = field === 'assignee' ? '/user/assignable/search' : '/user';
+    lookups.set(lookupKey, client.get(base + path + '?' + query).then(response => {
+      const allowed = field === 'assignee' ? Array.isArray(response) && response.some(matches) : matches(response);
+      return allowed ? submitted : undefined;
+    }).catch(() => undefined));
+  }
+  return lookups.get(lookupKey);
+}
+
+async function createMissingJiraVersions(client, base, projectKey, candidates) {
+  if (!candidates.length) return {};
+  const { get, post, cloud } = client;
+  let existing, projectId;
+  try {
+    existing = await readJiraProjectVersions(get, cloud, projectKey);
+    const project = await get(`${base}/project/${projectKey}`);
+    if (project?.key?.toUpperCase() === projectKey.toUpperCase() && /^[1-9]\d{0,15}$/.test(project.id)) {
+      projectId = Number(project.id);
+    }
+  } catch {
+    return { skippedVersions: candidates.length };
+  }
+  if (!Number.isSafeInteger(projectId) || !existing || existing.some(row => typeof row?.name !== 'string' || !row.name.trim())) {
+    return { skippedVersions: candidates.length };
+  }
+  const byName = name => name.trim().toLowerCase();
+  const names = new Set(existing.map(row => byName(row.name)));
+  const unique = new Map();
+  for (const candidate of candidates) {
+    const key = byName(candidate.name);
+    unique.set(key, unique.has(key) ? null : candidate);
+  }
+  const pendingArchives = new Map();
+  let createdVersions = 0;
+  let skippedVersions = 0;
+  let uncertain = false;
+  for (const [key, version] of unique) {
+    if (names.has(key)) continue;
+    if (uncertain || !key || !version || version.name.length > 255) {
+      skippedVersions += 1;
+      continue;
+    }
+    const startDate = exportDay(version.plannedStart);
+    const releaseDate = exportDay(version.releaseDate);
+    const body = { name: version.name, projectId, archived: false, released: version.released,
+      ...(version.notes ? { description: version.notes } : {}),
+      ...(startDate ? { startDate } : {}), ...(releaseDate ? { releaseDate } : {}) };
+    try {
+      const result = await post(`${base}/version`, body);
+      if (result?.name === version.name && String(result.projectId) === String(projectId) &&
+          typeof result.id === 'string' && /^[1-9]\d{0,15}$/.test(result.id)) {
+        createdVersions += 1;
+        if (version.archived) pendingArchives.set(version.name, { id: result.id, projectId });
+      } else {
+        uncertain = true;
+        skippedVersions += 1;
+      }
+    } catch (error) {
+      const status = error?.status;
+      uncertain = !Number.isInteger(status) || status < 400 || status >= 500 || status === 408;
+      skippedVersions += 1;
+    }
+  }
+  return { ...(createdVersions ? { createdVersions } : {}), ...(skippedVersions ? { skippedVersions } : {}),
+    ...(uncertain ? { versionOutcomeUnknown: true } : {}), pendingArchives };
+}
+
+async function archiveCreatedJiraVersions(client, base, pending, unconfirmed) {
+  for (const [name, { id, projectId }] of pending) {
+    if (unconfirmed.has(name)) continue;
+    const path = `${base}/version/${id}`;
+    const matches = version => version?.id === id && version.name === name && String(version.projectId) === String(projectId);
+    let version;
+    try {
+      version = await client.get(path);
+    } catch {
+      continue;
+    }
+    if (!matches(version)) continue;
+    if (version.archived === true) {
+      pending.delete(name);
+      continue;
+    }
+    if (version.archived !== false) continue;
+    try {
+      const updated = await client.put(path, { archived: true });
+      if (!matches(updated) || updated.archived !== true) return true;
+      pending.delete(name);
+    } catch (error) {
+      const status = error?.status;
+      if (!Number.isInteger(status) || status < 400 || status >= 500 || status === 408) return true;
+    }
+  }
+  return false;
+}
+
+async function exportIssueStatus(client, base, projectKey, { id, key }, name, resolution) {
+  if (!/^[1-9]\d{0,19}$/.test(String(id))) return {};
+  const issuePath = `${base}/issue/${id}`;
+  const issue = await client.get(issuePath + (resolution ? '?fields=status,project,resolution' : '?fields=status,project'));
+  if (String(issue?.id) !== String(id) || issue.key !== key ||
+      issue.fields?.project?.key?.toUpperCase() !== projectKey.toUpperCase()) return {};
+  if (issue.fields?.status?.name === name) return { status: true,
+    resolution: Boolean(resolution && issue.fields?.resolution?.name?.toLowerCase() === resolution.toLowerCase()) };
+  return applyJiraStatusTransition({ ...client, issuePath, projectKey, issue, name, resolution, stillCurrent: async () => true });
+}
+
+async function exportIssueComments(client, base, key, comments, eligibleProject) {
+  let skipped = 0;
+  let unknown = 0;
+  for (const { text } of comments) {
+    let body;
+    try {
+      if (eligibleProject && typeof text === 'string' && text.trim()) body = client.cloud ? jiraCloudDescription(text, null, { mediaReferencesAsText: true })
+        : jiraDataCenterDescription(text, null, jiraWikiToMarkdown);
+    } catch {
+      // Unsupported formatting affects this comment only.
+    }
+    if (!body) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      const result = await client.post(`${base}/issue/${key}/comment`, { body });
+      if (typeof result?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.id)) unknown += 1;
+    } catch (error) {
+      if (error?.status >= 400 && error.status < 500 && error.status !== 408) skipped += 1;
+      else unknown += 1;
+    }
+  }
+  return { skipped, unknown };
+}
+
+export async function assignJiraProjectCategory(credentials, projectKey, categoryName, request) {
+  if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Choose a Jira project');
+  if (typeof categoryName !== 'string' || !categoryName.trim()) return 'skipped';
+  const { cloud, get, put } = jiraApiClient(credentials, request);
+  const base = `/rest/api/${cloud ? '3' : '2'}`;
+  const path = `${base}/project/${encodeURIComponent(projectKey)}`;
+  const matchesProject = project => typeof project?.key === 'string' &&
+    project.key.toUpperCase() === projectKey.toUpperCase();
+  let wanted;
+  try {
+    const categories = await get(`${base}/projectCategory`);
+    if (!Array.isArray(categories)) return 'skipped';
+    const matches = categories.filter(category => category?.name === categoryName);
+    if (matches.length !== 1 || !/^[1-9]\d{0,15}$/.test(String(matches[0].id))) return 'skipped';
+    wanted = Number(matches[0].id);
+    if (!Number.isSafeInteger(wanted)) return 'skipped';
+    const project = await get(path);
+    if (!matchesProject(project)) return 'skipped';
+    if (String(project.projectCategory?.id) === String(wanted)) return 'unchanged';
+  } catch {
+    return 'skipped';
+  }
+  try {
+    await put(path, { categoryId: wanted });
+  } catch (error) {
+    return [400, 401, 403, 404].includes(error.status) ? 'skipped' : 'unknown';
+  }
+  try {
+    const updated = await get(path);
+    return matchesProject(updated) && String(updated.projectCategory?.id) === String(wanted) ? 'updated' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export async function createJiraIssues(credentials, projectKey, issueTypeId, cards, request, subtaskTypeId,
+  { releaseCandidates = [], getProjectCategory } = {}) {
   if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Choose a Jira project');
   if (typeof issueTypeId !== 'string' || !/^[1-9]\d{0,15}$/.test(issueTypeId)) throw new Error('Choose a Jira issue type');
   if (subtaskTypeId && (subtaskTypeId === issueTypeId || !/^[1-9]\d{0,15}$/.test(subtaskTypeId))) {
@@ -226,18 +420,18 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   const { parentOf, order, skippedParents } = hierarchy;
   const base = `/rest/api/${cloud ? '3' : '2'}`;
   const requestedByType = new Map();
-  const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking, environment }, index) => {
+  const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking, environment, resolution, workflowStatus, assignee, reporter, fixVersions, storyPoints }, index) => {
     const typeId = hierarchy.types?.get(index) || (parentOf.has(index) ? subtaskTypeId : issueTypeId);
     if (!requestedByType.has(typeId)) requestedByType.set(typeId, new Set());
     const requested = requestedByType.get(typeId);
     const summary = typeof title === 'string' ? title.trim() : '';
     if (!summary) throw new Error('Each exported card needs a title');
     const fields = { project: { key: projectKey }, issuetype: { id: typeId }, summary };
-    if (typeof description === 'string' && description.trim()) {
-      fields.description = cloud ? jiraCloudDescription(description, null, { mediaReferencesAsText: true })
-        : jiraDataCenterDescription(description, null, jiraWikiToMarkdown);
-    }
+    if (typeof description === 'string' && description.trim()) requested.add('description');
     if (typeof environment === 'string' && environment.trim()) requested.add('environment');
+    if (validJiraResolution(resolution)) requested.add('resolution');
+    const people = { assignee, reporter };
+    for (const field of peopleFields) if (typeof people[field] === 'string' && people[field]) requested.add(field);
     const dueDate = exportDay(dueAt);
     if (dueDate) {
       fields.duedate = dueDate;
@@ -245,6 +439,9 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     }
     const startDate = exportDay(startAt);
     if (startDate) requested.add('startDate');
+    const points = typeof storyPoints === 'number' && Number.isFinite(storyPoints) && storyPoints >= 0 && storyPoints <= 1e12
+      ? storyPoints : undefined;
+    if (points !== undefined) requested.add('storyPoints');
     let skippedEstimates = 0;
     const estimates = {};
     for (const field of ['originalEstimate', 'remainingEstimate']) {
@@ -257,7 +454,9 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       fields.timetracking = estimates;
       requested.add('timetracking');
     }
-    const names = [...new Set(labelNames || [])];
+    const names = [...new Set(labelNames || [])].filter(label => !fixVersions?.length ||
+      typeof label !== 'string' || !label.toLowerCase().startsWith(optionLabels.fixVersions));
+    if (fixVersions?.length) requested.add('fixVersions');
     const selectedOptions = {};
     for (const [field, prefix] of Object.entries({ priority: 'priority:', ...optionLabels })) {
       const entries = names.filter(label => typeof label === 'string' && label.toLowerCase().startsWith(prefix))
@@ -268,27 +467,46 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       }
     }
     if (names.some(validLabel)) requested.add('labels');
-    return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, environment };
+    return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, points };
   });
 
+  const { pendingArchives = new Map(), ...versionResult } =
+    await createMissingJiraVersions(client, base, projectKey, releaseCandidates);
+  const versionsWithUnconfirmedIssues = new Set();
   const availableByType = new Map();
   for (const [typeId, requested] of requestedByType) {
     availableByType.set(typeId, requested.size
       ? await availableCreateFields(client, projectKey, typeId, requested) : new Map());
   }
-  for (const { fields, typeId, environment } of requests) {
-    if (typeof environment !== 'string' || !environment.trim() ||
-        !availableByType.get(typeId).has('environment')) continue;
-    fields.environment = cloud ? jiraCloudDescription(environment, null, { mediaReferencesAsText: true })
-      : jiraDataCenterDescription(environment, null, jiraWikiToMarkdown);
+  for (const { fields, typeId, description, environment } of requests) {
+    for (const [field, value] of Object.entries({ description, environment })) {
+      if (typeof value !== 'string' || !value.trim() || !availableByType.get(typeId).has(field)) continue;
+      fields[field] = cloud ? jiraCloudDescription(value, null, { mediaReferencesAsText: true })
+        : jiraDataCenterDescription(value, null, jiraWikiToMarkdown);
+    }
   }
   let skippedDueDates = 0;
   let skippedStartDates = 0;
   let skippedLabels = 0;
   let skippedTimeEstimates = 0;
   let skippedWorkFields = 0;
+  let skippedPeople = 0;
+  let skippedComments = 0;
+  let unknownComments = 0;
+  // Service Management comments need an explicit customer/internal visibility policy.
+  const commentProject = cards.some(card => card.comments?.length)
+    ? await client.get(`${base}/project/${encodeURIComponent(projectKey)}`).catch(() => undefined) : undefined;
+  const eligibleCommentProject = typeof commentProject?.key === 'string' && commentProject.key.toUpperCase() === projectKey.toUpperCase() &&
+    ['software', 'business'].includes(commentProject.projectTypeKey);
+  const peopleLookups = new Map();
   const omissions = () => ({
+    ...(getProjectCategory ? { projectCategoryOutcome: 'skipped' } : {}),
+    ...versionResult,
+    ...(pendingArchives.size ? { skippedVersionStatuses: pendingArchives.size } : {}),
     ...(skippedWorkFields ? { skippedWorkFields } : {}),
+    ...(skippedPeople ? { skippedPeople } : {}),
+    ...(skippedComments ? { skippedComments } : {}),
+    ...(unknownComments ? { unknownComments } : {}),
     ...(skippedParents ? { skippedParents } : {}),
     ...(skippedDueDates ? { skippedDueDates } : {}),
     ...(skippedStartDates ? { skippedStartDates } : {}),
@@ -298,15 +516,19 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   const created = [];
   const keysByIndex = new Map();
   for (const [position, index] of order.entries()) {
-    const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, environment } = requests[index];
+    const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, points } = requests[index];
     const remaining = requests.length - position - 1;
     const available = availableByType.get(typeId);
     if (parentOf.has(index)) fields.parent = { key: keysByIndex.get(parentOf.get(index)) };
-    const hasEnvironment = typeof environment === 'string' && !!environment.trim();
     const startField = available.get('startDate');
     if (startDate && startField) fields[startField] = startDate;
+    const pointField = available.get('storyPoints');
+    if (points !== undefined && pointField) fields[pointField] = points;
     const skipDueDate = !available.has('duedate') && Boolean(fields.duedate);
     if (skipDueDate) delete fields.duedate;
+    const wantsResolution = validJiraResolution(resolution);
+    const resolutionOption = jiraResolutionOption(resolution, available.get('resolution'));
+    if (resolutionOption) fields.resolution = resolutionOption;
     const mappedLabels = new Set();
     for (const [field, entries] of Object.entries(selectedOptions)) {
       const ids = new Set();
@@ -321,11 +543,31 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
         fields[field] = field === 'priority' ? values[0] : values;
       }
     }
+    let skippedVersions = 0;
+    if (fixVersions?.length) {
+      const allowed = available.get('fixVersions') || [];
+      const ids = new Set();
+      for (const reference of fixVersions) {
+        const matches = typeof reference === 'string' ? matchingOptionIds(allowed, reference.trim().toLowerCase())
+          : allowed.filter(option => option?.archived !== true && option?.id === reference?.id &&
+            typeof option?.id === 'string' && /^[1-9]\d{0,15}$/.test(option.id)).map(option => option.id);
+        if (matches.length === 1) ids.add(matches[0]);
+        else skippedVersions += 1;
+      }
+      if (ids.size) fields.fixVersions = [...ids].map(id => ({ id }));
+    }
     const remainingLabels = names.filter(label => !mappedLabels.has(label));
     const validLabels = remainingLabels.filter(validLabel);
     if (validLabels.length && available.has('labels')) fields.labels = validLabels;
     const unavailableEstimates = available.has('timetracking') ? 0 : Object.keys(fields.timetracking || {}).length;
     if (unavailableEstimates) delete fields.timetracking;
+    let omittedPeople = 0;
+    for (const field of peopleFields) {
+      if (!people[field]) continue;
+      const person = await jiraCreatePerson(client, base, projectKey, field, people[field], available.get(field), peopleLookups);
+      if (person) fields[field] = person;
+      else omittedPeople += 1;
+    }
     let result;
     try {
       result = await post(`${base}/issue`, { fields });
@@ -342,12 +584,52 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     }
     created.push({ cardId, id: key });
     keysByIndex.set(index, key);
-    if (hasEnvironment && !available.has('environment')) skippedWorkFields += 1;
+    const comments = await exportIssueComments(client, base, key, cards[index].comments || [], eligibleCommentProject);
+    skippedComments += comments.skipped;
+    unknownComments += comments.unknown;
+    let transitionedResolution = false;
+    if (validJiraResolution(workflowStatus)) {
+      // The issue already exists, so never retry its creation if the transition fails.
+      const confirmed = await exportIssueStatus(client, base, projectKey, result, workflowStatus,
+        wantsResolution && !fields.resolution ? resolution : undefined).catch(() => ({}));
+      if (!confirmed.status) skippedWorkFields += 1;
+      transitionedResolution = confirmed.resolution;
+    }
+    const archivesToConfirm = (fixVersions || []).filter(name => pendingArchives.has(name));
+    if (archivesToConfirm.length) {
+      const issue = await client.get(`${base}/issue/${key}?fields=fixVersions`).catch(() => undefined);
+      const confirmed = issue?.key === key && Array.isArray(issue.fields?.fixVersions) ? issue.fields.fixVersions : [];
+      const ids = new Set(confirmed.map(version => version?.id));
+      for (const name of archivesToConfirm) {
+        if (!ids.has(pendingArchives.get(name).id)) versionsWithUnconfirmedIssues.add(name);
+      }
+    }
+    for (const [field, value] of Object.entries({ description, environment })) {
+      if (typeof value === 'string' && value.trim() && !available.has(field)) skippedWorkFields += 1;
+    }
+    if (wantsResolution && !fields.resolution && !transitionedResolution) skippedWorkFields += 1;
+    if (points !== undefined && !pointField) skippedWorkFields += 1;
+    skippedWorkFields += skippedVersions;
+    skippedPeople += omittedPeople;
     if (skipDueDate) skippedDueDates += 1;
     if (startDate && !startField) skippedStartDates += 1;
     skippedLabels += remainingLabels.length - (fields.labels?.length || 0);
     skippedTimeEstimates += skippedEstimates + unavailableEstimates;
   }
   const dependencies = await exportIssueLinks(client, base, cards, created);
-  return { created, remaining: 0, ...omissions(), ...dependencies };
+  if (await archiveCreatedJiraVersions(client, base, pendingArchives, versionsWithUnconfirmedIssues)) {
+    versionResult.versionOutcomeUnknown = true;
+  }
+  const result = { created, remaining: 0, ...omissions(), ...dependencies };
+  if (getProjectCategory) {
+    // The exported issues already exist. Keep their receipts even if the
+    // board cannot be re-read to check category access or the update fails.
+    try {
+      const name = await getProjectCategory();
+      if (name) result.projectCategoryOutcome = await assignJiraProjectCategory(credentials, projectKey, name, request);
+    } catch {
+      // A failure before assigning the category leaves the issue receipts intact.
+    }
+  }
+  return result;
 }

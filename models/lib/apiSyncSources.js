@@ -15,17 +15,21 @@
 const { apiImportService } = require('./apiImportServices');
 
 const SYNC_PROVIDERS = {
-  jira: { writeBack: ['title', 'description', 'card-start', 'due-date', 'scrum-estimate'] },
+  jira: { writeBack: ['title', 'description', 'status', 'card-start', 'due-date', 'scrum-estimate', 'scrum-releases', 'scrum-sprint'] },
   github: { name: 'GitHub' },
   gitlab: { name: 'GitLab', writeBack: [] },
   gitea: { name: 'Gitea' },
   forgejo: { name: 'Forgejo' },
-  openproject: { writeBack: ['title', 'description', 'card-start', 'due-date',
-    'sync-original-time', 'sync-remaining-time', 'scrum-estimate', 'type', 'billing-budget'] },
+  openproject: { writeBack: ['title', 'description', 'card-start', 'due-date', 'due-complete',
+    'sync-original-time', 'sync-remaining-time', 'scrum-estimate', 'type', 'billing-budget', 'scrum-releases', 'scrum-sprint'] },
   mstodo: { url: 'https://graph.microsoft.com', sign: 'token', writeBack: ['title', 'description', 'due-date', 'card-start'] },
+  onenote: { url: 'https://graph.microsoft.com', sign: 'token' },
+  // Keep lists the notes visible to the token. Losing access is not a deletion.
+  googlekeep: { url: 'https://keep.googleapis.com', sign: 'token', archiveMissing: false },
+  teams: { url: 'https://graph.microsoft.com', sign: 'token' },
   googletasks: { url: 'https://tasks.googleapis.com', sign: 'token', writeBack: ['title', 'description', 'due-date'] },
   todoistapi: { url: 'https://api.todoist.com', sign: 'token', writeBack: ['title', 'description', 'comments'] },
-  teamworkapi: { url: null, sign: 'urltoken', writeBack: ['title', 'due-complete'] },
+  teamworkapi: { url: null, sign: 'urltoken', writeBack: ['title', 'due-complete', 'estimate'] },
   basecamp: { url: null, sign: 'accounttoken' },
   kanbanflow: { url: 'https://kanbanflow.com', sign: 'token' },
   linearapi: { url: 'https://api.linear.app', sign: 'token' },
@@ -36,6 +40,8 @@ const SYNC_PROVIDERS = {
   redmineapi: { url: null, sign: 'urltoken' },
   notionapi: { url: 'https://api.notion.com', sign: 'token' },
   taiga: { url: null, sign: 'urltoken' },
+  planeapi: { url: null, sign: 'urltoken' },
+  vikunjaapi: { url: null, sign: 'urltoken', writeBack: ['title', 'description', 'card-start', 'due-date', 'due-complete'] },
   kanboard: { url: null, sign: 'usertoken', writeBack: ['title', 'description'] },
   deck: { url: null, sign: 'usertoken' },
   planka: { url: null, sign: 'password', writeBack: ['title', 'description', 'due-date', 'due-complete', 'spent-time-hours', 'labels', 'comments', 'checklists'] },
@@ -60,8 +66,8 @@ const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => 
 const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
 const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'basecamp', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi'];
 const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi', 'basecamp', 'teamworkapi'];
-const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi'];
-const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi'];
+const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi'];
+const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi'];
 
 const API_SYNC_TYPES = Object.keys(API_SYNC_SOURCES);
 
@@ -109,8 +115,12 @@ function apiSyncItemCount(type, raw) {
     return (Array.isArray(raw.lists) ? raw.lists : [])
       .reduce((n, list) => n + (list && Array.isArray(list.tasks) ? list.tasks.length : 0), 0);
   }
+  if (type === 'googlekeep') return Array.isArray(raw.notes) ? raw.notes.length : 0;
+  if (type === 'teams') return Array.isArray(raw.chats) ? raw.chats.length : 0;
+  if (type === 'onenote') return (raw.notebooks || []).reduce((total, notebook) =>
+    total + (notebook.sections || []).reduce((count, section) => count + (section.pages || []).length, 0), 0);
   if (type === 'teamworkapi') return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
-  if (type === 'kanboard') return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
+  if (['kanboard', 'vikunjaapi', 'planeapi'].includes(type)) return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
   if (type === 'deck') return (raw.stacks || []).reduce((count, stack) =>
     count + (stack.cards || []).length, 0);
   if (type === 'basecamp') {
@@ -142,11 +152,11 @@ function apiSyncItemCount(type, raw) {
   return 0;
 }
 
-const DEPENDENCY_SYNC_SOURCES = ['linearapi', 'redmineapi', 'openproject', 'jira', 'notionapi'];
+const DEPENDENCY_SYNC_SOURCES = ['vikunjaapi', 'linearapi', 'redmineapi', 'openproject', 'jira', 'notionapi'];
 
-const LABEL_SYNC_SOURCES = ['jira', 'openproject', 'mstodo', 'planka', 'notionapi'];
-const COMMENT_SYNC_SOURCES = ['planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
-const SUBTASK_SYNC_SOURCES = ['taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi'];
+const LABEL_SYNC_SOURCES = ['planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi'];
+const COMMENT_SYNC_SOURCES = ['teams', 'vikunjaapi', 'planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
+const SUBTASK_SYNC_SOURCES = ['onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi'];
 
 const SOURCE_PLANNING = {
   jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'], openproject: ['sprint', 'releases'],
@@ -158,13 +168,16 @@ const { OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT
 function listSyncFields(type) {
   if (!SYNC_CAPABLE_SOURCES.includes(type)) return [];
   const planning = SOURCE_PLANNING[type] || [];
-  if (type === 'teamworkapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'subtasks'];
-  if (type === 'kanboard') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete'];
-  if (type === 'deck') return ['title', 'description', 'dueDate', 'dueComplete'];
+  if (type === 'onenote') return ['title', 'description', 'subtasks'];
+  if (type === 'teamworkapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'subtasks', 'estimate', 'labels', 'teamworkPeople'];
+  if (type === 'kanboard') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'kanboardPeople'];
+  if (type === 'deck') return ['title', 'description', 'dueDate', 'dueComplete', 'deckPeople'];
+  if (type === 'planeapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'planePeople'];
+  if (type === 'vikunjaapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'dependencies', 'comments'];
   if (type === 'jira') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', 'estimate',
-    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraVoterIdentities', 'jiraHistory', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
-  if (type === 'openproject') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', ...planning,
-    'dependencies', 'subtasks', 'comments', 'labels', 'timeEntries', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',
+    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraWatchCount', 'jiraStatus', 'jiraStatusCategory', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraPeople', 'jiraVoterIdentities', 'jiraHistory', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
+  if (type === 'openproject') return ['title', 'description', 'dueDate', 'dueComplete', 'startDate', 'spentTime', ...planning,
+    'dependencies', 'subtasks', 'comments', 'labels', 'timeEntries', 'openProjectPeople', 'openProjectResponsiblePeople', 'openProjectWatchers', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',
     ...Object.keys(OPENPROJECT_READ_ONLY_WORK_NAMES), ...Object.keys(OPENPROJECT_DERIVED_DATES), ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS), ...Object.keys(OPENPROJECT_TEXT_FIELDS), 'openProjectMilestone', 'position', 'estimate'];
   return [
     'title', 'description',
@@ -173,16 +186,26 @@ function listSyncFields(type) {
     ...(DEPENDENCY_SYNC_SOURCES.includes(type) ? ['dependencies'] : []),
     ...(SUBTASK_SYNC_SOURCES.includes(type) ? ['subtasks'] : []),
     ...(COMMENT_SYNC_SOURCES.includes(type) ? ['comments'] : []),
-    ...(type === 'taiga' ? ['attachments'] : []),
+    ...(type === 'taiga' ? ['attachments', 'taigaPeople'] : []),
+    ...(type === 'redmineapi' ? ['redminePeople'] : []),
+    ...(type === 'basecamp' ? ['basecampPeople'] : []),
+    ...(type === 'todoistapi' ? ['todoistPeople'] : []),
+    ...(type === 'kanbanflow' ? ['kanbanflowPeople'] : []),
     ...(LABEL_SYNC_SOURCES.includes(type) ? ['labels'] : []),
-    ...(type === 'trellolist' ? ['startDate', 'dueDate'] : [
+    ...(type === 'trellolist' ? ['startDate', 'dueDate', 'trelloPeople'] : [
       ...(DUE_DATE_SYNC_SOURCES.includes(type) ? ['dueDate'] : []),
       ...(START_DATE_SYNC_SOURCES.includes(type) ? ['startDate'] : []),
     ]),
     ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi'].includes(type) ? ['dueComplete'] : []),
     ...(type === 'notionapi' ? ['notionPeople'] : []),
+    ...(type === 'asana' ? ['asanaPeople'] : []),
+    ...(type === 'clickupapi' ? ['clickupPeople'] : []),
+    ...(type === 'linearapi' ? ['linearPeople'] : []),
+    ...(type === 'wrikeapi' ? ['wrikePeople'] : []),
+    ...(type === 'mondayapi' ? ['mondayPeople'] : []),
+    ...(['github', 'gitlab', 'gitea', 'forgejo'].includes(type) ? ['repositoryPeople'] : []),
     ...(['planka', 'notionapi'].includes(type) ? ['spentTime'] : []),
-    ...(type === 'planka' ? ['checklists'] : []),
+    ...(type === 'planka' ? ['checklists', 'plankaPeople'] : []),
     ...(type === 'mstodo' ? ['reminderDate'] : []),
     ...(type === 'googletasks' ? ['taskOrder'] : []),
   ];

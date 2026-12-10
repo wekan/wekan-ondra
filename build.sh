@@ -1484,6 +1484,8 @@ function run_all_tests(){
 		local n
 		case "$1" in
 			e2e) n=$(grep -c 'wekan-e2e\] FAIL' "$2" 2>/dev/null) ;;
+			mocha) n=$(sed -E $'s/\x1b\\[[0-9;]*m//g' "$2" |
+				sed -nE 's/^[[:space:]]*([0-9]+) failing[[:space:]]*$/\1/p' | tail -1) ;;
 			# Two shapes: a suite that keeps going prints "  FAIL - <name>" per failure,
 			# and one that throws ends the whole chain with an AssertionError dump.
 			# Anchored at the start of the line so the dump's own "throw err" and the
@@ -1569,6 +1571,16 @@ function run_all_tests(){
 		echo "===== $(label_of "$k") [$(port_of "$k")] - test run started $(date '+%Y-%m-%d %H:%M:%S %Z') ====="
 		echo
 		local rc=0
+		case "$k" in
+			e2e|chromium|firefox|webkit|*-shared)
+				if [ "${WEKAN_TEST_SERVER_MODE:-bundle}" != source ] && ! mongo_answers "$TEST_DB_PORT"; then
+					echo "ERROR: MongoDB no longer answers on :$TEST_DB_PORT. See $RUN_LOGDIR/wekan-test-mongod.log."
+					touch "$STATDIR/$k.database-unavailable"
+					echo 1 > "$STATDIR/$k"
+					return
+				fi
+				;;
+		esac
 		case "$k" in
 			# --full-app: 26 integration tests in server/lib/tests (notification
 			# delivery, stored history, Sync hooks) need the whole app's hooks and
@@ -1954,6 +1966,10 @@ function run_all_tests(){
 	for k in $ALLKEYS; do
 		rc=$(cat "$STATDIR/$k" 2>/dev/null); rc=${rc:-1}
 		label="$(label_of "$k")"
+		if [ -f "$STATDIR/$k.database-unavailable" ]; then
+			record FAIL "$label" "MongoDB unavailable before the suite started"
+			continue
+		fi
 		case "$k" in
 			chromium|firefox|webkit|*-shared)
 				json="$WEKAN_DIR/tests/playwright/test-results/all-tests-${k}.json"
@@ -3070,17 +3086,21 @@ releases_menu() {
 
 # Docker submenu: pick a backend, then Start / Follow logs / Stop.
 # Returns 0 when an action ran, 1 on Back (so the caller re-shows the menu).
-# One entry per docker-compose*.yml in the repo, so every compose file can be
-# started from here. Keep this list and build.bat's in step with the files
-# themselves - tests/dockerComposeBackends.test.cjs fails when one drifts.
-DOCKER_DBS=("FerretDB v1 SQLite (default)|docker-compose.yml"
-            "FerretDB v1 PostgreSQL|docker-compose-ferretdb-v1-postgresql.yml"
-            "FerretDB v1 MySQL (experimental)|docker-compose-ferretdb-v1-mysql.yml"
-            "FerretDB v1 MariaDB (experimental)|docker-compose-ferretdb-v1-mariadb.yml"
-            "FerretDB v1 SAP HANA (experimental)|docker-compose-ferretdb-v1-sap-hana.yml"
-            "FerretDB v2 PostgreSQL|docker-compose-ferretdb-v2-postgresql.yml"
-            "MongoDB 7|docker-compose-mongodb-v7.yml"
-            "MongoDB Multitenancy|docker-compose-multitenancy.yml")
+DOCKER_DBS=("FerretDB v1 SQLite (default)|sqlite"
+            "FerretDB v1 PostgreSQL|postgresql"
+            "FerretDB v1 MySQL|mysql"
+            "FerretDB v1 MariaDB|mariadb"
+            "FerretDB v1 SAP HANA|sap-hana"
+            "FerretDB v1 Percona Server|percona"
+            "FerretDB v1 YugabyteDB|yugabytedb"
+            "FerretDB v1 TiDB|tidb"
+            "FerretDB v1 Dolt|dolt"
+            "FerretDB v1 Firebird|firebird"
+            "FerretDB v1 Oracle|oracle"
+            "FerretDB v1 SQL Server|sqlserver"
+            "FerretDB v2 PostgreSQL|ferretdb2"
+            "MongoDB|mongodb"
+            "MongoDB Multitenancy|multitenancy")
 docker_menu() {
 	local shorts=() files=() it
 	for it in "${DOCKER_DBS[@]}"; do shorts+=("${it%%|*}"); files+=("${it#*|}"); done
@@ -3095,10 +3115,10 @@ docker_menu() {
 	local act
 	select act in "Start (up -d)" "Build from source & start (up -d --build)" "Follow logs (logs -f)" "Stop (down)" "Back"; do
 		case $act in
-			"Start (up -d)")                          wekan_docker "$file" up -d;   return 0 ;;
-			"Build from source & start (up -d --build)") wekan_docker_build_image "$file" && wekan_docker "$file" up -d; return 0 ;;
-			"Follow logs (logs -f)")                  wekan_docker "$file" logs -f; return 0 ;;
-			"Stop (down)")                            wekan_docker "$file" down;    return 0 ;;
+			"Start (up -d)")                          bash releases/docker-compose-backend.sh "$file" up -d;   return 0 ;;
+			"Build from source & start (up -d --build)") wekan_docker_build_image docker-compose.yml && bash releases/docker-compose-backend.sh "$file" up -d; return 0 ;;
+			"Follow logs (logs -f)")                  bash releases/docker-compose-backend.sh "$file" logs -f; return 0 ;;
+			"Stop (down)")                            bash releases/docker-compose-backend.sh "$file" down;    return 0 ;;
 			"Back")                                   return 1 ;;
 		esac
 	done
@@ -3328,15 +3348,7 @@ for _once in 1; do
 			. "$WEKAN_DIR/releases/tools-env.sh"
 		elif [[ "$OSTYPE" == "darwin"* ]]; then
 			echo "macOS"
-			# Node comes from nvm, not from Homebrew's node@26 keg.
-			#
-			# `brew install node@26` gives whatever 26.x Homebrew currently has
-			# bottled - which trails nodejs.org - and, being keg-only, needs
-			# PATH, LDFLAGS and CPPFLAGS exported by hand. `nvm install 26`
-			# resolves to the NEWEST 26.x on nodejs.org every time it runs and
-			# puts that on PATH itself, so this does not go stale the way a
-			# pinned version does. npm comes with the Node it installs, so
-			# there is no `brew install npm` either.
+			# Install the exact Node.js runtime selected for WeKan releases.
 			# NVM_DIR is .tools/nvm (releases/tools-env.sh).
 			mkdir -p "$NVM_DIR"
 			if [ ! -s "$NVM_DIR/nvm.sh" ]; then
@@ -3360,10 +3372,9 @@ for _once in 1; do
 			# switch versions while it is set. The old Homebrew path set it, so
 			# clear it before installing anything.
 			npm config delete prefix >/dev/null 2>&1 || true
-			# The newest 26.x, and the default for every new shell.
-			nvm install 26
-			nvm alias default 26
-			nvm use 26
+			nvm install "$_wekan_node_version" || exit 1
+			nvm alias default "$_wekan_node_version"
+			nvm use "$_wekan_node_version" || exit 1
 			npm install -g "npm@${_wekan_npm_version:-latest}"
 			echo "Node $(node --version), npm $(npm --version)"
 			# No shell rc file is edited: build.sh and the releases/ scripts put

@@ -52,8 +52,17 @@ For Jira, select **Jira · History** to mirror the history of unrestricted
 issues. The card displays source events under **Jira · History**. WeKan's
 undo history continues to record changes made in WeKan. Jira Cloud history
 is paginated. Data Center Sync uses complete expanded changelogs, and an
-incomplete response leaves the last stored history in place. Jira import and
-JSON export include source history with **Comments** selected.
+incomplete response leaves the last stored history in place. Card, swimlane,
+and list Sync can preview and apply history changes in their own scope.
+Jira import and JSON export include source history with **Comments** selected.
+When a changelog is unavailable, closed-sprint import can use the current
+fields of an unrestricted issue whose last update was at or before the
+sprint boundary. A status-category change date can establish completion
+for an issue already counted in the snapshot when the current category
+was set at or before that boundary. Rebuilt snapshots are marked partial.
+An active sprint stays active if issue history or unchanged issue fields
+establish at least one member of its starting commitment. WeKan's Jira
+JSON export preserves that snapshot for reimport.
 
 For Teamwork, enter the site URL and API key, then choose a project.
 Board import brings in its task lists and tasks. List Sync uses the Teamwork
@@ -62,6 +71,95 @@ completion change. Enable write-back to rename, complete, or reopen a
 Teamwork task from its WeKan card. Select **Subtasks** to mirror parent
 changes for cards in the same Sync list. An omitted parent leaves the current
 link alone. An explicit top-level task removes the link created by Sync.
+Select **Members** to match Teamwork task assignees to active WeKan board
+members by verified email address. An incomplete assignee response preserves
+current assignments. When Teamwork explicitly clears the assignees, Sync
+removes the members it added and preserves members assigned in WeKan.
+
+For ClickUp, Asana, Linear and Planka, select **Members** to match task
+assignees or Planka card members to active WeKan board members by verified
+email. ClickUp and Planka can match multiple people on a card. Hidden or
+missing email addresses leave existing memberships in place. A complete
+response removes only members that Sync added and the provider no longer
+lists. For Asana OAuth credentials, reading assignee emails requires the
+`users:read` scope.
+
+For Wrike and monday.com, **Members** resolves only the user IDs assigned
+to synced tasks or items. Wrike matches contact emails for the task’s
+account. monday.com reads individual assignees in People columns,
+including on subitems. Reading monday.com users requires the
+`users:read` scope. Missing People values or unavailable user emails
+preserve existing memberships.
+
+For GitHub, GitLab, Gitea and Forgejo, **Members** matches issue assignees
+using email addresses visible to the Sync credential. GitHub and GitLab
+use public profile emails. An unavailable email or missing assignee list
+preserves current memberships. An empty assignee list removes memberships
+created by Sync. When a GitLab issue becomes confidential, Sync removes
+its own memberships and skips profile lookups for the issue.
+
+For Taiga and Kanboard, select **Members** to match assigned accounts to
+active WeKan board members by verified email. Taiga reads the selected
+project’s membership list. Kanboard reads the assigned user’s profile.
+Sync keeps existing memberships if the credential cannot see the account
+email. A cleared assignment removes only memberships that Sync added.
+
+For Redmine, select **Members** to match a public issue's assignee to an
+active WeKan board member by verified email. If the profile or its email
+is unavailable, Sync keeps existing memberships. When the issue is
+unassigned or becomes private, Sync removes only memberships it added.
+Sync skips profile lookups for private issues.
+
+For Basecamp, select **Members** to match card table and to-do assignees to
+active WeKan board members by verified email. Basecamp returns full addresses
+only to account owners, administrators, and the person whose address it is.
+When an address is redacted or missing, Sync keeps existing memberships.
+An empty assignee list removes only memberships added by Sync.
+
+For Nextcloud Deck, select **Members** to match local user assignees to
+active WeKan board members by verified email. Sync uses the Nextcloud
+user provisioning API on the same instance and keeps existing memberships
+when an assignment or its email cannot be resolved. An empty assignee
+list removes only memberships added by Sync.
+
+For Todoist, select **Members** to match task assignees to active WeKan
+board members by verified email. Sync checks collaborators in the selected
+project. An unavailable collaborator or email preserves existing
+memberships. An explicit unassignment removes only memberships Sync added.
+
+For KanbanFlow, select **Members** to match the responsible user and
+collaborators to active WeKan board members by verified email. Sync uses
+the selected board's member directory. If an assigned account or its
+email is unavailable, existing memberships stay in place. Clearing all
+assignments removes only memberships added by Sync.
+
+For Trello, select **Members** and use a token with the `read` and
+`account` scopes. Trello exposes the token owner's email only, so Sync can
+match that assigned account to an active WeKan board member by verified
+email. Other assigned accounts keep the membership update incomplete.
+When a card has no Trello members, Sync removes only memberships it added.
+See [Trello token authorization](https://developer.atlassian.com/cloud/trello/guides/rest-api/authorization/#accessing-user-emails).
+
+Google Tasks exposes assignment context for the current user's tasks.
+Microsoft To Do's task resource has no assignee field. The documented APIs
+provide no assignee IDs for verified-email matching.
+See [Google Tasks fields](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks)
+and [Microsoft To Do fields](https://learn.microsoft.com/en-us/graph/api/resources/todotask?view=graph-rest-1.0).
+
+For OpenProject, select **Members** to match a work package's individual
+assignee to an active board member by verified email. If OpenProject
+does not provide the user's email or omits the assignee link, the current
+assignment stays in place. A cleared assignee, group, or placeholder
+removes the assignment made by Sync. Locally assigned members remain.
+Select **OpenProject responsible · Members** to include the responsible
+person, with or without the assignee. When both roles are selected, Sync
+keeps existing assignments until it can resolve both roles.
+
+For Jira, select **Members** to match an unrestricted issue's assignee
+to an active board member by verified email. If Jira hides the email or
+omits the assignment, the current assignment stays in place. Clearing the
+assignee or adding an issue security level removes the assignment made by
+Sync. Locally assigned members remain.
 
 For Jira, selecting **Labels** with write-back enabled sends additions and
 removals made after the first successful label pull. Sync sends individual
@@ -73,12 +171,15 @@ To sync Jira issue types, add one board-visible text field named
 the exact name of a type allowed by Jira's edit metadata. Sync only switches
 between types with the same subtask status and hierarchy level. An empty field
 does not clear the issue type.
+Sync reads the issue back to confirm its type. If the same run also requests
+a status transition, Jira must confirm the type change before Sync proceeds.
 
 To sync Jira people, add board-visible text fields named **Jira assignee**
 and **Jira reporter**, then select the fields you need in List Sync.
 Use Jira Cloud account IDs or Jira Data Center usernames in these fields.
 With write-back enabled, List Sync checks Jira's edit metadata before sending
-an edit. Clearing a field clears the role only when Jira permits it.
+an edit, then reads each assignment back using its Jira identity. A clear
+requires both Jira permission and an explicit empty role in the response.
 Omitted or hidden Jira identities leave the mapped field alone.
 
 For OpenProject, select **OpenProject assignee reference** and
@@ -102,19 +203,138 @@ The Jira votes count has its own setting, and WeKan votes stay independent.
 A confirmed empty voter list clears the names. An unavailable or incomplete
 list leaves the previous names in place.
 
+For Jira, select **Jira watcher count** to mirror the source count into a
+single board-visible number field with that name. Zero is a valid count.
+When Jira omits the count, Sync keeps the previous value. The field is
+read-only in the integration and independent of WeKan card watchers.
+Jira import and JSON export also carry the count.
+
+Select **Jira source creation time** or **Jira source update time** to mirror
+Jira's original issue timestamps into board-visible text fields with those
+names. Sync preserves the time zone offset and keeps the previous value
+when Jira omits a timestamp. Jira import and JSON export preserve these
+source timestamps separately from edits made in WeKan.
+
+Select **Jira source status category** to keep Jira's read-only category
+key in a board-visible text field. The values are `new`, `indeterminate` and
+`done`. Sync keeps the value when the category is omitted. This field is
+separate from the workflow status name and the card's WeKan list.
+[Jira workflow status category API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-workflow-status-categories/).
+
+Select **Jira source status** to mirror the issue's workflow status name
+into a board-visible text field of that name. A status change leaves the
+card in its WeKan list. Jira import and JSON export preserve the source
+status name. With write-back enabled, entering a status name uses a single
+available transition to that status. Jira must allow the transition without
+additional required fields. Write-back skips ambiguous destinations and
+scoped sources that use a status or saved filter.
+When **Custom Fields** is selected in Jira API export, a card's source
+status is applied after issue creation with the same transition checks.
+An unconfirmed transition is reported as a skipped custom field while
+the created issue stays in the export results.
+If the create form leaves out Resolution, the export can send it with that
+transition when Jira offers a unique matching resolution on the transition
+screen. The export checks that Jira saved the resolution.
+On an unfiltered Jira Sync source, local changes to both the mapped status and
+resolution can use the same transition. Sync checks that both source values
+are current before writing and reports any unconfirmed resolution separately.
+If the local resolution was cleared, Sync lets Jira's workflow clear it and
+checks that the response explicitly reports an empty resolution.
+When Sync corrects the resolution of an already resolved issue without a
+status change, it reads the issue back to confirm the new resolution.
+Sync also reads Jira description and Environment edits back in their source
+format. It reports either field as unconfirmed if the saved value differs.
+
+When **Comments** is selected in Jira API export, WeKan posts comments
+after creating the issue in a verified software or business project. It
+converts supported formatting to Atlassian Document Format on Cloud and
+wiki markup on Data Center. Jira Service Management comments require
+a separate customer or internal visibility choice and are skipped.
+The export lists skipped comments and posts whose result is unknown.
+
 For OpenProject, **Comments** also mirrors public journal changes. On the
 card, each journal groups its field changes under **OpenProject · Activity**.
 An OpenProject JSON export keeps those changes and the accompanying note
 in separate fields.
 
+With **Comments** selected in OpenProject API export, comment text becomes
+a note on the new work package, posted by the account used for export.
+Imported journal changes remain available through JSON export. The API
+export reports rejected or unconfirmed notes and submits them with
+notifications disabled.
+
+Select **OpenProject source ancestors** and **OpenProject source children**
+to refresh visible work package references in the corresponding text
+fields. A missing link array leaves the field alone. An empty array records
+that the source returned no links. OpenProject JSON export restores these
+arrays while the card's WeKan parent relationship is managed separately.
+
+Select **OpenProject source revisions path** to mirror the work package's
+read-only revisions link in a board-visible text field of that name. JSON
+import and export preserve the source path. Sync keeps the existing value
+if the link is absent. To copy the revision records, select
+**OpenProject source revisions**. The credential needs permission to view
+changesets. WeKan stores the revision IDs, identifiers, times, author names,
+and plain commit messages in the text field. JSON export carries the rows.
+An empty collection is stored as empty, and incomplete or oversized data
+does not replace the field. Anonymized exports exclude revision records.
+[OpenProject work package API](https://www.openproject.org/docs/api/endpoints/work-packages/).
+
+Select **OpenProject custom action references** to copy the paths and
+titles of custom actions into a board-visible text field of the same name.
+JSON import and export preserve these references. Sync replaces them with
+an empty list if OpenProject returns one and keeps the previous value if
+OpenProject omits the field. The references are stored as text for display.
+[OpenProject work package API](https://www.openproject.org/docs/api/endpoints/work-packages/#actions)
+
+Select **OpenProject allocated people** to refresh read-only resource
+allocation references, including placeholder users. A missing array leaves
+the field alone, and an empty array clears it. OpenProject JSON export
+restores the references when **People** is selected and anonymization is off.
+
+Select **OpenProject source work package** to copy the original API path
+into a board-visible text field of that name. JSON export stores the
+source path separately from the work package IDs generated for the export.
+The source path is preserved on import and the existing Sync identity
+continues to use the numeric work package ID.
+[OpenProject work package API](https://www.openproject.org/docs/api/endpoints/work-packages/#linked-properties)
+
+Select **OpenProject source schema** to refresh the source work package's
+schema reference. OpenProject JSON export records this reference as
+`wekanSourceSchema`, alongside the generated field definitions for the export.
+
 For OpenProject, a board administrator can select **Custom Fields** to refresh
-the hierarchy choices of an existing board-local dropdown. Sync matches the
-field by name and type and requires at least one shared OpenProject choice
-reference. It appends available choices and refreshes source metadata while
-keeping WeKan option IDs and display labels. For matching fields, an explicit
-OpenProject selection replaces the card's selection, and an explicit clear
-removes it. If the source omits the field or a choice cannot be matched, Sync
-keeps the existing card value.
+the list, version, or hierarchy choices of an existing board-local dropdown.
+Sync matches fields by name and type. Once a shared OpenProject choice
+confirms the match, WeKan remembers the source connection and field ID.
+An imported choice field with a known OpenProject type and an empty
+catalog can also be matched by name and type. Sync records the connection and
+field ID when it adds the first confirmed choices.
+That lets later runs add a newly selected option even if OpenProject
+omits the catalog. Sync keeps existing WeKan option IDs and display labels. When a list selection contains
+only an option ID, import and Sync can recover its label from OpenProject.
+For matching fields, an explicit
+OpenProject selection replaces the card's selection. An explicit clear is
+recorded as an empty single or multi-choice selection even when the
+response omits the choice catalog, provided the
+schema identifies a single matching imported dropdown by name, type, and
+resource. If the source omits the field or a choice cannot be matched, Sync
+keeps the existing card value. Custom Fields also mirrors text, long text,
+numbers, checkboxes, dates and HTTP or HTTPS links into existing compatible
+fields by name. Card and swimlane Sync can add newly selected choices
+to matching board-local dropdowns. List Sync also refreshes catalog
+metadata and adds choices beyond the selected cards.
+A null value removes the synced field value. Missing or invalid values leave
+it as it is.
+
+OpenProject board JSON export includes known list, version, and hierarchy
+choices even when no card selects them. Import restores the catalogs without
+assigning choices to cards.
+Card, list, and swimlane JSON exports include catalogs for fields present on
+the exported cards.
+Board administrators importing into an existing board can merge list, version,
+and hierarchy catalogs. The import keeps existing option IDs and matches
+selections to the destination choices.
 
 For OpenProject, select **OpenProject budget name**, **OpenProject phase
 definition name**, **OpenProject workspace name**, **OpenProject work package
@@ -137,23 +357,32 @@ saved-query filter limits this field to inbound Sync. The editable
 an unfiltered list in the same way. JSON exports use the priority field
 when present and otherwise use an unambiguous priority label.
 For work packages with a single category, **OpenProject work package category**
-can set or clear that link when the form marks it writable. A category name
-must match exactly one allowed category. Work packages with multiple
-categories continue to import them as labels.
+can set the link when the form marks it writable. A category name must match
+exactly one allowed category. Work packages with multiple categories continue
+to import them as labels. Sync clears a budget, single category, or project
+phase when the form explicitly marks it writable and optional. It reports
+skipped clears and sends other valid edits.
 
 When exporting cards to the OpenProject API, select custom fields to send the
 card's edited **OpenProject work package category** value. When a card has a
 value in that field, it takes precedence over its category labels. Otherwise,
 select labels to export the categories recorded in those labels.
+For custom list fields, export resolves unlabeled options from the
+destination's allowed choices. It sends a selection only when the label
+matches one allowed option and the create form confirms that option.
 
 For OpenProject, select **OpenProject manual scheduling** or **OpenProject
 allow non-working days** and enable write-back to send changes to the
-mapped checkboxes. OpenProject applies its scheduling rules and can reject
-changes that the work package does not allow.
+mapped checkboxes. If the work package schema marks a scheduling field
+read-only, Sync reports the skipped field and sends other valid edits.
+OpenProject still applies its scheduling rules to the remaining edits.
 
 With write-back enabled, **OpenProject scheduled duration** sends whole-day
-values such as `P2D` from the mapped text field. The work package needs a
-start or due date and must allow editing its duration.
+values such as `P2D` from the mapped text field. Equivalent durations such as
+`PT48H` are sent as days. A work package can have a duration without dates.
+Sync can clear it when OpenProject marks duration writable and optional and
+the two schedule dates do not determine it. A skipped duration edit is
+reported while other valid updates are sent.
 
 For OpenProject, select **Time by day** and enable write-back, then enter the
 numeric OpenProject time-entry activity ID. New manual WeKan entries are
@@ -192,7 +421,8 @@ The separate **WeKan → Todoist (Archive card, Restore)** option sends
 new local archive and restore actions. Run Sync with that option enabled
 before archiving a recurring task so WeKan records its current occurrence.
 Archiving then completes that occurrence. When Todoist reports the next
-occurrence, WeKan restores the card. If the scheduled occurrence changed
+occurrence, WeKan restores the card. List, card, and swimlane Sync can
+send a recorded recurring completion. If the scheduled occurrence changed
 upstream before the completion, the new occurrence stays open. Tasks
 with active subtasks must be completed in Todoist.
 
@@ -331,14 +561,77 @@ string `noformat` writes back as a literal `{noformat}` block. Explicit Markdown
 line breaks write back as Jira wiki forced line breaks. On Data Center,
 quotes can also contain headings, horizontal rules and basic tables. The Data
 Center wiki renderer also accepts inline Markdown images with HTTP(S) URLs
-or an existing Jira attachment filename, and preserves plain alternative text. Compact Data Center panels
-with one paragraph keep their options and spacing when the text is edited. Panels inside quotes
-and quotes inside panels keep their formatting during write-back.
+or an existing Jira attachment filename, and preserves plain alternative
+text. Imported images keep their thumbnail, alignment, pixel size and
+spacing options when surrounding text is edited and written back.
+[Atlassian image notation](https://genomate.atlassian.net/secure/WikiRendererHelpAction.jspa?section=images)
+
+Compact Data Center panels with one paragraph keep their options and
+spacing when the text is edited. Panels inside quotes and quotes inside
+panels keep their formatting during write-back. Prose immediately before or
+after a panel, color block, or literal code block keeps its original line
+breaks, including inside a multiline quote.
+Data Center same-issue attachment references such as `[^results.pdf]`
+keep their wiki notation during description edits and write-back, including
+when the reference shares emphasis or color with nearby text. WeKan
+displays the reference as text. It resolves to an attachment in Jira if
+the named file exists on the destination issue.
+[Jira attachment notation](https://ipland.atlassian.net/secure/WikiRendererHelpAction.jspa?section=all#Links)
+
+Jira Data Center alternate dash lists import as Markdown plus lists and
+write back with their original dash markers. Descriptions imported before
+this mapping need a fresh import of the list to retain the marker.
+[Jira list notation](https://ipland.atlassian.net/secure/WikiRendererHelpAction.jspa?section=all#Lists)
+
 Both formats support basic tables with a header row and one paragraph per
 cell. Cloud preserves the start number of ordered lists, including zero.
 Inline Jira Cloud dates are displayed in UTC and retain their original
 timestamp when the description is synced back.
+An optional date local ID travels with the timestamp through API export and
+Description List Sync.
 [Jira ADF date node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/date/).
+
+An inline Jira Cloud Smart Link with a URL imports as a clickable Markdown
+link. Export and Description List Sync restore the `inlineCard`, including
+its local ID when present. Ordinary links to the same URL keep their type.
+[Jira ADF inlineCard node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/inlineCard/).
+
+Jira Cloud hard line breaks preserve the optional newline text attribute
+through import, API export and Description List Sync.
+[Jira ADF hard break](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/hardBreak/).
+
+Jira Cloud bulleted and numbered lists retain their optional local IDs,
+including item IDs, through import, API export and Description List Sync.
+This applies to nested lists and lists inside tables.
+[Jira ADF bulleted list](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/bulletList/).
+[Jira ADF numbered list](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/orderedList/).
+[Jira ADF list item](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/listItem/).
+
+Jira Cloud paragraphs and headings preserve optional local IDs through
+import, API export and Description List Sync, including text in table cells.
+[Jira ADF paragraph](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/paragraph/).
+[Jira ADF heading](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/heading/).
+
+Jira Cloud tables preserve optional row IDs through import, API export and
+Description List Sync, including rows that begin under a merged cell.
+[Jira ADF table row](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/tableRow/).
+
+Jira Cloud horizontal rules retain their optional local IDs through import,
+API export and Description List Sync. Rules inside table cells also survive
+export sanitization.
+[Jira ADF rule node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/rule/).
+
+Jira Cloud code blocks retain their language and optional local and unique
+IDs in Markdown, including code blocks inside tables. API export and
+Description List Sync restore the IDs when rebuilding the ADF and retain whether the
+code ended with a newline.
+[Jira ADF codeBlock node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/codeBlock/).
+
+A standalone Jira Cloud Smart Link with a URL imports as a clickable Markdown
+link. Export and Description List Sync restore the link as a `blockCard`
+and keep its local ID when present. Description List Sync refuses to overwrite
+existing cards that store embedded data or a datasource.
+[Jira ADF blockCard node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/blockCard/).
 
 Inline Jira Cloud statuses appear as labels. API export and List Sync
 write-back retain the label, original color and any local identifier.
@@ -352,6 +645,9 @@ export and List Sync write-back use the original account ID or collection.
 Imported Jira Cloud emoji show the supplied text or the emoji's short name.
 Jira Cloud API export and List Sync write-back preserve the short name,
 text and any emoji service ID.
+Mentions and emoji preserve optional local IDs through import, API export
+and Description List Sync. Mentions also retain the source access level,
+including an empty value.
 [Jira ADF emoji node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/emoji/).
 
 Top-level Jira Cloud expandable sections open and close on the card.
@@ -359,17 +655,22 @@ API export and List Sync write-back preserve their title and supported
 content, including headings, lists, and paragraphs.
 [Jira ADF expand node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/expand/).
 
-Jira Cloud media blocks at the top level and inside expandable sections
-appear as numbered references in WeKan. List Sync uses those references to
+Jira Cloud media blocks at the top level, inside expandable sections, and
+in panels, blockquotes, and table cells in those locations appear as numbered
+references in WeKan. List Sync uses those references to
 keep the original media when it writes a description back to the same Jira
 issue. Keep each reference in its original section and relative order.
+Single-media blocks in list items, including nested lists and lists in
+table cells, keep their original media on write-back.
 Export to a new Jira issue keeps the references as text.
 [Jira ADF mediaSingle](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/mediaSingle/).
 [Jira ADF mediaGroup](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/mediaGroup/).
 
 Expandable sections in table cells also open and close on the card.
 Export and write-back preserve their title, headings, paragraphs, and
-neighboring paragraphs in the same cell.
+neighboring paragraphs in the same cell. Write-back to the original issue
+also keeps media inside those sections, including media in their panels and
+blockquotes.
 [Jira ADF nestedExpand node](https://developer.atlassian.com/cloud/jira/platform/apis/document/nodes/nestedExpand/).
 It also supports empty list items and items that start with a fenced code
 block or contain only a nested list. Sync reports a write-back error when
@@ -422,14 +723,18 @@ points when the OpenProject project and work package type use Backlogs.
 An omitted value leaves the card's estimate in place. With write-back
 enabled, local whole-number point edits and clears are sent using the
 work package version. Concurrent changes appear as Sync conflicts.
+Sync reports unsupported numeric edits and sends other valid changes.
+Work estimates need whole-second precision, story points need nonnegative
+whole numbers, and progress needs a whole percentage.
 
 For OpenProject, select **Progress** to mirror percentage complete into the
 numeric board field `Progress (%)`. The field must be unique on the board
 and visible to board members. Sync keeps the current value when OpenProject
 omits progress and clears it when OpenProject sends an explicit null. With
 write-back enabled, Sync can also send a whole percentage from 0 to 100 if
-the work package schema marks that field writable. OpenProject applies its
-progress calculation rules.
+the work package schema marks that field writable. Clearing the value
+requires the schema to mark it optional as well. If OpenProject requires
+progress, Sync reports the skipped clear and sends other valid edits.
 
 OpenProject's descendant totals also sync into board-visible number fields.
 Select **Total estimated time (hours)**, **Total remaining time (hours)** or
@@ -445,10 +750,24 @@ The field does not change the WeKan list order. OpenProject JSON import
 creates the field when the source reports a position. JSON export preserves
 that value alongside any Scrum ranking already set in WeKan.
 
+Select **OpenProject source revision** to mirror the last observed work
+package revision into a board-visible number field with that name. JSON import
+and export preserve the revision, including zero. API writes use the latest
+revision returned by OpenProject for optimistic locking.
+[OpenProject work package API](https://www.openproject.org/docs/api/endpoints/work-packages/).
+
 Select **OpenProject author name** to mirror the displayed source author in
 a single board-visible text field of that name. A link without a title leaves
 the field intact, and an explicit clear removes it. JSON import and export
 carry the name with the work package.
+
+OpenProject exposes read-only origin metadata for some work packages.
+Select **OpenProject origin source**, **OpenProject origin identifier**,
+**OpenProject origin host** or **OpenProject origin URL** to mirror the
+corresponding value into a board-visible text field of the same name.
+JSON import and export carry these fields. Sync keeps the current value
+on omission and clears it on explicit null. The numeric work package ID
+continues to identify cards during Sync.
 
 To mirror the schedule calculated from descendants, select **Derived start
 date** or **Derived due date**. Each requires a board-visible date field with
@@ -741,6 +1060,23 @@ for a frozen plan. The source inventory follows the current parsers; it is not
 a complete provider schema or a mapping editor. Binary and history transport
 and complete source schema coverage remain unfinished.
 
+#### Card and swimlane sources
+
+Card and swimlane Sync normally use the containing list’s server and
+project. A board admin can select a source from the links on cards in
+that scope, including a different provider or a source for cards on a
+list with Sync unconfigured. Save a separate credential for that
+connection. Each run updates only cards linked to the selected source.
+An independent source uses its own write-back start time and board-local
+field mappings. Mapped fields are offered when the board has a matching
+definition. For **Estimate**, choose a board-visible numeric field in the
+scope. Jira fields need source field metadata, and GitLab also asks whether
+to use weight or time estimate. Save the scope again after replacing a
+mapped field.
+When the scope uses a different provider or the list has no saved source,
+a board admin can enable supported write-back and archival in the scope
+itself.
+
 #### Recent Sync runs
 
 **Recent Sync runs** reads the latest 20 full-list run reports from the last 30
@@ -1005,11 +1341,11 @@ card** in the Sync popup. With it, a list synced from an issue tracker also
 brings each issue's comments, labels, open or closed state and files, so the
 board works as that repository's issue tracker in
 [Board View / Version Control](../../../Board-Header/Board-Views/Version-Control-View.md), where the
-details are described.
+details are described. Cards and swimlanes using that list's settings can
+preview and refresh these details in their own scope.
 
-It runs after a successful sync, as a step of its own: if it fails, the
-list's Sync status says so and the next run tries again, and the title and
-description sync is not undone. Everything is keyed by the tracker's own ids
+Repository details run after title and description Sync. Any failure is
+reported in the Sync result so you can retry it. Everything is keyed by the tracker's own ids
 (the comment id, the file's URL, the labels sync itself added), so a second
 run writes only what changed upstream, and nothing written in WeKan is
 changed or removed.
@@ -1101,8 +1437,8 @@ always created planned: an active Jira sprint or current GitLab iteration has no
 commitment snapshot in issue JSON, as the Jira import also reports. A created
 record has an id derived from the board and its source, so a retried or replayed
 run finds it instead of making another; it is recorded in Scrum History like a
-sprint or release made by hand. Existing records are not renamed or redated
-by Sync. The default is to create records needed by card assignments. For an
+sprint or release made by hand. The default is to create records needed
+by card assignments. For an
 unfiltered Jira list, **Releases** also creates missing releases from the
 project version catalog, and **Sprint** creates missing future and active
 sprints from the project's Scrum boards as planned WeKan sprints. These
@@ -1115,6 +1451,24 @@ the available catalog. A filtered list fetches the catalog when a named
 assignment needs it and creates only records attached to its cards.
 Unresolved links leave existing assignments in place. A preview reports
 resolved links, explicit clears and unresolved links without creating records.
+
+For linked Jira and OpenProject releases on an unfiltered list, Sync tracks
+catalog names, descriptions, planned dates and release status separately. A
+remote edit applies when the WeKan field still matches its last synced value. A board
+admin can run Sync with write-back enabled to send a local edit when the
+remote field still matches its last synced value. Date changes must leave
+the start on or before the end. Date clears can flow in either direction
+when the provider confirms the date is unset. Planned and Released
+map to Jira's unreleased and released states and OpenProject's Open and Closed
+states. Sync preserves WeKan's Cancelled and OpenProject's Finished states.
+WeKan keeps its separate Released at timestamp when Sync changes a status.
+
+The Scrum release editor can queue changes to the Jira archive flag or to
+OpenProject’s version sharing and lock settings. A manual unfiltered Sync
+with Releases and write-back enabled sends the changes from a board admin
+after checking that the provider still has the value the admin edited.
+OpenProject lock changes apply only to planned releases and an Open or
+Locked version. OpenProject checks the changes against its version form.
 
 The card's planning is compared with the planning Sync last applied, stored in
 the card's source baseline (`syncLastSource.sprint`, an empty string for no
@@ -1182,13 +1536,51 @@ then select a folder or project. WeKan reads its descendants and updates
 existing cards by Wrike task ID. Select the dates, completion and subtask
 fields you want synchronized. Changes flow from Wrike to WeKan.
 
+For **Plane**, enter the API server URL followed by the workspace slug,
+and an API key with project, state and work-item read access. For example,
+use `https://api.plane.so/my-team` for the hosted workspace `my-team`.
+Choose the project from the lookup results. WeKan uses API v2 and falls back
+to Community Edition’s API v1 when the v2 project API is unavailable.
+API import creates lists from project states and preserves the work item hierarchy. List Sync follows
+work item UUIDs and can mirror titles, descriptions, start and target
+dates, completion, labels, and parent links. Select **Members** to match
+Plane assignees with verified WeKan board-member emails. Missing emails
+keep existing assignments. A confirmed unassignment removes only the
+assignments added by Sync.
+
+For **Vikunja**, enter the instance URL and an API token with permission
+to read projects and their tasks, then select a project. WeKan reads an
+unfiltered List, Table or Gantt view, including completed tasks. API import
+uses the existing Vikunja task importer. List Sync follows task IDs and can
+mirror titles, descriptions, start dates, due dates and completion.
+Select **Labels**, **Subtasks** or **Dependencies** to mirror the
+corresponding task data. A confirmed removal clears links or labels
+added by Sync. Missing label or relation data stops the selected run
+before it changes cards. Select **Comments** to mirror edits and deletions
+by Vikunja comment ID. If the token cannot read a task's comments, Sync
+keeps the previous copies. Comments added in WeKan stay on the card.
+Comment reads are limited to 5,000 tasks and 20,000 comments per project.
+Enable write-back to send selected title, description, start date and due date changes.
+Sync writes the WeKan description as escaped text in Vikunja HTML and
+carries over checklist headings, item text and checked states when replacing
+or clearing the description. Checklist formatting is converted to plain text.
+The token must have the Tasks **Read One** and **Update** permissions
+on a server with Vikunja's v2 API.
+Sync tests the source project and previous field values before applying
+the patch. Clearing either date sends Vikunja's empty date value.
+Write-back can also complete or reopen a non-repeating task. Sync checks
+its repeat settings before sending the change. It reports skipped
+completion edits for repeating tasks and sends other eligible edits.
+
 For **Taiga**, enter the server address and access token, then select a
 project using **List what can be imported**. List Sync brings in its user
 stories, tasks, issues and epics. Select **Subtasks** to mirror the parent
 relationships between them. Select **Comments** to mirror the visible
 comments, including later edits and deletions. Select **Attachments** to
-mirror Taiga files. A changed file replaces the previous synced copy after
-a successful download. Deleted copies can be recovered from card history.
+mirror Taiga files in list, card, or swimlane Sync. Preview shows which
+existing cards have attachment changes. A changed file replaces the previous
+synced copy after a successful download. Deleted copies can be recovered
+from card history.
 Files added directly in WeKan stay on the card. Changes flow from Taiga to WeKan.
 
 Since 2026-11-28 a list can be kept in step, one way, with a **Microsoft To
@@ -1205,10 +1597,30 @@ updates its card. In the list's Sync settings, choose the service, type its
 sign-in (an access token, or Planka's address, username and password) and
 press "List what can be imported" to pick what to sync; a hosted service has
 no address to type. Nothing is written back: WeKan's clients for these
-services only read. Microsoft Teams, OneNote, Google Keep and Basecamp are
-imported but not synced: their items are messages, pages and notes rather
-than tasks of one list, or (Basecamp) they need an account id beside the
-project.
+services only read.
+
+For **Microsoft OneNote**, use a Microsoft Graph access token with
+`Notes.Read` and select a notebook. List Sync uses each page's ID to
+update its card, including pages in nested section groups. Select
+**Description** to fetch page text and **Subtasks** to mirror subpage
+relationships. Edits flow from OneNote to WeKan. Use the OneNote board
+import for to-do checklists.
+
+For **Microsoft Teams**, use a Microsoft Graph access token from a work or
+school account. Select a chat with `Chat.Read` or a channel with
+`Team.ReadBasic.All`, `Channel.ReadBasic.All`, and administrator consent for
+`ChannelMessage.Read.All`. Sync keeps one card for the conversation. Select
+**Comments** to mirror messages and channel replies, including edits and
+deletions. Comments written in WeKan stay on the card. Changes flow from
+Teams to WeKan.
+
+For **Google Keep**, use a Google Workspace OAuth access token with the
+`keep.readonly` scope and select **Google Keep (all notes)**. Sync matches
+cards by note resource name. **Description** mirrors note text or list items
+with their checked state. If a note disappears from the accessible results,
+its card stays in WeKan. Use the Google Keep board import to create native
+WeKan checklists from list notes.
+[Google Keep API reference](https://developers.google.com/workspace/keep/api/reference/rest/v1/notes/list)
 
 ### API packages on npm (checked 2026-11-28)
 
