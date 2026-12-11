@@ -1,11 +1,16 @@
+import { PORTABLE_CUSTOM_FIELD_TYPES, SCOPED_PORTABLE_CUSTOM_FIELD_TYPES, portableCurrencyCode, portableCustomFieldDisplay, portableStringTemplateSettings, isPortableStringTemplateValue } from './importedTaskPlan.js';
 import { jiraComponentMetadata } from './jiraProjectComponents.js';
 import { isOpenProjectPrincipalPath, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { formatters, EXTERNAL_EXPORT_FORMATS } from './externalExportFormatters';
+import { exportDay, jiraJsonFieldNames, openProjectJsonFieldNames } from './exportFields';
 const { jiraTimeTrackingExport } = require('./jiraTimeTracking');
 const { jiraScrumMetadataExport, jiraFixVersion } = require('./jiraScrumMetadata');
 const { jiraEstimateExportMapping, jiraEstimateExportValue } = require('./jiraEstimateMapping');
-const { OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_JSON_FIELDS, openProjectHasClearedLink } = require('./openProjectDurations');
+const { OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, hasOpenProjectScalarType, openProjectHasClearedLink } = require('./openProjectDurations');
+const { OPENPROJECT_TIME_FIELDS, openProjectHasClearedMappedValue } = require('./openProjectDurations');
+const { OPENPROJECT_READ_ONLY_FIELDS } = require('./listSyncTimeEstimates');
+const { STORY_POINTS_FIELD } = require('./externalScrumPlanning');
 const { isImportedPersonField, rewriteMentionsInText } = require('./importExportSecurity');
 const { buildCustomFieldsWD } = require('./customFieldsWD');
 const { notDeleted } = require('./softDelete');
@@ -81,7 +86,7 @@ async function moveCompletionRules(boardId) {
 // the same name is a SyntaxError the server died of on 2026-11-20.)
 // light: the board's references for a paged export (models/lib/exportPaging.js
 // `all`) - no description and no comment text, each comment only counted.
-async function collect(boardId, fields, format, pageCardIds, light, cardSelector) {
+async function collect(boardId, fields, format, pageCardIds, light, cardSelector, portableAttachments = false) {
   const board = await ReactiveCache.getBoard(boardId);
   // The formats whose own exports carry the archived cards and lists too
   // (Trello's closed ones); every other format, the open ones. Never a
@@ -106,7 +111,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     ? new Map((await require('/models/scrumReleases').default.find({ boardId }, { fields: { _id: 1, boardId: 1, name: 1,
       state: 1, plannedStart: 1, plannedEnd: 1, releasedAt: 1, notes: 1, provenance: 1 } }).fetchAsync()).map(release => [release._id, release]))
     : null;
-  const jiraProjectVersions = releases && !cardSelector ? [...releases.values()]
+  const jiraVersionCatalog = releases ? [...releases.values()]
     .filter(release => typeof release.name === 'string' && release.name.trim())
     .map(jiraFixVersion) : [];
   const jiraSprints = format === 'jira' && want('scrum')
@@ -209,17 +214,23 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   const comments = want('comments') && cardIds.length
     ? await ReactiveCache.getCardComments(notDeleted({ cardId: { $in: cardIds } }),
       { sort: { createdAt: 1 }, ...(light ? { fields: { cardId: 1, userId: 1, createdAt: 1 } } : {}) }) : [];
+  const commentReactions = !light && want('people') && ['jira', 'openproject'].includes(format) && comments.length
+    ? await ReactiveCache.getCardCommentReactions({ boardId, cardCommentId: { $in: comments.map(comment => comment._id) } }) : [];
+  const reactionsByComment = new Map(commentReactions.map(row => [row.cardCommentId, row.reactions]));
   const checklists = want('checklists') && cardIds.length
     ? await ReactiveCache.getChecklists(notDeleted({ cardId: { $in: cardIds } }), { sort: { sort: 1 } }) : [];
-  const attachments = ATTACHMENT_FORMATS.has(format) && want('attachments') && cardIds.length
-    ? await ReactiveCache.getAttachments(require('./attachmentSoftDelete').liveAttachments({ 'meta.cardId': { $in: cardIds } }),
-      { fields: { _id: 1, name: 1, size: 1, type: 1, 'meta.cardId': 1 } }) : [];
+  const attachments = (portableAttachments || ATTACHMENT_FORMATS.has(format)) && want('attachments') && cardIds.length
+    ? await ReactiveCache.getAttachments(require('./attachmentSoftDelete').liveAttachments({
+      'meta.cardId': { $in: cardIds }, ...(portableAttachments ? { 'meta.boardId': boardId } : {}),
+    }), { fields: { _id: 1, name: 1, size: 1, type: 1, 'meta.cardId': 1 } }) : [];
   const checklistItems = checklists.length
     ? await ReactiveCache.getChecklistItems(notDeleted({ checklistId: { $in: checklists.map(c => c._id) } }), { sort: { sort: 1 } }) : [];
   const wantsOpenProjectTimestamp = format === 'openproject' && want('dates');
   const timestampNames = [OPENPROJECT_TEXT_FIELDS.createdAt.name, OPENPROJECT_TEXT_FIELDS.updatedAt.name];
   const openProjectPeopleNames = OPENPROJECT_PERSON_FIELD_KEYS.map(field => OPENPROJECT_TEXT_FIELDS[field].name);
   const wantsOpenProjectPeople = format === 'openproject' && want('people');
+  const keepChecklistDetails = ['jira', 'openproject'].includes(format);
+  const keepChecklistPeople = keepChecklistDetails && want('people');
   const dedicatedNames = [
     ...(wantsOpenProjectTimestamp ? timestampNames : []),
     ...(wantsOpenProjectPeople ? openProjectPeopleNames : []),
@@ -228,25 +239,11 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     ? (await ReactiveCache.getCustomFields({ boardIds: boardId, ...(!want('custom-fields') ? { name: { $in: dedicatedNames }, type: 'text' } : {}) }))
       // Jira's time tracking and estimate carry these already.
       .filter(d => format !== 'jira' || !(d.settings && (d.settings.jiraTimeField || d.settings.jiraEstimateFieldId)))
-      .filter(d => format !== 'openproject' || wantsOpenProjectTimestamp ||
-        !timestampNames.includes(d.name) || d.type !== 'text')
+      .filter(field => {
+        if (format !== 'openproject' || field.type !== 'text' || !timestampNames.includes(field.name)) return true;
+        return hasOpenProjectScalarType(field) ? want('custom-fields') : wantsOpenProjectTimestamp;
+      })
     : [];
-  const scopedChoiceFieldIds = format === 'openproject' && want('custom-fields') && cardSelector
-    ? new Set(cards.flatMap(card => (card.customFields || []).map(field => field?._id))) : null;
-  const openProjectChoiceCatalogs = format === 'openproject' && want('custom-fields')
-    ? definitions.flatMap(field => {
-      if (field.adminOnly || (scopedChoiceFieldIds && !scopedChoiceFieldIds.has(field._id)) ||
-          !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
-      const options = field.settings?.dropdownItems || [];
-      const choices = options.flatMap(option => {
-        const href = openProjectChoicePath(option?.openProjectHref);
-        if (!href || isOpenProjectPrincipalPath(href)) return [];
-        return { href, title: option.name, ...hierarchyChoiceDetails(href, option) };
-      });
-      return choices.length === options.length && choices.length &&
-        choices.every(choice => choice.href.split('/')[3] === choices[0].href.split('/')[3])
-        ? [{ name: field.name, type: field.type, choices }] : [];
-    }) : [];
   const timeEntriesByCard = new Map();
   if (['jira', 'openproject'].includes(format) && want('dates') && !light && cardIds.length) {
     const TimeEntries = require('/models/timeEntries').default;
@@ -277,9 +274,15 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   }
   const userIds = new Set();
   if (want('people')) cards.forEach(c => [c.userId, ...(c.assignees || []), ...(c.members || [])].forEach(id => id && userIds.add(id)));
+  if (keepChecklistPeople) {
+    for (const item of checklistItems) if (item.assigneeId) userIds.add(item.assigneeId);
+  }
   for (const watchers of watchersByCard.values()) watchers.forEach(id => userIds.add(id));
   for (const voters of votersByCard.values()) voters.forEach(id => userIds.add(id));
   comments.forEach(c => c.userId && userIds.add(c.userId));
+  for (const row of commentReactions) {
+    for (const reaction of row.reactions || []) for (const id of reaction.userIds || []) userIds.add(id);
+  }
   if (want('people')) {
     for (const entries of timeEntriesByCard.values()) {
       for (const entry of entries) if (entry.userId) userIds.add(entry.userId);
@@ -292,6 +295,60 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   const anonymized = await require('./importExportSecurity').anonymizeExportIdentities({ boardId, users, cards, comments });
   const usersById = new Map(users.map(user => [user._id, user]));
   const username = id => usersById.get(id)?.username;
+  const portableReactions = commentId => (reactionsByComment.get(commentId) || []).flatMap(reaction => {
+    const point = Number(/^&#(\d{4,6});$/.exec(reaction.reactionCodepoint)?.[1]);
+    const authors = [...new Set((reaction.userIds || []).map(username).filter(Boolean))];
+    return Number.isInteger(point) && point >= 1000 && point <= 999999 && authors.length
+      ? [{ emoji: String.fromCodePoint(point), authors }] : [];
+  });
+  const eligibleDefinitions = definitions.filter(field => (!anonymized && want('people')) || !isImportedPersonField(field));
+  const exportNames = format === 'openproject' ? openProjectJsonFieldNames(eligibleDefinitions)
+    : format === 'jira' ? jiraJsonFieldNames(eligibleDefinitions) : new Map();
+  const scopedCustomFieldIds = ['jira', 'openproject'].includes(format) && want('custom-fields') && cardSelector
+    ? new Set(cards.flatMap(card => (card.customFields || []).map(field => field?._id))) : null;
+  const openProjectChoiceCatalogs = format === 'openproject' && want('custom-fields')
+    ? definitions.flatMap(field => {
+      if (field.adminOnly || !exportNames.has(field._id) || (scopedCustomFieldIds && !scopedCustomFieldIds.has(field._id)) ||
+          !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
+      const options = field.settings?.dropdownItems || [];
+      const choices = options.flatMap(option => {
+        const href = openProjectChoicePath(option?.openProjectHref);
+        if (!href || isOpenProjectPrincipalPath(href)) return [];
+        return { href, title: option.name, ...hierarchyChoiceDetails(href, option) };
+      });
+      return choices.length === options.length && choices.length &&
+        choices.every(choice => choice.href.split('/')[3] === choices[0].href.split('/')[3])
+        ? [{ name: exportNames.get(field._id), type: field.type, choices }] : [];
+    }) : [];
+
+  const portableDropdownCatalogs = ['jira', 'openproject'].includes(format) && want('custom-fields') ? definitions.flatMap(field => {
+    if (!['dropdown', 'dropdownMultiSelect'].includes(field.type) || field.adminOnly ||
+        ((anonymized || !want('people')) && isImportedPersonField(field)) ||
+        (scopedCustomFieldIds && !scopedCustomFieldIds.has(field._id))) return [];
+    const items = field.settings?.dropdownItems || [];
+    if (format === 'openproject' && (!exportNames.has(field._id) ||
+        items.every(option => option.openProjectHref) ||
+        items.some(option => isOpenProjectPrincipalPath(option.openProjectHref)))) return [];
+    const options = items.map(option => {
+      const href = format === 'openproject' ? openProjectChoicePath(option.openProjectHref) : undefined;
+      return href ? { title: option.name, href, ...hierarchyChoiceDetails(href, option) } : option.name;
+    }).filter(Boolean);
+    return options.length ? [{ name: exportNames.get(field._id) ?? field.name, type: field.type, options }] : [];
+  }) : [];
+
+  const portableFieldDefinitions = ['jira', 'openproject'].includes(format) && want('custom-fields')
+    ? definitions.flatMap(field => {
+      if (field.adminOnly || !PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type) ||
+          (cardSelector && (!SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type) || !scopedCustomFieldIds.has(field._id))) ||
+          ((anonymized || !want('people')) && isImportedPersonField(field)) ||
+          !exportNames.has(field._id)) return [];
+      const currencyCode = field.type === 'currency' ? portableCurrencyCode(field.settings?.currencyCode) : undefined;
+      if (field.type === 'currency' && !currencyCode) return [];
+      return [{ name: exportNames.get(field._id) ?? field.name, type: field.type,
+        ...(!cardSelector ? portableCustomFieldDisplay(field) : {}), ...(currencyCode ? { currencyCode } : {}),
+        ...(field.type === 'stringtemplate' ? portableStringTemplateSettings(field.settings) : {}) }];
+    }) : [];
+
   const voterUsername = id => {
     const voter = usersById.get(id);
     if (activeVoterIds.has(id) || voter?.authenticationMethod === 'imported') {
@@ -302,23 +359,47 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   const openProjectClearableFields = format === 'openproject'
     ? [...(want('custom-fields') ? OPENPROJECT_CLEARABLE_JSON_FIELDS : []),
       ...(wantsOpenProjectPeople && !anonymized ? ['reporter', ...Object.keys(OPENPROJECT_PEOPLE_FIELDS)] : [])].flatMap(remote => {
-      const fields = definitions.filter(field => field.type === 'text' && field.name === OPENPROJECT_TEXT_FIELDS[remote].name);
+      const fields = definitions.filter(field => field.type === 'text' && field.name === OPENPROJECT_TEXT_FIELDS[remote].name &&
+        !hasOpenProjectScalarType(field));
       return fields.length === 1 && !fields[0].adminOnly ? [[remote, fields[0]._id]] : [];
     }) : [];
   const nullableOpenProjectWorkNames = new Set(OPENPROJECT_WORK_FIELDS.filter(field => field.nullable).map(field => field.name));
+  nullableOpenProjectWorkNames.add(OPENPROJECT_BACKLOG_POSITION_FIELD);
+  nullableOpenProjectWorkNames.add(STORY_POINTS_FIELD);
   const phaseFieldId = openProjectClearableFields.find(([remote]) => remote === 'projectPhase')?.[1];
+  const clearableSyncFields = format === 'openproject' && want('custom-fields')
+    ? Object.entries({ ...OPENPROJECT_READ_ONLY_FIELDS, ...OPENPROJECT_TIME_FIELDS,
+      estimate: { name: STORY_POINTS_FIELD, remote: 'openproject:storyPoints', unit: 'points' },
+    }).flatMap(([key, spec]) => {
+      const { name, remote, unit = 'hours', identityUnit = unit } = spec;
+      if (key !== 'duration' && unit !== 'date' && !nullableOpenProjectWorkNames.has(name)) return [];
+      const type = ['date', 'text'].includes(unit) ? unit : 'number';
+      const fields = definitions.filter(field => field.name === name && field.type === type && !hasOpenProjectScalarType(field));
+      return fields.length === 1 && !fields[0].adminOnly && exportNames.get(fields[0]._id) === name
+        ? [{ key, name, id: fields[0]._id, remote, unit, identityUnit }] : [];
+    }) : [];
 
   const items = cards.map(c => {
     const people = want('people') ? [...(c.assignees || []), ...(c.members || [])].map(username).filter(Boolean) : [];
     const cardChecklists = checklists.filter(cl => cl.cardId === c._id).map(cl => ({
       title: cl.title,
-      items: checklistItems.filter(it => it.checklistId === cl._id).map(it => ({ title: it.title, done: Boolean(it.isFinished) })),
+      items: checklistItems.filter(it => it.checklistId === cl._id).map(it => {
+        const assignee = keepChecklistPeople ? username(it.assigneeId) : undefined;
+        const due = keepChecklistDetails && want('dates') ? iso(it.dueAt) : undefined;
+        return { title: it.title, done: Boolean(it.isFinished), ...(due ? { due } : {}), ...(assignee ? { assignee } : {}) };
+      }),
     }));
     const customFields = Object.create(null);
     for (const [remote, fieldId] of openProjectClearableFields) {
       if (openProjectHasClearedLink(c, remote, fieldId)) customFields[OPENPROJECT_TEXT_FIELDS[remote].name] = null;
     }
     const customFieldTypes = Object.create(null);
+    for (const { key, name, id, remote, unit, identityUnit } of clearableSyncFields) {
+      if (openProjectHasClearedMappedValue(c, key, id, remote, identityUnit)) {
+        customFields[name] = null;
+        if (unit === 'date') customFieldTypes[name] = 'openProjectDerivedDate';
+      }
+    }
     const openProjectCommentKeys = Object.create(null);
     const openProjectHiddenPrincipalFields = [];
     const openProjectChoiceLinks = Object.create(null);
@@ -326,22 +407,56 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     for (const field of buildCustomFieldsWD(c.customFields, definitions)) {
       if ((anonymized || !want('people')) && isImportedPersonField(field.definition)) continue;
       const value = field.trueValue;
-      const { name, type, settings } = field.definition;
+      const { type, settings } = field.definition;
+      const name = exportNames.get(field._id) ?? field.definition.name;
       let scalarType = settings?.openProjectScalarType;
-      if (type === 'date') scalarType = settings?.openProjectDateOnly ? 'openProjectDate' : 'date';
+      if (type === 'date') {
+        if (settings?.openProjectDerivedDate) scalarType = 'openProjectDerivedDate';
+        else if (settings?.openProjectDateOnly) scalarType = 'openProjectDate';
+        else if (scalarType !== 'DateTime') scalarType = 'date';
+      }
       else if (type === 'text' && settings?.openProjectFormattable) scalarType = 'openProjectFormattable';
       else if (type === 'text' && settings?.openProjectLink) scalarType = 'openProjectLink';
+      if (['jira', 'openproject'].includes(format) && type === 'stringtemplate') {
+        if (isPortableStringTemplateValue(field.value)) {
+          customFieldTypes[name] = type;
+          customFields[name] = field.value;
+        }
+        continue;
+      }
       const multi = type === 'dropdownMultiSelect' && Array.isArray(field.value);
+      if (format === 'jira' && type === 'date') {
+        const dateTime = settings?.jiraDateTime === true;
+        const day = exportDay(value);
+        const date = dateTime && day ? iso(value) : day;
+        if (date) {
+          customFieldTypes[name] = dateTime ? 'jiraDateTime' : 'date';
+          customFields[name] = date;
+        }
+        continue;
+      }
+      if (format === 'jira' && (type === 'dropdown' || multi)) {
+        const options = new Map((settings?.dropdownItems || []).map(item => [item._id, item.name]));
+        const selected = multi ? field.value.map(id => options.get(id))
+          : [field.value === '' ? '' : options.get(field.value)];
+        if (selected.every(option => typeof option === 'string')) {
+          customFieldTypes[name] = type;
+          customFields[name] = multi ? selected : selected[0];
+        }
+        continue;
+      }
       const emptyChoice = format === 'openproject' && (multi ? field.value.length === 0 : type === 'dropdown' && field.value === '');
       if (!emptyChoice && (value === undefined || value === null || value === '')) {
         if (field._id === phaseFieldId && (value === null || value === '')) customFields[name] = null;
         if (format === 'openproject') {
           if ((value === null && ['Integer', 'Float', 'Boolean', 'String', 'openProjectDate',
-            'date', 'openProjectFormattable', 'openProjectLink'].includes(scalarType)) ||
-              (value === '' && scalarType === 'String')) {
+            'date', 'DateTime', 'openProjectDerivedDate', 'openProjectFormattable', 'openProjectLink'].includes(scalarType)) ||
+              (value === '' && ['String', 'openProjectFormattable'].includes(scalarType))) {
             customFields[name] = value;
             customFieldTypes[name] = scalarType;
           } else if (value === null && type === 'number' && !scalarType && nullableOpenProjectWorkNames.has(name)) {
+            customFields[name] = null;
+          } else if (value === null && type === 'text' && !scalarType && name === OPENPROJECT_TEXT_FIELDS.duration.name) {
             customFields[name] = null;
           }
         }
@@ -349,6 +464,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       }
       if (format === 'openproject') {
         if (scalarType) customFieldTypes[name] = scalarType;
+        else if (type === 'currency') customFieldTypes[name] = type;
         else if (['dropdown', 'dropdownMultiSelect'].includes(type)) customFieldTypes[name] = type;
       }
       if (format === 'openproject' && settings?.openProjectCommentKey) {
@@ -380,12 +496,14 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         customFields[name] = value;
       }
     }
-    const dueComplete = format === 'openproject'
+    const dueComplete = ['jira', 'openproject'].includes(format)
       ? (want('dates') && typeof c.dueComplete === 'boolean' ? c.dueComplete : undefined)
       : (c.dueAt && c.dueComplete ? true : undefined);
     return {
       ...(format === 'jira' ? { jiraEstimate: jiraEstimateExportValue(c, estimateMapping) } : {}),
       ...(format === 'jira' ? { timetracking: jiraTimeTrackingExport(c, timeFields, wanted) } : {}),
+      ...(format === 'jira' && !light && !anonymized && want('description') && c.jiraRemoteLinks?.length
+        ? { jiraRemoteLinks: c.jiraRemoteLinks } : {}),
       ...(format === 'jira' && !light && !anonymized && want('comments') && c.jiraIssueHistory?.length
         ? { jiraIssueHistory: want('people') ? c.jiraIssueHistory : c.jiraIssueHistory.map(({ author, ...event }) => event) } : {}),
       ...(jiraSprintsById.has(c.scrum?.sprintId) ? { jiraSprint: jiraSprintsById.get(c.scrum.sprintId) } : {}),
@@ -397,8 +515,10 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         releaseIds: require('./scrum').cardReleaseIds(c.scrum), backlogRank: c.scrum.backlogRank ?? undefined } } : {}),
       cardId: c._id,
       ...(c.archived ? { archived: true } : {}),
-      ...(attachments.length ? { attachments: attachments.filter(att => att.meta && att.meta.cardId === c._id)
-        .map(att => ({ id: att._id, name: att.name, size: att.size, type: att.type })) } : {}),
+      ...(attachments.length ? {
+        [portableAttachments ? 'attachmentRefs' : 'attachments']: attachments.filter(att => att.meta?.cardId === c._id)
+          .map(att => ({ id: att._id, name: att.name, size: att.size, type: att.type, ...(portableAttachments ? { cardId: c._id } : {}) })),
+      } : {}),
       listId: c.listId,
       ...(['kanboard', 'taiga'].includes(format) ? { swimlaneId: c.swimlaneId } : {}),
       title: c.title,
@@ -411,6 +531,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       labelIds: c.labelIds || [],
       labels: (c.labelIds || []).map(id => labelById[id]).filter(Boolean),
       ...(want('dates') ? { startAt: iso(c.startAt), endAt: iso(c.endAt), createdAt: iso(c.createdAt) } : {}),
+      ...(['jira', 'openproject'].includes(format) && want('dates') ? { receivedAt: iso(c.receivedAt), reminderAt: iso(c.reminderAt) } : {}),
       ...(want('dates') && ['jira', 'openproject', 'trello', 'trellozip'].includes(format) ? { modifiedAt: iso(c.modifiedAt) } : {}),
       ...(want('people') ? {
         owner: people[0], assignees: people.slice(1), creator: username(c.userId), requestedBy: c.requestedBy || undefined,
@@ -422,12 +543,16 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       ...(want('dependencies') && Array.isArray(c.cardDependencies) && c.cardDependencies.length ? {
         dependencies: c.cardDependencies.filter(dep => dep && dep.cardId).map(dep => ({ cardId: dep.cardId, type: dep.type })),
       } : {}),
-      // Blocked, with its reason, for formats with a blocked state (Taiga).
-      ...(c.flow && c.flow.blocked ? { blocked: true, ...(c.flow.blockedReason ? { blockedReason: c.flow.blockedReason } : {}) } : {}),
+      ...(['jira', 'openproject'].includes(format) && c.cardKind ? { cardKind: c.cardKind } : {}),
+      ...(['jira', 'openproject'].includes(format) && c.listId && c.flow?.splitDoneListId === c.listId ? { splitDone: true } : {}),
+      ...(c.flow?.blocked ? { blocked: true, ...(c.flow.blockedReason ? {
+        blockedReason: anonymized ? rewriteMentionsInText(c.flow.blockedReason, anonymized.byUsername) : c.flow.blockedReason,
+      } : {}) } : {}),
       // How the card repeats, for formats with a repeat rule (models/lib/recurrenceMap.js).
       ...(want('dates') && ['daily', 'weekly', 'monthly'].includes(c.recurrenceInterval) ? { recurrence: c.recurrenceInterval } : {}),
       // Hours spent, for formats with a place for tracked time (Super Productivity).
-      ...(want('dates') && Number(c.spentTime) > 0 ? { spentTime: Number(c.spentTime) } : {}),
+      ...(want('dates') && (Number(c.spentTime) > 0 || (format === 'openproject' && c.spentTime === 0))
+        ? { spentTime: Number(c.spentTime) } : {}),
       ...(timeEntriesByCard.has(c._id) ? { timeEntries: timeEntriesByCard.get(c._id).map(entry => ({
         date: entry.date, hours: entry.hours,
         ...(want('people') && entry.userId ? { author: username(entry.userId) } : {}),
@@ -436,6 +561,12 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
       ...(comments.length ? { comments: comments.filter(cm => cm.cardId === c._id)
         // A light comment is only counted; its text is read with its page.
         .map(cm => ({ text: light ? '\u00b7' : cm.text, author: username(cm.userId), date: iso(cm.createdAt),
+          ...(['jira', 'openproject'].includes(format) && !light ? {
+            id: cm._id, parentId: cm.parentId,
+            author: want('people') ? username(cm.userId) : undefined,
+            date: want('dates') ? iso(cm.createdAt) : undefined,
+            ...(reactionsByComment.has(cm._id) ? { reactions: portableReactions(cm._id) } : {}),
+          } : {}),
           ...(format === 'openproject' && !light && !anonymized && cm.openProjectJournal
             ? { openProjectJournal: cm.openProjectJournal, includeJournalAuthor: want('people') } : {}),
           ...(format === 'openproject' && !light && !anonymized && cm.openProjectActivityDetailLengths?.length
@@ -462,7 +593,15 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   const scopedLabelIds = format === 'jira' && want('labels') && cardSelector
     ? new Set(items.flatMap(item => item.labelIds)) : null;
   return { board, lists, swimlanes, jiraEstimateMapping: estimateMapping, jiraSprintSnapshots,
-    ...(format === 'jira' && cardSelector ? { scoped: true } : {}),
+    ...(['jira', 'openproject'].includes(format) && cardSelector ? { scoped: true } : {}),
+    ...(['jira', 'openproject'].includes(format) && cardSelector ? {
+      scopedList: listRecords.get(cardSelector.listId),
+      scopedSwimlane: swimlanes.find(lane => lane._id === cardSelector.swimlaneId),
+    } : {}),
+    ...(format === 'jira' && want('scrum') ? {
+      jiraListCategories: lists.filter(list => !cardSelector || list._id === cardSelector.listId)
+        .map(list => ({ title: list.title, category: list.scrum?.category ?? null })),
+    } : {}),
     ...(format === 'jira' && !cardSelector && want('scrum') && board.jiraProjectStatuses?.length
       ? { jiraProjectStatuses: board.jiraProjectStatuses } : {}),
     ...(format === 'jira' && !cardSelector && want('description') && board.jiraProjectIdentity
@@ -474,13 +613,27 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
     ...(['jira', 'openproject'].includes(format) && !cardSelector && want('description') && typeof board.description === 'string'
       ? { projectDescription: anonymized ? rewriteMentionsInText(board.description, anonymized.byUsername) : board.description } : {}),
     ...(openProjectChoiceCatalogs.length ? { openProjectChoiceCatalogs } : {}),
+    ...(portableDropdownCatalogs.length ? { portableDropdownCatalogs } : {}),
+    ...(portableFieldDefinitions.length ? { portableFieldDefinitions } : {}),
+    ...(['jira', 'openproject'].includes(format) && !cardSelector && want('description') && typeof board.announcement?.body === 'string'
+      ? { portableAnnouncement: {
+        enabled: board.announcement.enabled === true,
+        body: anonymized ? rewriteMentionsInText(board.announcement.body, anonymized.byUsername) : board.announcement.body,
+        updatedAt: iso(board.announcement.updatedAt),
+      } } : {}),
+    ...(format === 'openproject' && !cardSelector && want('labels') && board.labels?.length
+      ? { openProjectBoardLabels: board.labels.map(({ name, color }) => ({ name, color })) } : {}),
     ...(format === 'jira' && want('labels') ? {
       ...(!cardSelector ? { jiraBoardLabels: Object.values(labelById).filter(Boolean) } : {}),
+      jiraLabelColors: (board.labels || []).filter(label => label.name && label.color &&
+        (!scopedLabelIds || scopedLabelIds.has(label._id))).map(({ name, color }) => ({ name, color })),
       jiraProjectComponents: (board.labels || []).filter(label => label.name && label.jiraComponent &&
         (!scopedLabelIds || scopedLabelIds.has(label._id)))
         .map(({ name, jiraComponent }) => ({ name, ...jiraComponentMetadata(jiraComponent) })),
     } : {}),
-    ...(jiraProjectVersions.length ? { jiraProjectVersions } : {}),
+    ...(jiraVersionCatalog.length ? { jiraVersionCatalog,
+      ...(!cardSelector ? { jiraProjectVersions: jiraVersionCatalog } : {}),
+    } : {}),
     ...(!cardSelector && jiraSprintsById.size ? { jiraProjectSprints: [...jiraSprintsById.values()] } : {}),
     ...(planning ? { scrumSprints: planning.sprints, scrumReleases: planning.releases } : {}),
     ...(workflowRules ? { workflowRules } : {}),
@@ -502,6 +655,10 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
   let all = null;
   let jiraSprintSnapshots;
   let jiraArchivedSnapshotLists;
+  let jiraLabelColors;
+  let portableDropdownCatalogs;
+  let portableFieldDefinitions;
+  let jiraProjectComponents;
   let openProjectChoiceCatalogs;
   let ids;
   let scopedOutlineLists;
@@ -520,6 +677,10 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
       if (options.cardSelector.listId) scopedOutlineLists.add(options.cardSelector.listId);
     }
     jiraSprintSnapshots = light.jiraSprintSnapshots;
+    jiraLabelColors = light.jiraLabelColors;
+    portableDropdownCatalogs = light.portableDropdownCatalogs;
+    portableFieldDefinitions = light.portableFieldDefinitions;
+    jiraProjectComponents = light.jiraProjectComponents;
     jiraArchivedSnapshotLists = light.jiraArchivedSnapshotLists?.map(safeTitle);
     openProjectChoiceCatalogs = light.openProjectChoiceCatalogs;
     const paging = require('./exportPaging');
@@ -545,13 +706,14 @@ export async function* externalExportPages(boardId, format, fields, pageSize = 5
   for (let n = 0; n < pages; n += 1) {
     const pageIds = ids.slice(n * pageSize, (n + 1) * pageSize);
     // eslint-disable-next-line no-await-in-loop
-    const collected = await collect(boardId, fields, format, pageIds, false, options.cardSelector);
+    const collected = await collect(boardId, fields, format, pageIds, false, options.cardSelector, options.portableAttachments);
     // A page is in the order of its ids (the board's order, or list by list).
     const rank = new Map(pageIds.map((id, i) => [id, i]));
     const items = secureTransfer(collected.items, context).sort((a, b) => rank.get(a.cardId) - rank.get(b.cardId));
     yield { ...collected, ...safeParts(collected), items, jiraSprintSnapshots: n === 0 ? jiraSprintSnapshots : undefined,
       jiraArchivedSnapshotLists: n === 0 ? jiraArchivedSnapshotLists : undefined, scoped: Boolean(options.cardSelector),
-      ...(format === 'openproject' && all ? { openProjectChoiceCatalogs } : {}),
+      ...(format === 'openproject' && all ? { openProjectChoiceCatalogs, portableDropdownCatalogs, portableFieldDefinitions } : {}),
+      ...(format === 'jira' && all ? { jiraLabelColors, jiraProjectComponents, portableDropdownCatalogs, portableFieldDefinitions } : {}),
       ...(all ? { page: { all, offset: n * pageSize, first: n === 0, last: n === pages - 1 } } : {}) };
   }
 }

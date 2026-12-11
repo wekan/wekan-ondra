@@ -438,6 +438,14 @@ Cards.attachSchema(
     'taigaSyncedMemberIds.$': { type: String },
     kanboardSyncedMemberIds: { type: Array, optional: true },
     'kanboardSyncedMemberIds.$': { type: String },
+    fizzySyncedMemberIds: { type: Array, optional: true },
+    'fizzySyncedMemberIds.$': { type: String },
+    plannerSyncedMemberIds: { type: Array, optional: true },
+    'plannerSyncedMemberIds.$': { type: String },
+    businessmapSyncedMemberIds: { type: Array, optional: true },
+    'businessmapSyncedMemberIds.$': { type: String },
+    meistertaskSyncedMemberIds: { type: Array, optional: true },
+    'meistertaskSyncedMemberIds.$': { type: String },
     redmineSyncedMemberIds: { type: Array, optional: true },
     'redmineSyncedMemberIds.$': { type: String },
     basecampSyncedMemberIds: { type: Array, optional: true },
@@ -494,6 +502,8 @@ Cards.attachSchema(
     'jiraLabelBaseline.remote.$.name': { type: String },
     syncIssueState: { type: String, optional: true, allowedValues: ['open', 'closed'] },
     syncLastSource: { type: Object, optional: true },
+    jiraRemoteLinks: { type: Array, optional: true },
+    'jiraRemoteLinks.$': { type: Object, blackbox: true },
     jiraIssueHistory: { type: Array, optional: true },
     'jiraIssueHistory.$': { type: Object, blackbox: true },
     jiraSyncedVoterIds: { type: Array, optional: true },
@@ -530,6 +540,8 @@ Cards.attachSchema(
     'syncLastSource.jiraVotes': { type: SimpleSchema.Integer, optional: true, min: 0, max: 1e12 },
     'syncLastSource.jiraEnvironment': { type: String, optional: true, max: 10000 },
     'syncLastSource.jiraEnvironmentMapping': { type: String, optional: true },
+    'syncLastSource.jiraCreator': { type: String, optional: true, max: 255 },
+    'syncLastSource.jiraCreatorMapping': { type: String, optional: true },
     'syncLastSource.jiraIssueType': { type: String, optional: true, max: 255 },
     'syncLastSource.jiraIssueTypeMapping': { type: String, optional: true },
     'syncLastSource.jiraStatus': { type: String, optional: true, max: 255 },
@@ -606,6 +618,22 @@ Cards.attachSchema(
     'syncLastSource.customActionsMapping': { type: String, optional: true },
     'syncLastSource.revisionRecords': { type: String, optional: true, max: 10000 },
     'syncLastSource.revisionRecordsMapping': { type: String, optional: true },
+    'syncLastSource.fileLinks': { type: String, optional: true, max: 10000 },
+    'syncLastSource.fileLinksMapping': { type: String, optional: true },
+    'syncLastSource.repositoryIssueRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.repositoryIssueRecordsMapping': { type: String, optional: true },
+    'syncLastSource.repositoryMergeRequestRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.repositoryMergeRequestRecordsMapping': { type: String, optional: true },
+    'syncLastSource.repositoryBranchRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.repositoryBranchRecordsMapping': { type: String, optional: true },
+    'syncLastSource.repositoryCommitRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.repositoryCommitRecordsMapping': { type: String, optional: true },
+    'syncLastSource.repositoryPipelineRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.repositoryPipelineRecordsMapping': { type: String, optional: true },
+    'syncLastSource.fileLinkRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.fileLinkRecordsMapping': { type: String, optional: true },
+    'syncLastSource.relationRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.relationRecordsMapping': { type: String, optional: true },
     'syncLastSource.revisions': { type: String, optional: true, max: 64 },
     'syncLastSource.revisionsMapping': { type: String, optional: true },
     'syncLastSource.markdown': { type: String, optional: true, max: 512 },
@@ -641,6 +669,11 @@ Cards.attachSchema(
     'syncLastSource.remainingEstimateMapping': { type: String, optional: true },
     'syncLastSource.estimateMapping': { type: String, optional: true },
     'syncLastSource.spentTime': { type: Number, optional: true, min: 0 },
+    'syncLastSource.openProjectCustomFields': { type: Array, optional: true },
+    'syncLastSource.openProjectCustomFields.$': { type: Object },
+    'syncLastSource.openProjectCustomFields.$._id': { type: String },
+    'syncLastSource.openProjectCustomFields.$.value': { type: String },
+    'syncLastSource.openProjectCustomFields.$.mapping': { type: String, optional: true },
     // The planning Sync last applied (models/lib/listSyncPlanning.js), in this
     // board's record ids; '' is "no sprint".
     'syncLastSource.sprint': { type: String, optional: true },
@@ -1524,6 +1557,7 @@ Cards.helpers({
     delete cardData.jiraLabelBaseline;
     delete cardData.plankaLabelBaseline;
     delete cardData.msTodoLabelBaseline;
+    delete cardData.jiraRemoteLinks;
     delete cardData.jiraIssueHistory;
     delete cardData.jiraSyncedVoterIds;
     delete cardData.openProjectTimeEntries;
@@ -1540,6 +1574,10 @@ Cards.helpers({
     delete cardData.repositorySyncedMemberIds;
     delete cardData.taigaSyncedMemberIds;
     delete cardData.kanboardSyncedMemberIds;
+    delete cardData.meistertaskSyncedMemberIds;
+    delete cardData.businessmapSyncedMemberIds;
+    delete cardData.plannerSyncedMemberIds;
+    delete cardData.fizzySyncedMemberIds;
     delete cardData.redmineSyncedMemberIds;
     delete cardData.basecampSyncedMemberIds;
     delete cardData.planeSyncedMemberIds;
@@ -4640,10 +4678,10 @@ export default Cards;
 // Prevent direct DDP writes bypassing Scrum reference and lifecycle validation.
 if (Meteor.isServer) {
   const memberOwnershipFields = ['notionSyncedMemberIds', 'teamworkSyncedMemberIds', 'asanaSyncedMemberIds',
-    'clickupSyncedMemberIds', 'linearSyncedMemberIds', 'plankaSyncedMemberIds', 'wrikeSyncedMemberIds', 'mondaySyncedMemberIds', 'repositorySyncedMemberIds', 'taigaSyncedMemberIds', 'kanboardSyncedMemberIds', 'redmineSyncedMemberIds', 'basecampSyncedMemberIds', 'planeSyncedMemberIds', 'deckSyncedMemberIds', 'todoistSyncedMemberIds', 'kanbanflowSyncedMemberIds', 'trelloSyncedMemberIds', 'jiraSyncedMemberIds',
+    'clickupSyncedMemberIds', 'linearSyncedMemberIds', 'plankaSyncedMemberIds', 'wrikeSyncedMemberIds', 'mondaySyncedMemberIds', 'repositorySyncedMemberIds', 'taigaSyncedMemberIds', 'kanboardSyncedMemberIds', 'redmineSyncedMemberIds', 'meistertaskSyncedMemberIds', 'businessmapSyncedMemberIds', 'plannerSyncedMemberIds', 'fizzySyncedMemberIds', 'basecampSyncedMemberIds', 'planeSyncedMemberIds', 'deckSyncedMemberIds', 'todoistSyncedMemberIds', 'kanbanflowSyncedMemberIds', 'trelloSyncedMemberIds', 'jiraSyncedMemberIds',
     'openProjectSyncedMemberIds', 'openProjectSyncedWatcherIds'];
   Cards.deny({
-    insert(userId, doc) { return doc.assigneeEffort !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined || doc.googleTaskOrderBaseline !== undefined || doc.googleTaskParentBaseline !== undefined || doc.syncTodoistOccurrence !== undefined || doc.plankaLabelBaseline !== undefined || doc.msTodoLabelBaseline !== undefined || doc.jiraLabelBaseline !== undefined || doc.jiraIssueHistory !== undefined || doc.jiraSyncedVoterIds !== undefined || memberOwnershipFields.some(field => doc[field] !== undefined) || doc.openProjectTimeEntries !== undefined || doc.openProjectTimeEntriesOmitted !== undefined; },
+    insert(userId, doc) { return doc.assigneeEffort !== undefined || doc.scrum !== undefined || doc.scrumRevision !== undefined || doc.flow !== undefined || doc.googleTaskOrderBaseline !== undefined || doc.googleTaskParentBaseline !== undefined || doc.syncTodoistOccurrence !== undefined || doc.plankaLabelBaseline !== undefined || doc.msTodoLabelBaseline !== undefined || doc.jiraLabelBaseline !== undefined || doc.jiraRemoteLinks !== undefined || doc.jiraIssueHistory !== undefined || doc.jiraSyncedVoterIds !== undefined || memberOwnershipFields.some(field => doc[field] !== undefined) || doc.openProjectTimeEntries !== undefined || doc.openProjectTimeEntriesOmitted !== undefined; },
     update(userId, doc, fields, modifier) {
       const isMemberOwnership = field => typeof field === 'string' &&
         memberOwnershipFields.some(name => field === name || field.startsWith(name + '.'));
@@ -4657,6 +4695,7 @@ if (Meteor.isServer) {
         || field === 'plankaLabelBaseline' || field.startsWith('plankaLabelBaseline.')
         || field === 'msTodoLabelBaseline' || field.startsWith('msTodoLabelBaseline.')
         || field === 'jiraLabelBaseline' || field.startsWith('jiraLabelBaseline.')
+        || field === 'jiraRemoteLinks' || field.startsWith('jiraRemoteLinks.')
         || field === 'jiraIssueHistory' || field.startsWith('jiraIssueHistory.')
         || isMemberOwnership(field)
         || field === 'jiraSyncedVoterIds' || field.startsWith('jiraSyncedVoterIds.')

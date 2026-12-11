@@ -15,16 +15,16 @@ const { API_IMPORT_SERVICES, DIRECT_API_EXPORT_SERVICES, MAX_FIELD_LENGTH, apiIm
 
 const ROOT = path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const KEYS = ['planeapi', 'vikunjaapi', 'kanboard', 'deck', 'planka', 'mstodo', 'onenote', 'teams', 'kanbanflow', 'teamworkapi', 'basecamp', 'googletasks', 'googlekeep', 'todoistapi', 'openproject', 'mondayapi', 'wrikeapi', 'redmineapi', 'asana', 'clickupapi', 'linearapi', 'jira', 'notionapi', 'taiga'];
-const PARSERS = { planeapi: 'parsePlaneApi', vikunjaapi: 'parseVikunjaApi', kanboard: 'parseKanboard', deck: 'parseNextcloudDeck', planka: 'parsePlankaApi', mstodo: 'parseMicrosoftTodoApi', onenote: 'parseOnenoteApi', teams: 'parseTeamsExport', kanbanflow: 'parseKanbanflowApi',
-  teamworkapi: 'parseTeamworkApi', basecamp: 'parseBasecampApi', googletasks: 'parseGoogleTasksApi', googlekeep: 'parseGoogleKeepApi', todoistapi: 'parseTodoistApi', openproject: 'parseOpenProject', mondayapi: 'parseMondayApi', wrikeapi: 'parseWrikeApi', jira: 'parseJira', redmineapi: 'parseRedmineApi', asana: 'parseAsana', clickupapi: 'parseClickUpApi', linearapi: 'parseLinearApi', taiga: 'parseTaiga', notionapi: 'parseNotionApi' };
+const KEYS = ['planeapi', 'vikunjaapi', 'kanboard', 'deck', 'planka', 'plannerapi', 'mstodo', 'onenote', 'teams', 'kanbanflow', 'teamworkapi', 'basecamp', 'googletasks', 'meistertaskapi', 'businessmapapi', 'fizzyapi', 'quireapi', 'googlekeep', 'todoistapi', 'openproject', 'mondayapi', 'wrikeapi', 'redmineapi', 'asana', 'clickupapi', 'linearapi', 'jira', 'notionapi', 'taiga'];
+const PARSERS = { planeapi: 'parsePlaneApi', vikunjaapi: 'parseVikunjaApi', kanboard: 'parseKanboard', deck: 'parseNextcloudDeck', planka: 'parsePlankaApi', plannerapi: 'parsePlannerApi', mstodo: 'parseMicrosoftTodoApi', onenote: 'parseOnenoteApi', teams: 'parseTeamsExport', kanbanflow: 'parseKanbanflowApi',
+  teamworkapi: 'parseTeamworkApi', basecamp: 'parseBasecampApi', businessmapapi: 'parseBusinessmapApi', fizzyapi: 'parseFizzyApi', quireapi: 'parseQuireApi', meistertaskapi: 'parseMeisterTaskApi', googletasks: 'parseGoogleTasksApi', googlekeep: 'parseGoogleKeepApi', todoistapi: 'parseTodoistApi', openproject: 'parseOpenProject', mondayapi: 'parseMondayApi', wrikeapi: 'parseWrikeApi', jira: 'parseJira', redmineapi: 'parseRedmineApi', asana: 'parseAsana', clickupapi: 'parseClickUpApi', linearapi: 'parseLinearApi', taiga: 'parseTaiga', notionapi: 'parseNotionApi' };
 
 (async () => {
   // The import page's services; trellolist is for List Sync only
   // (tests/apiSyncSources.test.cjs), refused by apiImportFetch.
   assert.deepEqual(API_IMPORT_SERVICES.filter(s => !s.syncOnly).map(s => s.key), KEYS);
   assert.deepEqual(API_IMPORT_SERVICES.filter(s => s.syncOnly).map(s => s.key), ['trellolist']);
-  assert.deepEqual(DIRECT_API_EXPORT_SERVICES.map(service => service.key), ['openproject', 'jira']);
+  assert.deepEqual(DIRECT_API_EXPORT_SERVICES.map(service => service.key), ['plannerapi', 'openproject', 'jira']);
   const serverSource = read('server/apiImport.js');
   const { BOARD_EXPORT_FIELD_KEYS } = await import('../models/lib/exportFields.js');
   for (const service of DIRECT_API_EXPORT_SERVICES) {
@@ -69,7 +69,8 @@ const PARSERS = { planeapi: 'parsePlaneApi', vikunjaapi: 'parseVikunjaApi', kanb
   const request = read('server/lib/apiImportRequest.js');
   assert.match(request, /fetchSafe\(url, \{/);
   assert.match(request, /maxRedirects: 0, maxResponseBytes: MAX_RESPONSE_BYTES/);
-  assert.match(request, /redirect: 'error'/, 'an allowed private host is still fetched without redirects');
+  assert.match(request, /redirect: inspectRedirect \? 'manual' : 'error'/,
+    'an allowed private host may return a binary redirect for inspection only');
   assert.match(request, /API_IMPORT_ALLOWED_PRIVATE_HOSTS/);
   // Negative: an error says only the origin and the status, never the answer.
   // A successful answer may be text (2026-11-21: a OneNote page's HTML, asked
@@ -80,6 +81,26 @@ const PARSERS = { planeapi: 'parsePlaneApi', vikunjaapi: 'parseVikunjaApi', kanb
   assert.doesNotMatch(request.slice(0, request.indexOf('if (response.status === 204)')), /response\.text\(\)/);
   assert.match(request.slice(okAt, okAt + 200), /new Error\(`\$\{origin\} answered HTTP \$\{response\.status\}`\)/);
   assert.match(request, /if \(\/\^text\\\/\/i\.test\(accept\)\) \{\s*try \{ return await response\.text\(\); \}/);
+  const upload = Buffer.from([0x00, 0x80, 0xff]);
+  const requests = [];
+  const context = require('node:vm').createContext({
+    Buffer, URL, URLSearchParams, process: { env: {} },
+    fetchSafe: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, status: 200, json: async () => ({ id: 1 }) };
+    },
+  });
+  require('node:vm').runInContext(request.replace(/^import .*$/gm, '').replace(/^export default .*$/gm, '').replace(/^export /gm, ''), context);
+  const target = 'https://work.example.test/api/v3/work_packages/1/attachments';
+  await context.apiImportRequest(target, { method: 'POST', body: upload, multipartBoundary: 'wekan-fixture' });
+  assert.equal(requests[0].url, target);
+  assert.equal(requests[0].options.body, upload);
+  assert.equal(requests[0].options.headers['Content-Type'], 'multipart/form-data; boundary=wekan-fixture');
+  assert.equal(requests[0].options.headers['Content-Length'], '3');
+  assert.equal(requests[0].options.maxRedirects, 0);
+  await assert.rejects(context.apiImportRequest(target, { method: 'POST', body: 'not bytes', multipartBoundary: 'wekan-fixture' }),
+    /Invalid multipart API request/);
+  assert.equal(requests.length, 1);
   console.log('  ok - the server methods: gated, rate limited, through the SSRF guard');
 
   // The wiring of every service.
@@ -97,10 +118,10 @@ const PARSERS = { planeapi: 'parsePlaneApi', vikunjaapi: 'parseVikunjaApi', kanb
     assert.match(parsers, new RegExp(`  ${key}: ${PARSERS[key]},`), key);
     if (!['openproject', 'asana', 'deck'].includes(key)) assert.match(importJs, new RegExp(`      case '${key}':`), key);
     assert.ok(fs.existsSync(path.join(ROOT, `models/lib/apiImport/${key}.js`)), `${key} client`);
-    const testPrefix = { planeapi: 'plane', mondayapi: 'monday', wrikeapi: 'wrike', teamworkapi: 'teamwork' }[key] || key;
+    const testPrefix = { planeapi: 'plane', mondayapi: 'monday', wrikeapi: 'wrike', teamworkapi: 'teamwork', fizzyapi: 'fizzy', quireapi: 'quire', meistertaskapi: 'meistertask', businessmapapi: 'businessmap', plannerapi: 'planner' }[key] || key;
     const testFile = ['deck', 'kanboard'].includes(key) ? 'apiSyncSources.test.cjs' : testPrefix + 'ApiImport.test.cjs';
     assert.ok(fs.existsSync(path.join(ROOT, 'tests', testFile)), key + ' test');
-    if (['planeapi', 'vikunjaapi', 'teamworkapi', 'todoistapi', 'redmineapi', 'clickupapi', 'linearapi', 'taiga', 'notionapi', 'mondayapi', 'wrikeapi'].includes(key)) {
+    if (['planeapi', 'vikunjaapi', 'teamworkapi', 'todoistapi', 'redmineapi', 'clickupapi', 'linearapi', 'taiga', 'notionapi', 'mondayapi', 'wrikeapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(key)) {
       const { instructionKey } = await import('../models/lib/importSources.js');
       assert.equal(instructionKey(key), 'api-import-desc');
     } else if (!['openproject', 'jira', 'asana', 'deck', 'kanboard'].includes(key)) {

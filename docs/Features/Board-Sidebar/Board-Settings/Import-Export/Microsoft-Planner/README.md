@@ -33,6 +33,70 @@ Each task has its own steps below: importing one board, importing many
 boards at once, exporting one board, exporting all boards at once, and the
 same from a script through the REST API.
 
+### API import and List Sync
+
+Choose **Microsoft Planner (API)** in Import or **Microsoft Planner** in
+List Sync. Enter a delegated Microsoft Graph token for a work or school
+account with `Tasks.Read` and choose a shared basic plan. See the
+[Microsoft Graph plan discovery documentation](https://learn.microsoft.com/graph/api/planneruser-list-plans).
+
+Import keeps buckets as lists and copies task titles, descriptions, start
+and due dates, completion and checklist items. List Sync uses stable
+Planner task IDs and mirrors selected titles, descriptions, dates and
+completion. Missing tasks stay in WeKan. If task details are inaccessible,
+Sync leaves the previously saved description in place. Each run reads
+details for up to 900 tasks and reports any additional unread details.
+
+Select **Labels** to import or mirror Planner categories. Sync keeps local
+labels and preserves earlier synced labels if a category name cannot be
+read. An explicit empty category list clears the labels that Sync owns.
+
+Select **Attachments** and **Description** to append Planner file and
+web references as links in the card description. The links retain their
+source access requirements.
+
+Select **People** in API import to map Planner assignees to WeKan users.
+Select **Members** in List Sync to match them to active board members by
+verified WeKan email. Resolving other users' profiles requires the
+delegated Microsoft Graph `User.ReadBasic.All` permission. If an assigned
+profile or email is unavailable, Sync keeps previous synced members.
+An empty assignment list removes synced members and keeps manual members.
+
+Select **Checklists** in List Sync to mirror checklist titles, order and
+completion by Planner item ID. Sync keeps local edits and retains the
+previous checklist when task details are incomplete. An explicitly empty
+source checklist removes unchanged synced items.
+
+Enable **Write back** with a token that has `Tasks.ReadWrite` to send
+changes to selected titles, plain-text descriptions, start dates, due dates
+and completion back to Planner. WeKan accepts explicit date clears and uses a Graph ETag to guard
+each write. If Planner and WeKan changed the same field, Sync leaves the
+edit for review. Completing a task sends 100 percent and reopening sends
+0 percent.
+
+Planner stores descriptions as plain text. If a local description uses
+Markdown formatting that Planner cannot retain, Sync keeps the edit in
+WeKan and reports it.
+
+Select **Custom Fields** to preserve the Planner task ID, priority,
+progress status and exact completion percentage. With **People** and
+**Dates** selected, import also preserves available creator and completer
+names and the completion time. Planner workbook export uses the source
+task ID and writes priority, progress status and completion metadata.
+
+### Export to a Planner bucket through Graph
+
+In a board, list, swimlane or card Export menu, open **Microsoft Planner
+API**. Enter a delegated Graph token with `Tasks.ReadWrite`, select a basic
+plan and bucket, then export up to 100 active cards. The export creates new
+tasks with their titles and the selected dates, completion and plain-text
+descriptions. Select **Checklists** to copy item titles and completion.
+Planner puts the first 20 items into one checklist in WeKan's checklist and
+item order. The export reports items it skipped. Planner checklist items
+carry titles and completion, so checklist names, item dates and assignees
+stay in WeKan. The export lists confirmed task IDs and stops if Planner
+cannot confirm a creation or a details update. See the [Graph task creation documentation](https://learn.microsoft.com/graph/api/planner-post-tasks).
+
 ### How to import
 
 1. In Planner, open the plan, open the **...** menu next to the plan's name

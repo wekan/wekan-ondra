@@ -16,17 +16,35 @@ function jiraScrumMetadata(fields = {}) {
 
 // Jira statuses are grouped into lists by name by the existing importer.
 // Check the whole file before writes so two categories cannot silently merge.
-function jiraScrumListCategories(issues) {
+function jiraImportListName(issue, portable) {
+  const title = portable && issue?.wekanListName;
+  return typeof title === 'string' && title.trim() ? title : issue?.fields?.status?.name || 'Imported';
+}
+
+function jiraScrumListCategories(issues, portable = false, listCategories) {
   const result = new Map();
+  const mixed = new Set();
   for (const issue of issues) {
     const fields = issue.fields || {};
     const { list } = jiraScrumMetadata(fields);
     if (!list.category) continue;
-    const name = fields.status?.name || 'Imported';
+    const name = jiraImportListName(issue, portable);
+    if (mixed.has(name)) continue;
     if (result.has(name) && result.get(name) !== list.category) {
-      throw new Error('Jira statuses with the same name have conflicting Scrum categories');
+      if (!portable) throw new Error('Jira statuses with the same name have conflicting Scrum categories');
+      // A WeKan list can contain issues from several Jira status categories.
+      result.delete(name);
+      mixed.add(name);
+      continue;
     }
     result.set(name, list.category);
+  }
+  if (portable && Array.isArray(listCategories)) {
+    for (const entry of listCategories) {
+      if (typeof entry?.title !== 'string' || !entry.title.trim()) continue;
+      if (entry.category === null) result.delete(entry.title);
+      else if (jiraCategories.has(entry.category)) result.set(entry.title, entry.category);
+    }
   }
   return result;
 }
@@ -72,4 +90,4 @@ function jiraScrumMetadataExport(card, list, wanted = null, releases = null) {
   };
 }
 
-module.exports = { validJiraStatusCategory, jiraScrumMetadata, jiraScrumListCategories, jiraScrumMetadataExport, jiraFixVersion };
+module.exports = { jiraImportListName, validJiraStatusCategory, jiraScrumMetadata, jiraScrumListCategories, jiraScrumMetadataExport, jiraFixVersion };

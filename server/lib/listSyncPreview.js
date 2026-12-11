@@ -2,19 +2,29 @@ const { RELEASE_CATALOG_INTERNAL_FIELDS } = require('../../models/lib/listSyncPl
 const { OPENPROJECT_LABEL_COLLECTIONS } = require('../../models/lib/openProjectVersions');
 const { MAPPED_FIELDS } = require('../../models/lib/listSyncTimeEstimates');
 const { COMMENT_SYNC_SOURCES, DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, DUE_DATE_SYNC_SOURCES, START_DATE_SYNC_SOURCES } = require('../../models/lib/apiSyncSources');
-const { boardLabelIdsByName, selectedIssueLabelNames, planIssueLabels, planIssueComments } = require('../../models/lib/listSyncIssueDetails');
+const { boardLabelIdsByName, openProjectLabelAliases, selectedIssueLabelNames, planIssueLabels, planIssueComments } = require('../../models/lib/listSyncIssueDetails');
 
-function previewIssueLabels(tasks, type, boardLabels) {
-  const byIssue = new Map(tasks.map(task => [String(task.externalId), selectedIssueLabelNames(task, type)])
-    .filter(([, names]) => names !== undefined));
-  const byName = boardLabelIdsByName(boardLabels);
-  // Give not-yet-created labels distinct IDs for this comparison only.
-  for (const names of byIssue.values()) {
-    for (const name of names) {
-      if (!byName.has(name)) byName.set(name, Symbol());
-    }
+function previewIssueLabels(tasks, type, boardLabels, cards = []) {
+  const tasksByIssue = new Map(tasks.map(task => [String(task.externalId), task]));
+  const byIssue = new Map([...tasksByIssue].map(([id, task]) => [id, selectedIssueLabelNames(task, type)]));
+  const namesById = new Map((boardLabels || []).map(label => [label._id, label.name]));
+  const byCard = new Map();
+  for (const card of cards) {
+    const task = tasksByIssue.get(String(card.syncExternalId));
+    if (!task) continue;
+    const previous = (card.syncLabelIds || []).map(id => namesById.get(id)).filter(Boolean);
+    byCard.set(card._id, selectedIssueLabelNames(task, type, previous));
   }
-  return { byIssue, byName };
+  const byName = boardLabelIdsByName(boardLabels);
+  const requested = [...byIssue.values(), ...byCard.values()].flatMap(names => names || []);
+  const aliases = type === 'openproject' ? openProjectLabelAliases(requested, byName) : new Map();
+  // Give not-yet-created labels distinct IDs for this comparison only.
+  for (const name of requested) {
+    const canonical = aliases.get(name) || name;
+    if (!byName.has(canonical)) byName.set(canonical, Symbol());
+    if (canonical !== name) byName.set(name, byName.get(canonical));
+  }
+  return { byIssue, byCard, byName };
 }
 
 function previewMirroredComments(tasks, cards, comments, sourceType) {
@@ -55,18 +65,20 @@ function syncCoverage(parsed, source) {
     for (const [field, value] of Object.entries(task)) {
       if (field === 'externalId' || field === 'googleTaskOrder' || field === 'plankaLabelState' || !hasValue(value)) continue;
       const parent = field === 'parent_ref' && SUBTASK_SYNC_SOURCES.includes(source.type);
-      const sourceLabels = (field === 'tags' && ['jira', 'notionapi'].includes(source.type)) ||
-        (OPENPROJECT_LABEL_COLLECTIONS.some(collection => collection.field === field) && source.type === 'openproject') ||
+      const sourceLabels = (field === 'tags' && ['jira', 'notionapi', 'redmineapi'].includes(source.type)) ||
+        (field === 'redmineTrackerLabels' && source.type === 'redmineapi') ||
+        (source.type === 'openproject' && (field === 'partialOpenProjectLabels' ||
+          OPENPROJECT_LABEL_COLLECTIONS.some(collection => collection.field === field))) ||
         (field === 'microsoftTodoLabels' && source.type === 'mstodo') ||
         (field === 'plankaLabels' && source.type === 'planka');
       const hierarchy = source.type === 'openproject' && ['openProjectHierarchySelections', 'openProjectChoiceCatalogs', 'openProjectScalarSelections', 'openProjectChoiceFieldTypes'].includes(field);
       const reminder = source.type === 'mstodo' && field === 'date_reminder';
-      const completion = ['notionapi', 'openproject'].includes(source.type) && field === 'due_complete';
+      const completion = ['notionapi', 'openproject', 'redmineapi'].includes(source.type) && field === 'due_complete';
       const part = completion ? 'dueComplete' : reminder ? 'reminderDate' : hierarchy ? 'openProjectHierarchy' : sourceLabels ? 'labels' : parent ? 'subtasks' : DUE_DATE_SYNC_SOURCES.includes(source.type) && field === 'date_due' ? 'dueDate'
         : START_DATE_SYNC_SOURCES.includes(source.type) && field === 'date_started' ? 'startDate' : field;
       const supported = SYNC_FIELDS.includes(part) || parent || sourceLabels || hierarchy ||
         (COMMENT_SYNC_SOURCES.includes(source.type) && field === 'comments') ||
-        (source.type === 'taiga' && field === 'attachments') ||
+        (['taiga', 'openproject'].includes(source.type) && field === 'attachments') ||
         (DEPENDENCY_SYNC_SOURCES.includes(source.type) && field === 'dependencies');
       if (supported && selected.has(part)) continue;
       const reason = supported ? 'excluded' : 'unmapped';
@@ -99,7 +111,7 @@ function prepareSyncWrites(plan, baselines) {
   }
 }
 
-function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntries, issueLabels, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates = [], subtaskUpdates = [], dependencyUpdates = [], taskOrderUpdates = [], voterUpdates = [], historyUpdates = [], attachmentUpdates = [], repositoryDetailUpdates = [], hierarchy, releaseMetadataUpdates = [] }) {
+function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntries, issueLabels, openProjectLabelWrites, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates = [], subtaskUpdates = [], dependencyUpdates = [], taskOrderUpdates = [], voterUpdates = [], jiraCollectionUpdates = [], attachmentUpdates = [], repositoryDetailUpdates = [], hierarchy, releaseMetadataUpdates = [], sprintMetadataUpdates = [], sprintWriteBack = [] }) {
   const summary = { blocked, coverage, items: [], total: 0, truncated: false };
   if (blocked || !plan) return summary;
   const byId = new Map(cards.map(card => [card._id, card]));
@@ -116,10 +128,14 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
   }
   if (issueLabels) {
     for (const card of cards) {
-      const names = issueLabels.byIssue.get(String(card.syncExternalId));
+      const names = issueLabels.byCard.get(card._id);
       if (!names || !planIssueLabels(card, names, issueLabels.byName, true).labelIds) continue;
       updates.set(card._id, [...(updates.get(card._id) || []), 'labels']);
     }
+  }
+  for (const cardId of openProjectLabelWrites || []) {
+    const fields = updates.get(cardId) || [];
+    if (!fields.includes('labels')) updates.set(cardId, [...fields, 'labels']);
   }
   for (const cardId of mirroredComments?.edited || []) {
     updates.set(cardId, [...(updates.get(cardId) || []), 'comments']);
@@ -148,8 +164,8 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
   for (const cardId of attachmentUpdates) {
     updates.set(cardId, [...(updates.get(cardId) || []), 'attachments']);
   }
-  for (const cardId of historyUpdates) {
-    updates.set(cardId, [...(updates.get(cardId) || []), 'jiraHistory']);
+  for (const [cardId, field] of jiraCollectionUpdates) {
+    updates.set(cardId, [...(updates.get(cardId) || []), field]);
   }
   for (const cardId of checklistUpdates) {
     updates.set(cardId, [...(updates.get(cardId) || []), 'checklists']);
@@ -175,11 +191,23 @@ function describeSyncPreview({ plan, cards, coverage, blocked, openProjectEntrie
     const card = byId.get(cardId);
     // A planning change is one item, `scrum`; its revision is bookkeeping.
     append({ action: 'update', externalId: String(card.syncExternalId), title: (card.title || '').slice(0, 500),
-      fields });
+      fields, ...(openProjectLabelWrites?.has(cardId) ? { openProjectLabelWriteBack: true } : {}) });
   }
   for (const cardId of plan.toArchive) {
     const card = byId.get(cardId);
     append({ action: 'archive', externalId: String(card.syncExternalId), title: (card.title || '').slice(0, 500), fields: [] });
+  }
+  for (const { previous, changes } of sprintMetadataUpdates) {
+    const fields = Object.keys(changes);
+    if (fields.length) append({ action: 'update', sprintMetadata: true, title: previous.name,
+      sprintName: changes.name, sprintGoalChanged: fields.includes('goal'), sprintStartChanged: fields.includes('plannedStart'),
+      sprintEndChanged: fields.includes('plannedEnd'), fields });
+  }
+  for (const { record, change: { before, fields: changed } } of sprintWriteBack) {
+    const fields = Object.keys(changed);
+    append({ action: 'update', sprintMetadata: true, jiraSprintWriteBack: true, title: before.name || record.name,
+      sprintName: changed.name, sprintGoalChanged: fields.includes('goal'), sprintStartChanged: fields.includes('plannedStart'),
+      sprintEndChanged: fields.includes('plannedEnd'), fields });
   }
   for (const { name, metadata, rename, notes, dates, state } of releaseMetadataUpdates) {
     const title = (name || '').slice(0, 500);

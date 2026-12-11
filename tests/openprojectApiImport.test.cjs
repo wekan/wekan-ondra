@@ -54,8 +54,10 @@ test('OpenProject API import fills untitled links from their matching resources'
     if (pathname === '/api/v3/projects/7/work_packages') return { total: 1, _embedded: { elements: [
       { id: 1, subject: 'Task', _links: { category: { href }, status: { href: status }, type: { href: type },
         projectPhase: { href: phase }, budget: { href: budget }, projectPhaseDefinition: { href: definition },
-        observedInVersions: [{ href: version }], project: { href: project },
-        author: { href: author }, assignee: { href: assignee } } },
+        observedInVersions: [{ href: version }, { href: '/api/v3/versions/16' }, { href: '/api/v3/versions/17' }], project: { href: project },
+        author: { href: author }, assignee: { href: assignee } },
+      _embedded: { observedInVersions: [{ id: 16, name: 'Embedded release' }],
+        targetVersions: [{ id: 17, name: 'Shared release record' }] } },
     ] } };
     const records = {
       [href]: { _type: 'Category', id: 4, name: 'Operations' },
@@ -83,7 +85,7 @@ test('OpenProject API import fills untitled links from their matching resources'
   assert.equal(task.custom_fields['OpenProject author name'], 'Casey');
   assert.equal(task.requested_by, 'Casey');
   assert.equal(task.owner_username, 'Operations');
-  assert.deepEqual(task.observedVersionLabels, ['observed-in:Previous release']);
+  assert.deepEqual(task.observedVersionLabels, ['observed-in:Previous release', 'observed-in:Embedded release', 'observed-in:Shared release record']);
 });
 
 test('OpenProject discovers projects and versions when only workspace routes are available', async () => {
@@ -417,7 +419,7 @@ test('OpenProject exports and imports typed fields, including a comma in a choic
   const doc = JSON.parse(JSON.stringify(formatters.openproject({ items: [item] })));
   const [task] = parseOpenProject(doc).tasks;
   assert.deepEqual(task.custom_fields, { ...item.customFields, Date: '2026-11-30T10:00:00.000Z' });
-  assert.deepEqual(task.custom_field_types, item.customFieldTypes);
+  assert.deepEqual(task.custom_field_types, { ...item.customFieldTypes, Date: 'DateTime' });
 });
 
 test('OpenProject fetches advertised relations and watchers from the configured instance', async () => {
@@ -492,9 +494,9 @@ test('OpenProject API import resolves shared sprint and version links using the 
     if (pathname.endsWith('/projects/1/versions')) return { total: 1, _embedded: { elements: [
       { id: 8, name: 'Unassigned version', status: 'open' },
     ] } };
-    if (pathname.endsWith('/sprints')) return { total: 2, _embedded: { elements: [
+    if (pathname.endsWith('/projects/1/sprints')) return { total: 2, _embedded: { elements: [
       { id: 9, name: 'Unassigned sprint', _links: { definingWorkspace: { href: '/api/v3/projects/1' } } },
-      { id: 10, name: 'Other project sprint', _links: { definingWorkspace: { href: '/api/v3/projects/2' } } },
+      { id: 10, name: 'Shared unassigned sprint', _links: { definingWorkspace: { href: '/api/v3/projects/2' } } },
     ] } };
     if (pathname.endsWith('/versions/2')) return { id: 2, name: 'Release', status: 'open', endDate: '2026-12-20' };
     if (pathname.endsWith('/sprints/3')) return { id: 3, name: 'Sprint', startDate: '2026-12-01',
@@ -503,7 +505,7 @@ test('OpenProject API import resolves shared sprint and version links using the 
   };
   const result = await client.fetch({ url: 'https://example.test', token: 'fixture' }, '1', request, ['scrum']);
   const { sprints, releases, cards } = parseOpenProject(result).scrumTransfer;
-  assert.deepEqual(sprints.map(sprint => sprint.name), ['Sprint', 'Unassigned sprint']);
+  assert.deepEqual(sprints.map(sprint => sprint.name), ['Sprint', 'Unassigned sprint', 'Shared unassigned sprint']);
   assert.deepEqual(releases.map(release => release.name), ['Release', 'Unassigned version']);
   assert.equal(cards.length, 2);
   assert.ok(cards.every(card => card.scrum.sprintId && card.scrum.releaseId));
@@ -617,7 +619,7 @@ test('OpenProject group and placeholder-user links are recognized as people refe
 test('OpenProject long-text custom fields round-trip as raw Markdown', async () => {
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
   const { formatters } = await import('../models/lib/externalExportFormatters.js');
-  const { planImportedCustomFields } = await import('../models/lib/importedTaskPlan.js');
+  const { planImportedCustomFields, importedCustomFieldValues } = await import('../models/lib/importedTaskPlan.js');
   const raw = '## Review\n\n- First\n- Second';
   const [task] = parseOpenProject({ _embedded: {
     schemas: [{ customField1: { name: 'Notes', type: 'Formattable' }, customField2: { name: 'Summary', type: 'String' } }],
@@ -633,6 +635,16 @@ test('OpenProject long-text custom fields round-trip as raw Markdown', async () 
   assert.deepEqual(output._embedded.elements[0].customField1, { raw });
   assert.equal(output._embedded.elements[0].customField2, 'Plain');
   assert.deepEqual(parseOpenProject(output).tasks[0].custom_fields, { Notes: raw, Summary: 'Plain' });
+  output._embedded.elements[0].customField1 = { raw: '' };
+  const [emptyTask] = parseOpenProject(output).tasks;
+  assert.equal(emptyTask.custom_fields.Notes, '');
+  assert.equal(emptyTask.custom_field_types.Notes, 'openProjectFormattable');
+  const { fields } = planImportedCustomFields([emptyTask]);
+  assert.equal(fields[0].settings.openProjectFormattable, true);
+  assert.deepEqual(importedCustomFieldValues(emptyTask, fields)[0], { name: 'Notes', value: '' });
+  const emptyOutput = formatters.openproject({ items: [{ cardId: 'card', title: 'Task',
+    customFields: emptyTask.custom_fields, customFieldTypes: emptyTask.custom_field_types }] });
+  assert.deepEqual(emptyOutput._embedded.elements[0].customField1, { raw: '' });
 });
 
 test('OpenProject Link fields retain their URL and schema type through JSON', async () => {
@@ -694,7 +706,7 @@ test('OpenProject date-only custom fields export as calendar days alongside time
   const { fields } = planImportedCustomFields([task]);
   assert.deepEqual(fields, [
     { name: 'Day', type: 'date', settings: { openProjectDateOnly: true } },
-    { name: 'Moment', type: 'date' },
+    { name: 'Moment', type: 'date', settings: { openProjectScalarType: 'DateTime' } },
   ]);
   const output = formatters.openproject({ items: [{ cardId: 'card', title: 'Task',
     customFields: Object.fromEntries(importedCustomFieldValues(task, fields).map(({ name, value }) => [name, value.toISOString()])),
@@ -976,6 +988,61 @@ test('OpenProject labels round-trip independently from observed versions', async
   const output = formatters.openproject({ board: { title: 'Board' }, items: [{ cardId: '1', title: 'Task', labels: task.tags }] });
   assert.deepEqual(output._embedded.elements[0]._links.labels, [{ title: 'Urgent' }]);
   assert.deepEqual(output._embedded.elements[0]._links.observedInVersions, [{ title: 'Release' }]);
+  const saved = { id: 2, subject: 'Saved labels', wekanLabels: ['OpenProject label: Old', 'Local'] };
+  const labels = links => parseOpenProject([{ ...saved, _links: { labels: links } }]).tasks[0].tags;
+  assert.deepEqual(labels([{ title: 'New' }]), ['OpenProject label: New', 'Local']);
+  assert.deepEqual(labels([]), ['Local']);
+  assert.deepEqual(labels([{ title: 'New' }, { href: '/api/v3/labels/1' }]),
+    ['OpenProject label: New', ...saved.wekanLabels]);
+});
+
+test('OpenProject JSON resolves untitled observed versions from embedded version records', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const observed = ids => ids.map(id => ({ href: `/api/v3/versions/${id}` }));
+  const [complete, incomplete, cleared] = parseOpenProject({ _embedded: {
+    versions: { elements: [{ id: 8, name: 'Project release' }] },
+    elements: [[7, 8], [7, 9], []].map((ids, index) => ({
+      id: index + 1,
+      subject: 'Task',
+      _links: { observedInVersions: observed(ids) },
+      _embedded: { observedInVersions: [{ id: 7, name: 'Embedded release' }] },
+    })),
+  } }).tasks;
+  assert.deepEqual(complete.observedVersionLabels, ['observed-in:Embedded release', 'observed-in:Project release']);
+  assert.equal(incomplete.observedVersionLabels, undefined);
+  const { selectedIssueLabelNames } = require('../models/lib/listSyncIssueDetails');
+  assert.deepEqual(selectedIssueLabelNames(incomplete, 'openproject'), ['observed-in:Embedded release']);
+  assert.deepEqual(selectedIssueLabelNames(incomplete, 'openproject', ['observed-in:Existing', 'observed-in:Embedded release']),
+    ['observed-in:Embedded release', 'observed-in:Existing']);
+  assert.deepEqual(selectedIssueLabelNames(cleared, 'openproject', ['observed-in:Existing']), []);
+  assert.deepEqual(cleared.observedVersionLabels, []);
+  const output = formatters.openproject({
+    board: { title: 'Board' }, items: [{ cardId: '1', title: 'Task', labels: complete.tags }],
+  });
+  assert.deepEqual(output._embedded.elements[0]._links.observedInVersions,
+    [{ title: 'Embedded release' }, { title: 'Project release' }]);
+});
+
+test('OpenProject scoped JSON and API imports honor the Labels selection independently of releases', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const source = { _embedded: {
+    versions: [{ id: 8, name: 'Target release' }],
+    elements: [{ id: 1, subject: 'Task', _links: {
+      targetVersions: [{ href: '/api/v3/versions/8', title: 'Target release' }],
+      observedInVersions: [{ title: 'Observed release' }],
+    } }],
+  } };
+  for (const document of [source, { scopedApiSource: 'openproject', scopedApiDocument: source }]) {
+    const included = scopedExternalDocument(document, { includeLabels: true });
+    assert.ok(included.labels.some(label => label.name === 'observed-in:Observed release'));
+    assert.ok(included.cards[0].labelIds.length);
+    const excluded = scopedExternalDocument(document, { includeLabels: false });
+    assert.deepEqual(excluded.labels, []);
+    assert.deepEqual(excluded.cards[0].labelIds, []);
+    assert.equal(excluded.scrumTransfer.releases[0].name, 'Target release');
+    assert.deepEqual(excluded.scrumTransfer, included.scrumTransfer);
+  }
 });
 
 test('OpenProject multiple categories round-trip as a separate label collection', async () => {
@@ -1018,6 +1085,13 @@ test('OpenProject priority links round-trip as one priority', async () => {
   assert.deepEqual(output._embedded.elements[0]._links.priority, { title: 'High' });
   assert.equal(output._embedded.elements[1]._links.priority, undefined);
   assert.deepEqual(output._embedded.elements[2]._links.priority, { title: 'Low' });
+  assert.deepEqual(parseOpenProject(output).tasks.map(task => task.tags), [
+    ['priority:High'], ['priority:High', 'priority:Low'], ['priority:Low'],
+  ]);
+  const saved = { id: 4, subject: 'Saved priority', wekanLabels: ['priority:High', 'Local'] };
+  assert.deepEqual(parseOpenProject([{ ...saved, _links: { priority: { href: null } } }]).tasks[0].tags, ['Local']);
+  assert.deepEqual(parseOpenProject([{ ...saved, _links: { priority: { href: '/api/v3/priorities/1' } } }]).tasks[0].tags,
+    saved.wekanLabels);
 });
 
 test('OpenProject project phase title round-trips separately from priority labels', async () => {
@@ -1036,13 +1110,27 @@ test('OpenProject project phase title round-trips separately from priority label
   assert.equal(parse({}).openProjectPhaseLabels, undefined);
   const output = formatters.openproject({ board: { title: 'Board' }, items: [{ cardId: '1', title: 'Task', labels: task.tags, customFields: task.custom_fields }] });
   assert.deepEqual(output._embedded.elements[0]._links.projectPhase, { title: 'Planning' });
+  const exportedFields = parseOpenProject(output).tasks[0].custom_fields;
+  assert.equal(exportedFields['OpenProject source phase path'], '/api/v3/project_phases/9');
+  assert.equal(exportedFields['OpenProject source phase definition path'], '/api/v3/project_phase_definitions/3');
+  const invalidPhase = parse({ projectPhase: { href: 'https://other.invalid/api/v3/project_phases/9', title: 'Other' } });
+  assert.equal(invalidPhase.custom_fields['OpenProject source phase path'], undefined);
+  const { pruneImportDocument } = await import('../models/lib/importParts.js');
+  const labelsOnly = pruneImportDocument(structuredClone(output), ['labels'], 'openproject');
+  assert.equal(parseOpenProject(labelsOnly).tasks[0].custom_fields['OpenProject source phase path'], undefined);
+
   const edited = formatters.openproject({ items: [{ cardId: '1', title: 'Task', labels: task.tags,
     customFields: { ...task.custom_fields, 'OpenProject project phase': 'Delivery' } }] });
   assert.deepEqual(edited._embedded.elements[0]._links.projectPhase, { title: 'Delivery' });
+  assert.deepEqual(parseOpenProject(edited).tasks[0].tags, ['OpenProject phase: Delivery', 'priority:High']);
   const cleared = formatters.openproject({ items: [{ cardId: '1', title: 'Task', labels: task.tags,
     customFields: { ...task.custom_fields, 'OpenProject project phase': null } }] });
   assert.deepEqual(cleared._embedded.elements[0]._links.projectPhase, { href: null });
   assert.deepEqual(parseOpenProject(cleared).tasks[0].openProjectPhaseLabels, []);
+  assert.deepEqual(parseOpenProject(cleared).tasks[0].tags, ['priority:High']);
+  const unresolved = { ...cleared._embedded.elements[0],
+    _links: { projectPhase: { href: '/api/v3/project_phases/9' } } };
+  assert.deepEqual(parseOpenProject([unresolved]).tasks[0].tags, task.tags);
   assert.deepEqual(output._embedded.elements[0]._links.projectPhaseDefinition, { title: 'Discovery' });
   assert.deepEqual(output._embedded.elements[0]._links.priority, { title: 'High' });
 });
@@ -1162,16 +1250,20 @@ test('OpenProject Dates import reads work package completion from the status col
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
   const { planImportedTask } = await import('../models/lib/importedTaskPlan.js');
   const paths = [];
+  let statusError;
+  let statusTitle = 'Closed';
   const statusPath = '/api/v3/statuses/6';
   const request = async address => {
     const path = new URL(address).pathname;
     paths.push(path);
+    if (path === '/api/v3/statuses' && statusError) throw statusError;
+    if (path === statusPath) throw Object.assign(new Error('Status detail is unavailable'), { status: 503 });
     if (path === '/api/v3/projects/7') return { id: 7, name: 'Selected project' };
     if (path === '/api/v3/projects/7/work_packages') return { total: 1, _embedded: { elements: [
-      { id: 1, subject: 'Closed without a due date', _links: { status: { href: statusPath, title: 'Closed' } } },
+      { id: 1, subject: 'Closed without a due date', _links: { status: { href: statusPath, title: statusTitle } } },
     ] } };
     if (path === '/api/v3/statuses') return { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
-      { _type: 'Status', id: 6, isClosed: true, _links: { self: { href: statusPath } } },
+      { _type: 'Status', id: 6, name: 'Verified closed', isClosed: true, _links: { self: { href: statusPath } } },
     ] } };
     if (path === '/api/v3/time_entries') return { total: 0, _embedded: { elements: [] } };
     assert.fail('Unexpected OpenProject read: ' + path);
@@ -1181,11 +1273,30 @@ test('OpenProject Dates import reads work package completion from the status col
   const [task] = parseOpenProject(raw).tasks;
   assert.equal(planImportedTask(task, { source: 'openproject' }).card.dueComplete, true);
   assert.equal(task.date_due, undefined);
+  assert.equal(task.column_name, 'Closed');
   assert.ok(paths.includes('/api/v3/statuses'));
   paths.length = 0;
   const filtered = await fetch(credentials, '7', request, ['titles']);
   assert.equal(parseOpenProject(filtered).tasks[0].due_complete, undefined);
   assert.equal(paths.includes('/api/v3/statuses'), false);
+  for (const status of [403, 408, 429, 503]) {
+    statusError = Object.assign(new Error('Status catalog unavailable'), { status });
+    const [availableTask] = parseOpenProject(await fetch(credentials, '7', request, ['dates'])).tasks;
+    assert.equal(availableTask.title, 'Closed without a due date');
+    assert.equal(availableTask.due_complete, undefined);
+  }
+  statusTitle = undefined;
+  statusError = undefined;
+  const [withoutStatusTitle] = parseOpenProject(await fetch(credentials, '7', request, ['dates'])).tasks;
+  assert.equal(withoutStatusTitle.title, 'Closed without a due date');
+  assert.equal(withoutStatusTitle.due_complete, true);
+  assert.ok(paths.includes(statusPath));
+  assert.equal(withoutStatusTitle.column_name, 'Verified closed');
+  const [titleOnly] = parseOpenProject(await fetch(credentials, '7', request, ['titles'])).tasks;
+  assert.equal(titleOnly.column_name, 'Verified closed');
+  assert.equal(titleOnly.due_complete, undefined);
+  statusError = Object.assign(new Error('Unauthorized'), { status: 401 });
+  await assert.rejects(() => fetch(credentials, '7', request, ['dates']), /Unauthorized/);
 });
 
 test('OpenProject exposes list and version selections and clear values for Custom Fields Sync', async () => {
@@ -1224,14 +1335,14 @@ test('OpenProject scalar Sync data distinguishes typed values, explicit clears a
     { id: 2, customField1: 1.5, customField2: null, customField3: '2028-02-30', customField4: { html: '<b>Other</b>' }, customField5: 'https://user:password@example.test' },
   ] } });
   assert.deepEqual({ ...result.tasks[0].openProjectScalarSelections }, {
-    Count: { type: 'Integer', localType: 'number', value: 0 },
-    Approved: { type: 'Boolean', localType: 'checkbox', value: false },
-    'Review day': { type: 'Date', localType: 'date', value: '2028-02-29' },
-    Notes: { type: 'Formattable', localType: 'text', value: '**Notes**' },
-    Link: { type: 'Link', localType: 'text', value: 'https://example.test' },
+    Count: { key: 'customField1', type: 'Integer', localType: 'number', value: 0 },
+    Approved: { key: 'customField2', type: 'Boolean', localType: 'checkbox', value: false },
+    'Review day': { key: 'customField3', type: 'Date', localType: 'date', value: '2028-02-29' },
+    Notes: { key: 'customField4', type: 'Formattable', localType: 'text', value: '**Notes**' },
+    Link: { key: 'customField5', type: 'Link', localType: 'text', value: 'https://example.test' },
   });
   assert.deepEqual({ ...result.tasks[1].openProjectScalarSelections }, {
-    Approved: { type: 'Boolean', localType: 'checkbox', value: null },
+    Approved: { key: 'customField2', type: 'Boolean', localType: 'checkbox', value: null },
   });
   assert.deepEqual([...result.openProjectScalarFieldKeys.get(1)], ['customField2']);
 });
@@ -1544,4 +1655,325 @@ test('OpenProject revisions fetch only matching source paths and round-trip as p
     [{ ...withEmbedded, _links: {} }], ['revisionRecords'], { requireComplete: true },
   );
   assert.equal(parseOpenProject([unlinked]).tasks[0].custom_fields?.[field], undefined);
+});
+
+test('OpenProject reads full target planning details when only an observed version summary is embedded', async () => {
+  const { readOpenProjectPlanning } = await import('../models/lib/apiImport/openproject.js');
+  const href = '/api/v3/versions/8';
+  const summary = { id: 8, name: 'Release' };
+  const full = { ...summary, status: 'locked', startDate: '2028-03-01', endDate: '2028-03-15' };
+  const workPackages = [{
+    _links: { targetVersions: [{ href }] },
+    _embedded: { observedInVersions: [summary] },
+  }];
+  assert.deepEqual(await readOpenProjectPlanning(() => assert.fail('Unexpected lookup'), workPackages, 'version',
+    { onlyUntitled: true }), [summary]);
+  assert.deepEqual(await readOpenProjectPlanning(async path => {
+    assert.equal(path, href);
+    return full;
+  }, workPackages, 'version'), [full]);
+  assert.deepEqual(await readOpenProjectPlanning(async () => {
+    throw Object.assign(new Error('Forbidden'), { status: 403 });
+  }, workPackages, 'version'), [summary]);
+});
+
+test('OpenProject typed choice imports reject a different resource or cardinality', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const schemas = [{ customField1: { name: 'Release choice', type: 'Version' } }];
+  const option = { href: '/api/v3/custom_options/2', title: 'Unrelated option' };
+  const version = { href: '/api/v3/versions/3', title: 'Milestone 3' };
+  const elements = [option, [version], version, { href: null }, []].map((link, index) => ({
+    id: index + 1, subject: 'Work package ' + index, _links: { customField1: link },
+  }));
+  const { tasks, unsupported } = parseOpenProject({ _embedded: { schemas, elements } });
+  assert.deepEqual(tasks.map(task => task.custom_fields), [
+    {}, {}, { 'Release choice': 'Milestone 3' }, { 'Release choice': '' }, {},
+  ]);
+  assert.deepEqual(unsupported.map(row => row.path), [
+    '/_embedded/elements/0/_links/customField1', '/_embedded/elements/1/_links/customField1',
+    '/_embedded/elements/4/_links/customField1',
+  ]);
+});
+
+test('OpenProject reads advertised file link records for import and Sync', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const path = '/api/v3/work_packages/16/file_links';
+  const workPackage = { id: 16, _links: { fileLinks: { href: path } } };
+  const rows = [1, 2].map(id => ({ id, _type: 'FileLink', originData: { id, name: 'Report ' + id } }));
+  const offsets = [];
+  const get = async address => {
+    const url = new URL(address, 'https://tracker.example');
+    assert.equal(url.pathname, path);
+    const offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    return { total: 2, count: 1, _embedded: { elements: [rows[offset - 1]] } };
+  };
+  const [detail] = await readOpenProjectWorkPackageDetails(get, [workPackage], ['fileLinkRecords'], { requireComplete: true });
+  assert.deepEqual(detail._embedded.fileLinks, rows);
+  assert.deepEqual(offsets, [1, 2]);
+  for (const [containerId, accepted] of [[16, true], [17, false]]) {
+    const linked = { ...rows[0], _links: { container: { href: '/api/v3/work_package/' + containerId } } };
+    const [result] = await readOpenProjectWorkPackageDetails(async () => ({
+      total: 1, count: 1, _embedded: { elements: [linked] },
+    }), [workPackage], ['fileLinkRecords'], { requireComplete: true });
+    assert.deepEqual(result._embedded.fileLinks, accepted ? [linked] : undefined);
+    assert.equal(result._embedded.fileLinksUnavailable, accepted ? undefined : true);
+  }
+  const [unavailable] = await readOpenProjectWorkPackageDetails(async () => {
+    throw Object.assign(new Error('Forbidden'), { status: 403 });
+  }, [{ ...workPackage, _embedded: { fileLinks: rows } }], ['fileLinkRecords'], { requireComplete: true });
+  assert.equal(unavailable._embedded.fileLinks, undefined);
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const parsed = parseOpenProject([unavailable]);
+  assert.match(parsed.warnings[0].reason, /did not provide the file link collection/);
+  assert.equal(parsed.tasks[0].custom_fields['OpenProject source file link records'], undefined);
+});
+
+test('OpenProject reads advertised repository issue pages and preserves permission failures', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const path = '/api/v3/work_packages/16/repository_issues';
+  const workPackage = { id: 16, subject: 'Issue links', _links: { repositoryIssues: { href: '/tracker' + path } } };
+  const rows = [1, 2].map(id => ({ _type: 'RepositoryIssue', id, displayId: String(id + 10), title: 'Linked issue ' + id }));
+  const offsets = [];
+  const get = async address => {
+    const url = new URL(address, 'https://tracker.example');
+    assert.equal(url.pathname, path);
+    const offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    return { total: 2, count: 1, _embedded: { elements: [rows[offset - 1]] } };
+  };
+  const options = { requireComplete: true, servicePath: '/tracker' };
+  const [detail] = await readOpenProjectWorkPackageDetails(get, [workPackage], ['repositoryIssueRecords'], options);
+  assert.deepEqual(offsets, [1, 2]);
+  assert.deepEqual(detail._embedded.repositoryIssues, rows);
+  const [unavailable] = await readOpenProjectWorkPackageDetails(async () => {
+    throw Object.assign(new Error('Forbidden'), { status: 403 });
+  }, [detail], ['repositoryIssueRecords'], options);
+  assert.equal(unavailable._embedded.repositoryIssues, undefined);
+  const parsed = parseOpenProject([unavailable]);
+  assert.match(parsed.warnings[0].reason, /did not provide the repository collection/);
+  const [foreign] = await readOpenProjectWorkPackageDetails(() => assert.fail('followed an unrelated path'), [{
+    ...detail, _links: { repositoryIssues: { href: 'https://other.invalid' + path } },
+  }], ['repositoryIssueRecords'], options);
+  assert.equal(foreign._embedded.repositoryIssues, undefined);
+});
+
+test('OpenProject repository merge requests, branches and commits round-trip independently', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const fixtures = [
+    { key: 'repositoryMergeRequests', resource: 'repository_merge_requests', name: 'merge requests',
+      row: { _type: 'RepositoryMergeRequest', id: 21, displayId: '51', title: 'Update tests',
+        description: { format: 'markdown', raw: 'Test notes' },
+        _links: { pipelines: { href: '/api/v3/repository_merge_requests/21/repository_pipelines' } } } },
+    { key: 'repositoryBranches', resource: 'repository_branches', name: 'branches',
+      row: { _type: 'RepositoryBranch', id: 21, name: 'update/tests',
+        _links: { workPackage: { href: '/api/v3/work_packages/16' } } } },
+    { key: 'repositoryCommits', resource: 'repository_commits', name: 'commits',
+      row: { _type: 'RepositoryCommit', id: 21, sha: '1234567890abcdef1234567890abcdef12345678', authorName: 'Example Author',
+        authoredAt: '2026-10-01T12:00:00Z', message: { format: 'plain', raw: 'Update tests' } } },
+  ].map(item => ({ ...item, path: '/api/v3/work_packages/16/' + item.resource }));
+  const workspace = { id: 16, subject: 'Issue links', _links: Object.fromEntries(fixtures.map(({ key, path }) => [key, { href: path }])) };
+  const get = async address => {
+    const path = new URL(address, 'https://tracker.example').pathname;
+    if (path === '/api/v3/repository_merge_requests/21/repository_pipelines') {
+      return { total: 0, count: 0, _embedded: { elements: [] } };
+    }
+    const fixture = fixtures.find(item => item.path === path);
+    assert.ok(fixture, path);
+    return { total: 1, count: 1, _embedded: { elements: [fixture.row] } };
+  };
+  const [detail] = await readOpenProjectWorkPackageDetails(get, [workspace], ['custom-fields']);
+  const customFields = parseOpenProject([detail]).tasks[0].custom_fields;
+  const exported = formatters.openproject({ items: [{ cardId: 'card', title: workspace.subject, customFields }] });
+  for (const { key, name, row } of fixtures) {
+    const field = 'OpenProject source repository ' + name;
+    assert.deepEqual(JSON.parse(customFields[field]), [row]);
+    assert.deepEqual(exported._embedded.elements[0]._embedded[key], [row]);
+    assert.equal(parseOpenProject(exported).tasks[0].custom_fields[field], customFields[field]);
+  }
+  const [wrongBranch] = await readOpenProjectWorkPackageDetails(async () => ({
+    total: 1, count: 1, _embedded: { elements: [{ ...fixtures[1].row,
+      _links: { workPackage: { href: '/api/v3/work_packages/17' } } }] },
+  }), [workspace], ['repositoryBranchRecords'], { requireComplete: true });
+  assert.equal(wrongBranch._embedded.repositoryBranches, undefined);
+  assert.equal(wrongBranch._embedded.repositoryBranchesUnavailable, true);
+});
+
+test('OpenProject imports and exports pipeline records from complete merge request collections', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const mergeRequests = '/api/v3/work_packages/16/repository_merge_requests';
+  const pipelinePath = id => `/api/v3/repository_merge_requests/${id}/repository_pipelines`;
+  const source = { id: 16, subject: 'Deploy', _links: { repositoryMergeRequests: { href: mergeRequests } } };
+  const id = 21;
+  const pipeline = { _type: 'RepositoryPipeline', id: 31, status: 'success',
+    startedAt: '2026-10-01T12:00:00Z', completedAt: '2026-10-01T12:10:00Z',
+    webUrl: 'https://tracker.example/pipeline', detailsUrl: 'https://tracker.example/jobs',
+    _links: { mergeRequest: { href: '/api/v3/repository_merge_requests/21' } } };
+  const collection = (rows, total = rows.length) => ({ total, count: rows.length, _embedded: { elements: rows } });
+  const mergeRequest = value => ({ _type: 'RepositoryMergeRequest', id: value, title: 'Deploy', displayId: String(value),
+    _links: { pipelines: { href: pipelinePath(value) } } });
+  const paths = [];
+  let mode = '';
+  const get = async address => {
+    const url = new URL(address, 'https://tracker.example');
+    paths.push(url.pathname);
+    if (url.pathname === mergeRequests) {
+      if (mode === 'empty') return collection([]);
+      const second = mergeRequest(id + 1);
+      if (mode === 'foreign') second._links.pipelines.href = pipelinePath(id + 2);
+      return collection([mergeRequest(id), second]);
+    }
+    if (url.pathname === pipelinePath(id)) {
+      const firstPage = url.searchParams.get('offset') === '1';
+      return collection([firstPage ? pipeline : { ...pipeline, id: 32, status: 'running' }], 2);
+    }
+    assert.equal(url.pathname, pipelinePath(id + 1));
+    if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+    return collection([]);
+  };
+  const read = async () => (await readOpenProjectWorkPackageDetails(get, [source], ['repositoryPipelineRecords'], { requireComplete: true }))[0];
+  const loaded = await read();
+  assert.deepEqual(paths, [mergeRequests, pipelinePath(id), pipelinePath(id), pipelinePath(id + 1)]);
+  assert.deepEqual(loaded._embedded.repositoryPipelines, [pipeline, { ...pipeline, id: 32, status: 'running' }]);
+  const field = 'OpenProject source repository pipelines';
+  const customFields = parseOpenProject([loaded]).tasks[0].custom_fields;
+  const exported = formatters.openproject({ items: [{ cardId: 'card', title: source.subject, customFields }] });
+  assert.deepEqual(exported._embedded.elements[0]._embedded.repositoryPipelines, loaded._embedded.repositoryPipelines);
+  assert.equal(parseOpenProject(exported).tasks[0].custom_fields[field], customFields[field]);
+  for (mode of ['foreign', 'denied']) {
+    const incomplete = await read();
+    assert.equal(incomplete._embedded.repositoryPipelines, undefined);
+    assert.equal(incomplete._embedded.repositoryPipelinesUnavailable, true);
+    assert.equal(parseOpenProject([incomplete]).tasks[0].custom_fields[field], undefined);
+  }
+  mode = 'empty';
+  assert.deepEqual((await read())._embedded.repositoryPipelines, []);
+});
+
+test('OpenProject attachment Sync requires complete and correctly scoped attachment metadata', async () => {
+  const { openProjectSyncAttachmentSnapshot, readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const file = {
+    _type: 'Attachment', id: 12, fileName: 'Report.txt', fileSize: 10, status: 'uploaded',
+    _links: { container: { href: '/api/v3/work_packages/9' }, downloadLocation: { href: 'https://other.invalid/private' } },
+  };
+  const expected = [{
+    name: 'Report.txt', size: 10, path: '/api/v3/attachments/12/content', revision: '["Report.txt",10,""]',
+  }];
+  assert.deepEqual(openProjectSyncAttachmentSnapshot([file], 9), expected);
+  for (const [prefix, result] of [['/openproject', expected], ['/other', undefined]]) {
+    const [row] = await readOpenProjectWorkPackageDetails(async () => ({ total: 1, _embedded: { elements: [{
+      ...file, _links: { container: { href: prefix + '/api/v3/work_packages/9' } },
+    }] } }), [{ id: 9 }], ['attachments'], { requireComplete: true, servicePath: '/openproject' });
+    assert.deepEqual(openProjectSyncAttachmentSnapshot(row._embedded.attachments, 9), result);
+  }
+  const parse = attachments => parseOpenProject([{ id: 9, subject: 'Package', _embedded: { attachments } }],
+    undefined, { forSync: true }).tasks[0].attachments;
+  assert.deepEqual(parse([file]), expected);
+  const hash = 'a'.repeat(32);
+  assert.deepEqual(parse([{ ...file, digest: { algorithm: 'MD5', hash: hash.toUpperCase() } }])[0].checksum,
+    { algorithm: 'md5', hash });
+  assert.equal(parse([{ ...file, digest: { algorithm: 'md5', hash: 'bad' } }]), undefined);
+  assert.deepEqual(parse([]), []);
+  for (const rows of [undefined, [file, file], [{ ...file, status: 'prepared' }],
+    [{ ...file, _links: { container: { href: '/api/v3/work_packages/91' } } }]]) {
+    assert.equal(parse(rows), undefined);
+  }
+});
+
+test('OpenProject shared sprint listings do not fall back after a partial response', async () => {
+  const { readOpenProjectAssignableSprints } = await import('../models/lib/apiImport/openproject.js');
+  const called = [];
+  await assert.rejects(readOpenProjectAssignableSprints(async path => {
+    const url = new URL(path, 'https://projects.example.test');
+    called.push(url.pathname);
+    if (url.searchParams.get('offset') === '1') return { total: 2, _embedded: { elements: [{ id: 1 }] } };
+    throw Object.assign(new Error('Unavailable'), { status: 404 });
+  }, '7'), { status: 404 });
+  assert.deepEqual(called, ['/api/v3/projects/7/sprints', '/api/v3/projects/7/sprints']);
+});
+
+test('OpenProject resolves untitled custom versions, including versions outside the choice catalog', async () => {
+  const { readOpenProjectHierarchyMetadata } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const ref = id => ({ href: `/api/v3/versions/${id}` });
+  const version = (id, name) => ({ _type: 'Version', id, name, _links: { self: ref(id) } });
+  const catalog = '/api/v3/workspaces/5/versions';
+  const schema = {
+    customField1: { name: 'Release', type: 'Version' },
+    customField2: { name: 'Related releases', type: '[]Version', _links: { allowedValues: { href: catalog } } },
+    customField3: { name: 'Invalid shape', type: 'Version' },
+  };
+  const makePackage = id => ({ id, subject: 'Task', _embedded: { schema }, _links: {
+    customField1: ref(7),
+    customField2: [ref(6), ref(7), ref(8), ref(9), { href: 'https://other.example/api/v3/versions/10' }],
+    customField3: [ref(11)],
+  } });
+  const elements = [makePackage(1), makePackage(2)];
+  const calls = [];
+  const metadata = await readOpenProjectHierarchyMetadata(async path => {
+    calls.push(path);
+    if (path === catalog) return { _type: 'Collection', total: 1, _embedded: { elements: [version(6, 'Current')] } };
+    if (path === ref(7).href) return version(7, 'Archived');
+    if (path === ref(8).href) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    if (path === ref(9).href) return version(10, 'Wrong version');
+    assert.fail(path);
+  }, '5', elements);
+  assert.deepEqual(calls, [catalog, ref(7).href, ref(8).href, ref(9).href]);
+  assert.equal(metadata.customFieldCatalogsUnavailable, 2);
+  const document = { ...metadata, _embedded: { ...metadata._embedded, elements } };
+  const [task] = parseOpenProject(document).tasks;
+  assert.deepEqual(task.custom_fields, { Release: 'Archived', 'Related releases': ['Current', 'Archived'] });
+  const [synced] = parseOpenProject(document, ['custom-fields'], { forSync: true }).tasks;
+  assert.deepEqual(synced.openProjectHierarchySelections.Release, [ref(7).href]);
+  const output = formatters.openproject({ items: [{
+    cardId: 'card', title: 'Task', customFields: task.custom_fields,
+    customFieldChoiceLinks: task.custom_field_choice_links,
+    customFieldTypes: task.custom_field_types,
+  }] });
+  assert.equal(parseOpenProject(output).tasks[0].custom_fields.Release, 'Archived');
+});
+
+test('OpenProject resolves untitled custom principal choices without copying account details', async () => {
+  const { readOpenProjectHierarchyMetadata } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const user = { href: '/api/v3/users/7' };
+  const group = { href: '/api/v3/groups/8' };
+  const placeholder = { href: '/api/v3/placeholder_users/9' };
+  const denied = { href: '/api/v3/users/10' };
+  const schema = {
+    customField1: { name: 'Reviewer', type: 'User' },
+    customField2: { name: 'Review team', type: '[]User' },
+  };
+  const elements = [{ id: 1, subject: 'Task', _embedded: { schema }, _links: {
+    customField1: user,
+    customField2: [user, group, placeholder, denied, { href: 'https://other.example/api/v3/users/11' }],
+  } }];
+  const rows = new Map([
+    [user.href, { _type: 'User', id: 7, name: 'Sam', email: 'private@example.test', _links: { self: user } }],
+    [group.href, { _type: 'Group', id: 8, name: 'Design', _links: { self: group } }],
+    [placeholder.href, { _type: 'PlaceholderUser', id: 9, name: 'Unfilled seat', _links: { self: placeholder } }],
+  ]);
+  const calls = [];
+  const metadata = await readOpenProjectHierarchyMetadata(async path => {
+    calls.push(path);
+    if (path === denied.href) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    assert.ok(rows.has(path), path);
+    return rows.get(path);
+  }, '5', elements);
+  assert.deepEqual(calls, [user.href, group.href, placeholder.href, denied.href]);
+  assert.equal(metadata.customFieldCatalogsUnavailable, 1);
+  assert.doesNotMatch(JSON.stringify(metadata), /private@example\.test/);
+  const document = { ...metadata, _embedded: { ...metadata._embedded, elements } };
+  const [task] = parseOpenProject(document).tasks;
+  assert.deepEqual(task.custom_fields, { Reviewer: 'Sam', 'Review team': ['Sam', 'Design', 'Unfilled seat'] });
+  const [synced] = parseOpenProject(document, ['custom-fields'], { forSync: true }).tasks;
+  assert.deepEqual(synced.openProjectHierarchySelections.Reviewer, [user.href]);
+  assert.equal(synced.openProjectHierarchySelections['Review team'], undefined);
 });

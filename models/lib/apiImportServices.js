@@ -45,6 +45,12 @@ const API_IMPORT_SERVICES = [
     { name: 'username', label: 'api-import-username', required: true },
     { name: 'password', label: 'api-import-password', secret: true, required: true },
   ] },
+  { key: 'plannerapi', name: 'Microsoft Planner',
+    directExport: { listMethod: 'apiExportListPlanner', writeMethod: 'apiExportPlanner', buckets: true,
+      fields: ['description', 'dates', 'checklists'] },
+    fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
   { key: 'mstodo', name: 'Microsoft To Do', fields: [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
@@ -68,6 +74,20 @@ const API_IMPORT_SERVICES = [
   { key: 'googletasks', name: 'Google Tasks', fields: [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
+  { key: 'meistertaskapi', name: 'MeisterTask', fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'businessmapapi', name: 'Businessmap', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'fizzyapi', name: 'Fizzy', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'quireapi', name: 'Quire', fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
   { key: 'googlekeep', name: 'Google Keep', fields: [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
@@ -80,7 +100,8 @@ const API_IMPORT_SERVICES = [
       writeMethod: 'apiExportOpenProject',
       createVersions: true,
       preserveVersionSharing: true,
-      fields: ['description', 'dates', 'labels', 'people', 'comments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
+      timeEntryActivity: true,
+      fields: ['description', 'dates', 'labels', 'people', 'comments', 'attachments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
     },
     fields: [
     { name: 'url', label: 'api-import-url', required: true },
@@ -113,7 +134,7 @@ const API_IMPORT_SERVICES = [
       updateProjectCategory: true,
       issueTypes: true,
       createVersions: true,
-      fields: ['description', 'dates', 'labels', 'people', 'comments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
+      fields: ['description', 'dates', 'labels', 'people', 'comments', 'attachments', 'custom-fields', 'subtasks', 'dependencies', 'scrum'],
     },
     fields: [
     { name: 'url', label: 'api-import-url', required: true },

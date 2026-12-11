@@ -1,3 +1,6 @@
+import { fetchForSync as fetchBasecamp, writeCardFields as writeBasecampCardFields, writeTodoCompletion as writeBasecampTodoCompletion } from '/models/lib/apiImport/basecamp';
+import { parseBasecampApi } from '/models/lib/basecampApiFormat';
+import { planOpenProjectCustomEdits, sameOpenProjectCustomDefinitions } from '/server/lib/openProjectHierarchyChoices';
 import { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_PEOPLE_FIELDS, validJiraResolution } from '/models/lib/jiraSyncTextFields';
 import { fieldReadContext } from '/server/lib/adminFieldReadContext';
 // #2698: List Sync writes what members changed in WeKan back to GitLab
@@ -21,6 +24,10 @@ import { parseMicrosoftTodoApi, mstodoLinkedResources, mstodoDate, mstodoReminde
 import { planMicrosoftTodoLabelPatch } from '/models/lib/mstodoLabelWriteBack';
 import { fetch as fetchTeamworkProject, updateTask as updateTeamworkTask, teamworkWriteEstimateMinutes } from '/models/lib/apiImport/teamworkapi';
 import { parseTeamworkApi } from '/models/lib/teamworkApiFormat';
+import { fetchForSync as fetchPlannerProject, updatePlannerTask, updatePlannerDescription } from '/models/lib/apiImport/plannerapi';
+import { parsePlannerApi, plannerPlainDescription } from '/models/lib/plannerApiFormat';
+import { fetch as fetchMeisterTaskProject, updateTask as updateMeisterTask } from '/models/lib/apiImport/meistertaskapi';
+import { parseMeisterTaskApi } from '/models/lib/meisterTaskApiFormat';
 import { fetchForSync as fetchVikunjaProject, updateTask as updateVikunjaTask, vikunjaCanWriteCompletion } from '/models/lib/apiImport/vikunjaapi';
 import { parseVikunjaApi, vikunjaHtmlToText } from '/models/lib/vikunjaFormat';
 import { fetch as fetchKanboardProject, updateTask as updateKanboardTask } from '/models/lib/apiImport/kanboard';
@@ -41,10 +48,11 @@ import { planningUnavailable } from '/server/lib/listSyncPlanning';
 import Boards from '/models/boards';
 import CardComments from '/models/cardComments';
 import TimeEntries from '/models/timeEntries';
-import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, transitionJiraIssue, moveJiraIssueSprint, updateSyncCatalogVersion, updateJiraIssueLabels, updateJiraIssuePriority, updateJiraIssueOptions, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
+import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, transitionJiraIssue, moveJiraIssueSprint, updateJiraCatalogSprint, updateSyncCatalogVersion, updateJiraIssueLabels, updateJiraIssuePriority, updateJiraIssueOptions, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
 
 const { createHash, randomUUID } = require('node:crypto');
 const { todoistDiscussionId } = require('/models/lib/apiSyncSources');
+const { planOpenProjectLabelWriteBack, planOpenProjectObservedVersionWriteBack, planOpenProjectCategoryLabelWriteBack, planOpenProjectSingleLabelWriteBack } = require('/models/lib/openProjectVersions');
 const { planOpenProjectReleaseWriteBack, planOpenProjectSprintWriteBack, planJiraReleaseWriteBack, planJiraSprintWriteBack, planGitlabWriteBack, gitlabRequest, planTodoistTextWriteBack, planTaskTextWriteBack, MAX_WRITES_PER_RUN } = require('/models/lib/listSyncWriteBack');
 const { parseGitlab, parseOpenProject, parseJira, parseKanboard, kanboardTaskLinkFooter } = require('/models/lib/externalParsers');
 const { openProjectTimeEntryBaseline } = require('/models/lib/openProjectTimeEntryWriteBack');
@@ -510,6 +518,114 @@ export async function writeBackToMicrosoftToDo({ list, source, sourceKey, creden
   }
 }
 
+export async function writeBackToPlanner({ list, source, sourceKey, credential, assertCurrent, cardScope, request = apiImportRequest }) {
+  if (source.type !== 'plannerapi' || !source.writeBack || !source.writeBackSince) return;
+  if (isSandstormServer()) throw new Error('Microsoft Planner List Sync is not available in Sandstorm.');
+  const fields = (source.fields || ['title']).filter(field => ['title', 'description', 'dueComplete', 'startDate', 'dueDate'].includes(field));
+  if (!fields.length) return;
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const raw = await fetchPlannerProject(sign, source.projectKey, request, fields);
+  const remote = new Map(raw.tasks.map(task => [task.id, task]));
+  const iso = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString() : value;
+  const normalize = values => ({ ...values,
+    ...(typeof values?.startDate === 'string' ? { startDate: iso(values.startDate) } : {}),
+    ...(typeof values?.dueDate === 'string' ? { dueDate: iso(values.dueDate) } : {}),
+  });
+  const tasks = parsePlannerApi(raw, fields).tasks.map(normalize);
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey, deletedAt: null, ...cardScope };
+  const tracked = ['syncExternalId', 'title', 'description', 'startAt', 'dueAt', 'dueComplete', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...remote.keys()] } }, {
+    transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])),
+  }).fetchAsync();
+  const snapshots = new Map(cards.map(card => [card._id, card]));
+  const datedCards = cards.map(card => ({ ...card, syncLastSource: normalize(card.syncLastSource),
+    startDate: card.startAt instanceof Date ? card.startAt.toISOString() : '',
+    dueDate: card.dueAt instanceof Date ? card.dueAt.toISOString() : '' }));
+  let skippedDescriptions = 0;
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields })) {
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(snapshots.get(card._id), tracked) };
+    const stillCurrent = async () => {
+      await assertCurrent();
+      return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
+    };
+    const { description, ...taskChanges } = body;
+    const task = remote.get(card.syncExternalId);
+    if (Object.keys(taskChanges).length) await updatePlannerTask(sign, source.projectKey, task, request, taskChanges, stillCurrent);
+    if (description === undefined) continue;
+    const text = plannerPlainDescription(description);
+    if (text === undefined) skippedDescriptions++;
+    else await updatePlannerDescription(sign, source.projectKey, task, request, text, stillCurrent);
+  }
+  if (skippedDescriptions) throw new Error('Planner skipped ' + skippedDescriptions + ' description edit(s) that require Markdown formatting.');
+}
+
+export async function writeBackToBasecamp({ list, source, sourceKey, credential, assertCurrent, cardScope, request = apiImportRequest }) {
+  if (source.type !== 'basecamp' || !source.writeBack || !source.writeBackSince) return;
+  const fields = (source.fields || ['title', 'description']).filter(field => ['title', 'dueDate', 'dueComplete'].includes(field));
+  if (!fields.length) return;
+  if (isSandstormServer()) throw new Error('Basecamp List Sync is not available in Sandstorm.');
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const raw = await fetchBasecamp(sign, source.projectKey, request, fields);
+  const tasks = parseBasecampApi(raw).tasks.filter(task => task.externalId).map(task => {
+    const { externalId, basecampTodo, title, dueDate, dueComplete } = task;
+    return basecampTodo ? { externalId, basecampTodo, dueComplete } : { externalId, title, dueDate };
+  });
+  const byId = new Map(tasks.map(task => [task.externalId, task]));
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
+    deletedAt: null, ...cardScope };
+  const tracked = ['syncExternalId', 'title', 'dueAt', 'dueComplete', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: tasks.map(task => task.externalId) } }, {
+    transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])),
+  }).fetchAsync();
+  const snapshots = new Map(cards.map(card => [card._id, card]));
+  const datedCards = cards.map(card => ({ ...card, dueDate: card.dueAt instanceof Date ? card.dueAt.toISOString().slice(0, 10) : '' }));
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields })) {
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(snapshots.get(card._id), tracked) };
+    const stillCurrent = async () => {
+      await assertCurrent();
+      return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
+    };
+    if (byId.get(card.syncExternalId)?.basecampTodo) {
+      await writeBasecampTodoCompletion(sign, source.projectKey, card.syncExternalId,
+        card.syncLastSource.dueComplete, body.dueComplete, request, stillCurrent);
+    } else {
+      await writeBasecampCardFields(sign, source.projectKey, card.syncExternalId,
+        card.syncLastSource, body, request, stillCurrent);
+    }
+  }
+}
+
+export async function writeBackToMeisterTask({ list, source, sourceKey, credential, assertCurrent, cardScope, request = apiImportRequest }) {
+  if (source.type !== 'meistertaskapi' || !source.writeBack || !source.writeBackSince) return;
+  if (isSandstormServer()) throw new Error('MeisterTask List Sync is not available in Sandstorm.');
+  const fields = (source.fields || ['title', 'description']).filter(field => ['title', 'description', 'dueDate', 'dueComplete'].includes(field));
+  if (!fields.length) return;
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const raw = await fetchMeisterTaskProject(sign, source.projectKey, request, fields);
+  const tasks = parseMeisterTaskApi(raw).tasks;
+  const remote = new Map(raw.tasks.map(task => [String(task.id), task]));
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey, deletedAt: null, ...cardScope };
+  const tracked = ['syncExternalId', 'title', 'description', 'dueAt', 'dueComplete', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...remote.keys()] } },
+    { transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])) }).fetchAsync();
+  const datedCards = cards.map(card => ({ ...card, dueDate: card.dueAt instanceof Date ? card.dueAt.toISOString() : '' }));
+  let skippedClears = 0;
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields })) {
+    if (body.dueDate === '') {
+      skippedClears += 1;
+      delete body.dueDate;
+    }
+    if (!Object.keys(body).length) continue;
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(card, tracked) };
+    await updateMeisterTask(sign, source.projectKey, remote.get(card.syncExternalId), request, body, async () => {
+      await assertCurrent();
+      return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
+    });
+  }
+  if (skippedClears) throw new Error('MeisterTask skipped ' + skippedClears + ' due date clear(s).');
+}
+
 export async function writeBackToTeamwork({ list, source, sourceKey, credential, assertCurrent, estimateMapping, cardScope, request = apiImportRequest }) {
   if (source.type !== 'teamworkapi' || !source.writeBack || !source.writeBackSince) return;
   if (isSandstormServer()) throw new Error('Teamwork List Sync is not available in Sandstorm.');
@@ -799,51 +915,63 @@ async function removeOpenProjectTimeEntries({ scope, cards, targets, assertCurre
   }
 }
 
-async function writeCatalogReleaseFields({ list, source, credential, raw, catalogActor, assertCurrent, warn }) {
+async function writeCatalogPlanningFields({ kind, list, source, credential, raw, catalogActor, assertCurrent, warn }) {
   const board = await Boards.findOneAsync(list.boardId);
   if (!board?.hasAdmin(catalogActor)) return;
-  const catalog = source.type === 'jira' ? raw.jiraProjectVersions : raw.openProjectPlanningCatalog?.versions;
+  const sprint = kind === 'sprint';
+  const catalog = sprint ? raw.jiraProjectSprints
+    : source.type === 'jira' ? raw.jiraProjectVersions : raw.openProjectPlanningCatalog?.versions;
+  if (sprint && raw.jiraProjectSprintsUnavailable) return;
   if (!Array.isArray(catalog) || !catalog.length) return;
   const { normalizeSyncSource } = require('/models/lib/listSyncSourceIdentity');
-  const { planCatalogReleaseEdit } = require('/models/lib/listSyncPlanning');
+  const { planCatalogReleaseEdit, planJiraCatalogSprintEdits } = require('/models/lib/listSyncPlanning');
   const origin = normalizeSyncSource(source).url;
   const byId = new Map(catalog.map(row => [String(row.id), row]));
   if (byId.size !== catalog.length) return;
-  const releases = await ScrumReleases.find({ boardId: list.boardId,
+  const collection = sprint ? ScrumSprints : ScrumReleases;
+  const textField = sprint ? 'goal' : 'notes';
+  const records = await collection.find({ boardId: list.boardId,
     'provenance.system': source.type, 'provenance.projectId': origin,
     'provenance.recordId': { $in: [...byId.keys()] },
-  }, { fields: { name: 1, notes: 1, state: 1, plannedStart: 1, plannedEnd: 1, revision: 1, provenance: 1 } }).fetchAsync();
+  }, { fields: { name: 1, [textField]: 1, state: 1, plannedStart: 1, plannedEnd: 1, revision: 1, provenance: 1 } }).fetchAsync();
   const counts = new Map();
-  for (const release of releases) {
-    const id = release.provenance.recordId;
+  for (const record of records) {
+    const id = record.provenance.recordId;
     counts.set(id, (counts.get(id) || 0) + 1);
   }
-  let attempted = 0;
-  for (const release of releases) {
-    if (attempted >= MAX_WRITES_PER_RUN) break;
-    const id = release.provenance.recordId;
-    if (counts.get(id) !== 1) continue;
+  const edits = sprint ? planJiraCatalogSprintEdits(raw, records, origin) : records.flatMap(record => {
+    const id = record.provenance.recordId;
+    if (counts.get(id) !== 1) return [];
     const row = byId.get(id);
-    const change = planCatalogReleaseEdit(release, row, source.type, origin);
-    if (!change) continue;
+    const change = planCatalogReleaseEdit(record, row, source.type, origin);
+    return change ? [{ record, row, change }] : [];
+  });
+  let attempted = 0;
+  for (const { record, row, change } of edits) {
+    if (attempted >= MAX_WRITES_PER_RUN) break;
+    const id = record.provenance.recordId;
     const stillCurrent = async () => {
       await assertCurrent();
       const board = await Boards.findOneAsync(list.boardId);
       if (!board?.hasAdmin(catalogActor) || await planningUnavailable(board)) return false;
-      return Boolean(await ScrumReleases.findOneAsync({ _id: release._id, boardId: list.boardId,
-        ...exactFieldSelector(release, ['name', 'notes', 'state', 'plannedStart', 'plannedEnd', 'revision', 'provenance']),
+      return Boolean(await collection.findOneAsync({ _id: record._id, boardId: list.boardId,
+        ...exactFieldSelector(record, ['name', textField, 'state', 'plannedStart', 'plannedEnd', 'revision', 'provenance']),
       }, { fields: { _id: 1 } }));
     };
     if (!await stillCurrent()) continue;
     attempted += 1;
     try {
-      await updateSyncCatalogVersion(source, credential, row, change, raw.openProjectPlanningCatalog?.projectId, stillCurrent);
+      if (sprint) {
+        await updateJiraCatalogSprint(source, credential, row, change, stillCurrent);
+      } else {
+        await updateSyncCatalogVersion(source, credential, row, change, raw.openProjectPlanningCatalog?.projectId, stillCurrent);
+      }
     } catch (error) {
       const provider = source.type === 'jira' ? 'Jira' : 'OpenProject';
-      if (error.code === 'catalog-version-unconfirmed') {
-        warn(`${provider} did not confirm the update for release ${id}.`);
+      if (['catalog-version-unconfirmed', 'catalog-sprint-unconfirmed'].includes(error.code)) {
+        warn(`${provider} did not confirm the update for ${kind} ${id}.`);
       } else if ([400, 409, 422].includes(error.status)) {
-        warn(`${provider} refused the update for release ${id} with HTTP ${error.status}.`);
+        warn(`${provider} refused the update for ${kind} ${id} with HTTP ${error.status}.`);
       } else {
         throw error;
       }
@@ -890,7 +1018,7 @@ async function addOpenProjectSprintEdits({ cards, edits, list, source, remoteByI
   }
 }
 
-export async function writeBackToOpenProject({ list, source, sourceKey, credential, assertCurrent, timeMappings = {}, estimateMapping, cardScope, catalogActor,
+export async function writeBackToOpenProject({ list, source, sourceKey, credential, assertCurrent, timeMappings = {}, estimateMapping, cardScope, catalogActor, assertCustomFieldAccess,
   readOpenProject = fetchOpenProjectWorkPackages, writeOpenProject = updateOpenProjectWorkPackage, sendTimeEntry = addOpenProjectTimeEntry, removeTimeEntry = removeOpenProjectTimeEntry, updateTimeEntry = updateOpenProjectTimeEntry, fetchJiraIssues, isJiraCloud, updateJiraIssue }) {
   if (source.type !== 'openproject' || !source.writeBack || !source.writeBackSince) return;
   if (isSandstormServer()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
@@ -913,23 +1041,30 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
   const sendSprint = sendPlanning && source.fields.includes('sprint');
   const sendComments = source.fields?.includes('comments');
   const sendTimeEntries = source.fields?.includes('timeEntries') && source.openProjectTimeSince instanceof Date && Number.isSafeInteger(source.openProjectTimeActivityId) && source.openProjectTimeActivityId > 0;
-  if (!fields.length && !sendPlanning && !sendComments && !sendTimeEntries) return;
+  const sendLabels = source.fields?.includes('labels') && !source.statusId && !source.filterId;
+  if (!fields.length && !sendPlanning && !sendComments && !sendTimeEntries && !sendLabels && !assertCustomFieldAccess) return;
+  if (assertCustomFieldAccess) await assertCustomFieldAccess();
   // The same project and filters as inbound Sync, with only writable fields selected.
   const sendCatalog = sendReleases && catalogActor && !cardScope;
-  const raw = await readOpenProject({ ...source, fields: sendCatalog ? [...fields, 'releases'] : fields }, credential);
+  const raw = await readOpenProject({ ...source, fields: [
+    ...fields, ...(sendCatalog ? ['releases'] : []), ...(sendLabels ? ['labels'] : []),
+    ...(assertCustomFieldAccess ? ['openProjectHierarchy'] : []),
+  ] }, credential);
   const packages = raw._embedded.elements;
   const byId = new Map(packages.map(item => [String(item.id), item]));
   if (byId.size !== packages.length) throw new Error('OpenProject returned a repeated work package ID.');
   const { addIssueDueDates } = require('/models/lib/listSyncIssueDueDates');
   const { addSyncTimeEstimates, cardSyncTimes } = require('/models/lib/listSyncTimeEstimates');
   const { addSyncEstimates } = require('/models/lib/listSyncEstimate');
-  let tasks = addSyncTimeEstimates(addSyncEstimates(parseOpenProject(raw).tasks, raw, writableEstimate), raw, writableTimeMappings);
+  const parsed = parseOpenProject(raw, undefined, { forSync: true });
+  let tasks = addSyncTimeEstimates(addSyncEstimates(parsed.tasks, raw, writableEstimate), raw, writableTimeMappings);
   for (const field of ['startDate', 'dueDate']) {
     if (fields.includes(field)) tasks = addIssueDueDates('openproject', raw, tasks, field);
   }
   const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, ...cardScope };
   const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...byId.keys()] } }, {
-    transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, startAt: 1, dueAt: 1, dueComplete: 1, syncLastSource: 1, customFields: 1, ...(sendPlanning ? { scrum: 1, scrumRevision: 1 } : {}) },
+    transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, startAt: 1, dueAt: 1, dueComplete: 1, syncLastSource: 1, customFields: 1,
+      ...(sendPlanning ? { scrum: 1, scrumRevision: 1 } : {}), ...(sendLabels ? { labelIds: 1, syncLabelIds: 1, deletedAt: 1 } : {}) },
   }).fetchAsync();
   const datedCards = cards.map(card => ({
     ...card, ...cardSyncTimes(card, writableMappings),
@@ -941,14 +1076,54 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
   if (sendReleases) await addReleaseAssignmentEdits({ cards, edits, list, source,
     remoteById: byId, plan: planOpenProjectReleaseWriteBack, field: 'targetVersions' });
   if (sendSprint) await addOpenProjectSprintEdits({ cards, edits, list, source, remoteById: byId });
-  for (const { card, body } of edits.values()) {
+  const labelSnapshot = sendLabels ? await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }) : undefined;
+  if (labelSnapshot) {
+    const boardLabels = new Map((labelSnapshot.labels || []).map(label => [label._id, label.name]));
+    for (const card of cards) {
+      const remote = byId.get(card.syncExternalId);
+      const labels = planOpenProjectLabelWriteBack(card, boardLabels, remote);
+      const observedInVersions = planOpenProjectObservedVersionWriteBack(card, boardLabels, remote);
+      const edit = edits.get(card._id);
+      const categoryLabels = Object.hasOwn(edit?.body || {}, 'category') ? undefined
+        : planOpenProjectCategoryLabelWriteBack(card, boardLabels, remote);
+      const singleValues = planOpenProjectSingleLabelWriteBack(card, boardLabels, remote);
+      const changes = { ...(labels ? { labels } : {}), ...(observedInVersions ? { observedInVersions } : {}),
+        ...(categoryLabels ? { categoryLabels } : {}) };
+      for (const [field, value] of Object.entries(singleValues)) {
+        if (!Object.hasOwn(edit?.body || {}, field)) changes[field] = value;
+      }
+      if (!Object.keys(changes).length) continue;
+      if (edit) {
+        Object.assign(edit.body, changes);
+        edit.labelWrite = true;
+      } else if (edits.size < MAX_WRITES_PER_RUN) edits.set(card._id, { card, body: changes, labelWrite: true });
+    }
+  }
+  const customEdits = assertCustomFieldAccess
+    ? await planOpenProjectCustomEdits(list.boardId, parsed.tasks, cards, byId, sourceKey) : new Map();
+  for (const card of cards) {
+    const changes = customEdits.get(card._id);
+    if (!changes) continue;
+    const openProjectCustomFields = changes.map(({ field, ...change }) => change);
+    const edit = edits.get(card._id);
+    if (edit) edit.body.openProjectCustomFields = openProjectCustomFields;
+    else if (edits.size < MAX_WRITES_PER_RUN) edits.set(card._id, { card, body: { openProjectCustomFields } });
+  }
+  for (const { card, body, labelWrite } of edits.values()) {
     await assertCurrent();
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
-      ['syncExternalId', 'title', 'description', 'archived', 'startAt', 'dueAt', 'dueComplete', 'syncLastSource', ...(Object.keys(writableMappings).length ? ['customFields'] : []),
-        ...(['targetVersions', 'sprint'].some(field => Object.hasOwn(body, field)) ? ['scrum', 'scrumRevision'] : [])]) };
+      ['syncExternalId', 'title', 'description', 'archived', 'startAt', 'dueAt', 'dueComplete', 'syncLastSource', ...(body.openProjectCustomFields || Object.keys(writableMappings).length ? ['customFields'] : []),
+        ...(['targetVersions', 'sprint'].some(field => Object.hasOwn(body, field)) ? ['scrum', 'scrumRevision'] : []),
+        ...(labelWrite ? ['labelIds', 'syncLabelIds', 'deletedAt'] : [])]) };
     // Compare the trusted snapshot without the custom-field search filter.
     const stillCurrent = async () => {
       await assertCurrent();
+      if (body.openProjectCustomFields) {
+        await assertCustomFieldAccess();
+        if (!await sameOpenProjectCustomDefinitions(list.boardId, customEdits.get(card._id).map(change => change.field))) return false;
+      }
+      if (labelWrite && !await Boards.findOneAsync({ _id: list.boardId,
+        ...exactFieldSelector(labelSnapshot, ['labels']) }, { fields: { _id: 1 } })) return false;
       return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
     };
     if (!await stillCurrent()) continue;
@@ -972,7 +1147,7 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
       send: (item, entry, claim) => sendTimeEntry(source, credential, item, entry, source.openProjectTimeActivityId, claim),
     });
   }
-  if (sendCatalog) await writeCatalogReleaseFields({ list, source, credential, raw, catalogActor, assertCurrent,
+  if (sendCatalog) await writeCatalogPlanningFields({ kind: 'release', list, source, credential, raw, catalogActor, assertCurrent,
     warn: message => warnings.add(message) });
   if (warnings.size) throw new Error([...warnings].join(' '));
 }
@@ -1265,7 +1440,11 @@ export async function writeBackToJira({ list, source, sourceKey, credential, ass
   }
   if (skippedDueDates) warnings.push(`Jira did not confirm ${skippedDueDates} due date edit(s).`);
   if (sendReleases && catalogActor && !cardScope) {
-    await writeCatalogReleaseFields({ list, source, credential, raw, catalogActor, assertCurrent,
+    await writeCatalogPlanningFields({ kind: 'release', list, source, credential, raw, catalogActor, assertCurrent,
+      warn: message => warnings.push(message) });
+  }
+  if (sendSprint && catalogActor && !cardScope) {
+    await writeCatalogPlanningFields({ kind: 'sprint', list, source, credential, raw, catalogActor, assertCurrent,
       warn: message => warnings.push(message) });
   }
   if (warnings.length) throw new Error(warnings.join(' '));

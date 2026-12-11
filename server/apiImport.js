@@ -13,15 +13,20 @@ import { fetchNotionImportBatches } from '/models/lib/notionImportBatches';
 import { pruneImportDocument } from '/models/lib/importParts';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { ReactiveCache } from '/imports/reactiveCache';
+import { MAX_PORTABLE_ATTACHMENT_BYTES } from '/models/lib/portableAttachments';
+import { attachmentBytes } from '/server/lib/sandstormGrain';
+import { liveAttachments } from '/models/lib/attachmentSoftDelete';
 import { Exporter } from '/models/exporter';
 import ScrumReleases from '/models/scrumReleases';
+import ScrumSprints from '/models/scrumSprints';
 import { cardReleaseIds } from '/models/lib/scrum';
 import { externalExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled, rewriteMentionsInText } from '/models/lib/importExportSecurity';
-import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
+import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportClearableSourceFields, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, openProjectExportRelationSource, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
 import { openProjectActivity } from '/models/lib/externalExportFormatters';
-import { createJiraIssues } from '/models/lib/jiraApiExport';
-import { JIRA_ENVIRONMENT_FIELD } from '/models/lib/jiraIssueExtras';
+import { createPlannerTasks, MAX_PLANNER_EXPORT_CARDS } from '/models/lib/plannerApiExport';
+import { createJiraIssues, jiraExportCustomFields } from '/models/lib/jiraApiExport';
+import { JIRA_ENVIRONMENT_FIELD, jiraDescriptionWithoutLinks, jiraRemoteLinkRecords } from '/models/lib/jiraIssueExtras';
 import { JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_SYNC_PEOPLE_FIELDS } from '/models/lib/jiraSyncTextFields';
 import { secureTransfer } from '/server/lib/secureTransfer';
 import * as kanboard from '/models/lib/apiImport/kanboard';
@@ -34,12 +39,16 @@ import * as onenote from '/models/lib/apiImport/onenote';
 import * as teams from '/models/lib/apiImport/teams';
 import * as kanbanflow from '/models/lib/apiImport/kanbanflow';
 import * as basecamp from '/models/lib/apiImport/basecamp';
+import * as meistertaskapi from '/models/lib/apiImport/meistertaskapi';
+import * as plannerapi from '/models/lib/apiImport/plannerapi';
+import * as businessmapapi from '/models/lib/apiImport/businessmapapi';
+import * as fizzyapi from '/models/lib/apiImport/fizzyapi';
+import * as quireapi from '/models/lib/apiImport/quireapi';
 import * as googletasks from '/models/lib/apiImport/googletasks';
 import * as googlekeep from '/models/lib/apiImport/googlekeep';
 import * as trellolist from '/models/lib/apiImport/trellolist';
 import * as jira from '/models/lib/apiImport/jira';
 import * as openproject from '/models/lib/apiImport/openproject';
-import { OPENPROJECT_CLEARABLE_METADATA_LINKS } from '/models/lib/openProjectDurations';
 import * as todoistapi from '/models/lib/apiImport/todoistapi';
 
 import * as linearapi from '/models/lib/apiImport/linearapi';
@@ -53,7 +62,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -86,11 +95,53 @@ async function prepareExportComments(boardId, records, user, enabled, readText =
   return anonymized;
 }
 
+async function exportSprintReferences(boardId, cards, enabled, system, url) {
+  const ids = enabled ? [...new Set(cards.map(card => card.scrum?.sprintId).filter(Boolean))] : [];
+  if (!ids.length) return new Map();
+  const sprints = await ScrumSprints.find({
+    boardId, _id: { $in: ids }, state: { $in: ['planned', 'active'] }, scrumImportPending: { $exists: false },
+  }, { fields: { name: 1, provenance: 1 } }).fetchAsync();
+  return new Map(sprints.map(({ _id, name, provenance }) => {
+    const id = provenance?.recordId;
+    const sameServer = provenance?.system === system && provenance.projectId === url;
+    return [_id, sameServer && /^[1-9]\d{0,15}$/.test(id) ? { id: String(id) } : { name }];
+  }));
+}
+
+async function prepareExportAttachments(boardId, records, enabled) {
+  if (!enabled || !records.length) return undefined;
+  const byCard = new Map(records.map(record => [record.cardId, record]));
+  const attachments = await ReactiveCache.getAttachments(liveAttachments({
+    'meta.boardId': boardId, 'meta.cardId': { $in: [...byCard.keys()] },
+  }), { fields: { _id: 1, name: 1, type: 1, 'meta.cardId': 1 } });
+  for (const { _id, name, type, meta } of attachments) {
+    const record = byCard.get(meta.cardId);
+    if (record) (record.attachments ||= []).push({ id: _id, name, type });
+  }
+  return (cardId, id) => attachmentBytes(liveAttachments({
+    _id: id, 'meta.boardId': boardId, 'meta.cardId': cardId,
+  }), MAX_PORTABLE_ATTACHMENT_BYTES);
+}
+
+async function prepareExportTimeEntries(boardId, records) {
+  if (!records.length) return;
+  const byId = new Map(records.map(record => [record.cardId, record]));
+  const TimeEntries = require('/models/timeEntries').default;
+  const entries = await TimeEntries.find({ boardId, cardId: { $in: [...byId.keys()] },
+    openProjectTimeRemovedAt: { $exists: false }, date: { $type: 'string' }, hours: { $gt: 0 } },
+  { fields: { cardId: 1, date: 1, hours: 1 }, sort: { date: 1, _id: 1 } }).fetchAsync();
+  for (const { cardId, date, hours } of entries) {
+    const record = byId.get(cardId);
+    (record.timeEntries ||= []).push({ date, hours });
+  }
+}
+
 async function prepareScopedApiExport(userId, service, boardId, scope, credentials) {
   if (!userId) throw new Meteor.Error('error-notAuthorized');
   if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
-  await assertExportEnabled(`export:${service}-api`);
-  const cardScope = externalExportScope(service, scope);
+  const format = service === 'plannerapi' ? 'planner' : service;
+  await assertExportEnabled(`export:${format}-api`);
+  const cardScope = externalExportScope(format, scope);
   if (!cardScope || Object.keys(cardScope).length !== Object.keys(scope).length) {
     throw new Meteor.Error('invalid-export-scope');
   }
@@ -178,6 +229,90 @@ Meteor.methods({
     return result;
   },
 
+  async apiExportListPlanner(boardId, scope, credentials, planId) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(planId, Match.Optional(String));
+    const { clean } = await prepareScopedApiExport(this.userId, 'plannerapi', boardId, scope, credentials);
+    try {
+      return apiProjectChoices(planId === undefined
+        ? await plannerapi.list(clean, apiImportRequest)
+        : await plannerapi.listPlannerBuckets(clean, planId, apiImportRequest));
+    } catch (error) {
+      throw failure(error);
+    }
+  },
+
+  async apiExportPlanner(boardId, scope, credentials, planId, bucketId, fields) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(planId, String);
+    check(bucketId, String);
+    check(fields, [String]);
+    const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'plannerapi', boardId, scope, credentials);
+    const includeDescription = fields.includes('description');
+    const includeDates = fields.includes('dates');
+    const selector = await exporter._scopedCardSelector(boardId);
+    const cards = await ReactiveCache.getCards(selector, {
+      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1, dueComplete: 1 } : {}) },
+      sort: { sort: 1, _id: 1 }, limit: MAX_PLANNER_EXPORT_CARDS + 1,
+    });
+    const records = cards.map(({ _id, title, description, startAt, dueAt, dueComplete }) => ({
+      cardId: _id, title, ...(includeDescription ? { description } : {}),
+      ...(includeDates ? { startAt, dueAt, dueComplete } : {}),
+    }));
+    if (fields.includes('checklists') && records.length && records.length <= MAX_PLANNER_EXPORT_CARDS) {
+      const byCard = new Map(records.map(record => {
+        record.checklistItems = [];
+        return [record.cardId, record];
+      }));
+      const cardIds = [...byCard.keys()];
+      const checklists = await ReactiveCache.getChecklists({ cardId: { $in: cardIds },
+        $or: [{ boardId }, { boardId: { $exists: false } }] },
+      { fields: { _id: 1, cardId: 1 }, sort: { sort: 1, _id: 1 } });
+      const byChecklist = new Map(checklists.map(checklist => [checklist._id, []]));
+      const items = await ReactiveCache.getChecklistItems({ checklistId: { $in: [...byChecklist.keys()] },
+        cardId: { $in: cardIds }, $or: [{ boardId }, { boardId: { $exists: false } }] },
+      { fields: { checklistId: 1, cardId: 1, title: 1, isFinished: 1 }, sort: { sort: 1, _id: 1 } });
+      for (const item of items) byChecklist.get(item.checklistId)?.push(item);
+      for (const checklist of checklists) {
+        const record = byCard.get(checklist.cardId);
+        for (const { cardId, title, isFinished } of byChecklist.get(checklist._id)) {
+          if (cardId === checklist.cardId) record.checklistItems.push({ title, isFinished });
+        }
+      }
+    }
+    const identities = await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    if (identities) {
+      for (const record of records) {
+        for (const item of record.checklistItems ?? []) {
+          item.title = rewriteMentionsInText(item.title, identities.byUsername);
+        }
+      }
+    }
+    const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:planner-api' });
+    const canSend = async cardId => {
+      try {
+        await assertExportEnabled('export:planner-api');
+        const currentExporter = new Exporter(boardId, undefined, { scope, excludeArchived: true });
+        if (!await currentExporter.canExport(user)) return false;
+        const currentScope = await currentExporter._scopedCardSelector(boardId);
+        return Boolean(await ReactiveCache.getCard({ $and: [currentScope, { _id: cardId }] }, { fields: { _id: 1 } }));
+      } catch (error) {
+        if (error instanceof Meteor.Error) return false;
+        throw error;
+      }
+    };
+    try {
+      return await createPlannerTasks(clean, planId, bucketId, safeRecords, apiImportRequest, canSend);
+    } catch (error) {
+      throw new Meteor.Error('api-export-failed', error.message);
+    }
+  },
+
   async apiExportListOpenProject(boardId, scope, credentials) {
     check(boardId, String);
     check(scope, Object);
@@ -206,7 +341,7 @@ Meteor.methods({
     }
   },
 
-  async apiExportOpenProject(boardId, scope, credentials, projectId, fields, createVersions, preserveVersionSharing) {
+  async apiExportOpenProject(boardId, scope, credentials, projectId, fields, createVersions, preserveVersionSharing, timeEntryActivity) {
     check(boardId, String);
     check(scope, Object);
     check(credentials, Match.Any);
@@ -214,6 +349,10 @@ Meteor.methods({
     check(fields, Match.Optional([String]));
     check(createVersions, Match.Optional(Boolean));
     check(preserveVersionSharing, Match.Optional(Boolean));
+    check(timeEntryActivity, Match.Optional(String));
+    if (timeEntryActivity && !/^[1-9]\d{0,15}$/.test(timeEntryActivity)) {
+      throw new Meteor.Error('api-export-failed', 'Invalid OpenProject time entry activity ID');
+    }
     const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'openproject', boardId, scope, credentials);
     const includeDescription = !fields?.length || fields.includes('description');
     const includeDates = !fields?.length || fields.includes('dates');
@@ -226,12 +365,12 @@ Meteor.methods({
     const includeReleases = fields?.includes('scrum');
     const definitionTypes = includeWorkFields ? ['number', 'text', 'checkbox', 'date'] : ['text'];
     if (includeWorkFields) definitionTypes.push('dropdown', 'dropdownMultiSelect');
-    const definitions = includeWorkFields || includePeople
+    const definitions = includeWorkFields || includePeople || includeDates
       ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: { $in: definitionTypes } })
       : [];
-    const workMappings = includeWorkFields ? openProjectExportWorkFields(definitions) : new Map();
-    const clearableLinks = OPENPROJECT_CLEARABLE_METADATA_LINKS.filter(field => workMappings.has(field));
-    const clearableSourceFields = Object.fromEntries(clearableLinks.flatMap(field => [
+    const workMappings = openProjectExportWorkFields(definitions, { dates: includeDates, customFields: includeWorkFields });
+    const clearableWorkFields = openProjectExportClearableSourceFields(workMappings);
+    const clearableSourceFields = Object.fromEntries(clearableWorkFields.flatMap(field => [
       [`syncLastSource.${field}`, 1], [`syncLastSource.${field}Mapping`, 1],
     ]));
     const peopleMappings = new Map();
@@ -247,14 +386,16 @@ Meteor.methods({
     const selector = await exporter._scopedCardSelector(boardId);
     const cards = await ReactiveCache.getCards(selector, {
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
-        ...(includeDates ? { startAt: 1, dueAt: 1, dueComplete: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1, dueComplete: 1, spentTime: 1 } : {}), ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
-        ...(includeWorkFields || peopleMappings.size ? { customFields: 1 } : {}),
-        ...(clearableLinks.length ? { syncSourceType: 1, ...clearableSourceFields } : {}),
+        ...(includeDependencies && includeWorkFields ? { syncSourceType: 1, syncSourceKey: 1, syncExternalId: 1 } : {}),
+        ...(includeWorkFields || workMappings.size || peopleMappings.size ? { customFields: 1 } : {}),
+        ...(clearableWorkFields.length ? { syncSourceType: 1, ...clearableSourceFields } : {}),
         ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1, watchers: 1 } : {}),
         ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
+    const sprintReferences = await exportSprintReferences(boardId, cards, includeReleases, 'openproject', clean.url);
     const releaseIds = includeReleases ? [...new Set(cards.flatMap(card => cardReleaseIds(card.scrum)))] : [];
     const includeReleaseCatalog = includeReleases && createVersions && Object.keys(scope).length === 0;
     const releases = includeReleaseCatalog || releaseIds.length ? await ScrumReleases.find({
@@ -269,7 +410,9 @@ Meteor.methods({
     }));
     const records = cards.map(card => ({
       cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt, dueComplete: card.dueComplete,
-      parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
+      spentTime: card.spentTime, parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
+      ...(includeReleases && card.scrum?.sprintId ? { sprint: sprintReferences.get(card.scrum.sprintId) || {} } : {}),
+      ...(includeDependencies && includeWorkFields ? { relationSource: openProjectExportRelationSource(card, definitions) } : {}),
       ...(includeWorkFields ? { scalarFields: openProjectExportScalarFields(card, definitions),
         choiceFields: openProjectExportChoiceFields(card, definitions) } : {}),
       ...(workMappings.size || includeLabels || releaseVersions.size ? { workFields: {
@@ -280,6 +423,8 @@ Meteor.methods({
         } : {}),
       } } : {}),
     }));
+    if (fields?.includes('dates')) await prepareExportTimeEntries(boardId, records);
+    const readAttachment = await prepareExportAttachments(boardId, records, fields?.includes('attachments'));
     const anonymized = await prepareExportComments(boardId, records, user, includeComments,
       comment => openProjectActivity(comment).comment.raw);
     if (includePeople && !anonymized) {
@@ -317,6 +462,8 @@ Meteor.methods({
         ...(includeDates ? { plannedStart, plannedEnd } : {}),
       })) : [];
       return await createOpenProjectWorkPackages(clean, projectId, safeRecords, apiImportRequest, {
+        timeEntryActivity,
+        readAttachment, attachmentSourceUrl: Meteor.absoluteUrl(),
         releaseCandidates: secureTransfer(releaseCandidates, { direction: 'export', source: 'export:openproject-api' }),
       });
     } catch (error) {
@@ -345,7 +492,11 @@ Meteor.methods({
     const includePeople = fields?.includes('people');
     const peopleFields = includePeople ? Object.values(JIRA_SYNC_PEOPLE_FIELDS) : [];
     const { jiraTimeTrackingExport } = require('/models/lib/jiraTimeTracking');
-    const timeFields = includeCustomFields ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: 'number', adminOnly: { $ne: true } }) : [];
+    const jiraCustomDefinitions = includeCustomFields ? await ReactiveCache.getCustomFields({
+      boardIds: boardId, type: { $in: ['number', 'text', 'date', 'dropdown', 'dropdownMultiSelect'] }, adminOnly: { $ne: true },
+    }) : [];
+    const jiraCustomDefinitionsById = new Map(jiraCustomDefinitions.map(field => [field._id, field]));
+    const timeFields = jiraCustomDefinitions.filter(field => field.type === 'number');
     const textNames = [
       ...(includeCustomFields ? [JIRA_ENVIRONMENT_FIELD, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD] : []),
       ...peopleFields.map(field => field.name),
@@ -370,13 +521,14 @@ Meteor.methods({
     const board = includeLabels ? await ReactiveCache.getBoard(boardId) : null;
     const labelsById = new Map((board?.labels || []).map(({ _id, name }) => [_id, name]));
     const cards = await ReactiveCache.getCards(await exporter._scopedCardSelector(boardId), {
-      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
-        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
+      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1, jiraRemoteLinks: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1, spentTime: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
         ...(textNames.length || includeCustomFields ? { customFields: 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
         ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}), ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
     });
+    const sprintReferences = await exportSprintReferences(boardId, cards, includeReleases, 'jira', clean.url);
     const releaseIds = includeReleases ? [...new Set(cards.flatMap(card => cardReleaseIds(card.scrum)))] : [];
     const includeReleaseCatalog = includeReleases && createVersions && Object.keys(scope).length === 0;
     const releases = includeReleaseCatalog || releaseIds.length ? await ScrumReleases.find({
@@ -388,9 +540,13 @@ Meteor.methods({
       return [_id, provenance?.system === 'jira' && provenance.projectId === clean.url && /^[1-9]\d{0,15}$/.test(id)
         ? { id } : name];
     }));
-    const records = cards.map(({ _id, title, description, startAt, dueAt, labelIds, customFields, cardDependencies, parentId, parentIds, scrum }) => ({
-      cardId: _id, title, description, startAt, dueAt, cardDependencies, parentId, parentIds,
-      ...(includeCustomFields ? { timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection) } : {}),
+    const records = cards.map(({ _id, title, description, startAt, dueAt, spentTime, labelIds, customFields, cardDependencies, parentId, parentIds, scrum }) => ({
+      cardId: _id, title, description, startAt, dueAt, spentTime, cardDependencies, parentId, parentIds,
+      ...(includeReleases && scrum?.sprintId ? { sprint: sprintReferences.get(scrum.sprintId) || {} } : {}),
+      ...(includeCustomFields ? {
+        timetracking: jiraTimeTrackingExport({ customFields }, timeFields, estimateSelection),
+        customFieldValues: jiraExportCustomFields({ customFields }, jiraCustomDefinitionsById, estimateMapping?.estimateFieldId),
+      } : {}),
       ...(estimateMapping?.estimateUnit === 'points'
         ? { storyPoints: jiraEstimateExportValue({ customFields }, estimateMapping)[estimateMapping.estimateFieldId] } : {}),
       ...(environmentId ? { environment: customFields?.find(field => field._id === environmentId)?.value } : {}),
@@ -400,7 +556,23 @@ Meteor.methods({
         ? { fixVersions: cardReleaseIds(scrum).map(id => jiraVersions.get(id) ?? null) } : {}),
       labelNames: labelIds?.map(id => labelsById.get(id)).filter(name => typeof name === 'string'),
     }));
+    if (includeDates) await prepareExportTimeEntries(boardId, records);
+    const readAttachment = await prepareExportAttachments(boardId, records, fields?.includes('attachments'));
     const anonymized = await prepareExportComments(boardId, records, user, fields?.includes('comments'));
+    if (anonymized) {
+      for (const record of records) {
+        for (const field of record.customFieldValues ?? []) {
+          if (field.type === 'text') field.value = rewriteMentionsInText(field.value, anonymized.byUsername);
+        }
+      }
+    }
+    if (includeDescription && !anonymized) {
+      cards.forEach((card, index) => {
+        if (!card.jiraRemoteLinks?.length) return;
+        records[index].jiraRemoteLinks = card.jiraRemoteLinks;
+        records[index].description = jiraDescriptionWithoutLinks(records[index].description, jiraRemoteLinkRecords(card.jiraRemoteLinks));
+      });
+    }
     if (includePeople && !anonymized) {
       const peopleMappings = peopleFields.map(({ name, remote }) => [remote, fieldId(name)]).filter(([, id]) => id);
       cards.forEach((card, index) => {
@@ -426,7 +598,7 @@ Meteor.methods({
         return currentBoard?.hasAdmin(this.userId) ? currentBoard.jiraProjectCategory?.name : undefined;
       } : undefined;
       return await createJiraIssues(clean, projectKey, issueTypeId, safeRecords, apiImportRequest,
-        includeSubtasks ? subtaskTypeId : undefined, { releaseCandidates, getProjectCategory });
+        includeSubtasks ? subtaskTypeId : undefined, { releaseCandidates, getProjectCategory, readAttachment, attachmentSourceUrl: Meteor.absoluteUrl() });
     } catch (error) {
       throw new Meteor.Error('api-export-failed', error.message);
     }

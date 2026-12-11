@@ -58,6 +58,7 @@ sources of the format.
 | [Asana](./Asana/README.md) | Tasks export JSON | Asana tasks JSON |
 | [Zenkit](./ZenKit/README.md) | List export JSON | Zenkit list JSON |
 | [Microsoft Planner](./Microsoft-Planner/README.md) | The Excel workbook from *Export as Excel* (classic: *Export plan to Excel*) | Planner Excel workbook (`.xlsx`) |
+| [Microsoft Planner (API)](./Microsoft-Planner/README.md#api-import-and-list-sync) | Choose a basic plan with a Microsoft Graph access token | Export cards to a selected plan bucket |
 | [monday.com](./monday-com/README.md) | The workbook from *Export board to Excel* | monday.com Excel import table (`.xlsx`) |
 | [monday.com (API)](./monday-com/README.md) | Import or synchronize active board items by ID | — |
 | [Wrike](./Wrike/README.md) | Excel export, or Wrike's Excel import template; *Workflow* and *Custom Status* columns are read | Wrike Excel import template (`.xlsx`) with its *Workflow* / *Status* / *Custom Status* columns |
@@ -66,6 +67,7 @@ sources of the format.
 | [Teamwork.com](./Teamwork/README.md) | The Excel template of its task import | Teamwork.com task import template (`.xlsx`) |
 | [Teamwork (API)](./Teamwork/README.md) | Import or synchronize project tasks and subtasks, with title and completion write-back | — |
 | [Businessmap (Kanbanize)](./Businessmap/README.md) | Advanced Search Excel export, or its import tool's workbook | Businessmap Excel workbook (`.xlsx`) |
+| [Businessmap (API)](./Businessmap/README.md#api-import-and-list-sync) | Choose a board with an API key | — |
 | [ClickUp](./ClickUp/README.md) | Workspace export CSV, or its Spreadsheets importer CSV | ClickUp CSV |
 | [ClickUp (API)](./ClickUp/README.md) | Choose a list with an API token | — |
 | [Linear](./Linear/README.md) | Issues CSV export | Linear CSV |
@@ -80,7 +82,10 @@ sources of the format.
 | [Taiga](./Taiga/README.md) | Project export (dump) JSON | Taiga project dump JSON, with sprints |
 | [Pivotal Tracker](./Pivotal-Tracker/README.md) | Stories CSV | Pivotal Tracker CSV |
 | [MeisterTask](./MeisterTask/README.md) | Project CSV | MeisterTask CSV |
+| [MeisterTask (API)](./MeisterTask/README.md) | Choose a project with an access token | — |
 | [Quire](./Quire/README.md) | Export CSV, or its Import CSV shape | Quire Import CSV |
+| [Fizzy (API)](./Fizzy/README.md#how-to-import-or-sync-through-the-fizzy-api) | Choose a board using its account URL and access token | — |
+| [Quire (API)](./Quire/README.md#how-to-import-or-sync-through-the-quire-api) | Choose a project with an access token | — |
 | [Todoist](./Todoist/README.md) | Project template CSV | Todoist CSV |
 | [Todoist (API)](./Todoist/README.md) | Choose a project with an API token | — |
 | [TickTick](./TickTick/README.md) | Backup CSV | TickTick backup CSV |

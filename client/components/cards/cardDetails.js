@@ -1,3 +1,4 @@
+import { jiraDescriptionWithoutLinks, jiraRemoteLinkRecords } from '/models/lib/jiraRemoteLinks';
 import { filterSubtasksOf } from '/client/lib/filterSubtasks';
 import { backIfOwnPopup } from '/client/lib/popupBack';
 import { canEditCardDependenciesHere } from '/client/lib/dependencyLayers';
@@ -2090,7 +2091,9 @@ Template.cardSyncPreviewPopup.events({
     try {
       const result = apply
         ? await Meteor.callAsync('syncCardNow', tpl.data._id)
-        : await Meteor.callAsync('resolveListSyncConflict', tpl.data.listId, resolution);
+        : this.listId
+          ? await Meteor.callAsync('resolveScopedSyncConflict', 'card', tpl.data._id, tpl.data.listId, resolution)
+          : await Meteor.callAsync('resolveListSyncConflict', tpl.data.listId, resolution);
       if (tpl.view.isDestroyed) return;
       if (apply && result && !result.error && !result.skipped) {
         tpl.result.set({ success: true });
@@ -3860,5 +3863,12 @@ Template.cardKindPopup.events({
       try { await card.setCardKind(event.currentTarget.dataset.kind || null); } catch (error) { console.error(error); }
     }
     backIfOwnPopup(event, 'cardKindPopup');
+  },
+});
+
+Template.cardFieldSectionDescription.helpers({
+  jiraSourceWebLinks() {
+    const links = jiraRemoteLinkRecords(this.jiraRemoteLinks);
+    return jiraDescriptionWithoutLinks(this.description, links) === this.description ? links : [];
   },
 });

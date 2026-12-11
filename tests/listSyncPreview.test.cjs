@@ -75,3 +75,47 @@ test('OpenProject release previews show only supplied version metadata changes',
     action: 'update', releaseMetadata: true, title: 'Release', fields: [], versionLockChanged: true, versionLocked: false,
   }]);
 });
+
+test('OpenProject label preview keeps previously synced labels on partial responses', () => {
+  const { previewIssueLabels } = require('../server/lib/listSyncPreview');
+  for (const [field, prefix] of [
+    ['observedVersionLabels', 'observed-in:'],
+    ['openProjectLabels', 'OpenProject label: '],
+    ['openProjectCategoryLabels', 'OpenProject category: '],
+  ]) {
+    const boardLabels = [
+      { _id: 'old', name: prefix + 'Existing' },
+      { _id: 'new', name: prefix + 'Resolved' },
+    ];
+    const cards = [{ _id: 'card', syncExternalId: '1', labelIds: ['old', 'new'], syncLabelIds: ['old', 'new'] }];
+    const plan = { toCreate: [], toUpdate: [], toArchive: [] };
+    const previews = [
+      [{ partialOpenProjectLabels: { [field]: [prefix + 'Resolved'] } }, 0],
+      [{ partialOpenProjectLabels: { [field]: [prefix + 'Another'] } }, 1],
+      [{ [field]: [prefix + 'Resolved'] }, 1],
+      [{ [field]: [] }, 1],
+    ];
+    for (const [fields, updated] of previews) {
+      const tasks = [{ externalId: '1', ...fields }];
+      const issueLabels = previewIssueLabels(tasks, 'openproject', boardLabels, cards);
+      const preview = describeSyncPreview({ plan, cards, issueLabels });
+      assert.equal(preview.updated, updated);
+      assert.deepEqual(syncCoverage({ tasks }, { type: 'openproject', fields: ['labels'] }).rows, []);
+    }
+  }
+});
+
+test('OpenProject preview uses existing native label IDs across capitalization changes', () => {
+  const { previewIssueLabels } = require('../server/lib/listSyncPreview');
+  const boardLabels = [{ _id: 'stored', name: 'OpenProject label: Release' }];
+  const cards = [{ _id: 'card', syncExternalId: '1', labelIds: ['stored'], syncLabelIds: ['stored'] }];
+  const tasks = [
+    { externalId: '1', openProjectLabels: ['OpenProject label: release'] },
+    { externalId: '2', openProjectLabels: ['OpenProject label: Urgent', 'OpenProject label: urgent'] },
+  ];
+  const issueLabels = previewIssueLabels(tasks, 'openproject', boardLabels, cards);
+  assert.equal(issueLabels.byName.get('OpenProject label: release'), 'stored');
+  assert.equal(issueLabels.byName.get('OpenProject label: Urgent'), issueLabels.byName.get('OpenProject label: urgent'));
+  const preview = describeSyncPreview({ plan: { toCreate: [], toUpdate: [], toArchive: [] }, cards, issueLabels });
+  assert.equal(preview.updated, 0);
+});

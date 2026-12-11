@@ -1,6 +1,8 @@
 import openProjectDurations from '../openProjectDurations.js';
-import { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectPlanningLinkId, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from '../openProjectVersions.js';
 
+import { openProjectVersionLinks, openProjectEmbeddedVersions, openProjectEmbeddedObservedVersions, openProjectPlanningLinkId, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from '../openProjectVersions.js';
+
+const { OPENPROJECT_REPOSITORY_FIELDS } = openProjectDurations;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 200;
 
@@ -197,28 +199,56 @@ async function readCustomVersionCatalogs(get, projectId, schemas) {
   return { catalogs, unavailable };
 }
 
-const customOptionPath = /^\/api\/v3\/custom_options\/[1-9]\d{0,15}$/;
+const customChoiceResources = {
+  custom_options: { type: 'CustomOption', nameField: 'value' },
+  versions: { type: 'Version', nameField: 'name' },
+  users: { type: 'User', nameField: 'name' },
+  groups: { type: 'Group', nameField: 'name' },
+  placeholder_users: { type: 'PlaceholderUser', nameField: 'name' },
+};
+const customChoicePath = /^\/api\/v3\/(custom_options|versions|users|groups|placeholder_users)\/([1-9]\d{0,15})$/;
+const customSchemaChoiceResources = {
+  CustomOption: ['custom_options'],
+  Version: ['versions'],
+  User: ['users', 'groups', 'placeholder_users'],
+};
 
-export async function readOpenProjectCustomOption(get, path) {
-  if (typeof path !== 'string' || !customOptionPath.test(path)) return undefined;
+async function readOpenProjectCustomChoice(get, path, [, resource, id]) {
+  const { type, nameField } = customChoiceResources[resource];
   try {
     const item = await get(path);
-    if (item?._type === 'CustomOption' && item._links?.self?.href === path &&
-        '/api/v3/custom_options/' + item.id === path &&
-        typeof item.value === 'string' && item.value.trim()) return item.value;
+    const name = item?.[nameField];
+    if (item?._type === type && item._links?.self?.href === path && String(item.id) === id &&
+        typeof name === 'string' && name.trim()) return name;
   } catch (error) {
     if (![403, 404, 410].includes(error.status)) throw error;
   }
   return undefined;
 }
 
-async function readSelectedCustomOptions(get, workPackages, schemas) {
+export async function readOpenProjectCustomOption(get, path) {
+  const ref = typeof path === 'string' && customChoicePath.exec(path);
+  return ref?.[1] === 'custom_options' ? readOpenProjectCustomChoice(get, path, ref) : undefined;
+}
+
+export async function readOpenProjectCustomVersion(get, path) {
+  const ref = typeof path === 'string' && customChoicePath.exec(path);
+  return ref?.[1] === 'versions' ? readOpenProjectCustomChoice(get, path, ref) : undefined;
+}
+
+export async function readOpenProjectCustomPrincipal(get, path) {
+  const ref = typeof path === 'string' && customChoicePath.exec(path);
+  return ref && customSchemaChoiceResources.User.includes(ref[1])
+    ? readOpenProjectCustomChoice(get, path, ref) : undefined;
+}
+
+async function readSelectedCustomOptions(get, workPackages, schemas, versionCatalogs) {
   const availableByField = new WeakMap();
   const catalogChoices = field => {
     if (availableByField.has(field)) return availableByField.get(field);
     const available = new Set();
     const allowed = field._links?.allowedValues;
-    const embedded = field._embedded?.allowedValues;
+    const embedded = versionCatalogs[allowed?.href] || field._embedded?.allowedValues;
     for (const link of Array.isArray(allowed) ? allowed : []) {
       if (typeof link?.title === 'string' && link.title.trim()) available.add(link.href);
     }
@@ -229,18 +259,21 @@ async function readSelectedCustomOptions(get, workPackages, schemas) {
     availableByField.set(field, available);
     return available;
   };
-  const paths = new Set();
+  const paths = new Map();
   for (const item of workPackages) {
     const schema = item._embedded?.schema || schemas.get(openProjectSchemaPath(item._links?.schema));
     for (const [key, link] of Object.entries(item._links || {})) {
       const field = schema?.[key];
-      if (!/^customField[1-9]\d{0,15}$/.test(key) ||
-          !['CustomOption', '[]CustomOption'].includes(field?.type)) continue;
+      if (!/^customField[1-9]\d{0,15}$/.test(key)) continue;
+      if (typeof field?.type !== 'string') continue;
+      const resources = customSchemaChoiceResources[field.type.replace(/^\[\]/, '')];
+      if (!Array.isArray(resources) || Array.isArray(link) !== field.type.startsWith('[]')) continue;
       const available = catalogChoices(field);
       for (const choice of Array.isArray(link) ? link : [link]) {
         const href = choice?.href;
-        if (typeof href === 'string' && customOptionPath.test(href) &&
-            !(typeof choice.title === 'string' && choice.title.trim()) && !available.has(href)) paths.add(href);
+        const ref = typeof href === 'string' && customChoicePath.exec(href);
+        if (ref && resources.includes(ref[1]) &&
+            !(typeof choice.title === 'string' && choice.title.trim()) && !available.has(href)) paths.set(href, ref);
       }
     }
   }
@@ -248,8 +281,8 @@ async function readSelectedCustomOptions(get, workPackages, schemas) {
   const options = [];
   let unavailable = 0;
   for (let offset = 0; offset < selected.length; offset += 4) {
-    const rows = await Promise.all(selected.slice(offset, offset + 4).map(async path => {
-      const value = await readOpenProjectCustomOption(get, path);
+    const rows = await Promise.all(selected.slice(offset, offset + 4).map(async ([path, ref]) => {
+      const value = await readOpenProjectCustomChoice(get, path, ref);
       return value ? { value, _links: { self: { href: path } } } : undefined;
     }));
     unavailable += rows.filter(row => !row).length;
@@ -277,7 +310,7 @@ export async function readOpenProjectHierarchyMetadata(get, projectId, workPacka
   const catalogItems = Object.values(hierarchy.catalogs).flat();
   const [selected, listOptions] = await Promise.all([
     readSelectedCustomFieldItems(get, workPackages, catalogItems),
-    readSelectedCustomOptions(get, workPackages, schemas),
+    readSelectedCustomOptions(get, workPackages, schemas, versions.catalogs),
   ]);
   const unavailable = hierarchy.unavailable + versions.unavailable + listOptions.unavailable;
   return {
@@ -377,7 +410,59 @@ export async function readOpenProjectTimeEntries(get, projectId, workPackageIds)
   return [...entries.values()];
 }
 
-async function readWorkPackageDetails(get, workPackage, fields, requireComplete) {
+const attachmentDigestLengths = new Map([['md5', 32], ['sha1', 40], ['sha256', 64], ['sha512', 128]]);
+
+export function openProjectSyncAttachmentSnapshot(rows, workPackageId) {
+  if (!Array.isArray(rows)) return undefined;
+  const seen = new Set();
+  const files = [];
+  for (const row of rows) {
+    const { id, fileName, fileSize, digest, status, _links: links } = row || {};
+    const path = `/api/v3/attachments/${id}/content`;
+    if (row?._type !== 'Attachment' || !Number.isSafeInteger(id) || id < 1 || seen.has(id) ||
+        typeof fileName !== 'string' || !fileName.trim() || fileName.length > 255 ||
+        !Number.isSafeInteger(fileSize) || fileSize < 0 ||
+        links?.container?.href !== `/api/v3/work_packages/${workPackageId}` ||
+        (status !== undefined && status !== 'uploaded')) return undefined;
+    seen.add(id);
+    const algorithm = typeof digest?.algorithm === 'string' ? digest.algorithm.toLowerCase() : undefined;
+    const digestLength = attachmentDigestLengths.get(algorithm);
+    let checksum;
+    if (digestLength) {
+      if (typeof digest.hash !== 'string' || digest.hash.length !== digestLength || !/^[a-f0-9]+$/i.test(digest.hash)) return undefined;
+      checksum = { algorithm, hash: digest.hash.toLowerCase() };
+    }
+    const hash = typeof digest?.hash === 'string' && /^[a-f0-9]{32,128}$/i.test(digest.hash) ? digest.hash.toLowerCase() : '';
+    files.push({ name: fileName, path, size: fileSize, revision: JSON.stringify([fileName, fileSize, checksum || hash]),
+      ...(checksum ? { checksum } : {}) });
+  }
+  return files;
+}
+
+async function readRepositoryPipelines(get, mergeRequests, servicePath) {
+  if (!Array.isArray(mergeRequests)) return undefined;
+  const pipelines = [];
+  for (const mergeRequest of mergeRequests) {
+    if (mergeRequest._type !== 'RepositoryMergeRequest') return undefined;
+    const owner = `/api/v3/repository_merge_requests/${mergeRequest.id}`;
+    const endpoint = owner + '/repository_pipelines';
+    if (![endpoint, servicePath + endpoint].includes(mergeRequest._links?.pipelines?.href)) return undefined;
+    const rows = await optionalCollection(get, endpoint);
+    if (!rows || rows.some(row => {
+      const href = row._links?.mergeRequest?.href;
+      return href !== undefined && href !== owner && href !== servicePath + owner;
+    })) return undefined;
+    for (const row of rows) {
+      pipelines.push({
+        ...row,
+        _links: { ...row._links, mergeRequest: { ...row._links?.mergeRequest, href: owner } },
+      });
+    }
+  }
+  return pipelines;
+}
+
+async function readWorkPackageDetails(get, workPackage, fields, { requireComplete, servicePath }) {
   if (!/^[1-9]\d*$/.test(String(workPackage.id))) throw new Error('Invalid OpenProject work package ID');
   const path = `/api/v3/work_packages/${workPackage.id}`;
   const embedded = { ...workPackage._embedded };
@@ -395,33 +480,99 @@ async function readWorkPackageDetails(get, workPackage, fields, requireComplete)
     }
     if (!requireComplete && (Array.isArray(initial) ||
         (Array.isArray(initial?.elements) && initial.total === initial.elements.length))) continue;
-    const read = requireComplete && key !== 'revisions' ? collection : optionalCollection;
+    const read = requireComplete && !['revisions', 'attachments'].includes(key) ? collection : optionalCollection;
     const rows = await read(get, `${path}/${key}`);
-    if (rows) embedded[key] = rows;
-    else if (key === 'revisions') delete embedded.revisions;
+    if (rows) {
+      embedded[key] = key === 'attachments' && servicePath ? rows.map(row => {
+        const container = row._links?.container;
+        return container?.href === servicePath + path
+          ? { ...row, _links: { ...row._links, container: { ...container, href: path } } } : row;
+      }) : rows;
+    } else if (key === 'revisions' || (requireComplete && key === 'attachments')) delete embedded[key];
+  }
+  if (!fields?.length || fields.includes(requireComplete ? 'fileLinkRecords' : 'custom-fields')) {
+    const endpoint = path + '/file_links';
+    if (workPackage._links?.fileLinks?.href === endpoint) {
+      const rows = await optionalCollection(get, endpoint);
+      // OpenProject may identify the container with either spelling.
+      const wrongContainer = rows?.some(row => {
+        const container = row._links?.container?.href;
+        return container !== undefined &&
+          container !== path && container !== `/api/v3/work_package/${workPackage.id}`;
+      });
+      if (rows && !wrongContainer) {
+        embedded.fileLinks = rows;
+        delete embedded.fileLinksUnavailable;
+      } else {
+        delete embedded.fileLinks;
+        embedded.fileLinksUnavailable = true;
+      }
+    } else if (requireComplete) delete embedded.fileLinks;
+  }
+  const fetchPipelines = !fields?.length || fields.includes(requireComplete ? 'repositoryPipelineRecords' : 'custom-fields');
+  for (const [field, { key, resource, nested }] of Object.entries(OPENPROJECT_REPOSITORY_FIELDS)) {
+    if (nested) continue;
+    const selected = !fields?.length || fields.includes(requireComplete ? field : 'custom-fields');
+    if (!selected && !(fetchPipelines && field === 'repositoryMergeRequestRecords')) continue;
+    const endpoint = path + '/' + resource;
+    if ([endpoint, servicePath + endpoint].includes(workPackage._links?.[key]?.href)) {
+      const rows = await optionalCollection(get, endpoint);
+      const wrongBranch = resource === 'repository_branches' && rows?.some(row => {
+        const owner = row._links?.workPackage?.href;
+        return owner !== undefined && owner !== path && owner !== servicePath + path;
+      });
+      if (rows && !wrongBranch) {
+        embedded[key] = rows;
+        delete embedded[key + 'Unavailable'];
+      } else {
+        delete embedded[key];
+        embedded[key + 'Unavailable'] = true;
+      }
+    } else if (requireComplete || (fetchPipelines && field === 'repositoryMergeRequestRecords' && workPackage._links?.[key]?.href)) {
+      delete embedded[key];
+    }
+  }
+  if (fetchPipelines) {
+    const { key } = OPENPROJECT_REPOSITORY_FIELDS.repositoryPipelineRecords;
+    if (workPackage._links?.repositoryMergeRequests?.href) {
+      const rows = await readRepositoryPipelines(get, embedded.repositoryMergeRequests, servicePath);
+      if (rows) {
+        embedded[key] = rows;
+        delete embedded[key + 'Unavailable'];
+      } else {
+        delete embedded[key];
+        embedded[key + 'Unavailable'] = true;
+      }
+    } else if (requireComplete) delete embedded[key];
   }
   return { ...workPackage, _embedded: embedded };
 }
 
-export async function readOpenProjectWorkPackageDetails(get, workPackages, fields, { requireComplete = false } = {}) {
+export async function readOpenProjectWorkPackageDetails(get, workPackages, fields, { requireComplete = false, servicePath = '' } = {}) {
   const elements = [];
   for (let at = 0; at < workPackages.length; at += 4) {
     elements.push(...await Promise.all(workPackages.slice(at, at + 4)
-      .map(workPackage => readWorkPackageDetails(get, workPackage, fields, requireComplete))));
+      .map(workPackage => readWorkPackageDetails(get, workPackage, fields, { requireComplete, servicePath }))));
   }
   return elements;
 }
 
-export async function readOpenProjectLinkTitles(get, workPackages, fields) {
+function unavailableOpenProjectStatus(error) {
+  const status = error?.status;
+  return !error?.rateLimited && ([403, 404, 408, 410, 429].includes(status) || (status >= 500 && status < 600));
+}
+
+export async function readOpenProjectLinkTitles(get, workPackages, fields, { singleCategoryOnly = false } = {}) {
   const principal = {
     path: /^\/api\/v3\/(?:users|groups|placeholder_users)\/([1-9]\d{0,15})$/,
     types: ['User', 'Group', 'PlaceholderUser'],
     exactSelf: true,
   };
+  const observedVersionPath = /^\/api\/v3\/versions\/([1-9]\d{0,15})$/;
   const resources = Object.entries({
     labels: { path: /^\/api\/v3\/labels\/([1-9]\d{0,15})$/, type: 'Label', many: true },
     categories: { path: /^\/api\/v3\/categories\/([1-9]\d{0,15})$/, type: 'Category', many: true },
-    observedInVersions: { path: /^\/api\/v3\/versions\/([1-9]\d{0,15})$/, type: 'Version', many: true },
+    observedInVersions: { path: observedVersionPath, type: 'Version', many: true },
     category: { path: /^\/api\/v3\/categories\/([1-9]\d{0,15})$/, type: 'Category' },
     status: { path: /^\/api\/v3\/statuses\/([1-9]\d{0,15})$/, type: 'Status' },
     type: { path: /^\/api\/v3\/types\/([1-9]\d{0,15})$/, type: 'Type' },
@@ -447,13 +598,32 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
       if ((field === 'status' || field === 'type') &&
           openProjectDurations.OPENPROJECT_TEXT_FIELDS[field].valid(workPackage[field])) continue;
       if (resource.many) {
-        if (Array.isArray(links[field])) updated[field] = links[field].map(link => visit(link, resource));
+        const collection = links[field];
+        if (Array.isArray(collection) && !(field === 'categories' && singleCategoryOnly && collection.length > 1)) {
+          updated[field] = collection.map(link => visit(link, resource));
+        }
       } else if (links[field] && (field !== 'category' || !Object.hasOwn(links, 'categories'))) {
         updated[field] = visit(links[field], resource);
       }
     }
     return { ...workPackage, _links: updated };
   };
+  if (fields.includes('observedInVersions')) {
+    workPackages = workPackages.map(workPackage => {
+      const links = workPackage._links?.observedInVersions;
+      if (!Array.isArray(links)) return workPackage;
+      const versions = [...openProjectEmbeddedVersions(workPackage), ...openProjectEmbeddedObservedVersions(workPackage)];
+      if (!versions.length) return workPackage;
+      const names = new Map(versions.filter(row => typeof row?.name === 'string' && row.name.trim())
+        .map(row => [String(row.id), row.name]));
+      return { ...workPackage, _links: { ...workPackage._links, observedInVersions: links.map(link => {
+        if (hasTitle(link)) return link;
+        const id = typeof link?.href === 'string' && observedVersionPath.exec(link.href)?.[1];
+        const title = names.get(id);
+        return title ? { ...link, title } : link;
+      }) } };
+    });
+  }
   for (const workPackage of workPackages) {
     mapLinks(workPackage, (link, resource) => {
       const id = typeof link?.href === 'string' && resource.path.exec(link.href)?.[1];
@@ -474,7 +644,7 @@ export async function readOpenProjectLinkTitles(get, workPackages, fields) {
             typeof self === 'string' && (exactSelf ? self === href : path.exec(self)?.[1] === id) &&
             typeof name === 'string' && name.trim()) names.set(href, name);
       } catch (error) {
-        if (![403, 404, 410].includes(error.status)) throw error;
+        if (type === 'Status' ? !unavailableOpenProjectStatus(error) : ![403, 404, 410].includes(error.status)) throw error;
       }
     }));
   }
@@ -555,30 +725,41 @@ export async function readOpenProjectMemberSnapshots(get, workPackages, roles = 
     .map(([key, { emails, resolved, expected }]) => [key, { emails: [...new Set(emails)], complete: resolved === expected }]));
 }
 
-export async function readOpenProjectCompletion(get, workPackages) {
+export async function readOpenProjectCompletion(get, workPackages, { includeCompletion = true } = {}) {
   const statusPath = /^\/api\/v3\/statuses\/[1-9]\d{0,15}$/;
-  if (!workPackages.some(row => statusPath.test(row?._links?.status?.href))) return workPackages;
+  const { valid } = openProjectDurations.OPENPROJECT_TEXT_FIELDS.status;
+  const needsName = row => !valid(row._links?.status?.title) && !valid(row.status);
+  if (!workPackages.some(row => statusPath.test(row?._links?.status?.href) &&
+      (includeCompletion || needsName(row)))) return workPackages;
   let page;
   try {
     page = await get('/api/v3/statuses');
   } catch (error) {
-    if ([403, 404, 410].includes(error.status)) return workPackages;
+    if (unavailableOpenProjectStatus(error)) return workPackages;
     throw error;
   }
   const rows = page?._embedded?.elements;
   if (page?._type !== 'Collection' || !Array.isArray(rows) || rows.length > 1000 ||
       page.count !== rows.length || page.total !== rows.length) return workPackages;
-  const closedByPath = new Map();
+  const statusesByPath = new Map();
   for (const status of rows) {
     const href = status?._links?.self?.href;
     if (status?._type !== 'Status' || !Number.isSafeInteger(status.id) ||
         href !== '/api/v3/statuses/' + status.id || !statusPath.test(href) ||
-        typeof status.isClosed !== 'boolean' || closedByPath.has(href)) return workPackages;
-    closedByPath.set(href, status.isClosed);
+        typeof status.isClosed !== 'boolean' || statusesByPath.has(href)) return workPackages;
+    statusesByPath.set(href, status);
   }
   return workPackages.map(workPackage => {
-    const closed = closedByPath.get(workPackage?._links?.status?.href);
-    return closed === undefined ? workPackage : { ...workPackage, openProjectStatusClosed: closed };
+    const links = workPackage?._links;
+    const status = statusesByPath.get(links?.status?.href);
+    if (!status) return workPackage;
+    const title = needsName(workPackage) && valid(status.name) ? status.name : undefined;
+    if (!includeCompletion && title === undefined) return workPackage;
+    return {
+      ...workPackage,
+      ...(title === undefined ? {} : { _links: { ...links, status: { ...links.status, title } } }),
+      ...(includeCompletion ? { openProjectStatusClosed: status.isClosed } : {}),
+    };
   });
 }
 
@@ -619,32 +800,54 @@ export async function readOpenProjectPlanningCatalog(get, projectId, fields) {
   if (!/^[1-9]\d*$/.test(projectId)) throw new Error('Invalid OpenProject catalog project ID');
   const [sprints, versions] = await Promise.all([
     fields.includes('sprint')
-      ? optionalCollection(get, '/api/v3/sprints', [{ definingWorkspace: { operator: '=', values: [projectId] } }])
+      ? readOpenProjectAssignableSprints(get, projectId)
       : [],
     fields.includes('releases') ? optionalCollection(get, `/api/v3/projects/${projectId}/versions`, [],
       `/api/v3/workspaces/${projectId}/versions`) : [],
   ]);
   return {
-    sprints: (sprints || []).filter(sprint => {
-      const href = sprint._links?.definingWorkspace?.href;
-      return typeof href === 'string' && /\/api\/v3\/(?:projects|workspaces)\/(\d+)\/?$/.exec(href)?.[1] === projectId;
-    }),
+    sprints: sprints || [],
     versions: versions || [],
     unavailable: [sprints === undefined ? 'sprints' : null, versions === undefined ? 'versions' : null].filter(Boolean),
   };
 }
 
+export async function readOpenProjectAssignableSprints(get, projectId) {
+  if (!/^[1-9]\d{0,15}$/.test(projectId)) throw new Error('Invalid OpenProject sprint project ID');
+  let receivedPage = false;
+  try {
+    return await collection(get, `/api/v3/projects/${projectId}/sprints`, [], () => { receivedPage = true; });
+  } catch (error) {
+    if (error.status === 403) return undefined;
+    if (receivedPage || ![404, 410].includes(error.status)) throw error;
+  }
+  // Older instances list sprints by their defining project only.
+  const rows = await optionalCollection(get, '/api/v3/sprints', [{ definingWorkspace: { operator: '=', values: [projectId] } }]);
+  const workspaces = [`/api/v3/projects/${projectId}`, `/api/v3/workspaces/${projectId}`];
+  return rows?.filter(sprint => {
+    const href = sprint._links?.definingWorkspace?.href;
+    return typeof href === 'string' && workspaces.includes(href.replace(/\/$/, ''));
+  });
+}
+
 export async function readOpenProjectPlanning(get, workPackages, kind, { onlyUntitled = false } = {}) {
   const records = new Map();
+  const fallbackVersions = new Map();
   for (const item of workPackages) {
     const links = kind === 'version' ? openProjectVersionLinks(item) || [] : [item._links?.[kind]];
     const embedded = kind === 'version' ? openProjectEmbeddedVersions(item) : [item._embedded?.[kind]];
+    const observed = kind === 'version' ? openProjectEmbeddedObservedVersions(item) : [];
     for (const link of links) {
       if (onlyUntitled && typeof link?.title === 'string' && link.title.trim()) continue;
       const href = link?.href;
       const id = openProjectPlanningLinkId(href, kind);
       if (!id || records.get(id)) continue;
-      records.set(id, embedded.find(record => String(record?.id) === id) || null);
+      const observedVersion = observed.find(record =>
+        String(record?.id) === id && typeof record.name === 'string' && record.name.trim());
+      if (observedVersion) fallbackVersions.set(id, observedVersion);
+      const embeddedRecord = embedded.find(record => String(record?.id) === id &&
+        (!onlyUntitled || (typeof record.name === 'string' && record.name.trim())));
+      records.set(id, embeddedRecord || (onlyUntitled && observedVersion) || null);
     }
   }
   const missing = [...records].filter(([, record]) => !record).map(([id]) => id);
@@ -656,6 +859,7 @@ export async function readOpenProjectPlanning(get, workPackages, kind, { onlyUnt
         records.set(id, record);
       } catch (error) {
         if (![403, 404].includes(error.status)) throw error;
+        if (fallbackVersions.has(id)) records.set(id, fallbackVersions.get(id));
       }
     }));
   }
@@ -714,12 +918,14 @@ export async function fetch(credentials, id, request, fields) {
   const pendingRelations = (!fields?.length || fields.includes('dependencies')) ? workPackages.filter(workPackage => {
     const embedded = workPackage._embedded?.relations;
     return workPackage._links?.relations?.href && !Array.isArray(embedded) &&
-      !(Array.isArray(embedded?.elements) && embedded.total === embedded.elements.length);
+      !(Array.isArray(embedded?.elements ?? embedded?._embedded?.elements) &&
+      embedded.total === (embedded.elements ?? embedded._embedded.elements).length);
   }) : [];
   const fetchedRelations = await readOpenProjectRelations(get, pendingRelations, { optional: true });
   const withRelations = new Map(fetchedRelations.map(workPackage => [workPackage.id, workPackage]));
   const details = await readOpenProjectWorkPackageDetails(get,
-    workPackages.map(workPackage => withRelations.get(workPackage.id) || workPackage), fields);
+    workPackages.map(workPackage => withRelations.get(workPackage.id) || workPackage), fields,
+    { servicePath: new URL(credentials.url).pathname.replace(/\/+$/, '') });
   const linkFields = ['status', 'type'];
   const includeLabels = !fields?.length || fields.includes('labels');
   if (includeLabels) linkFields.push('labels', 'categories', 'category', 'priority', 'observedInVersions');
@@ -728,8 +934,9 @@ export async function fetch(credentials, id, request, fields) {
   else if (includeCustomFields) linkFields.push('author');
   if (includeLabels || includeCustomFields) linkFields.push('projectPhase');
   const withLinkTitles = await readOpenProjectLinkTitles(get, details, linkFields);
-  const elements = !fields?.length || fields.includes('dates')
-    ? await readOpenProjectCompletion(get, withLinkTitles) : withLinkTitles;
+  const elements = await readOpenProjectCompletion(get, withLinkTitles, {
+    includeCompletion: !fields?.length || fields.includes('dates'),
+  });
   const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = includeCustomFields
     ? await readOpenProjectHierarchyMetadata(get, id, elements, schemas) : {};
   let timeEntries, timeEntriesUnavailable;

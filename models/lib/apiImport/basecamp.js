@@ -16,6 +16,7 @@
 // MAX_PAGES of them.
 
 import { assigneeEmailSnapshots } from '../notionSyncMembers.js';
+import { isCalendarDate } from '../listSyncIssueDueDates.js';
 
 const HOST = 'https://3.basecampapi.com';
 const USER_AGENT = 'WeKan (https://wekan.fi)';
@@ -77,7 +78,7 @@ export async function list(credentials, request) {
     .map(project => ({ id: idOf(project.id), name: typeof project.name === 'string' && project.name.trim() ? project.name.trim() : idOf(project.id) }));
 }
 
-async function fetchProject(credentials, id, request, forSync) {
+async function fetchProject(credentials, id, request, forSync, fields) {
   const root = base(credentials);
   const projectId = idOf(id);
   if (!projectId) throw new Error('Choose a Basecamp project to import');
@@ -107,6 +108,27 @@ async function fetchProject(credentials, id, request, forSync) {
     budget.comments += comments.length;
     return comments;
   };
+  const includeSyncComments = forSync && fields?.includes('comments');
+  const includeSyncAttachments = forSync && fields?.includes('attachments');
+  const syncCommentsOf = async recording => {
+    const count = recording.comments_count ?? recording.comment_count;
+    const id = idOf(recording.id);
+    const url = ownUrl(recording.comments_url, root);
+    if (!Number.isSafeInteger(count) || count < 0 || ![
+      `${root}/recordings/${id}/comments.json`,
+      `${root}/buckets/${projectId}/recordings/${id}/comments.json`,
+    ].includes(url)) return undefined;
+    if (count === 0) return [];
+    try {
+      const comments = await paged(url, credentials, request, MAX_COMMENTS - budget.comments, 'comments');
+      budget.comments += comments.length;
+      const ids = comments.map(comment => idOf(comment?.id));
+      return comments.length === count && ids.every(Boolean) && new Set(ids).size === ids.length ? comments : undefined;
+    } catch (error) {
+      if (![403, 404, 410].includes(error.status)) throw error;
+      return undefined;
+    }
+  };
   const seen = new Set();
   const withComments = async (items) => {
     budget.items += items.length;
@@ -119,7 +141,15 @@ async function fetchProject(credentials, id, request, forSync) {
         seen.add(itemId);
       }
       if (!item || typeof item !== 'object') continue;
-      out.push({ ...item, comments: forSync ? [] : await commentsOf(item) });
+      const row = { ...item, comments: forSync ? [] : await commentsOf(item) };
+      if (includeSyncComments || includeSyncAttachments) {
+        const comments = await syncCommentsOf(item);
+        if (comments) row.syncComments = comments;
+        else if (item.comments_url != null || item.comments_count != null || item.comment_count != null) {
+          row.syncCommentsUnavailable = true;
+        }
+      }
+      out.push(row);
     }
     return out;
   };
@@ -157,6 +187,10 @@ async function fetchProject(credentials, id, request, forSync) {
 
   return {
     basecamp: true,
+    ...(forSync ? { basecampSync: true } : {}),
+    ...(includeSyncComments ? { syncBasecampComments: true } : {}),
+    ...(includeSyncAttachments ? { syncBasecampAttachments: true, basecampAccount: root.split('/').pop() } : {}),
+    ...(forSync && fields?.includes('checklists') ? { syncCardSteps: true } : {}),
     project: { id: projectId, name: project.name, description: project.description, created_at: project.created_at },
     cardTables,
     todolists,
@@ -168,7 +202,7 @@ export function fetch(credentials, id, request) {
 }
 
 export async function fetchForSync(credentials, id, request, fields) {
-  const data = await fetchProject(credentials, id, request, true);
+  const data = await fetchProject(credentials, id, request, true, fields);
   if (fields?.includes('basecampPeople')) {
     const items = [
       ...data.cardTables.flatMap(table => table.lists.flatMap(list => list.cards)),
@@ -185,4 +219,54 @@ export async function fetchForSync(credentials, id, request, fields) {
     });
   }
   return data;
+}
+
+function confirmsRecording(row, id, projectId, type) {
+  return idOf(row?.id) === id && idOf(row?.bucket?.id) === projectId && row?.type === type &&
+    (row.status === undefined || row.status === 'active');
+}
+
+export async function writeCardFields(credentials, project, card, before, changes, request, stillCurrent) {
+  const projectId = idOf(project);
+  const cardId = idOf(card);
+  if (!projectId || !cardId) throw new Error('Invalid Basecamp card identity.');
+  const url = `${base(credentials)}/card_tables/cards/${cardId}.json`;
+  const current = await get(url, credentials, request);
+  if (!confirmsRecording(current, cardId, projectId, 'Kanban::Card')) {
+    throw new Error('Basecamp did not confirm an active card in the configured project.');
+  }
+  const body = {};
+  if (typeof changes.title === 'string' && changes.title.trim() && typeof current.title === 'string' &&
+      current.title.trim() === before.title) body.title = changes.title.trim();
+  const due = current.due_on === null ? '' : isCalendarDate(current.due_on) ? current.due_on : undefined;
+  if (due !== undefined && due === before.dueDate && (changes.dueDate === '' || isCalendarDate(changes.dueDate))) {
+    body.due_on = changes.dueDate || null;
+  }
+  if (!Object.keys(body).length || (stillCurrent && !await stillCurrent())) return false;
+  const saved = await request(url, { method: 'PUT', headers: headers(credentials), body });
+  if (!confirmsRecording(saved, cardId, projectId, 'Kanban::Card') ||
+      Object.entries(body).some(([field, value]) => saved[field] !== value)) {
+    throw new Error('Basecamp did not confirm the requested card update.');
+  }
+  return true;
+}
+
+export async function writeTodoCompletion(credentials, project, todo, before, completed, request, stillCurrent) {
+  const projectId = idOf(project);
+  const todoId = idOf(todo);
+  if (!projectId || !todoId || typeof before !== 'boolean' || typeof completed !== 'boolean' || before === completed) {
+    throw new Error('Invalid Basecamp to-do completion change.');
+  }
+  const url = `${base(credentials)}/todos/${todoId}`;
+  const read = async () => {
+    const row = await get(url + '.json', credentials, request);
+    if (!confirmsRecording(row, todoId, projectId, 'Todo') || typeof row.completed !== 'boolean') {
+      throw new Error('Basecamp did not confirm an active to-do in the configured project.');
+    }
+    return row.completed;
+  };
+  if (await read() !== before || (stillCurrent && !await stillCurrent())) return false;
+  await request(url + '/completion.json', { method: completed ? 'POST' : 'DELETE', headers: headers(credentials) });
+  if (await read() !== completed) throw new Error('Basecamp did not confirm the requested to-do completion.');
+  return true;
 }

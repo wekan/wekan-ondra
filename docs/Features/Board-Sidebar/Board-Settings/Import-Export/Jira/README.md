@@ -267,7 +267,23 @@ What the current code does (`models/jiraCreator.js`,
   sub-task whose status category is `done` is a finished item. A sub-task or
   child issue that is in the file keeps its parent.
 - `customfield_NNNNN` values become custom fields, named from the search
-  response's `names` map when it is there.
+  response's `names` map when it is there. Include `expand=names,schema`
+  for Data Center multiline text fields that use the wiki renderer. WeKan
+  converts those values to Markdown and keeps single-line fields literal.
+  The schema also identifies date pickers, date-time pickers, and single-
+  and multi-select dropdowns. WeKan stores them as matching custom field
+  types and includes those types in Jira JSON exports. Date-time values
+  are stored and exported in UTC so their instant survives re-import,
+  even when the source offset changes the calendar day. Date pickers show
+  and edit the imported calendar day without a time-of-day control.
+  In a scoped import, a board admin can add missing options to an existing
+  dropdown used only on the destination board. Shared dropdowns keep their
+  existing options. The import report counts selections it could not match.
+- With **Description** selected, Jira web links appear in the card's
+  **Links** section. Jira JSON export includes their original titles,
+  URLs, summaries, and relationships. Re-import restores that section
+  from the saved link records. Anonymized exports keep only the links
+  in the anonymized description.
 - The reporter is kept as **Requested by**, as text, so it survives an import
   from a Jira nobody on the board has an account on.
 - Issues are kept in search order, which is the JQL's `ORDER BY`.
@@ -371,6 +387,78 @@ the update after exporting the cards. The Jira credential needs permission
 to administer the destination project.
 [Jira project API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/)
 
+#### Project issue type scheme
+
+With **Description** and **Scrum** selected, WeKan reads the issue type
+scheme of a company-managed Jira Cloud project when the token can
+administer Jira. Expand the scheme in the sidebar to see the issue types
+it contains. Whole-board Jira and WeKan JSON retain the scheme details,
+default issue type, and member type IDs for reimport.
+[Jira Cloud issue type schemes API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-type-schemes/#api-rest-api-3-issuetypescheme-project-get)
+
+#### Project priorities
+
+With **Description** and **Scrum** selected, WeKan reads the priorities
+available to the Jira project. On Data Center the priority scheme supplies the
+order and default, and WeKan adds names from the Jira priority catalog when
+available. Expand the priorities in the sidebar to see the imported choices.
+Whole-board Jira and WeKan JSON exports retain the priority catalog.
+[Jira Cloud priority search](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-priorities/#api-rest-api-3-priority-search-get)
+[Jira Data Center project API](https://developer.atlassian.com/server/jira/platform/rest/v11003/api-group-project/)
+
+#### Project workflow scheme
+
+With **Description** and **Scrum** selected, WeKan reads the workflow scheme
+assigned to the project when the Jira credential has access. Expand the
+scheme in the sidebar to see the default workflow and issue type mappings.
+Whole-board Jira and WeKan JSON exports retain this project metadata.
+[Jira Cloud workflow scheme API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-workflow-scheme-project-associations/)
+[Jira Data Center project API](https://developer.atlassian.com/server/jira/platform/rest/v11003/api-group-project/)
+
+#### Project issue type scope
+
+When Jira supplies the project scope of an issue type, the board sidebar
+shows its source project ID beside the type name. Whole-board Jira and
+WeKan JSON exports retain the scope and the issue type's entity UUID when
+present.
+[Jira Cloud issue types API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-types/)
+
+#### Project roles
+
+WeKan keeps the Jira project's role IDs and names as reference information.
+When **Description** and **People** are selected, API import also checks the
+project's role catalog. On Jira Cloud it reads role details when the
+account can administer the project. On Data Center it reads descriptions
+for up to 50 project roles. The sidebar shows role names and descriptions.
+Whole-board Jira and WeKan JSON exports also retain the role type,
+translated name, and configuration flags when available.
+WeKan board roles and membership still use the board's own permissions.
+[Jira Cloud project roles API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-project-roles/)
+[Jira Data Center project role API](https://developer.atlassian.com/server/jira/platform/rest/v11003/api-group-project/)
+
+#### Project activity snapshot
+
+With **Description** selected, WeKan preserves the total issue count and
+latest issue update time when Jira includes them in the project response.
+The board sidebar shows the imported snapshot, and whole-board Jira and
+WeKan JSON exports retain it for reimport.
+[Jira Cloud project API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-get)
+
+#### Previous project keys
+
+With **Description** selected, Jira Data Center API import asks Jira for
+previous project keys. WeKan shows the keys beside the current key in the
+board sidebar. Whole-board Jira and native WeKan JSON exports keep them for
+reimport. When you select a former key, WeKan uses the current project
+metadata if Jira confirms the alias and the returned issues agree.
+[Jira Data Center project API](https://developer.atlassian.com/server/jira/platform/rest/v10007/api-group-project/)
+
+When a parent, subtask, or dependency still uses a previous issue key,
+import finds the target by its Jira issue ID if that issue is in the
+import. List Sync uses the same lookup for parents and dependencies in
+the source response. If Jira returns a dependency with conflicting key and
+ID information, Sync keeps the saved relationships and reports the error.
+
 #### Sprints, fix versions, rank and epics
 
 Search with `expand=names,schema` so the export says which custom fields are
@@ -470,17 +558,136 @@ with a `names` map. With an estimate mapping it also writes
 
 ### What is not kept
 
-A closed sprint's report: Jira's sprint report has no documented API, so the
-import rebuilds it from documented issue data. Committed at the start are the
-issues whose Sprint field named the sprint at its start date; at the close,
-those naming it at its completion, each done when its status was in Jira's
-Done category then. Both come from each issue's change history - export with
-`expand=changelog` (`GET /rest/api/3/search/jql?fields=*all&expand=changelog`)
-for that; without it, the issues naming the sprint now, done when resolved by
-the close. The list is the status then, or the status now when that one has no
-list on the board, and the estimate is the estimate now. The snapshots are
-marked partial, because a rebuilt one cannot see what changed between two
-history entries.
+WeKan reconstructs partial sprint snapshots from issue data, including
+timestamped Sprint and status changes when Jira supplies them. A present-day
+Sprint assignment or status alone cannot establish the state at a historical
+boundary. Estimates at the boundary can be reconstructed when the issue's
+estimate history supplies them.
+
+#### Independent sprint history in Jira
+
+Jira administrators can check the reconstructed snapshots against these sources:
+
+- **Jira Cloud with Atlassian Insights (formerly Analytics).** In the Data Lake,
+  use `jsw_sprint.activated_at` and `completed_at` for actual sprint boundaries
+  and `jsw_issue_sprint_history` for additions and removals. Join on workspace
+  and sprint IDs. To find the work item's state at a boundary, join its
+  `jira_issue_status_history` by workspace and issue IDs and use the status
+  interval that contains the boundary. The status history includes the initial
+  status at issue creation. Check coverage before relying on an empty result.
+  [Jira Software schema](https://support.atlassian.com/analytics/docs/schema-for-jira-software/)
+  and [Jira status history schema](https://support.atlassian.com/analytics/docs/schema-for-jira-family-of-products/).
+- **Jira Data Center.** The Sprint Report and scope change log show dates and
+  recorded activity. A database administrator can also corroborate the actual
+  start and close in the Jira Software `SprintOpenClose` audit events, when
+  those events are present for that sprint. These events establish the sprint
+  dates. Issue membership and status still require separate evidence.
+  [Jira sprint date and audit entry documentation](https://support.atlassian.com/jira/kb/how-to-update-the-dates-of-a-closed-sprint-in-jira/).
+
+For a Jira Data Center JSON import with Scrum selected, add a top-level
+`jiraSprintAuditEvents` array to the issue document. From each relevant
+`SprintOpenClose` audit entry, use `ENTITY_ID` as `sprintId`, the operation
+in `DATA` as `operation` (`OPEN` or `CLOSE`), and `TIME` as `time`
+(integer Unix milliseconds). Export only events for sprints in the import.
+
+```json
+{
+  "jiraSprintAuditEvents": [
+    { "sprintId": "3", "operation": "OPEN", "time": 1685137938152 },
+    { "sprintId": "3", "operation": "CLOSE", "time": 1685150997718 }
+  ]
+}
+```
+
+WeKan fills missing actual dates for known sprints when the audit events
+identify an unambiguous opening or closing. Existing actual dates take
+precedence. Raw audit entries remain outside the exported board. Recovered
+dates and any partial snapshots are included in whole-board Scrum exports.
+
+For a Jira Cloud JSON import with Scrum selected, a top-level
+`jiraDataLakeSprintHistory` object accepts `sprints`, `membership`,
+`statuses`, and `estimates` arrays. Join the Data Lake tables within one workspace and use
+the issue key and numeric sprint reference from that workspace's Jira
+export alongside the timestamps. Only export evidence for issues and sprints in the import.
+For example:
+
+```json
+{
+  "jiraDataLakeSprintHistory": {
+    "sprints": [
+      { "sprintId": "97", "activatedAt": "2028-04-04T10:00:00Z", "completedAt": "2028-04-09T12:00:00Z" }
+    ],
+    "membership": [
+      { "issueKey": "DEMO-1", "sprintId": "97", "action": "added", "at": "2028-04-04T10:00:00Z" }
+    ],
+    "statuses": [
+      { "issueKey": "DEMO-1", "start": "2028-04-04T10:30:00Z", "end": null, "name": "In Review", "category": "In progress" }
+    ]
+  }
+}
+```
+
+In the `sprints` array, use `jsw_sprint.activated_at` as `activatedAt` and
+`jsw_sprint.completed_at` as `completedAt`. Use timestamps with an explicit
+timezone. WeKan uses these rows to fill missing actual dates on already known
+sprints. Existing actual dates take precedence, and conflicting evidence for
+the same sprint is ignored.
+
+Use `added` or `removed` for membership actions and `To do`, `In progress`,
+or `Done` for status categories. Use timestamps with an explicit timezone
+and `null` for a status interval still open. The Jira issue must explicitly
+show that it has no issue security level (`fields.security: null`). A
+matching membership event supplies the state from that event time. An
+unambiguous status interval supplies the status at the boundary. The import
+ignores conflicting events and intervals, keeps the snapshots partial, and
+exports the resulting snapshots without the source history rows.
+
+To supply historical numeric estimates, join Data Lake work item field
+history to the issue key and identify the same Jira custom field selected
+as the WeKan estimate mapping. Use the field history's `started_at` and
+`ended_at` as `start` and `end`. Use a numeric estimate for `value`, or
+`null` if the estimate was explicitly cleared. For example:
+
+```json
+{
+  "jiraDataLakeSprintHistory": {
+    "estimates": [
+      { "issueKey": "DEMO-1", "fieldId": "customfield_10", "start": "2028-04-04T10:00:00Z", "end": null, "value": 3.5 }
+    ]
+  }
+}
+```
+
+Select both Scrum and Custom Fields. These rows affect sprint snapshot
+totals and leave the card's current estimate intact. An interval supplies
+an estimate only when it covers the boundary and any overlapping intervals
+agree. [Jira work item field history schema](https://support.atlassian.com/analytics/docs/schema-for-jira-family-of-products/).
+
+Atlassian Insights counts completion using the Done status category. Jira's
+Sprint Report uses the last board column with statuses mapped to it. When you
+have the board configuration from the actual sprint boundary, supply it as a
+top-level `jiraSprintBoardColumns` array:
+
+```json
+{
+  "jiraSprintBoardColumns": [
+    { "sprintId": "97", "at": "2028-04-04T10:00:00Z", "columns": [["1", "4"], ["3"], ["5"]] }
+  ]
+}
+```
+
+Copy the Jira status IDs from each column in order, and use the exact start or
+close timestamp for `at`. To match Data Lake status intervals, include the
+Jira status ID as `statusId` on those rows. WeKan uses the configuration
+only for the matching sprint boundary and statuses mapped on that board.
+Duplicate records for the same boundary and configurations that place a
+status in multiple columns are ignored. A board's current configuration is
+evidence for a past boundary only if you can establish that it was the same
+then. See [Jira board configuration](https://developer.atlassian.com/cloud/jira/software/rest/api-group-board/#api-rest-agile-1-0-board-boardid-configuration-get).
+
+Compare the board scope and these completion rules before treating a
+difference in counts as a missing item.
+[Atlassian's comparison of sprint templates and Jira reports](https://support.atlassian.com/atlassian-analytics/kb/comparing-sprint-template-data-in-atlassian-analytics-and-jira/).
 
 The import reports these on the loss report:
 
@@ -489,8 +696,9 @@ The import reports these on the loss report:
 - a parent or Epic Link to an issue that is not in the file;
 - more result pages than the file holds (`nextPageToken`, or a `total`
   larger than the issues in the file);
-- active sprints (imported as planned), closed sprints rebuilt from the issues,
-  and closed sprints without dates (not imported);
+- active sprints without enough data to establish a commitment (imported as
+  planned), and closed sprint snapshots rebuilt from the issues or unavailable
+  because a boundary date is missing;
 - more than 50 custom fields.
 
 Invalid estimate values, invalid issue types and conflicting status categories

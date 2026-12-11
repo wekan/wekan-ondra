@@ -56,7 +56,7 @@ const KEEPS = {
   jira: ['description', 'checklist', 'comment', 'dependency', 'label', 'due'],
   kanboard: ['description', 'checklist', 'comment', 'dependency', 'label', 'due'],
   deck: ['description', 'comment', 'label', 'due'],
-  openproject: ['description', 'comment', 'dependency', 'due'],
+  openproject: ['description', 'checklist', 'comment', 'dependency', 'label', 'due'],
   github: ['description', 'comment', 'label', 'due'],
   gitlab: ['description', 'comment', 'label', 'due'],
   gitea: ['description', 'comment', 'label', 'due'],
@@ -185,8 +185,248 @@ test('every tool WeKan exports to and imports from: the card comes back, and wha
   expect(differ, 'each tool keeps what KEEPS says, no less and no more').toEqual([]);
 });
 
+async function verifyCommentThread(page, document, boardId, card, user) {
+  const expectThread = cardId => {
+    const original = db.findOne('card_comments', { cardId, text: 'Original note' });
+    const reply = db.findOne('card_comments', { cardId, text: 'Reply note' });
+    expect(reply.parentId).toBe(original._id);
+    expect(db.findOne('card_comment_reactions', { cardCommentId: reply._id }).reactions)
+      .toEqual([{ reactionCodepoint: '&#128077;', userIds: [user.id] }]);
+  };
+  expectThread(card._id);
+  const target = { boardId, cardId: card._id };
+  expect(await page.evaluate(({ target, document }) =>
+    Meteor.callAsync('importScoped', target, document, ['comments', 'people'], null, true), { target, document }))
+    .toMatchObject({ cards: 1, comments: 2 });
+  const added = db.findOne('cards', { boardId, title: card.title, _id: { $ne: card._id } });
+  expectThread(added._id);
+  if (card.flow?.splitDoneListId) expect(added.flow?.splitDoneListId).toBe(added.listId);
+}
+
+test('Jira WeKan fields survive board JSON export and reimport', async ({ request, user, loggedInPage: page }) => {
+  const title = 'Portable Jira issue';
+  const date = '2028-03-01T12:00:00.000Z';
+  const source = {
+    board: { name: 'Portable Jira board', labels: ['Review'], projectIdentity: {
+      key: 'DEMO', id: '10010', priorities: [{ id: '1', name: 'Urgent' }],
+    } },
+    wekanTextFormat: 'markdown',
+    names: { customfield_11000: 'Team' },
+    schema: { customfield_11000: { type: 'option', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:select' } },
+    wekanDropdownCatalogs: [{ name: 'Team', type: 'dropdown', options: ['Future', 'Active'] }],
+    wekanBoardTheme: { color: 'clearblue', customColors: ['#a0beff', '#112233'] },
+    wekanAnnouncement: { body: 'Review at noon', enabled: false, updatedAt: date },
+    wekanCommitmentList: 'Doing', wekanPersonWipLimit: 3,
+    wekanAllowsListPolicies: true, wekanAllowsSplitLists: true,
+    wekanListColors: [{ title: 'Empty list', color: 'green', cardsUseListColor: true }],
+    wekanListLimits: [{ title: 'Empty list', value: 5, enabled: false, soft: true }],
+    wekanListFlow: [{ title: 'Doing', policy: 'Review first', split: true }],
+    wekanSwimlaneColors: [{ title: 'Empty lane', color: '#a0beff' }],
+    wekanLists: ['Empty list', 'Doing'],
+    wekanListCategories: [{ title: 'Doing', category: 'doing' }, { title: 'Empty list', category: 'todo' }],
+    wekanSwimlanes: ['Empty lane', 'Operations'],
+    wekanLabelColors: [{ name: 'Review', color: 'green' }],
+    issues: [{
+      key: 'WEKAN-1', wekanListName: 'Doing', wekanSwimlane: 'Operations',
+      wekanCardColor: 'plum', wekanBlocked: true, wekanBlockedReason: 'Waiting for review',
+      wekanCardDates: { startAt: date, reminderAt: date, recurrence: 'weekly' },
+      wekanDueComplete: true, wekanSplitDone: true,
+      wekanChecklists: [
+        { title: 'Review', items: [{ title: 'Check terms', due: date, assignee: 'reviewer', done: true }] },
+        { title: 'Closeout', items: [{ title: 'File notes', done: false }] },
+      ],
+      fields: { summary: title, status: { name: 'In review' }, labels: ['Review'], customfield_11000: { value: 'Active' },
+        priority: { id: '1', name: 'Urgent' }, comment: { comments: [
+          { body: 'Original note', wekanCommentId: '1' },
+          { body: 'Reply note', wekanCommentId: '2', wekanParentId: '1',
+            wekanReactions: [{ emoji: '👍', authors: ['reviewer'] }] },
+        ] } },
+    }],
+  };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/jira', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    expect(_id).toBeTruthy();
+    boardIds.push(_id);
+    return _id;
+  };
+  try {
+    const boardId = await importBoard(source);
+    const url = `/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`;
+    const response = await request.get(url);
+    expect(response.status()).toBe(200);
+    const document = await response.json();
+    expect(document.wekanLists).toEqual(source.wekanLists);
+    expect(document.wekanDropdownCatalogs).toEqual(source.wekanDropdownCatalogs);
+    expect(document.wekanSwimlanes).toEqual(source.wekanSwimlanes);
+    const [issue] = document.issues;
+    expect(issue.fields).toMatchObject({ summary: title, status: { name: 'In review' }, priority: { id: '1', name: 'Urgent' } });
+    expect(issue.fields.duedate).toBeUndefined();
+    const restored = await importBoard(document);
+    const card = db.findOne('cards', { boardId: restored, title });
+    const team = db.findOne('customFields', { boardIds: restored, name: 'Team' });
+    expect(team.settings.dropdownItems.map(item => item.name)).toEqual(['Future', 'Active']);
+    expect(card.customFields).toContainEqual({ _id: team._id, value: team.settings.dropdownItems[1]._id });
+    expect(card).toMatchObject({
+      color: 'plum', flow: { blocked: true, blockedReason: 'Waiting for review' },
+      dueComplete: true, startAt: date, reminderAt: date, recurrenceInterval: 'weekly',
+    });
+    expect(db.findOne('lists', { _id: card.listId })).toMatchObject({
+      title: 'Doing', scrum: { category: 'doing' }, policy: 'Review first', split: true,
+    });
+    expect(card.flow.splitDoneListId).toBe(card.listId);
+    expect(db.findOne('lists', { boardId: restored, title: 'Empty list' })).toMatchObject({
+      scrum: { category: 'todo' }, color: 'green', cardsUseListColor: true, wipLimit: { value: 5, enabled: false, soft: true },
+    });
+    expect(db.findOne('swimlanes', { _id: card.swimlaneId }).title).toBe('Operations');
+    expect(db.findOne('swimlanes', { boardId: restored, title: 'Empty lane' })).toMatchObject({ color: '#a0beff' });
+    const board = db.findOne('boards', { _id: restored });
+    expect(board).toMatchObject({
+      color: 'clearblue', customThemeColors: ['#a0beff', '#112233'], announcement: source.wekanAnnouncement,
+      allowsListPolicies: true, allowsSplitLists: true, commitmentListId: card.listId, personWipLimit: 3,
+    });
+    const review = board.labels.find(label => label.name === 'Review');
+    expect(review.color).toBe('green');
+    expect(card.labelIds).toContain(review._id);
+    expect(db.find('checklists', { cardId: card._id }).map(checklist => checklist.title).sort()).toEqual(['Closeout', 'Review']);
+    expect(db.findOne('checklistItems', { cardId: card._id, title: 'Check terms' })).toMatchObject({
+      dueAt: date, assigneeId: user.id, isFinished: true,
+    });
+    const empty = db.findOne('lists', { boardId, title: 'Empty list' });
+    const scoped = await request.get(`${url}&listId=${encodeURIComponent(empty._id)}`);
+    expect(scoped.status()).toBe(200);
+    const scopedDocument = await scoped.json();
+    expect(scopedDocument.issues).toEqual([]);
+    expect(scopedDocument.wekanLists).toEqual(['Empty list']);
+    expect(scopedDocument.wekanListCategories).toEqual([{ title: 'Empty list', category: 'todo' }]);
+    expect(scopedDocument.wekanLabelColors).toBeUndefined();
+    expect(scopedDocument.wekanListColors).toEqual(source.wekanListColors);
+    expect(scopedDocument.wekanListLimits).toEqual(source.wekanListLimits);
+    expect(scopedDocument.wekanBoardTheme).toBeUndefined();
+    expect(scopedDocument.wekanDropdownCatalogs).toBeUndefined();
+    await verifyCommentThread(page, document, restored, card, user);
+  } finally {
+    db.cleanup({ boardIds });
+  }
+});
+
+test('OpenProject WeKan fields survive board JSON export and reimport', async ({ request, user, loggedInPage: page }) => {
+  const title = 'Portable work package';
+  const date = '2028-03-01T12:00:00.000Z';
+  const source = {
+    wekanLists: ['Empty list', 'Doing'],
+    wekanDropdownCatalogs: [
+      { name: 'Team', type: 'dropdown', options: ['Future', 'Active'] },
+      { name: 'Mixed', type: 'dropdownMultiSelect', options: [
+        'Local', { title: 'Linked', href: '/api/v3/custom_options/10' },
+        { title: 'Unused linked', href: '/api/v3/custom_options/11' },
+      ] },
+    ],
+    wekanSwimlanes: ['Empty lane', 'Operations'],
+    wekanListLimits: [{ title: 'Empty list', value: 7, enabled: false, soft: true }],
+    wekanListColors: [{ title: 'Empty list', color: '#a0beff', cardsUseListColor: true }],
+    wekanSwimlaneColors: [{ title: 'Empty lane', color: 'green' }],
+    wekanBoardLabels: [{ name: 'Urgent', color: 'red' }, { name: 'Unused', color: '#a0beff' }],
+    _embedded: { schemas: [{ customField1: { name: 'Team', type: 'CustomOption' },
+      customField2: { name: 'Mixed', type: '[]CustomOption' } }], elements: [{
+      id: 1, subject: title, _links: {
+        status: { title: 'Doing' }, customField1: { title: 'Active' },
+        customField2: [{ title: 'Linked', href: '/api/v3/custom_options/10' }, { title: 'Local' }],
+      },
+      wekanSwimlane: 'Operations', wekanLabels: ['Urgent'],
+      wekanBlocked: true, wekanBlockedReason: 'Waiting for review',
+      wekanCardColor: 'plum', wekanRecurrence: 'weekly',
+      wekanReceivedAt: date, wekanEndAt: date, wekanReminderAt: date,
+      wekanChecklists: [{ title: 'Review', items: [{ title: 'Check terms', done: true, due: date, assignee: 'reviewer' }] }],
+      _embedded: { activities: [
+        { comment: { raw: 'Original note' }, wekanCommentId: '1' },
+        { comment: { raw: 'Reply note' }, wekanCommentId: '2', wekanParentId: '1',
+          wekanReactions: [{ emoji: '👍', authors: ['reviewer'] }] },
+      ] },
+    }] },
+  };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    expect(_id).toBeTruthy();
+    boardIds.push(_id);
+    return _id;
+  };
+  try {
+    const boardId = await importBoard(source);
+    const url = `/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}`;
+    const response = await request.get(url);
+    expect(response.status()).toBe(200);
+    const document = await response.json();
+    expect(document.wekanLists).toEqual(source.wekanLists);
+    expect(document.wekanDropdownCatalogs).toEqual(expect.arrayContaining(source.wekanDropdownCatalogs));
+    expect(document.wekanSwimlanes).toEqual(source.wekanSwimlanes);
+    const restored = await importBoard(document);
+    const card = db.findOne('cards', { boardId: restored, title });
+    const team = db.findOne('customFields', { boardIds: restored, name: 'Team' });
+    const mixed = db.findOne('customFields', { boardIds: restored, name: 'Mixed' });
+    expect(team.settings.dropdownItems.map(item => item.name)).toEqual(['Future', 'Active']);
+    expect(mixed.settings.dropdownItems.map(item => [item.name, item.openProjectHref])).toEqual([
+      ['Local', undefined], ['Linked', '/api/v3/custom_options/10'], ['Unused linked', '/api/v3/custom_options/11'],
+    ]);
+    expect(card.customFields).toContainEqual({ _id: team._id, value: team.settings.dropdownItems[1]._id });
+    expect(card.customFields).toContainEqual({ _id: mixed._id, value: [mixed.settings.dropdownItems[1]._id, mixed.settings.dropdownItems[0]._id] });
+    expect(db.findOne('swimlanes', { _id: card.swimlaneId }).title).toBe('Operations');
+    expect(db.findOne('lists', { _id: card.listId }).title).toBe('Doing');
+    expect(db.findOne('swimlanes', { boardId: restored, title: 'Empty lane' })).toMatchObject({ color: 'green' });
+    expect(db.findOne('lists', { boardId: restored, title: 'Empty list' })).toMatchObject({
+      color: '#a0beff', cardsUseListColor: true, wipLimit: { value: 7, enabled: false, soft: true },
+    });
+    const board = db.findOne('boards', { _id: restored });
+    const urgent = board.labels.find(label => label.name === 'Urgent');
+    expect(urgent).toMatchObject({ color: 'red' });
+    expect(card.labelIds).toEqual([urgent._id]);
+    expect(board.labels.find(label => label.name === 'Unused')).toMatchObject({ color: '#a0beff' });
+    expect(card).toMatchObject({
+      color: 'plum', recurrenceInterval: 'weekly', receivedAt: date, endAt: date, reminderAt: date,
+    });
+    expect(card.flow).toMatchObject({ blocked: true, blockedReason: 'Waiting for review' });
+    expect(db.findOne('checklistItems', { cardId: card._id, title: 'Check terms' })).toMatchObject({
+      isFinished: true, dueAt: date, assigneeId: user.id,
+    });
+
+    const limited = await request.get(`${url}&fields=checklists`);
+    expect(limited.status()).toBe(200);
+    const limitedDocument = await limited.json();
+    expect(limitedDocument.wekanBoardLabels).toBeUndefined();
+    const [row] = limitedDocument._embedded.elements;
+    expect(row.wekanRecurrence).toBeUndefined();
+    expect(row.wekanReminderAt).toBeUndefined();
+    expect(row.wekanLabels).toBeUndefined();
+    expect(row.wekanChecklists).toEqual([{ title: 'Review', items: [{ title: 'Check terms', done: true }] }]);
+
+    const emptyList = db.findOne('lists', { boardId, title: 'Empty list' });
+    const scoped = await request.get(`${url}&listId=${encodeURIComponent(emptyList._id)}`);
+    expect(scoped.status()).toBe(200);
+    const scopedDocument = await scoped.json();
+    expect(scopedDocument._embedded.elements).toEqual([]);
+    expect(scopedDocument.wekanLists).toEqual(['Empty list']);
+    expect(scopedDocument.wekanListColors).toEqual(source.wekanListColors);
+    expect(scopedDocument.wekanListLimits).toEqual(source.wekanListLimits);
+    expect(scopedDocument.wekanBoardLabels).toBeUndefined();
+    await verifyCommentThread(page, document, restored, card, user);
+  } finally {
+    db.cleanup({ boardIds });
+  }
+});
+
 test('OpenProject cleared scalar fields survive board JSON round trip', async ({ request, user }) => {
   const title = 'Cleared effort';
+  const timestampTitle = 'Midnight timestamp';
+  const midnight = '2028-02-29T00:00:00.000Z';
   const effort = { estimatedTime: null, remainingTime: null, percentageDone: null };
   const scalarSchema = {
     customField1: { name: 'Count', type: 'Integer' },
@@ -222,10 +462,15 @@ test('OpenProject cleared scalar fields survive board JSON round trip', async ({
         Formattable: { openProjectFormattable: true } };
       expect(field).toMatchObject({ type: localTypes[type] || 'number' });
       if (settings[type]) expect(field.settings).toMatchObject(settings[type]);
-      else if (['Integer', 'Float', 'Boolean', 'String'].includes(type)) {
+      else if (['Integer', 'Float', 'Boolean', 'String', 'DateTime'].includes(type)) {
         expect(field.settings.openProjectScalarType).toBe(type);
       }
       expect(card.customFields).toContainEqual({ _id: field._id, value: null });
+      if (type === 'DateTime') {
+        const timestampCard = db.findOne('cards', { boardId, title: timestampTitle });
+        const value = timestampCard.customFields.find(entry => entry._id === field._id).value;
+        expect(new Date(value).toISOString()).toBe(midnight);
+      }
     }
   };
 
@@ -233,18 +478,22 @@ test('OpenProject cleared scalar fields survive board JSON round trip', async ({
     const boardId = await importBoard({ _embedded: {
       schemas: [scalarSchema],
       elements: [{ id: 1, subject: title, ...effort,
-        ...Object.fromEntries(Object.keys(scalarSchema).map(key => [key, null])) }],
+        ...Object.fromEntries(Object.keys(scalarSchema).map(key => [key, null])) },
+      { id: 2, subject: timestampTitle, customField6: midnight }],
     } });
     checkCard(boardId);
     const response = await request.get(`/api/boards/${boardId}/export/openproject?fields=custom-fields&authToken=${encodeURIComponent(user.token)}`);
     expect(response.status()).toBe(200);
     const exported = await response.json();
-    expect(exported._embedded.elements).toMatchObject([effort]);
+    const cleared = exported._embedded.elements.find(item => item.subject === title);
+    const timestamp = exported._embedded.elements.find(item => item.subject === timestampTitle);
+    expect(cleared).toMatchObject(effort);
     const [schema] = exported._embedded.schemas;
     for (const definition of Object.values(scalarSchema)) {
       const field = Object.keys(schema).find(key => schema[key].name === definition.name);
       expect(schema[field]).toMatchObject(definition);
-      expect(exported._embedded.elements[0][field]).toBeNull();
+      expect(cleared[field]).toBeNull();
+      if (definition.type === 'DateTime') expect(timestamp[field]).toBe(midnight);
     }
     checkCard(await importBoard(exported));
   } finally {
@@ -289,6 +538,7 @@ test('OpenProject work package values survive import and export', async ({ reque
       'OpenProject last updated': source.updatedAt,
       'OpenProject budget name': 'Operating budget',
       'OpenProject workspace name': 'Delivery',
+      'OpenProject source workspace path': source._links.project.href,
       'OpenProject work package status': 'In progress',
       'OpenProject work package type': 'Feature',
       'OpenProject manual scheduling': false, 'OpenProject allow non-working days': true,
@@ -314,6 +564,7 @@ test('OpenProject work package values survive import and export', async ({ reque
       estimatedTime: 'PT3601S', remainingTime: 'PT0S', percentageDone: 25,
       derivedEstimatedTime: 'PT19800S', derivedRemainingTime: 'PT0S', derivedPercentageDone: 100,
       derivedStartDate: '2028-02-29', derivedDueDate: '2028-03-02',
+      wekanSourceWorkspace: source._links.project.href,
     });
     expect(elements[0].wekanSourceBacklogPosition ?? elements[0].position).toBe(137);
     expect(elements[0]._links.budget).toEqual({ title: 'Operating budget' });
@@ -330,6 +581,8 @@ test('OpenProject work package values survive import and export', async ({ reque
     const restored = db.findOne('cards', { boardId: reimportedBoardId, title: source.subject });
     const position = db.findOne('customFields', { boardIds: reimportedBoardId, name: 'OpenProject backlog position' });
     expect(restored.customFields).toContainEqual({ _id: position._id, value: 137 });
+    const workspacePath = db.findOne('customFields', { boardIds: reimportedBoardId, name: 'OpenProject source workspace path' });
+    expect(restored.customFields).toContainEqual({ _id: workspacePath._id, value: source._links.project.href });
     const status = db.findOne('customFields', { boardIds: reimportedBoardId, name: 'OpenProject work package status' });
     expect(db.findOne('lists', { _id: restored.listId }).title).toBe('This week');
     expect(restored.customFields).toContainEqual({ _id: status._id, value: 'In progress' });
@@ -340,16 +593,25 @@ test('OpenProject work package values survive import and export', async ({ reque
     const categoryLabels = restoredBoard.labels.filter(label => restored.labelIds.includes(label._id) &&
       label.name?.includes('Operations'));
     expect(categoryLabels.map(label => label.name)).toEqual(['OpenProject category: Operations']);
+    const sameNameTimestamp = db.uid('custom-updated-at');
+    db.insertOne('customFields', { _id: sameNameTimestamp, boardIds: [boardId], name: 'OpenProject last updated',
+      type: 'text', settings: { openProjectScalarType: 'String' } });
+    db.updateOne('cards', { boardId, title: source.subject }, { $push: { customFields: { _id: sameNameTimestamp, value: 'Reviewed separately' } } });
     const datesOnly = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}&fields=dates`);
     expect(datesOnly.status()).toBe(200);
     const datesDocument = await datesOnly.json();
     expect(datesDocument.description).toBeUndefined();
     const dates = datesDocument._embedded.elements[0];
     expect(dates.updatedAt).toBe(source.updatedAt);
+    expect(datesDocument._embedded.schemas).toBeUndefined();
     expect(dates._links).not.toHaveProperty('budget');
     const customOnly = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}&fields=custom-fields`);
     expect(customOnly.status()).toBe(200);
-    const custom = (await customOnly.json())._embedded.elements[0];
+    const customDocument = await customOnly.json();
+    const custom = customDocument._embedded.elements[0];
+    const [customKey] = Object.entries(customDocument._embedded.schemas[0]).find(([, field]) =>
+      field.name === 'OpenProject last updated' && field.type === 'String');
+    expect(custom[customKey]).toBe('Reviewed separately');
     expect(custom).not.toHaveProperty('updatedAt');
     expect(custom._links.budget).toEqual({ title: 'Operating budget' });
   } finally {
@@ -406,6 +668,7 @@ test('OpenProject selective import respects the selected work package fields', a
         expect(names.sort()).toEqual(['Derived start date', 'OpenProject backlog position', 'OpenProject budget name', 'OpenProject origin identifier', 'OpenProject origin source',
           'OpenProject phase definition name',
           'OpenProject read-only status', 'OpenProject scheduled duration', 'OpenProject source parent identifier',
+          'OpenProject source parent path',
           'OpenProject work package identifier', 'OpenProject work package type', 'Total estimated time (hours)']);
       }
     }
@@ -439,6 +702,47 @@ test('Jira and OpenProject export card watchers only with people selected', asyn
       } else if (format === 'jira') expect(exportedCard.fields.votes).toBeUndefined();
       expect(JSON.stringify(payload)).not.toContain(user2.username);
     }
+  }
+});
+
+test('OpenProject keeps the source parent path when the local parent is renumbered', async ({ request, user }) => {
+  const sourcePath = '/api/v3/work_packages/127';
+  const source = { _embedded: { elements: [
+    { id: 127, subject: 'Source parent' },
+    { id: 228, subject: 'Source child', _links: { parent: { href: sourcePath } } },
+  ] } };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    boardIds.push(_id);
+    return _id;
+  };
+  const checkHierarchy = boardId => {
+    const parent = db.findOne('cards', { boardId, title: 'Source parent' });
+    const child = db.findOne('cards', { boardId, title: 'Source child' });
+    const field = db.findOne('customFields', { boardIds: boardId, name: 'OpenProject source parent path' });
+    expect(child.parentId).toBe(parent._id);
+    expect(child.customFields).toContainEqual({ _id: field._id, value: sourcePath });
+  };
+  try {
+    const boardId = await importBoard(source);
+    checkHierarchy(boardId);
+    const response = await request.get(`/api/boards/${boardId}/export/openproject?authToken=${encodeURIComponent(user.token)}`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    const parent = exported._embedded.elements.find(item => item.subject === 'Source parent');
+    const child = exported._embedded.elements.find(item => item.subject === 'Source child');
+    expect(parent.id).not.toBe(127);
+    expect(child._links.parent.href).toBe(`/api/v3/work_packages/${parent.id}`);
+    expect(child.wekanSourceParent).toBe(sourcePath);
+    checkHierarchy(await importBoard(exported));
+  } finally {
+    db.deleteMany('customFields', { boardIds: { $in: boardIds } });
+    db.cleanup({ boardIds });
   }
 });
 
@@ -719,6 +1023,118 @@ test('OpenProject board JSON preserves planning records with no work package ass
 
 
 const westernTimeZoneTest = test.extend({ timezoneId: 'America/Los_Angeles' });
+test('OpenProject same-name choice fields keep separate catalogs in a board JSON round trip', async ({ request, user }) => {
+  const choices = {
+    customField7: { href: '/api/v3/custom_options/23', title: 'Steel' },
+    customField8: { href: '/api/v3/versions/71', title: 'Next' },
+  };
+  const additional = {
+    customField7: { href: '/api/v3/custom_options/24', title: 'Copper' },
+    customField8: { href: '/api/v3/versions/72', title: 'Later' },
+  };
+  const title = 'Separate catalog choices';
+  const source = { _embedded: { schemas: [{
+    customField7: { name: 'Material', type: 'CustomOption' },
+    customField8: { name: 'Version', type: 'Version' },
+  }], customFieldCatalogs: Object.fromEntries(Object.keys(choices).map(key => [key,
+    [choices[key], additional[key]].map(self => ({ _links: { self } }))])),
+  elements: [{ id: 1, subject: title, _links: choices }] } };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    boardIds.push(_id);
+    return _id;
+  };
+  try {
+    const boardId = await importBoard(source);
+    db.updateOne('customFields', { boardIds: boardId, name: 'Version' }, { $set: { name: 'Material' } });
+    const response = await request.get(`/api/boards/${boardId}/export/openproject?fields=custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.status(), response.ok() ? undefined : await response.text()).toBe(200);
+    const exported = await response.json();
+    const [schema] = exported._embedded.schemas;
+    expect(new Set(Object.values(schema).map(field => field.name)).size).toBe(2);
+    const copy = await importBoard(exported);
+    const card = db.findOne('cards', { boardId: copy, title });
+    for (const [sourceKey, { type }] of Object.entries(source._embedded.schemas[0])) {
+      const [key, { name }] = Object.entries(schema).find(([, entry]) => entry.type === type);
+      expect(exported._embedded.elements[0]._links[key]).toEqual(choices[sourceKey]);
+      expect(exported._embedded.customFieldCatalogs[key]).toHaveLength(2);
+      const field = db.findOne('customFields', { boardIds: copy, name });
+      const options = field.settings.dropdownItems;
+      expect(options.map(option => option.openProjectHref)).toEqual([choices[sourceKey].href, additional[sourceKey].href]);
+      expect(card.customFields).toContainEqual({ _id: field._id, value: options[0]._id });
+    }
+  } finally {
+    db.deleteMany('customFields', { boardIds: { $in: boardIds } });
+    db.cleanup({ boardIds });
+  }
+});
+
+test('OpenProject scoped import saves undated completion with Dates selected', async ({ loggedInPage: page, board }) => {
+  const scope = { boardId: board.boardId, listId: board.listIds[0] };
+  const importStatus = (subject, fields, complete, viaApi) => {
+    const source = { _embedded: { elements: [{ id: 1, subject, openProjectStatusClosed: complete }] } };
+    const document = viaApi ? { scopedApiSource: 'openproject', scopedApiDocument: source } : source;
+    return page.evaluate(({ scope, fields, document }) => Meteor.callAsync('importScoped', scope, document, fields),
+      { scope, fields, document });
+  };
+  for (const [title, fields, complete, viaApi] of [
+    ['Closed JSON issue', ['dates'], true, false],
+    ['Closed API issue', ['dates'], true, true],
+    ['Open without a due date', ['dates'], false, true],
+    ['Dates excluded', ['description'], true, true],
+  ]) {
+    expect(await importStatus(title, fields, complete, viaApi)).toMatchObject({ cards: 1 });
+    const card = db.findOne('cards', { boardId: board.boardId, title });
+    expect(card.dueComplete === true).toBe(complete && fields.includes('dates'));
+    expect(card.dueAt).toBeFalsy();
+  }
+});
+
+test('OpenProject scoped import keeps same-name scalar fields with different types', async ({ loggedInPage: page, board }) => {
+  const name = 'Scoped review date';
+  const nativeId = db.uid('scoped-text');
+  const scope = { boardId: board.boardId, listId: board.listIds[0] };
+  db.insertOne('customFields', { _id: nativeId, boardIds: [board.boardId], name, type: 'text' });
+  const runImport = (type, value, subject) => page.evaluate(({ scope, source }) =>
+    Meteor.callAsync('importScoped', scope, source, ['custom-fields']), { scope, source: { _embedded: {
+      schemas: [{ customField7: { name, type } }], elements: [{ id: 1, subject, customField7: value }],
+    } } });
+  const updatedAt = '2028-02-29T04:05:06.123456+02:00';
+  const sourceTimestampName = 'OpenProject last updated';
+  try {
+    expect(await runImport('Date', '2028-02-29', 'Day first')).toMatchObject({ cards: 1 });
+    expect(await runImport('DateTime', '2028-02-29T00:00:00.000Z', 'Timestamp')).toMatchObject({ cards: 1 });
+    expect(await runImport('Date', '2028-03-01', 'Day again')).toMatchObject({ cards: 1 });
+    const fields = db.find('customFields', { boardIds: board.boardId, name });
+    expect(fields).toHaveLength(3);
+    const day = fields.find(field => field.settings?.openProjectDateOnly);
+    const timestamp = fields.find(field => field.settings?.openProjectScalarType === 'DateTime');
+    for (const [title, id, value] of [
+      ['Day first', day._id, '2028-02-29T00:00:00.000Z'], ['Day again', day._id, '2028-03-01T00:00:00.000Z'],
+      ['Timestamp', timestamp._id, '2028-02-29T00:00:00.000Z'],
+    ]) {
+      expect(db.findOne('cards', { boardId: board.boardId, title }).customFields).toEqual([{ _id: id, value }]);
+    }
+    const source = { _embedded: { elements: [{ id: 2, subject: 'Dates only', updatedAt }] } };
+    expect(await page.evaluate(({ scope, source }) =>
+      Meteor.callAsync('importScoped', scope, source, ['dates']), { scope, source })).toMatchObject({ cards: 1 });
+    const sourceTimestamp = db.findOne('customFields', { boardIds: board.boardId, name: sourceTimestampName });
+    expect(db.findOne('cards', { boardId: board.boardId, title: 'Dates only' }).customFields)
+      .toEqual([{ _id: sourceTimestamp._id, value: updatedAt }]);
+    source._embedded.elements[0].subject = 'Custom fields only';
+    expect(await page.evaluate(({ scope, source }) =>
+      Meteor.callAsync('importScoped', scope, source, ['custom-fields']), { scope, source })).toMatchObject({ cards: 1 });
+    expect(db.findOne('cards', { boardId: board.boardId, title: 'Custom fields only' }).customFields || []).toEqual([]);
+  } finally {
+    db.deleteMany('customFields', { boardIds: board.boardId, name: { $in: [name, sourceTimestampName] } });
+  }
+});
+
 test('OpenProject scoped import restores and merges unselected list and version catalogs', async ({ loggedInPage: page, board }) => {
   const scope = { boardId: board.boardId, listId: board.listIds[0] };
   const option = (href, title) => ({ _links: { self: { href, title } } });
@@ -729,8 +1145,8 @@ test('OpenProject scoped import restores and merges unselected list and version 
     customField7: [option('/api/v3/custom_options/23', 'Steel')],
     customField8: [option('/api/v3/versions/71', 'Next')],
   }, elements: [] } };
-  const runImport = () => page.evaluate(({ scope, source }) =>
-    Meteor.callAsync('importScoped', scope, source, ['custom-fields']), { scope, source });
+  const runImport = (document = source) => page.evaluate(({ scope, source }) =>
+    Meteor.callAsync('importScoped', scope, source, ['custom-fields']), { scope, source: document });
   const field = name => db.findOne('customFields', { boardIds: board.boardId, name });
   try {
     expect(await runImport()).toMatchObject({ cards: 0 });
@@ -753,6 +1169,20 @@ test('OpenProject scoped import restores and merges unselected list and version 
     expect(db.findOne('cards', { boardId: board.boardId, title: 'Scoped catalog choices' }).customFields)
       .toEqual(expect.arrayContaining([{ _id: material._id, value: materialItems[1]._id },
         { _id: versions._id, value: [versionItems[1]._id] }]));
+    const sameNameVersion = { _embedded: {
+      schemas: [{ customField7: { name: 'Material', type: 'Version' } }],
+      customFieldCatalogs: { customField7: [option('/api/v3/versions/71', 'Next')] },
+      elements: [{ id: 2, subject: 'Same-name version', _links: { customField7: { href: '/api/v3/versions/71' } } }],
+    } };
+    expect(await runImport(sameNameVersion)).toMatchObject({ cards: 1 });
+    const repeated = { ...sameNameVersion, _embedded: { ...sameNameVersion._embedded, elements: [] } };
+    expect(await runImport(repeated)).toMatchObject({ cards: 0 });
+    const sameNameFields = db.find('customFields', { boardIds: board.boardId, name: 'Material' });
+    expect(sameNameFields).toHaveLength(2);
+    const version = sameNameFields.find(field => field._id !== material._id);
+    expect(version.settings.dropdownItems.map(item => item.openProjectHref)).toEqual(['/api/v3/versions/71']);
+    expect(db.findOne('cards', { boardId: board.boardId, title: 'Same-name version' }).customFields)
+      .toEqual([{ _id: version._id, value: version.settings.dropdownItems[0]._id }]);
   } finally {
     db.deleteMany('customFields', { boardIds: board.boardId, name: { $in: ['Material', 'Versions'] } });
   }
@@ -786,6 +1216,7 @@ westernTimeZoneTest('OpenProject import resolves custom fields with the same dis
         customField10: { title: 'Doe, Jane', href: '/api/v3/placeholder_users/1' }, customField9: [{ title: 'Doe, Jane', href: '/api/v3/users/1' }, { title: 'Doe, Jane', href: '/api/v3/groups/2' }],
       } },
       { id: 2, subject: 'Date schema', customField8: '2028-02-29', _links: { schema: { href: date } } },
+      { id: 3, subject: 'Empty rich text', customField12: { raw: '' }, _links: { schema: { href: numeric } } },
     ],
   } };
   const response = await request.post('/api/boards/import/openproject', {
@@ -848,6 +1279,9 @@ westernTimeZoneTest('OpenProject import resolves custom fields with the same dis
     const notesKey = Object.keys(schema).find(key => schema[key].name === 'Audit notes');
     expect(schema[notesKey].type).toBe('Formattable');
     expect(exportedCard[notesKey]).toEqual({ raw: auditNotes });
+    const emptyCard = db.findOne('cards', { boardId, title: 'Empty rich text' });
+    expect(emptyCard.customFields).toContainEqual({ _id: notes._id, value: '' });
+    expect(document._embedded.elements.find(item => item.subject === 'Empty rich text')[notesKey]).toEqual({ raw: '' });
     const impact = fields.find(field => field.name === 'Impact');
     expect(impact.settings.dropdownItems.map(item => item.name)).toEqual(['High (16.7)', 'Low (1)']);
     const impactKey = Object.keys(schema).find(key => schema[key].name === 'Impact');
@@ -1022,5 +1456,101 @@ westernTimeZoneTest('OpenProject import resolves custom fields with the same dis
   } finally {
     db.deleteMany('customFields', { boardIds: boardId });
     db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('MeisterTask API imports retain the section, due date, completion and logged hours', async ({ loggedInPage: page, board, request, user }) => {
+  const name = 'MeisterTask release notes';
+  const data = { meistertask: true, project: { id: 8, name },
+    sections: [{ id: 20, name: 'Release Review', project_id: 8 }],
+    people: [{ id: 31, name: 'Taylor Example' }],
+    workIntervals: [{ id: 1, task_id: 30, project_id: 8, person_id: 31,
+      started_at: '2028-04-04T23:30:00-03:00', finished_at: '2028-04-05T00:00:00-03:00' }],
+    tasks: [{ id: 30, name, section_id: 20, project_id: 8, status: 2, notes: 'Review complete.',
+      tracked_time: 1800, due: '2028-04-04T17:00:00+02:00',
+      labels: [{ id: 8, project_id: 8, name: 'Release', color: '47cc8a' }] }],
+  };
+  const preview = fields => page.evaluate(({ data, fields }) => Meteor.callAsync('importBoard', data,
+    { previewPeople: true, importFields: fields }, 'meistertaskapi', null), { data, fields });
+  expect(await preview(['dates', 'people'])).toEqual([{ key: 'Taylor Example', name: 'Taylor Example' }]);
+  expect(await preview(['dates'])).toEqual([]);
+  const response = await request.post('/api/boards/import/meistertaskapi', {
+    headers: headers(user.token), data: { board: data },
+  });
+  expect(response.status()).toBe(200);
+  const { _id } = await response.json();
+  expect(_id).toBeTruthy();
+  const assertCard = boardId => {
+    const card = db.findOne('cards', { boardId, title: name });
+    expect(card).toMatchObject({ description: 'Review complete.', dueComplete: true,
+      dueAt: '2028-04-04T15:00:00.000Z', spentTime: 0.5 });
+    const label = db.findOne('boards', { _id: boardId }).labels.find(label => card.labelIds.includes(label._id));
+    expect(label).toMatchObject({ name: 'Release', color: '#47cc8a' });
+    const entries = db.find('timeEntries', { boardId, cardId: card._id });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ date: '2028-04-04', hours: 0.5, source: 'manual' });
+    return card;
+  };
+  try {
+    expect(db.findOne('lists', { _id: assertCard(_id).listId }).title).toBe('Release Review');
+    const scope = { boardId: board.boardId, listId: board.listIds[0] };
+    const imported = await page.evaluate(({ scope, source }) => Meteor.callAsync('importScoped', scope,
+      { scopedApiSource: 'meistertaskapi', scopedApiDocument: source }, ['description', 'dates', 'labels']),
+    { scope, source: data });
+    expect(imported).toMatchObject({ cards: 1 });
+    expect(db.findOne('lists', { _id: assertCard(board.boardId).listId }).title).toBe('Release Review');
+  } finally {
+    db.deleteMany('timeEntries', { boardId: { $in: [_id, board.boardId] } });
+    db.cleanup({ boardIds: [_id] });
+  }
+});
+
+test('Quire API project and scoped imports preserve task details, comments and worklogs', async ({ loggedInPage: page, board, request, user }) => {
+  const project = { oid: 'Project_1', id: 'release-notes', name: 'Quire release notes' };
+  const attachmentUrl = 'https://quire.io/att/Ta/Folder_1/File_1/notes%20final.pdf';
+  const data = { quire: true, project, tasks: [
+    { oid: 'Root_1', id: 8, name: 'Review', parentOid: null,
+      description: 'Review release notes', status: { name: 'Done', value: 110 }, tags: [{ name: 'Release' }] },
+    { oid: 'Child_1', id: 12, name: 'Read changelog', parentOid: 'Root_1',
+      status: { name: 'Open', value: 0 }, due: '2028-04-04', predecessorRefs: [{ oid: 'Root_1' }],
+      description: 'Read the source notes.', attachments: [{ url: attachmentUrl }],
+      comments: [{ oid: 'Comment_1', description: '**Notes reviewed**', createdAt: '2028-04-04T10:00:00Z',
+        createdBy: { name: 'Casey' } }],
+      timelogs: [{ start: '2028-04-04T23:30:00-03:00', end: '2028-04-05T00:00:00-03:00',
+        user: { oid: 'User_1', name: 'Casey' }, note: 'Checked the migration notes' }] },
+  ] };
+  const response = await request.post('/api/boards/import/quireapi', {
+    headers: headers(user.token), data: { board: data },
+  });
+  expect(response.status()).toBe(200);
+  const { _id } = await response.json();
+  expect(_id).toBeTruthy();
+  const assertCards = boardId => {
+    const parent = db.findOne('cards', { boardId, title: 'Review' });
+    const child = db.findOne('cards', { boardId, title: 'Read changelog' });
+    expect(parent.dueComplete).toBe(true);
+    expect(child.parentId).toBe(parent._id);
+    expect(child.dueComplete).toBe(false);
+    const [comment] = db.find('card_comments', { boardId, cardId: child._id });
+    expect(comment.text).toContain('**Notes reviewed**');
+    expect(comment.createdAt).toBe('2028-04-04T10:00:00.000Z');
+    expect(child.spentTime).toBe(0.5);
+    expect(child.description).toBe('Read the source notes.\n\n' + attachmentUrl);
+    const entries = db.find('timeEntries', { boardId, cardId: child._id });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ date: '2028-04-04', hours: 0.5, source: 'manual' });
+    expect(entries[0].note).toContain('Checked the migration notes');
+  };
+  try {
+    assertCards(_id);
+    const scope = { boardId: board.boardId, listId: board.listIds[0] };
+    const imported = await page.evaluate(({ scope, source }) => Meteor.callAsync('importScoped', scope,
+      { scopedApiSource: 'quireapi', scopedApiDocument: source }, ['description', 'dates', 'subtasks', 'labels', 'dependencies', 'comments']),
+    { scope, source: data });
+    expect(imported).toMatchObject({ cards: 2 });
+    assertCards(board.boardId);
+  } finally {
+    db.deleteMany('timeEntries', { boardId: { $in: [_id, board.boardId] } });
+    db.cleanup({ boardIds: [_id] });
   }
 });

@@ -186,6 +186,26 @@ test('OpenProject linked text coverage distinguishes titled links, unavailable t
   assert.equal(row(excluded, path + 'project', 'excluded').count, 2);
 });
 
+test('OpenProject category coverage follows the single-category mapping and reports both targets when selected', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const category = { href: '/api/v3/categories/12', title: 'Private category' };
+  const raw = { _embedded: { elements: [
+    { id: 1, subject: 'Single', _links: { categories: [category] } },
+    { id: 2, subject: 'Clear', _links: { categories: [] } },
+    { id: 3, subject: 'Multiple', _links: { categories: [category, { href: '/api/v3/categories/13', title: 'Second' }] } },
+    { id: 4, subject: 'Omitted' },
+  ] } };
+  const path = '/_embedded/elements/*/_links/categories';
+  const single = report('openproject', raw, ['category'], null, { category: {} });
+  assert.equal(row(single, path, 'converted').target, 'category');
+  assert.equal(row(single, path, 'converted').count, 2);
+  assert.equal(row(single, path, 'unmapped').count, 1);
+  const both = report('openproject', raw, ['category', 'labels'], null, { category: {} }, { tasks: parseOpenProject(raw).tasks });
+  assert.equal(both.rows.find(entry => entry.path === path && entry.target === 'labels').count, 3);
+  assert.equal(both.rows.find(entry => entry.path === path && entry.target === 'category' && entry.reason === 'converted').count, 2);
+  assert.doesNotMatch(JSON.stringify(both), /Private category|categories\/12/);
+});
+
 test('OpenProject source coverage uses local status and type names when their links lack titles', () => {
   const raw = { _embedded: { elements: [
     { id: 1, status: 'Private legacy status' },
@@ -241,12 +261,35 @@ test('OpenProject planning coverage follows resolved assignments and explicit cl
 });
 
 test('Jira history coverage reports unavailable changelogs without source details', () => {
-  const raw = { issues: [{ jiraHistoryUnavailable: true }, { changelog: { histories: [] } }] };
+  const raw = { issues: [
+    { jiraHistoryUnavailable: true },
+    { changelog: { histories: [] } },
+    { changelog: { histories: [{ id: '32', items: [{ field: 'status' }, { private: 'Private history value' }] }] } },
+  ] };
   const path = '/issues/*/changelog';
   const selected = report('jira', raw, ['jiraHistory']);
-  assert.deepEqual(row(selected, path, 'unmapped'), { path, target: 'jiraHistory', count: 1, reason: 'unmapped' });
+  assert.deepEqual(row(selected, path, 'unmapped'), { path, target: 'jiraHistory', count: 2, reason: 'unmapped' });
   assert.equal(row(selected, path, 'converted').count, 1);
-  assert.doesNotMatch(JSON.stringify(selected), /jiraHistoryUnavailable/);
+  assert.doesNotMatch(JSON.stringify(selected), /jiraHistoryUnavailable|Private history value/);
+  const excluded = report('jira', raw, ['title']);
+  assert.equal(row(excluded, path, 'excluded').count, 2);
+  assert.equal(row(excluded, path, 'unmapped'), undefined);
+});
+
+test('Jira web link coverage distinguishes complete replies from unavailable links', () => {
+  const raw = { issues: [
+    { jiraWebLinksUnavailable: true },
+    { jiraRemoteLinks: [] },
+    { jiraRemoteLinks: [{ title: 'Private link', url: 'https://private.invalid' }] },
+  ] };
+  const path = '/issues/*/jiraRemoteLinks';
+  const selected = report('jira', raw, ['jiraWebLinks']);
+  assert.deepEqual(row(selected, path, 'unmapped'), { path, target: 'jiraWebLinks', count: 1, reason: 'unmapped' });
+  assert.equal(row(selected, path, 'converted').count, 2);
+  assert.doesNotMatch(JSON.stringify(selected), /jiraWebLinksUnavailable|Private link|private.invalid/);
+  const excluded = report('jira', raw, ['title']);
+  assert.equal(row(excluded, path, 'excluded').count, 2);
+  assert.equal(row(excluded, path, 'unmapped'), undefined);
 });
 
 test('Jira coverage counts the component catalog and valid option labels without exposing values', () => {
@@ -299,4 +342,91 @@ test('repository coverage reports selected assignee mapping without exposing pro
   const selected = report('gitea', issues, ['title', 'repositoryPeople']);
   assert.equal(row(selected, '/*/assignees', 'converted').target, 'repositoryPeople');
   assert.ok(!JSON.stringify(selected).includes('private-example'));
+});
+
+test('OpenProject label coverage distinguishes converted, partial and cleared assignments', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const raw = { _embedded: { elements: [
+    { id: 1, subject: 'Partial', _links: {
+      targetVersions: [{ title: 'Private target' }, { href: '/api/v3/versions/71' }],
+      observedInVersions: [{ title: 'Private release' }, { href: '/api/v3/versions/72' }],
+      labels: [{ title: 'Private label' }, { href: '/api/v3/labels/74' }],
+      categories: [{ title: 'Private category' }, { href: '/api/v3/categories/75' }],
+    } },
+    { id: 2, subject: 'Cleared', _links: { targetVersions: [], observedInVersions: [], labels: [], categories: [] } },
+    { id: 3, subject: 'Unavailable', _links: { observedInVersions: [{ href: '/api/v3/versions/73' }] } },
+    { id: 4, subject: 'Omitted' },
+  ] } };
+  const result = report('openproject', raw, ['labels'], null, {}, { tasks: parseOpenProject(raw).tasks });
+  const path = '/_embedded/elements/*/_links/';
+  assert.equal(row(result, path + 'targetVersions', 'converted').count, 2);
+  assert.equal(row(result, path + 'targetVersions', 'unmapped').count, 1);
+  assert.equal(row(result, path + 'observedInVersions', 'converted').count, 2);
+  assert.equal(row(result, path + 'observedInVersions', 'unmapped').count, 2);
+  for (const key of ['labels', 'categories']) {
+    assert.equal(row(result, path + key, 'converted').count, 2);
+    assert.equal(row(result, path + key, 'unmapped').count, 1);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /Private|\/7[1-5]/);
+});
+
+test('OpenProject coverage reports complete and empty file link collections without exposing records', () => {
+  const file = { id: 2, _type: 'FileLink', originData: { id: 'secret-id', name: 'Private report' } };
+  const raw = { _embedded: { elements: [
+    { id: 1, _embedded: { fileLinks: [file] } },
+    { id: 2, _embedded: { fileLinks: [] } },
+    { id: 3, _embedded: { fileLinks: { total: 3, _embedded: { elements: [file] } } } },
+  ] } };
+  const path = '/_embedded/elements/*/_embedded/fileLinks';
+  const mappings = { fileLinkRecords: {} };
+  const result = report('openproject', raw, ['fileLinkRecords'], null, mappings);
+  assert.equal(row(result, path, 'converted').count, 2);
+  assert.equal(row(result, path, 'unmapped').count, 1);
+  assert.equal(row(report('openproject', raw, [], null, mappings), path, 'excluded').count, 2);
+  assert.doesNotMatch(JSON.stringify(result), /secret-id|Private report/);
+});
+
+test('OpenProject reports mapped attachment and available-watcher paths for the same work package', () => {
+  const links = {
+    attachments: { href: '/api/v3/work_packages/7/attachments' },
+    availableWatchers: { href: '/api/v3/work_packages/7/available_watchers' },
+  };
+  const raw = { _embedded: { elements: [{ id: 7, _links: links }, { id: 8, _links: links }] } };
+  const mappings = { attachmentsReference: {}, availableWatchersReference: {} };
+  const result = report('openproject', raw, Object.keys(mappings), null, mappings);
+  for (const key of Object.keys(links)) {
+    const path = '/_embedded/elements/*/_links/' + key;
+    assert.equal(row(result, path, 'converted').target, key + 'Reference');
+    assert.equal(row(result, path, 'converted').count, 1);
+    assert.equal(row(result, path, 'unmapped').count, 1);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /work_packages/);
+});
+
+test('OpenProject source coverage reports phase names and references independently', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { projectPhase: { href: '/api/v3/project_phases/9', title: 'Planning' } } },
+    { id: 2, _links: { projectPhase: { href: null } } },
+    { id: 3, _links: { projectPhase: null } },
+  ] } };
+  const timeMappings = { projectPhase: {}, projectPhaseReference: {} };
+  const result = report('openproject', raw, Object.keys(timeMappings), null, timeMappings);
+  const path = '/_embedded/elements/*/_links/projectPhase';
+  assert.equal(row(result, path + '/title', 'converted').target, 'projectPhase');
+  assert.equal(row(result, path + '/href', 'converted').target, 'projectPhaseReference');
+  assert.equal(row(result, path + '/href', 'converted').count, 2);
+  assert.equal(row(result, path, 'converted').target, 'projectPhaseReference');
+});
+
+test('OpenProject attachment coverage distinguishes an empty collection from an unavailable one', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, _embedded: { attachments: [] } },
+    { id: 2 },
+  ] } };
+  const path = '/_embedded/elements/*/_embedded/attachments';
+  const selected = report('openproject', raw, ['attachments']);
+  assert.equal(row(selected, path, 'unmapped').count, 1);
+  assert.equal(row(selected, path, 'converted').count, 1);
+  const excluded = report('openproject', raw, ['title']);
+  assert.equal(row(excluded, path, 'unmapped'), undefined);
 });

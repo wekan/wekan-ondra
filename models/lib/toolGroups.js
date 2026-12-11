@@ -33,14 +33,14 @@ const TOOL_GROUPS = [
 
 const MEMBERS = {
   wekan: ['wekan', 'json', 'json-no-attachments', 'json-no-archive', 'zip'],
-  '37signals': ['basecamp', 'fizzy'],
+  '37signals': ['basecamp', 'fizzy', 'fizzyapi'],
   atlassian: ['trello', 'trello-api', 'trellozip', 'jira'],
   google: ['googletakeout', 'googletasks', 'googlekeep'],
-  microsoft: ['planner', 'mstodo', 'azuredevops', 'mslists', 'msproject', 'outlook', 'teams', 'onenote', 'excel', 'github'],
+  microsoft: ['planner', 'plannerapi', 'mstodo', 'azuredevops', 'mslists', 'msproject', 'outlook', 'teams', 'onenote', 'excel', 'github'],
   sandstorm: ['sandstormwekan', 'sandstormprioritize', 'sandstormyatl', 'sandstormmutodo', 'sandstormsandchat', 'sandstormethercalc', 'sandstormradicalecalendar', 'sandstormradicalecontacts', 'sandstormdavros', 'sandstormhackercms', 'sandstormgogs', 'sandstormwordpress'],
   kanban: ['kanboard', 'deck', 'openproject', 'asana', 'zenkit', 'monday', 'mondayapi', 'wrike',
-    'wrikeworkflow', 'teamwork', 'teamworkapi', 'businessmap', 'clickup', 'clickupapi', 'notion', 'notionapi', 'plane', 'planeapi', 'taiga', 'focalboard', 'nullboard', 'kanri',
-    'obsidian', 'meistertask', 'quire'],
+    'wrikeworkflow', 'teamwork', 'teamworkapi', 'businessmap', 'businessmapapi', 'clickup', 'clickupapi', 'notion', 'notionapi', 'plane', 'planeapi', 'taiga', 'focalboard', 'nullboard', 'kanri',
+    'obsidian', 'meistertask', 'meistertaskapi', 'quire', 'quireapi'],
   issues: ['gitlab', 'gitea', 'forgejo', 'redmine', 'redmineapi', 'wrikeapi', 'linear', 'linearapi', 'pivotal'],
   tasks: ['todoist', 'todoistapi', 'ticktick', 'tasksorg', 'superproductivity', 'todotxt', 'taskwarrior', 'vikunja', 'vikunjaapi'],
   spreadsheets: ['csv'],

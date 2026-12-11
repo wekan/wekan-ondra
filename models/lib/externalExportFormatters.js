@@ -10,14 +10,16 @@
 // startAt, endAt, createdAt, owner, assignees, creator, requestedBy, comments,
 // checklists, parentCardId and customFields. A format drops what it has no
 // field for; that is the honest answer, not a loss this module invents.
+import { SCOPED_PORTABLE_CUSTOM_FIELD_TYPES } from './importedTaskPlan.js';
 import { validJiraStatusCategory } from './jiraScrumMetadata.js';
-import { JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
+import { isPersonWipLimit } from './boardFlowPolicies.js';
+import { JIRA_CREATOR_FIELD, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 import { JIRA_WATCH_COUNT_FIELD, validJiraCount } from './jiraVotes.js';
-import { JIRA_VOTES_FIELD, JIRA_AFFECTED_VERSION_PREFIX, JIRA_ENVIRONMENT_FIELD } from './jiraIssueExtras.js';
+import { JIRA_VOTES_FIELD, JIRA_AFFECTED_VERSION_PREFIX, JIRA_ENVIRONMENT_FIELD, jiraDescriptionWithoutLinks, jiraRemoteLinkRecords, JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS } from './jiraIssueExtras.js';
 import { OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, OPENPROJECT_LABEL_COLLECTIONS, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 import { STORY_POINTS_FIELD } from './externalScrumPlanning.js';
 import { isCalendarDate } from './listSyncIssueDueDates.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_LINK_COLLECTION_FIELDS, readOpenProjectLinkCollection, readOpenProjectRevisionRecords, matchesOpenProjectJournalText, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_LINK_COLLECTION_FIELDS, readOpenProjectLinkCollection, readOpenProjectRevisionRecords, readOpenProjectFileLinks, OPENPROJECT_REPOSITORY_FIELDS, readOpenProjectRepositoryRecords, matchesOpenProjectJournalText, validOpenProjectWorkValue } from './openProjectDurations.js';
 import { pagingOf, blockersOf } from './exportPaging.js';
 import { kanboardRecurrenceOf, KANBOARD_ESTIMATE_FIELD, kanboardColorId } from './kanboardFields.js';
 import { formatMarkdownKanban } from './markdownKanbanFormat.js';
@@ -60,6 +62,15 @@ import { formatEnex } from './enexFormat.js';
 import { formatWxr, formatWordPressJson, formatGhost, formatBlogger, markdownSiteFiles, htmlSiteFiles } from './websiteFormat.js';
 import { formatMattermostBulk, formatRocketChat, formatTeams } from './chatExportFormats.js';
 import { formatOrgMode } from './orgModeFormat.js';
+
+function portableFieldMetadata({ scoped, portableFieldDefinitions }) {
+  const definitions = scoped ? portableFieldDefinitions?.filter(field => SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type))
+    .map(({ name, type, currencyCode, stringtemplateFormat, stringtemplateSeparator }) => ({
+      name, type, ...(type === 'currency' ? { currencyCode } : { stringtemplateFormat, stringtemplateSeparator }),
+    }))
+    : portableFieldDefinitions;
+  return definitions?.length ? { wekanCustomFieldDefinitions: definitions } : {};
+}
 
 // A WeKan list maps to a "closed" issue state when its name looks terminal.
 function isClosed(listTitle) {
@@ -115,6 +126,46 @@ function openProjectTimeEntries(item) {
   }));
 }
 
+function portableBoardAppearance(collected) {
+  if (collected.scoped) return {};
+  const board = collected.board;
+  return {
+    ...(collected.portableAnnouncement ? { wekanAnnouncement: collected.portableAnnouncement } : {}),
+    ...(board?.color ? { wekanBoardTheme: { color: board.color,
+      ...(board.customThemeColors?.length ? { customColors: board.customThemeColors } : {}),
+    } } : {}),
+  };
+}
+
+function portableBoardFlow(collected) {
+  if (collected.scoped) return {};
+  const lists = list(collected.lists);
+  const commitmentId = collected.board?.commitmentListId;
+  const title = commitmentId ? lists.find(item => item._id === commitmentId)?.title : undefined;
+  const personWipLimit = collected.board?.personWipLimit;
+  return {
+    ...(title && lists.filter(item => item.title === title).length === 1 ? { wekanCommitmentList: title } : {}),
+    ...(isPersonWipLimit(personWipLimit) ? { wekanPersonWipLimit: personWipLimit } : {}),
+  };
+}
+
+function portableContainerSettings(lists, swimlanes) {
+  const listColors = lists.flatMap(({ title, color, cardsUseListColor }) => color || typeof cardsUseListColor === 'boolean'
+    ? [{ title, ...(color ? { color } : {}), ...(typeof cardsUseListColor === 'boolean' ? { cardsUseListColor } : {}) }] : []);
+  const swimlaneColors = swimlanes.filter(lane => lane.color).map(({ title, color }) => ({ title, color }));
+  const listLimits = lists.flatMap(({ title, wipLimit }) =>
+    Number.isSafeInteger(wipLimit?.value) && wipLimit.value > 0
+      ? [{ title, value: wipLimit.value, enabled: wipLimit.enabled === true, soft: wipLimit.soft === true }] : []);
+  const listFlow = lists.flatMap(({ title, policy, split }) => has(policy) || typeof split === 'boolean'
+      ? [{ title, ...(has(policy) ? { policy } : {}), ...(typeof split === 'boolean' ? { split } : {}) }] : []);
+  return {
+    ...(listColors.length ? { wekanListColors: listColors } : {}),
+    ...(listLimits.length ? { wekanListLimits: listLimits } : {}),
+    ...(listFlow.length ? { wekanListFlow: listFlow } : {}),
+    ...(swimlaneColors.length ? { wekanSwimlaneColors: swimlaneColors } : {}),
+  };
+}
+
 function openProjectLabelLinks(item) {
   const links = {};
   for (const { remote, prefix, single, legacy } of OPENPROJECT_LABEL_COLLECTIONS) {
@@ -127,6 +178,31 @@ function openProjectLabelLinks(item) {
     }
   }
   return links;
+}
+
+function threadedComments(comments, formatComment) {
+  const rows = list(comments);
+  const ids = new Map(rows.filter(comment => comment.id).map((comment, index) => [comment.id, String(index + 1)]));
+  const result = rows.map(comment => {
+    const id = ids.get(comment.id);
+    const parent = ids.get(comment.parentId);
+    return {
+      ...formatComment(comment),
+      ...(id ? { wekanCommentId: id } : {}),
+      ...(parent && parent !== id ? { wekanParentId: parent } : {}),
+      ...(list(comment.reactions).length ? { wekanReactions: comment.reactions } : {}),
+    };
+  });
+  // Thread import resolves a reply against comments already seen.
+  return [...result.filter(comment => !comment.wekanParentId), ...result.filter(comment => comment.wekanParentId)];
+}
+
+function jiraComment(comment) {
+  return {
+    body: comment.text,
+    ...(comment.author ? { author: { name: comment.author } } : {}),
+    ...(comment.date ? { created: comment.date } : {}),
+  };
 }
 
 function jiraWorklogs(item) {
@@ -456,6 +532,9 @@ export const formatters = {
     const relations = openProjectRelations(all, ids);
     const planning = planningIndex(collected);
     const ranks = positions(all);
+    const boardLabelsById = new Map(list(collected.board?.labels).map(label => [label._id, label]));
+    const lists = collected.scoped ? [collected.scopedList].filter(Boolean) : list(collected.lists);
+    const swimlanes = collected.scoped ? [collected.scopedSwimlane].filter(Boolean) : list(collected.swimlanes);
     if (collected.scoped) {
       const sprintIds = new Set(all.map(item => item.scrum?.sprintId).filter(Boolean));
       const releaseIds = new Set(all.flatMap(itemReleaseIds));
@@ -479,7 +558,7 @@ export const formatters = {
         status: { href: `urn:openproject-org:api:v3:sprints:status:${OPENPROJECT_SPRINT_STATUS[sp.state] || 'in_planning'}`,
           title: OPENPROJECT_SPRINT_TITLE[sp.state] || 'In planning' } } }));
     const workFieldsByName = new Map(OPENPROJECT_WORK_FIELDS.map(field => [field.name, field]));
-    workFieldsByName.set(STORY_POINTS_FIELD, { remote: 'storyPoints', unit: 'integer' });
+    workFieldsByName.set(STORY_POINTS_FIELD, { remote: 'storyPoints', unit: 'integer', nullable: true });
     const workFieldOf = (item, name, value) => {
       const field = workFieldsByName.get(name);
       const type = item.customFieldTypes?.[name];
@@ -489,25 +568,34 @@ export const formatters = {
     };
     const textFieldsByName = new Map(Object.entries(OPENPROJECT_TEXT_FIELDS)
       .map(([remote, { name, valid }]) => [name, { remote, valid }]));
-    const clearableTextFields = new Set([...OPENPROJECT_CLEARABLE_JSON_FIELDS, 'reporter', ...Object.keys(OPENPROJECT_PEOPLE_FIELDS)]);
+    const clearableTextFields = new Set([...OPENPROJECT_CLEARABLE_JSON_FIELDS, 'duration', 'reporter', ...Object.keys(OPENPROJECT_PEOPLE_FIELDS)]);
     const workPackageTextField = (item, name, value) => {
       const field = textFieldsByName.get(name);
-      if (!field || item.customFieldTypes?.[name]) return undefined;
+      const type = item.customFieldTypes?.[name];
+      if (!field || (type && !(field.remote === 'duration' && type === 'openProjectDuration'))) return undefined;
       return field.valid(value) || (value === null && clearableTextFields.has(field.remote)) ? field.remote : undefined;
     };
     const flagNames = new Map(Object.entries(OPENPROJECT_BOOLEAN_FIELDS).map(([remote, name]) => [name, remote]));
-    const flagOf = (name, value) => typeof value === 'boolean' ? flagNames.get(name) : undefined;
+    const flagOf = (item, name, value) => !item.customFieldTypes?.[name] && typeof value === 'boolean'
+      ? flagNames.get(name) : undefined;
     const dateNames = new Map(Object.entries(OPENPROJECT_DERIVED_DATES).map(([remote, name]) => [name, remote]));
     const derivedDateOf = (item, name, value) => {
       const remote = dateNames.get(name);
-      if (!remote || item.customFieldTypes?.[name] !== 'date' || !Number.isFinite(new Date(value).getTime())) return null;
+      const type = item.customFieldTypes?.[name];
+      if (!remote || !['date', 'openProjectDerivedDate'].includes(type)) return null;
+      if (value === null && type === 'openProjectDerivedDate') return remote;
+      if (!value) return null;
+      const timestamp = new Date(value).getTime();
+      if (!Number.isFinite(timestamp) || timestamp % 86400000 !== 0) return null;
       return remote;
     };
-    const isSourcePosition = (name, value) =>
-      name === OPENPROJECT_BACKLOG_POSITION_FIELD && validOpenProjectBacklogPosition(value);
-    const isMilestoneMarker = (name, value) => name === OPENPROJECT_MILESTONE_FIELD && value === true;
+    const isSourcePosition = (item, name, value) =>
+      name === OPENPROJECT_BACKLOG_POSITION_FIELD && (!item.customFieldTypes?.[name] || item.customFieldTypes[name] === 'number') &&
+      (value === null || validOpenProjectBacklogPosition(value));
+    const isMilestoneMarker = (item, name, value) =>
+      name === OPENPROJECT_MILESTONE_FIELD && !item.customFieldTypes?.[name] && value === true;
     const fieldNames = [...new Set(all.flatMap(item => Object.entries(item.customFields || {})
-      .filter(([name, value]) => !workFieldOf(item, name, value) && !workPackageTextField(item, name, value) && !derivedDateOf(item, name, value) && !flagOf(name, value) && !isMilestoneMarker(name, value) && !isSourcePosition(name, value))
+      .filter(([name, value]) => !workFieldOf(item, name, value) && !workPackageTextField(item, name, value) && !derivedDateOf(item, name, value) && !flagOf(item, name, value) && !isMilestoneMarker(item, name, value) && !isSourcePosition(item, name, value))
       .map(([name]) => name)))];
     const choiceCatalogs = collected.openProjectChoiceCatalogs || [];
     for (const { name } of choiceCatalogs) if (!fieldNames.includes(name)) fieldNames.push(name);
@@ -528,8 +616,8 @@ export const formatters = {
     }
     const fieldTypes = new Map(all.flatMap(item => Object.entries(item.customFieldTypes || {})));
     for (const { name, type } of choiceCatalogs) if (!fieldTypes.has(name)) fieldTypes.set(name, type);
-    const schemaTypes = new Map([['date', 'DateTime'], ['openProjectDate', 'Date'], ['dropdown', 'CustomOption'], ['dropdownMultiSelect', '[]CustomOption'], ['openProjectFormattable', 'Formattable'], ['openProjectLink', 'Link'],
-      ['Integer', 'Integer'], ['Float', 'Float'], ['Boolean', 'Boolean'], ['String', 'String']]);
+    const schemaTypes = new Map([['stringtemplate', 'WeKan::StringTemplate'], ['date', 'DateTime'], ['DateTime', 'DateTime'], ['openProjectDate', 'Date'], ['dropdown', 'CustomOption'], ['dropdownMultiSelect', '[]CustomOption'], ['openProjectFormattable', 'Formattable'], ['openProjectLink', 'Link'],
+      ['openProjectDerivedDate', 'Date'], ['Integer', 'Integer'], ['Float', 'Float'], ['Boolean', 'Boolean'], ['String', 'String']]);
     const linkedTypesByField = new Map();
     const hierarchyItems = new Map();
     const noteLinkType = (name, type) => {
@@ -581,6 +669,22 @@ export const formatters = {
     return {
       ...(has(collected.board?.title) ? { _links: { self: { title: collected.board.title } } } : {}),
       ...(has(collected.projectDescription) ? { description: { raw: collected.projectDescription } } : {}),
+      ...(lists.length ? { wekanLists: lists.map(list => list.title) } : {}),
+      ...(!collected.scoped && collected.openProjectBoardLabels?.length
+        ? { wekanBoardLabels: collected.openProjectBoardLabels } : {}),
+
+      ...portableContainerSettings(lists, swimlanes),
+
+      ...portableBoardAppearance(collected),
+      ...(collected.portableDropdownCatalogs?.length ? { wekanDropdownCatalogs: collected.portableDropdownCatalogs } : {}),
+      ...portableFieldMetadata(collected),
+      ...portableBoardFlow(collected),
+      ...(!collected.scoped || lists.length ? {
+        ...(typeof collected.board?.allowsListPolicies === 'boolean' ? { wekanAllowsListPolicies: collected.board.allowsListPolicies } : {}),
+        ...(typeof collected.board?.allowsSplitLists === 'boolean' ? { wekanAllowsSplitLists: collected.board.allowsSplitLists } : {}),
+      } : {}),
+      ...(swimlanes.length ? { wekanSwimlanes: swimlanes.map(lane => lane.title) } : {}),
+
       _embedded: {
         ...(fieldNames.length ? { schemas: [schemas] } : {}),
         ...(choiceCatalogs.length ? { customFieldCatalogs } : {}),
@@ -592,14 +696,19 @@ export const formatters = {
           const customValues = {};
           const customLinks = {};
           const workPackageFields = {};
-          let revisions;
+          let revisions, fileLinkRecords;
+          const repositoryRecords = {};
           for (const [name, value] of Object.entries(i.customFields || {})) {
-            if (isMilestoneMarker(name, value) || isSourcePosition(name, value)) continue;
+            if (isMilestoneMarker(i, name, value) || isSourcePosition(i, name, value)) continue;
             const textField = workPackageTextField(i, name, value);
             if (textField) {
               const { sourceHrefProperty, linked } = OPENPROJECT_TEXT_FIELDS[textField];
               if (textField === 'revisionRecords') {
                 revisions = readOpenProjectRevisionRecords(value);
+              } else if (textField === 'fileLinkRecords') {
+                fileLinkRecords = readOpenProjectFileLinks(value);
+              } else if (Object.hasOwn(OPENPROJECT_REPOSITORY_FIELDS, textField)) {
+                repositoryRecords[OPENPROJECT_REPOSITORY_FIELDS[textField].key] = readOpenProjectRepositoryRecords(value, textField);
               } else if (sourceHrefProperty) {
                 // The exported custom fields use the generated schema, independent of the source reference.
                 workPackageFields[sourceHrefProperty] = value;
@@ -619,10 +728,10 @@ export const formatters = {
             }
             const derivedDate = derivedDateOf(i, name, value);
             if (derivedDate) {
-              workPackageFields[derivedDate] = day(value);
+              workPackageFields[derivedDate] = value === null ? null : day(value);
               continue;
             }
-            const flag = flagOf(name, value);
+            const flag = flagOf(i, name, value);
             if (flag) {
               workPackageFields[flag] = value;
               continue;
@@ -633,34 +742,57 @@ export const formatters = {
               : choiceLink(i.openProjectChoiceLinks?.[name]?.[0] || { title: value });
             else if (type === 'dropdownMultiSelect' && Array.isArray(value)) customLinks[key] = i.openProjectChoiceLinks?.[name]?.map(choiceLink) || value.map(title => ({ title }));
             else if (value === null) customValues[key] = null;
-            else if (type === 'openProjectDate') {
+            else if (type === 'openProjectDate' || type === 'openProjectDerivedDate') {
               if (Number.isFinite(new Date(value).getTime())) customValues[key] = day(value);
             } else if (type === 'openProjectFormattable') customValues[key] = { raw: value };
             else customValues[key] = value;
           }
           const labelLinks = openProjectLabelLinks(i);
+          const labelColors = list(i.labelIds).flatMap(id => {
+            const label = boardLabelsById.get(id);
+            return label?.name && label.color ? [{ name: label.name, color: label.color }] : [];
+          });
           if (Object.hasOwn(customLinks, 'category')) delete labelLinks.categories;
           const sourceStatus = customLinks.status?.title;
-          const sourcePosition = i.customFields?.[OPENPROJECT_BACKLOG_POSITION_FIELD];
+          const backlogValue = i.customFields?.[OPENPROJECT_BACKLOG_POSITION_FIELD];
+          const sourcePosition = isSourcePosition(i, OPENPROJECT_BACKLOG_POSITION_FIELD, backlogValue) ? backlogValue : undefined;
           const rank = ranks.get(i.cardId);
-          const position = rank ?? (validOpenProjectBacklogPosition(sourcePosition) ? sourcePosition : undefined);
+          const position = rank ?? sourcePosition;
+          const localParent = ids.get(i.parentCardId);
           return {
             id: ids.get(i.cardId),
             subject: i.title,
             description: { raw: i.description },
-            ...(i.customFields?.[OPENPROJECT_MILESTONE_FIELD] === true
+            ...(isMilestoneMarker(i, OPENPROJECT_MILESTONE_FIELD, i.customFields?.[OPENPROJECT_MILESTONE_FIELD])
               ? { date: day(i.dueAt) ?? null } : { dueDate: i.dueAt }),
             ...(typeof i.dueComplete === 'boolean'
               ? { wekanDueComplete: i.dueComplete } : {}),
+            ...(i.recurrence ? { wekanRecurrence: i.recurrence } : {}),
+            ...(has(i.receivedAt) ? { wekanReceivedAt: i.receivedAt } : {}),
+            ...(has(i.endAt) ? { wekanEndAt: i.endAt } : {}),
+            ...(has(i.reminderAt) ? { wekanReminderAt: i.reminderAt } : {}),
+            ...(i.color ? { wekanCardColor: i.color } : {}),
+            ...(list(i.labels).length ? { wekanLabels: [...new Set(i.labels)] } : {}),
+            ...(labelColors.length ? { wekanLabelColors: labelColors } : {}),
+            ...(list(i.checklists).length ? { wekanChecklists: i.checklists } : {}),
+            ...(i.attachmentRefs?.length ? { wekanAttachments: i.attachmentRefs } : {}),
+            ...(i.cardKind ? { wekanCardKind: i.cardKind } : {}),
+            ...(i.splitDone === true ? { wekanSplitDone: true } : {}),
+            ...(i.blocked === true ? { wekanBlocked: true,
+              ...(i.blockedReason ? { wekanBlockedReason: i.blockedReason } : {}),
+            } : {}),
+            ...(has(i.swimlaneTitle) ? { wekanSwimlane: i.swimlaneTitle } : {}),
             ...(has(i.startAt) ? { startDate: i.startAt } : {}),
             ...(has(i.createdAt) ? { createdAt: i.createdAt } : {}),
             ...(has(i.modifiedAt) ? { updatedAt: i.modifiedAt } : {}),
             ...(position !== undefined ? { position } : {}),
             // Keep the source position when the exported Scrum order differs.
-            ...(validOpenProjectBacklogPosition(sourcePosition) && sourcePosition !== position
+            ...(sourcePosition !== undefined && sourcePosition !== position
               ? { wekanSourceBacklogPosition: sourcePosition } : {}),
+            ...(localParent !== undefined ? { wekanSourceParent: null } : {}),
             // Hours spent as OpenProject's ISO 8601 duration, which parseOpenProject reads back.
-            ...(Number(i.spentTime) > 0 ? { spentTime: `PT${Math.round(Number(i.spentTime) * 10000) / 10000}H` } : {}),
+            ...(Number(i.spentTime) > 0 || i.spentTime === 0
+              ? { spentTime: `PT${Math.round(Number(i.spentTime) * 10000) / 10000}H` } : {}),
             ...workPackageFields,
             ...customValues,
             ...(sourceStatus && has(i.listTitle) && sourceStatus !== i.listTitle
@@ -679,14 +811,16 @@ export const formatters = {
               ...(!Object.hasOwn(customLinks, 'assignee') && has(i.owner) ? { assignee: { title: i.owner } } : {}),
               ...(!Object.hasOwn(customLinks, 'responsible') && list(i.assignees).length ? { responsible: { title: i.assignees[0] } } : {}),
               ...(!Object.hasOwn(customLinks, 'author') && has(i.creator) ? { author: { title: i.creator } } : {}),
-              ...(ids.has(i.parentCardId) ? { parent: { href: `/api/v3/work_packages/${ids.get(i.parentCardId)}` } } : {}),
+              ...(localParent !== undefined ? { parent: { href: `/api/v3/work_packages/${localParent}` } } : {}),
             },
             // Comments and relations use the work package API shapes.
-            ...(revisions || timeEntries.length || list(i.watchers).length || list(i.comments).length || relations.has(i.cardId) ? { _embedded: {
+            ...(revisions || fileLinkRecords || Object.keys(repositoryRecords).length || timeEntries.length || list(i.watchers).length || list(i.comments).length || relations.has(i.cardId) ? { _embedded: {
               ...(revisions ? { revisions } : {}),
+              ...(fileLinkRecords ? { fileLinks: fileLinkRecords } : {}),
+              ...repositoryRecords,
               ...(timeEntries.length ? { timeEntries } : {}),
               ...(list(i.watchers).length ? { watchers: { elements: i.watchers.map(login => ({ login })) } } : {}),
-              ...(list(i.comments).length ? { activities: i.comments.map(openProjectActivity) } : {}),
+              ...(list(i.comments).length ? { activities: threadedComments(i.comments, openProjectActivity) } : {}),
               ...(relations.has(i.cardId) ? { relations: relations.get(i.cardId) } : {}),
             } } : {}),
           };
@@ -753,13 +887,14 @@ export const formatters = {
       const status = item.customFields?.[JIRA_STATUS_FIELD];
       return validJiraResolution(status) ? status : item.listTitle;
     };
-    const exportedListNames = new Set(all.map(statusNameOf));
-    const activeStatusNames = new Set(all.filter(item => !item.archived).map(statusNameOf));
+    const listNameOf = item => item.listTitle || archivedLists.get(item.listId) || statusNameOf(item);
+    const exportedListNames = new Set(all.map(listNameOf));
+    const activeStatusNames = new Set(all.filter(item => !item.archived).map(listNameOf));
     const historicalListNames = new Set();
     const archivedHistoryNames = new Set();
     for (const item of all) {
       const name = archivedLists.get(item.listId);
-      if (item.archived && name && name === statusNameOf(item) && !activeListNames.has(name) && !activeStatusNames.has(name)) {
+      if (item.archived && name && name === listNameOf(item) && !activeListNames.has(name) && !activeStatusNames.has(name)) {
         archivedHistoryNames.add(name);
       }
     }
@@ -810,14 +945,87 @@ export const formatters = {
       .filter(({ name }) => validJiraResolutionTimestamp(item.customFields?.[name]))
       .map(({ name, sourceField }) => [sourceField, item.customFields[name]]));
     const customFieldsOf = item => Object.entries(item.customFields || {}).filter(([name, value]) =>
+      !(name === JIRA_CREATOR_FIELD && validJiraResolution(value)) &&
       !(name === JIRA_WATCH_COUNT_FIELD && validJiraCount(value)) && !isVoteCount(name, value) && !(name === JIRA_ENVIRONMENT_FIELD && environmentOf(item)) &&
       !([JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD].includes(name) && validJiraResolution(value)) &&
       !(name === JIRA_STATUS_CATEGORY_FIELD && validJiraStatusCategory(value)) &&
       !(validJiraResolutionTimestamp(value) && timestampFields.some(field => field.name === name)));
-    const fieldNames = [...new Set(all.flatMap(i => customFieldsOf(i).map(([name]) => name)))];
-    const versionLabel = label => label.startsWith(JIRA_AFFECTED_VERSION_PREFIX) && label.length > JIRA_AFFECTED_VERSION_PREFIX.length;
-    const fieldKey = name => `customfield_${90000 + fieldNames.indexOf(name) + 1}`;
-    const sprintKey = jiraEstimateMapping?.estimateFieldId === 'customfield_90000' ? 'customfield_89999' : 'customfield_90000';
+    const typesByName = new Map();
+    for (const item of all) {
+      for (const [name] of customFieldsOf(item)) {
+        const types = typesByName.get(name) || new Set();
+        types.add(item.customFieldTypes?.[name]);
+        typesByName.set(name, types);
+      }
+    }
+    const fieldNames = [...typesByName.keys()];
+    const versionLabel = label => label.startsWith(JIRA_AFFECTED_VERSION_PREFIX) &&
+      label.slice(JIRA_AFFECTED_VERSION_PREFIX.length).trim();
+    const versionIdsByName = new Map();
+    for (const { id, name } of list(collected.jiraVersionCatalog ?? jiraProjectVersions)) {
+      if (versionIdsByName.has(name)) versionIdsByName.set(name, undefined);
+      else versionIdsByName.set(name, /^[1-9]\d{0,15}$/.test(id) ? id : undefined);
+    }
+    const affectedVersionsOf = labels => [...new Set(list(labels).filter(versionLabel))].map(label => {
+      const name = label.slice(JIRA_AFFECTED_VERSION_PREFIX.length);
+      const id = versionIdsByName.get(name);
+      return { name, ...(id ? { id } : {}) };
+    });
+    const priorityCatalog = list((jiraProjectIdentity ?? board.jiraProjectIdentity)?.priorities);
+    const priorityOf = labels => {
+      const priorities = [...new Set(list(labels).filter(label => /^priority:\S/.test(label)))];
+      if (priorities.length !== 1) return undefined;
+      const [label] = priorities;
+      const name = label.slice('priority:'.length);
+      const matches = priorityCatalog.filter(priority => priority.name === name);
+      const id = matches.length === 1 ? matches[0].id : undefined;
+      return { name, ...(id ? { id } : {}) };
+    };
+    const componentPrefix = 'component:';
+    const componentsOf = labels => {
+      const names = new Set(list(labels));
+      const components = [];
+      const representedLabels = new Set();
+      for (const label of names) {
+        if (!label.startsWith(componentPrefix)) continue;
+        const name = label.slice(componentPrefix.length);
+        // Jira import generates both labels for each component.
+        if (!name.trim() || !names.has(name)) continue;
+        const matches = list(jiraProjectComponents).filter(component => component.name === name);
+        const id = matches.length === 1 ? matches[0].id : undefined;
+        components.push({ name, ...(id ? { id } : {}) });
+        representedLabels.add(label);
+        representedLabels.add(name);
+      }
+      return { components, representedLabels };
+    };
+    const fixVersionPrefix = 'version:';
+    const fixVersionsOf = item => {
+      const releases = list(item.jiraScrum?.fixVersions);
+      if (releases.length) return releases;
+      // Label-only imports have a version name but no release assignment ID.
+      return [...new Set(list(item.labels))]
+        .filter(label => label.startsWith(fixVersionPrefix) && label.slice(fixVersionPrefix.length).trim())
+        .map(label => ({ name: label.slice(fixVersionPrefix.length) }));
+    };
+    const estimateKey = jiraEstimateMapping?.estimateFieldId;
+    const usedFieldKeys = new Set([estimateKey]);
+    const fieldKeys = new Map();
+    for (const name of fieldNames) {
+      if (!/^customfield_\d+$/.test(name) || usedFieldKeys.has(name)) continue;
+      fieldKeys.set(name, name);
+      usedFieldKeys.add(name);
+    }
+    let sprintFieldId = 90000;
+    while (usedFieldKeys.has(`customfield_${sprintFieldId}`)) sprintFieldId--;
+    const sprintKey = `customfield_${sprintFieldId}`;
+    let nextFieldId = 90001;
+    for (const name of fieldNames) {
+      if (fieldKeys.has(name)) continue;
+      while (usedFieldKeys.has(`customfield_${nextFieldId}`)) nextFieldId++;
+      fieldKeys.set(name, `customfield_${nextFieldId++}`);
+    }
+    const fieldKey = name => fieldKeys.get(name);
     const names = Object.fromEntries(fieldNames.map(name => [fieldKey(name), name]));
     const hasSprint = all.some(item => item.jiraSprint);
     if (hasSprint) names[sprintKey] = 'Sprint';
@@ -825,6 +1033,17 @@ export const formatters = {
       ...(jiraEstimateMapping ? { [jiraEstimateMapping.estimateFieldId]: { type: 'number' } } : {}),
       ...(hasSprint ? { [sprintKey]: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } } : {}),
     };
+    for (const [name, types] of typesByName) {
+      if (types.size !== 1) continue;
+      const [type] = types;
+      if (Object.hasOwn(JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS, type)) {
+        schema[fieldKey(name)] = JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS[type];
+      }
+    }
+    const webLinks = new Map(items.map(item => [item.cardId, jiraRemoteLinkRecords(item.jiraRemoteLinks)]));
+    const priorities = new Map(items.map(item => [item.cardId, priorityOf(item.labels)]));
+    const issueComponents = new Map(items.map(item => [item.cardId, componentsOf(item.labels)]));
+    const issueFixVersions = new Map(items.map(item => [item.cardId, fixVersionsOf(item)]));
     return {
       board: { name: board.title, ...(jiraBoardLabels?.length ? { labels: jiraBoardLabels } : {}),
         ...(jiraProjectCategory ? { projectCategory: jiraProjectCategory } : {}),
@@ -833,6 +1052,22 @@ export const formatters = {
       // The text below is WeKan's Markdown, not Jira's wiki markup: WeKan's
       // import keeps it as it is (models/lib/jiraWikiMarkup.js).
       wekanTextFormat: 'markdown',
+      ...portableBoardAppearance(collected),
+      ...portableBoardFlow(collected),
+      ...(!collected.scoped || collected.scopedList ? {
+        ...(typeof board.allowsListPolicies === 'boolean' ? { wekanAllowsListPolicies: board.allowsListPolicies } : {}),
+        ...(typeof board.allowsSplitLists === 'boolean' ? { wekanAllowsSplitLists: board.allowsSplitLists } : {}),
+      } : {}),
+      ...portableContainerSettings(
+        collected.scoped ? [collected.scopedList].filter(Boolean) : list(collected.lists),
+        collected.scoped ? [collected.scopedSwimlane].filter(Boolean) : list(collected.swimlanes),
+      ),
+      ...(collected.scopedList ? { wekanLists: [collected.scopedList.title] }
+        : !collected.scoped && collected.lists?.length ? { wekanLists: collected.lists.map(list => list.title) } : {}),
+      ...(collected.jiraListCategories?.length && (!collected.scoped || collected.scopedList)
+        ? { wekanListCategories: collected.jiraListCategories } : {}),
+      ...(collected.scopedSwimlane ? { wekanSwimlanes: [collected.scopedSwimlane.title] }
+        : !collected.scoped && collected.swimlanes?.length ? { wekanSwimlanes: collected.swimlanes.map(lane => lane.title) } : {}),
       ...(jiraProjectVersions?.length ? { jiraProjectVersions } : {}),
       ...(jiraProjectSprints?.length ? { jiraProjectSprints } : {}),
       ...(jiraProjectStatuses?.length ? { jiraProjectStatuses } : {}),
@@ -841,6 +1076,9 @@ export const formatters = {
       ...(historicalListNames.size ? { wekanSprintSnapshotLists: [...historicalListNames] } : {}),
       ...(archivedHistoryNames.size ? { wekanArchivedSprintSnapshotLists: [...archivedHistoryNames] } : {}),
       ...(jiraProjectComponents?.length ? { jiraProjectComponents } : {}),
+      ...(collected.jiraLabelColors?.length ? { wekanLabelColors: collected.jiraLabelColors } : {}),
+      ...(collected.portableDropdownCatalogs?.length ? { wekanDropdownCatalogs: collected.portableDropdownCatalogs } : {}),
+      ...portableFieldMetadata(collected),
       ...(jiraEstimateMapping ? {
         wekanScrumMapping: { estimateFieldId: jiraEstimateMapping.estimateFieldId, estimateUnit: jiraEstimateMapping.estimateUnit },
       } : {}),
@@ -849,6 +1087,21 @@ export const formatters = {
       issues: items.map(i => ({
         key: keys.get(i.cardId),
         ...(i.archived ? { wekanArchived: true } : {}),
+        ...(i.attachmentRefs?.length ? { wekanAttachments: i.attachmentRefs } : {}),
+        ...(i.cardKind ? { wekanCardKind: i.cardKind } : {}),
+        ...(i.splitDone === true ? { wekanSplitDone: true } : {}),
+        ...(listNameOf(i) && listNameOf(i) !== statusNameOf(i) ? { wekanListName: listNameOf(i) } : {}),
+        ...(has(i.swimlaneTitle) ? { wekanSwimlane: i.swimlaneTitle } : {}),
+        ...(typeof i.dueComplete === 'boolean' ? { wekanDueComplete: i.dueComplete } : {}),
+        ...(i.startAt || i.receivedAt || i.endAt || i.reminderAt || i.recurrence ? {
+          wekanCardDates: { startAt: i.startAt, receivedAt: i.receivedAt, endAt: i.endAt,
+            reminderAt: i.reminderAt, recurrence: i.recurrence },
+        } : {}),
+        ...(i.color ? { wekanCardColor: i.color } : {}),
+        ...(i.blocked === true ? { wekanBlocked: true,
+          ...(i.blockedReason ? { wekanBlockedReason: i.blockedReason } : {}),
+        } : {}),
+        ...(list(i.checklists).length ? { wekanChecklists: i.checklists } : {}),
         ...(list(i.jiraPastSprints).length ? { wekanPastSprints: i.jiraPastSprints } : {}),
         ...(list(i.jiraIssueHistory).length ? { changelog: {
           histories: i.jiraIssueHistory.map(({ id, created, author, changes }) => ({
@@ -856,18 +1109,25 @@ export const formatters = {
           })),
         } } : {}),
         ...(list(i.watchers).length ? { watchers: { watchers: i.watchers.map(name => ({ name })) } } : {}),
+        ...(webLinks.get(i.cardId).length ? { remotelinks: webLinks.get(i.cardId).map(({ relationship, ...object }) => ({
+          object, ...(relationship ? { relationship } : {}),
+        })) } : {}),
         fields: {
           summary: i.title,
-          description: i.description,
+          description: jiraDescriptionWithoutLinks(i.description, webLinks.get(i.cardId)),
           ...(environmentOf(i) ? { environment: environmentOf(i) } : {}),
           ...(validJiraResolution(resolutionOf(i)) ? { resolution: { name: resolutionOf(i) } } : {}),
           status: { name: statusNameOf(i), ...(statusCategoryOf(i) ? { statusCategory: statusCategoryOf(i) } : {}) },
           ...(i.jiraScrum?.issuetype ? { issuetype: i.jiraScrum.issuetype } : {}),
-          ...(i.jiraScrum?.fixVersions ? { fixVersions: i.jiraScrum.fixVersions } : {}),
+          ...(issueFixVersions.get(i.cardId).length ? { fixVersions: issueFixVersions.get(i.cardId) } : {}),
           ...(i.jiraSprint ? { [sprintKey]: [i.jiraSprint] } : {}),
           ...(i.jiraEstimate || {}),
-          labels: list(i.labels).filter(label => !versionLabel(label)),
-          versions: list(i.labels).filter(versionLabel).map(label => ({ name: label.slice(JIRA_AFFECTED_VERSION_PREFIX.length) })),
+          ...(priorities.get(i.cardId) ? { priority: priorities.get(i.cardId) } : {}),
+          ...(issueComponents.get(i.cardId).components.length ? { components: issueComponents.get(i.cardId).components } : {}),
+          labels: list(i.labels).filter(label => !versionLabel(label) && !issueComponents.get(i.cardId).representedLabels.has(label) &&
+            (!priorities.get(i.cardId) || label !== `priority:${priorities.get(i.cardId).name}`) &&
+            !issueFixVersions.get(i.cardId).some(version => label === fixVersionPrefix + version.name)),
+          versions: affectedVersionsOf(i.labels),
           ...(isVoteCount(JIRA_VOTES_FIELD, i.customFields?.[JIRA_VOTES_FIELD]) || list(i.voters).length
             ? { votes: {
               votes: Math.max(isVoteCount(JIRA_VOTES_FIELD, i.customFields?.[JIRA_VOTES_FIELD])
@@ -882,23 +1142,24 @@ export const formatters = {
           ...(has(i.createdAt) ? { created: i.createdAt } : {}),
           ...(has(i.modifiedAt) ? { updated: i.modifiedAt } : {}),
           ...timestampsOf(i),
+          ...(validJiraResolution(i.customFields?.[JIRA_CREATOR_FIELD])
+            ? { creator: { displayName: i.customFields[JIRA_CREATOR_FIELD] } } : {}),
           ...(has(i.owner) ? { assignee: { name: i.owner } } : {}),
           ...(has(i.requestedBy || i.creator) ? { reporter: { displayName: i.requestedBy || i.creator } } : {}),
           ...(keys.has(i.parentCardId) ? { parent: { key: keys.get(i.parentCardId) } } : {}),
           // Card dependencies as Jira issue links, read back by
-          // models/jiraCreator.js createDependencies: blocks and duplicates
-          // keep their direction, anything else is Relates.
+          // models/jiraCreator.js createDependencies.
           ...(list(i.dependencies).some(dep => keys.has(dep.cardId)) ? { issuelinks: list(i.dependencies)
             .filter(dep => keys.has(dep.cardId)).map(dep => {
               const key = keys.get(dep.cardId);
               const kind = { blocks: ['Blocks', 'outward'], 'is-blocked-by': ['Blocks', 'inward'],
-                duplicates: ['Duplicate', 'outward'], 'is-duplicated-by': ['Duplicate', 'inward'] }[dep.type] || ['Relates', 'outward'];
+                duplicates: ['Duplicate', 'outward'], 'is-duplicated-by': ['Duplicate', 'inward'],
+                fixes: ['Fixes', 'outward'], 'is-fixed-by': ['Fixes', 'inward'] }[dep.type] || ['Relates', 'outward'];
               return { type: { name: kind[0] }, [kind[1] === 'outward' ? 'outwardIssue' : 'inwardIssue']: { key } };
             }) } : {}),
           ...(checklistItems(i).length ? { subtasks: checklistItems(i).map(x => ({
             fields: { summary: x.title, status: { statusCategory: { key: x.done ? 'done' : 'new' } } } })) } : {}),
-          ...(list(i.comments).length ? { comment: { comments: i.comments.map(c => ({
-            body: c.text, author: { name: c.author }, created: c.date })) } } : {}),
+          ...(list(i.comments).length ? { comment: { comments: threadedComments(i.comments, jiraComment) } } : {}),
           ...Object.fromEntries(customFieldsOf(i).map(([name, value]) => [fieldKey(name), value])),
         },
       })),

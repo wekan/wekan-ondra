@@ -1,6 +1,6 @@
 // Shape validation before creating a board. Unknown/empty objects must not
 // report a successful import which silently contains no source records.
-export function validateImportSourceShape(source, value) {
+export function validateImportSourceShape(source, value, { uploadedFile } = {}) {
   const arrayAt = (object, key) => object && Array.isArray(object[key]);
   let valid = false;
   switch (source) {
@@ -34,6 +34,11 @@ export function validateImportSourceShape(source, value) {
     case 'trellolist': valid = value?.trello === true && arrayAt(value, 'cards'); break;
     case 'kanbanflow': valid = Boolean(value?.board) && arrayAt(value, 'tasks'); break;
     case 'basecamp': valid = Boolean(value?.project) && (arrayAt(value, 'cardTables') || arrayAt(value, 'todolists')); break;
+    case 'meistertaskapi': valid = value?.meistertask === true && typeof value.project?.name === 'string' && arrayAt(value, 'sections') && arrayAt(value, 'tasks'); break;
+    case 'plannerapi': valid = value?.plannerApi === true && typeof value.plan?.title === 'string' && arrayAt(value, 'buckets') && arrayAt(value, 'tasks'); break;
+    case 'businessmapapi': valid = value?.businessmapApi === true && typeof value.board?.name === 'string' && arrayAt(value, 'tasks'); break;
+    case 'fizzyapi': valid = value?.fizzyApi === true && typeof value.board?.name === 'string' && arrayAt(value, 'columns') && arrayAt(value, 'tasks'); break;
+    case 'quireapi': valid = value?.quire === true && typeof value.project?.name === 'string' && arrayAt(value, 'tasks'); break;
     case 'googlekeep': valid = arrayAt(value, 'notes'); break;
     // Vikunja: the export .zip as { zipBase64 }, or the text of its data.json.
     // Notion: the Markdown & CSV export .zip as { zipBase64 }, or one database CSV.
@@ -95,8 +100,14 @@ export function validateImportSourceShape(source, value) {
     case 'sandstormgogs':
     case 'sandstormwordpress': valid = (typeof value?.zipBase64 === 'string' && value.zipBase64.length > 0) || typeof value?.zipFile === 'string'; break;
     case 'evernote': valid = typeof value === 'string' && /<en-export[\s>]/.test(value); break;
-    case 'telegram': valid = arrayAt(value, 'messages') || arrayAt(value?.chats, 'list'); break;
-    case 'discord': valid = (Array.isArray(value) ? value : [value]).every(e => e && e.channel && Array.isArray(e.messages)); break;
+    case 'telegram': case 'discord':
+      // A local path must match this user's upload for the chosen source.
+      if (typeof value?.zipFile === 'string') valid = value.zipFile === uploadedFile;
+      else if (typeof value?.zipBase64 === 'string') {
+        valid = !uploadedFile && value.zipBase64.length > 0 && Object.keys(value).length === 1;
+      } else if (source === 'telegram') valid = arrayAt(value, 'messages') || arrayAt(value?.chats, 'list');
+      else valid = (Array.isArray(value) ? value : [value]).every(e => e && e.channel && Array.isArray(e.messages));
+      break;
     // A .zip sent in the call, or one streamed to the local disk (zipFile).
     case 'slack': case 'googletakeout': valid = (typeof value?.zipBase64 === 'string' && value.zipBase64.length > 0)
       || typeof value?.zipFile === 'string'; break;

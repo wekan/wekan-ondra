@@ -1,5 +1,13 @@
 'use strict';
 
+import { importedCustomFieldName, MAX_CUSTOM_FIELD_NAME } from './importedTaskPlan.js';
+import openProjectDurations from './openProjectDurations.js';
+import { STORY_POINTS_FIELD } from './externalScrumPlanning.js';
+
+const { hasOpenProjectScalarType, OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES,
+  OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD,
+  OPENPROJECT_BACKLOG_POSITION_FIELD } = openProjectDurations;
+
 // WHAT AN EXPORT CAN CONTAIN, in one place, for the server that builds it and
 // the popup that offers it.
 //
@@ -239,6 +247,51 @@ function csvColumnMask(columnKeys, customFieldCount, fields) {
 }
 
 const applyMask = (row, mask) => row.filter((value, index) => mask[index] !== false);
+
+const nativeOpenProjectFieldTypes = new Map([
+  ...OPENPROJECT_WORK_FIELDS.map(({ name }) => [name, 'number']),
+  ...Object.values(OPENPROJECT_DERIVED_DATES).map(name => [name, 'date']),
+  ...Object.values(OPENPROJECT_BOOLEAN_FIELDS).map(name => [name, 'checkbox']),
+  ...Object.values(OPENPROJECT_TEXT_FIELDS).map(({ name }) => [name, 'text']),
+  [OPENPROJECT_MILESTONE_FIELD, 'checkbox'], [OPENPROJECT_BACKLOG_POSITION_FIELD, 'number'], [STORY_POINTS_FIELD, 'number'],
+]);
+
+function distinctJsonFieldNames(definitions, priority) {
+  const groups = new Map();
+  for (const field of definitions) {
+    const name = importedCustomFieldName(field.name);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(field);
+  }
+  const used = new Set(groups.keys());
+  const names = new Map();
+  for (const name of [...groups.keys()].sort()) {
+    const fields = groups.get(name).sort((a, b) => priority(a, name) - priority(b, name) || a._id.localeCompare(b._id));
+    names.set(fields[0]._id, fields[0].name);
+    let ordinal = 2;
+    for (const field of fields.slice(1)) {
+      let candidate;
+      do {
+        const suffix = ` (${ordinal++})`;
+        candidate = name.slice(0, MAX_CUSTOM_FIELD_NAME - suffix.length) + suffix;
+      } while (used.has(candidate));
+      used.add(candidate);
+      names.set(field._id, candidate);
+    }
+  }
+  return names;
+}
+
+export function openProjectJsonFieldNames(definitions) {
+  return distinctJsonFieldNames(definitions, (field, name) => {
+    if (hasOpenProjectScalarType(field)) return 2;
+    return field.name === name && field.type === nativeOpenProjectFieldTypes.get(name) ? 0 : 1;
+  });
+}
+
+export function jiraJsonFieldNames(definitions) {
+  return distinctJsonFieldNames(definitions, field => Number(field.adminOnly === true));
+}
 
 export function planExportDependencies(cards, createdByCard) {
   const links = new Map();

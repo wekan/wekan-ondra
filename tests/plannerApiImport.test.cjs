@@ -1,0 +1,298 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const credentials = { token: 'fixture' };
+const plan = { id: 'Plan_1', title: 'Release' };
+const task = { id: 'Task_1', planId: plan.id, title: 'First', bucketId: 'Bucket_1', percentComplete: 100,
+  startDateTime: null, dueDateTime: '2026-12-11T09:00:00+02:00', hasDescription: true, checklistItemCount: 1 };
+
+test('Planner imports plan tasks, buckets and details and retains stable IDs for Sync', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const { selectSyncTextFields } = require('../models/lib/listSyncTextMerge.js');
+  const request = async (target, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    const endpoint = new URL(target);
+    assert.equal(endpoint.origin, 'https://graph.microsoft.com');
+    switch (endpoint.pathname) {
+      case '/v1.0/me/planner/plans': return { value: [plan] };
+      case '/v1.0/planner/plans/Plan_1': return plan;
+      case '/v1.0/planner/plans/Plan_1/buckets': return { value: [{ id: 'Bucket_1', planId: plan.id, name: 'Review' }] };
+      case '/v1.0/planner/plans/Plan_1/tasks':
+        return endpoint.search ? { value: [{ ...task, id: 'Task_2', dueDateTime: null, percentComplete: 0,
+          hasDescription: false, checklistItemCount: 0 }] } : { value: [task],
+          '@odata.nextLink': target + '?$skiptoken=next' };
+      case '/v1.0/planner/tasks/Task_1/details':
+        return { id: 'Task_1', description: 'Review [draft]', checklist: { item: { title: 'Read', isChecked: true } } };
+      default: assert.fail(endpoint.pathname);
+    }
+  };
+  assert.deepEqual(await client.list(credentials, request), [{ id: 'Plan_1', name: 'Release' }]);
+  const raw = await client.fetch(credentials, plan.id, request, ['description', 'dates', 'checklists']);
+  const parsed = parsePlannerApi(raw);
+  assert.deepEqual(parsed.columns, [{ title: 'Review' }]);
+  assert.deepEqual(parsed.tasks.map(task => task.externalId), ['Task_1', 'Task_2']);
+  assert.equal(parsed.tasks[0].description, 'Review \\[draft\\]');
+  assert.equal(parsed.tasks[1].description, '');
+  assert.deepEqual(parsed.tasks[0].checklists, [{ title: 'Checklist', items: [{ title: 'Read', done: true }] }]);
+  assert.equal(parsed.tasks[0].dueComplete, true);
+  assert.equal(parsed.tasks[0].startDate, '');
+  assert.equal(parsed.tasks[1].dueComplete, false);
+  assert.equal(parsed.tasks[1].dueDate, '');
+  const scope = scopedExternalDocument({ scopedApiSource: 'plannerapi', scopedApiDocument: raw });
+  assert.equal(scope.cards[0].dueAt.toISOString(), '2026-12-11T07:00:00.000Z');
+  assert.equal(scope.checklistItems[0].isFinished, true);
+  const titleOnly = parsePlannerApi(await client.fetchForSync(credentials, plan.id, request, ['title']));
+  assert.equal(titleOnly.tasks[0].description, undefined);
+  assert.equal(selectSyncTextFields(titleOnly.tasks, ['title'])[0].dueComplete, undefined);
+});
+
+test('Planner rejects unscoped pagination and keeps inaccessible descriptions unavailable', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  await assert.rejects(client.list(credentials, async () => ({
+    value: [plan], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/planner/tasks',
+  })), /unexpected page address/);
+  const request = async address => {
+    if (address.endsWith('/Plan_1')) return plan;
+    if (address.endsWith('/buckets')) return { value: [] };
+    if (address.endsWith('/tasks')) return { value: [task] };
+    throw Object.assign(new Error('Denied'), { status: 403 });
+  };
+  const raw = await client.fetchForSync(credentials, plan.id, request, ['description']);
+  assert.equal(parsePlannerApi(raw).tasks[0].description, undefined);
+  assert.match(parsePlannerApi(raw).warnings[0].reason, /unavailable/);
+  await assert.rejects(client.fetch(credentials, plan.id, address =>
+    address.endsWith('/tasks') ? { value: [{ ...task, planId: 'Other' }] } : request(address), ['title']), /Invalid or repeated/);
+});
+
+test('Planner imports and mirrors categories without clearing labels when plan details are hidden', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const { selectedIssueLabelNames, planIssueLabels } = require('../models/lib/listSyncIssueDetails.js');
+  let denied = false;
+  let catalogReads = 0;
+  const request = async address => {
+    if (address.endsWith('/Plan_1')) return plan;
+    if (address.endsWith('/buckets')) return { value: [] };
+    if (address.endsWith('/tasks')) return { value: [
+      { ...task, appliedCategories: { category1: true, category17: true, category3: false } },
+      { ...task, id: 'Task_2', appliedCategories: {} },
+      { ...task, id: 'Task_3' },
+    ] };
+    assert.ok(address.endsWith('/Plan_1/details'));
+    catalogReads++;
+    if (denied) throw Object.assign(new Error('Denied'), { status: 403 });
+    return { id: plan.id, categoryDescriptions: { category1: 'Launch', category17: null } };
+  };
+  const labelsFor = task => selectedIssueLabelNames(task, 'plannerapi');
+  const raw = await client.fetch(credentials, plan.id, request, ['labels']);
+  const parsed = parsePlannerApi(raw, ['labels']);
+  assert.deepEqual(parsed.tasks.map(labelsFor), [['Launch', 'Planner category 17'], [], undefined]);
+  const card = { labelIds: ['local', 'prior'], syncLabelIds: ['prior'] };
+  const labelIds = new Map([['Launch', 'launch'], ['Planner category 17', 'default']]);
+  assert.deepEqual(planIssueLabels(card, labelsFor(parsed.tasks[0]), labelIds).labelIds, ['local', 'launch', 'default']);
+  assert.deepEqual(planIssueLabels(card, labelsFor(parsed.tasks[1]), labelIds).labelIds, ['local']);
+  denied = true;
+  const partial = parsePlannerApi(await client.fetchForSync(credentials, plan.id, request, ['labels']));
+  assert.deepEqual(partial.tasks.map(labelsFor), [undefined, [], undefined]);
+  assert.match(partial.warnings[0].reason, /unavailable/);
+  const titleOnly = await client.fetchForSync(credentials, plan.id, request, ['title']);
+  assert.equal(titleOnly.tasks[0].appliedCategories, undefined);
+  assert.equal(catalogReads, 2);
+});
+
+test('Planner imports Graph reference links without sending a request to their destinations', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const fields = ['description', 'attachments'];
+  let detailsRead = 0;
+  const request = async address => {
+    const endpoint = new URL(address);
+    assert.equal(endpoint.origin, 'https://graph.microsoft.com');
+    if (address.endsWith('/Plan_1')) return plan;
+    if (address.endsWith('/buckets')) return { value: [] };
+    if (address.endsWith('/tasks')) return { value: [{ ...task, hasDescription: false, referenceCount: 1 }] };
+    assert.ok(address.endsWith('/Task_1/details'));
+    detailsRead++;
+    return { id: 'Task_1', references: {
+      'https%3A//docs%2Eexample%2Etest/Design%2520draft%2Epdf?x=1&y=2': { alias: 'Design [draft]' },
+      'javascript%3Aalert(1)': { alias: 'Invalid' },
+      'https%3A//person%40docs%2Eexample%2Etest/secret': { alias: 'Credentials' },
+    } };
+  };
+  const raw = await client.fetch(credentials, plan.id, request, fields);
+  const parsed = parsePlannerApi(raw, fields);
+  const expected = '- [Design \\[draft\\]](<https://docs.example.test/Design%20draft.pdf?x=1&amp;y=2>)';
+  assert.equal(parsed.tasks[0].description, expected);
+  assert.match(parsed.warnings[0].reason, /links were invalid/);
+  const scope = { scopedApiSource: 'plannerapi', scopedApiDocument: raw };
+  assert.equal(scopedExternalDocument(scope, { importFields: fields }).cards[0].description, expected);
+  assert.equal(scopedExternalDocument(scope, { importFields: ['description'] }).cards[0].description, '');
+  const synced = await client.fetchForSync(credentials, plan.id, request, fields);
+  assert.equal(parsePlannerApi(synced).tasks[0].description, '');
+  assert.equal(detailsRead, 1);
+});
+
+test('Planner reads only assigned profiles and excludes mail from import results', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const { importedPeople } = await import('../models/lib/importMembersMode.js');
+  const alex = '11111111-2222-4444-8888-555555555555';
+  const drew = '11111111-2222-4444-8888-555555555556';
+  const request = async (address, options) => {
+    if (address.endsWith('/Plan_1')) return plan;
+    if (address.endsWith('/buckets')) return { value: [] };
+    if (address.endsWith('/tasks')) return { value: [
+      { ...task, assignments: { [alex]: {}, [drew]: {} } },
+      { ...task, id: 'Task_2', assignments: {} }, { ...task, id: 'Task_3' },
+    ] };
+    assert.ok(address.endsWith('/$batch'));
+    assert.equal(options.method, 'POST');
+    assert.deepEqual(options.body.requests.map(row => row.id), [alex, drew]);
+    return { responses: [
+      { id: drew, status: 403 },
+      { id: alex, status: 200, body: { id: alex, displayName: 'Alex', mail: 'alex@example.test' } },
+    ] };
+  };
+  const raw = await client.fetch(credentials, plan.id, request, ['people']);
+  assert.doesNotMatch(JSON.stringify(raw), /alex@example/);
+  const { tasks } = parsePlannerApi(raw, ['people']);
+  assert.deepEqual(importedPeople(tasks), [
+    { key: 'planner:' + alex, name: 'Alex' }, { key: 'planner:' + drew, name: 'planner:' + drew },
+  ]);
+  const sync = await client.fetchForSync(credentials, plan.id, request, ['plannerPeople']);
+  assert.deepEqual([...sync.memberSnapshots], [
+    ['Task_1', { emails: ['alex@example.test'], complete: false }], ['Task_2', { emails: [], complete: true }],
+  ]);
+  assert.equal(sync.people, undefined);
+});
+
+test('Planner checklist Sync exposes stable item IDs only from complete task details', async () => {
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const graphChecklist = {
+    '00000000-0000-0000-0000-000000000002': { title: 'Second', isChecked: false, orderHint: 'b' },
+    '00000000-0000-0000-0000-000000000001': { title: 'First', isChecked: true, orderHint: 'a' },
+  };
+  const rows = [
+    { ...task, checklistItemCount: 2, details: { checklist: graphChecklist } },
+    { ...task, id: 'Task_2', checklistItemCount: 3, details: { checklist: graphChecklist } },
+    { ...task, id: 'Task_3', checklistItemCount: 0 },
+    { ...task, id: 'Task_4', checklistItemCount: 1, detailsUnavailable: true },
+  ];
+  const parsed = parsePlannerApi({ plannerApi: true, plan, buckets: [], tasks: rows }, ['checklists']);
+  assert.deepEqual(parsed.tasks[0].plannerChecklist, [
+    { externalId: Object.keys(graphChecklist)[1], sort: 0, title: 'First', isFinished: true },
+    { externalId: Object.keys(graphChecklist)[0], sort: 1, title: 'Second', isFinished: false },
+  ]);
+  assert.equal(parsed.tasks[1].plannerChecklist, undefined);
+  assert.deepEqual(parsed.tasks[2].plannerChecklist, []);
+  assert.equal(parsed.tasks[3].plannerChecklist, undefined);
+  assert.match(parsed.warnings[0].reason, /partly read/);
+});
+
+test('Planner PATCH uses the current ETag, checks plan and local state, and verifies date clears', async () => {
+  const { updatePlannerTask } = await import('../models/lib/apiImport/plannerapi.js');
+  const current = { ...task, '@odata.etag': 'W/"version-1"' };
+  const writes = [];
+  let row = current;
+  const request = async (target, options) => {
+    assert.equal(target, 'https://graph.microsoft.com/v1.0/planner/tasks/Task_1');
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    if (options.method === 'GET') return row;
+    assert.equal(options.method, 'PATCH');
+    assert.equal(options.headers['If-Match'], 'W/"version-1"');
+    assert.equal(options.emptyStatus, 204);
+    writes.push(options.body);
+    row = { ...row, ...options.body, startDateTime: '2026-12-11T07:00:00Z' };
+  };
+  const changes = { title: 'Edited', dueComplete: false, dueDate: '', startDate: '2026-12-11T07:00:00.000Z' };
+  assert.equal(await updatePlannerTask(credentials, plan.id, task, request, changes, async () => false), false);
+  assert.equal(await updatePlannerTask(credentials, plan.id, { ...task, title: 'Old' }, request, changes, async () => true), false);
+  assert.equal(writes.length, 0);
+  assert.equal(await updatePlannerTask(credentials, plan.id, task, request, changes, async () => true), true);
+  assert.deepEqual(writes, [{ title: 'Edited', percentComplete: 0, dueDateTime: null,
+    startDateTime: '2026-12-11T07:00:00.000Z' }]);
+  row = { ...current, planId: 'Other' };
+  await assert.rejects(updatePlannerTask(credentials, plan.id, task, request, changes, async () => true), /confirm the task/);
+  assert.equal(writes.length, 1);
+});
+
+test('Planner date Sync compares equivalent Graph and WeKan timestamps', () => {
+  const { planSyncTextMerge } = require('../models/lib/listSyncTextMerge.js');
+  const card = { _id: 'card', syncExternalId: 'Task_1', syncSourceType: 'plannerapi',
+    dueDate: '2026-12-11T07:00:00.000Z', syncLastSource: { dueDate: task.dueDateTime } };
+  const result = planSyncTextMerge([{ externalId: 'Task_1', dueDate: '2026-12-12T07:00:00Z' }], [card]);
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(result.tasks[0].dueDate, '2026-12-12T07:00:00Z');
+});
+
+test('Planner description write-back uses the details ETag and accepts reversible plain text', async () => {
+  const { plannerPlainDescription } = await import('../models/lib/plannerApiFormat.js');
+  const { updatePlannerDescription } = await import('../models/lib/apiImport/plannerapi.js');
+  assert.equal(plannerPlainDescription('Review \\[draft\\]\nNext line'), 'Review [draft]\nNext line');
+  assert.equal(plannerPlainDescription(''), '');
+  for (const formatted of ['**Bold**', '# Heading', '- item']) assert.equal(plannerPlainDescription(formatted), undefined);
+  const remote = { ...task, details: { description: 'Original' } };
+  let details = { id: task.id, description: 'Original', references: { keep: {} }, '@odata.etag': 'W/"details-3"' };
+  const writes = [];
+  const request = async (target, options) => {
+    if (target.endsWith('/Task_1')) return remote;
+    assert.ok(target.endsWith('/Task_1/details'));
+    if (options.method === 'GET') return details;
+    assert.equal(options.headers['If-Match'], 'W/"details-3"');
+    assert.equal(options.emptyStatus, 204);
+    writes.push(options.body);
+    details = { ...details, ...options.body };
+  };
+  assert.equal(await updatePlannerDescription(credentials, plan.id, remote, request, 'Edited', async () => false), false);
+  assert.equal(await updatePlannerDescription(credentials, plan.id, remote, request, 'Edited', async () => true), true);
+  assert.deepEqual(writes, [{ description: 'Edited' }]);
+  assert.deepEqual(details.references, { keep: {} });
+  assert.equal(await updatePlannerDescription(credentials, plan.id, remote, request, 'Another edit', async () => true), false);
+  assert.equal(writes.length, 1);
+});
+
+test('Planner API completion metadata, priority and source identifiers reach workbook export', async () => {
+  const client = await import('../models/lib/apiImport/plannerapi.js');
+  const { parsePlannerApi } = await import('../models/lib/plannerApiFormat.js');
+  const { formatPlannerRows, PLANNER_COLUMNS } = await import('../models/lib/plannerFormat.js');
+  const author = '11111111-2222-4444-8888-555555555555';
+  const closer = '11111111-2222-4444-8888-555555555556';
+  const fields = ['custom-fields', 'people', 'dates'];
+  const request = async (address, options) => {
+    if (address.endsWith('/Plan_1')) return plan;
+    if (address.endsWith('/buckets')) return { value: [] };
+    if (address.endsWith('/tasks')) return { value: [
+      { ...task, priority: 1, createdBy: { user: { id: author } }, completedBy: { user: { id: closer } },
+        completedDateTime: '2026-12-11T08:30:00Z' },
+      { ...task, id: 'Task_2', priority: 7, percentComplete: 42 },
+    ] };
+    assert.ok(address.endsWith('/$batch'));
+    assert.deepEqual(options.body.requests.map(request => request.id), [author, closer]);
+    return { responses: [
+      { id: closer, status: 200, body: { id: closer, displayName: 'Drew' } },
+      { id: author, status: 200, body: { id: author, displayName: 'Alex' } },
+    ] };
+  };
+  const { tasks } = parsePlannerApi(await client.fetch(credentials, plan.id, request, fields), fields);
+  assert.deepEqual(tasks[0].custom_fields, { 'Planner task ID': 'Task_1', 'Planner progress (%)': 100,
+    Progress: 'Completed', Priority: 'Urgent', 'Completed By': 'Drew' });
+  assert.equal(tasks[0].requested_by, 'Alex');
+  assert.equal(tasks[0].date_end, '2026-12-11T08:30:00Z');
+  assert.equal(tasks[1].custom_fields['Planner progress (%)'], 42);
+  assert.equal(tasks[1].custom_fields.Progress, 'In progress');
+  assert.equal(tasks[1].custom_fields.Priority, 'Medium');
+  const formatted = formatPlannerRows({ items: tasks.map(task => ({
+    cardId: 'wekan-' + task.externalId, title: task.title, customFields: task.custom_fields, endAt: task.date_end,
+    creator: 'Importer', requestedBy: task.requested_by,
+  })) });
+  const first = formatted.rows[5];
+  for (const [field, value] of Object.entries({
+    'Task ID': 'Task_1', Progress: 'Completed', Priority: 'Urgent', 'Completed By': 'Drew', 'Created By': 'Alex',
+  })) assert.equal(first[PLANNER_COLUMNS.indexOf(field)], value);
+  assert.ok(first[PLANNER_COLUMNS.indexOf('Completed Date')]);
+});

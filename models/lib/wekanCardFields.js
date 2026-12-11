@@ -1,3 +1,4 @@
+import cardKinds from './cardKinds.js';
 'use strict';
 
 // The fields of a WeKan card that a WeKan JSON import writes besides the ones
@@ -50,6 +51,7 @@ export const NOT_COPIED = {
   syncDependencyKeys: 'external sync bookkeeping',
   syncMsTodoPreviousStatus: 'external sync bookkeeping',
   syncArchivedFromSourceAt: 'external sync bookkeeping',
+  jiraRemoteLinks: 'read-only Jira source web links created through Jira import',
   jiraIssueHistory: 'read-only Jira source history created through Jira import',
   asanaSyncedMemberIds: 'Asana Sync member ownership is rebuilt from the destination board and its Sync source',
   linearSyncedMemberIds: 'Linear Sync member ownership is rebuilt from the destination board and its Sync source',
@@ -62,6 +64,10 @@ export const NOT_COPIED = {
   todoistSyncedMemberIds: 'Todoist Sync member ownership is rebuilt from the destination board and its Sync source',
   planeSyncedMemberIds: 'Plane Sync member ownership is rebuilt from the destination board and its Sync source',
   deckSyncedMemberIds: 'Nextcloud Deck Sync member ownership is rebuilt from the destination board and its Sync source',
+  fizzySyncedMemberIds: 'Fizzy Sync member ownership is rebuilt from the destination board and its Sync source',
+  plannerSyncedMemberIds: 'Planner Sync member ownership is rebuilt from the destination board and its Sync source',
+  businessmapSyncedMemberIds: 'Businessmap Sync member ownership is rebuilt from the destination board and its Sync source',
+  meistertaskSyncedMemberIds: 'MeisterTask Sync member ownership is rebuilt from the destination board and its Sync source',
   basecampSyncedMemberIds: 'Basecamp Sync member ownership is rebuilt from the destination board and its Sync source',
   redmineSyncedMemberIds: 'Redmine Sync member ownership is rebuilt from the destination board and its Sync source',
   kanboardSyncedMemberIds: 'Kanboard Sync member ownership is rebuilt from the destination board and its Sync source',
@@ -110,6 +116,11 @@ export function wekanCardFields(card, { members = {}, attachmentIds = {} } = {})
   const out = {};
   for (const field of COPIED) {
     if (card[field] === undefined || card[field] === null) continue;
+    if (field === 'cardKind') {
+      const kind = cardKinds.cleanCardKind(card[field]);
+      if (kind) out[field] = kind;
+      continue;
+    }
     out[field] = field === 'listEnteredAt' ? date(card[field]) : card[field];
     if (out[field] === undefined) delete out[field];
   }

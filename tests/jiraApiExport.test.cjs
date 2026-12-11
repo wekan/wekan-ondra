@@ -138,6 +138,298 @@ test('exports formatted Jira comments only after creating issues in verified pro
   }
 });
 
+function exportedJiraLinks(formatted) {
+  if (typeof formatted === 'string') {
+    return [...formatted.matchAll(/(?:[|!])(https?:\/\/[^\s|!\]]+)/g)].map(([, href]) => href);
+  }
+  return formatted.content.flatMap(paragraph => paragraph.content.flatMap(node =>
+    (node.marks || []).filter(mark => mark.type === 'link').map(mark => mark.attrs.href)));
+}
+
+test('Jira issue creation keeps WeKan description and comment attachment links when files are omitted', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const source = 'https://wekan.example.test/boards/';
+  const text = '[Original](/boards/cdn/storage/attachments/id) [Other](https://other.example.test/cdn/storage/attachments/id)';
+  const cards = [{ cardId: 'one', title: 'Card', description: text, comments: [{ text }] }];
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const saved = [];
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000', cards,
+      async (target, { method, body }) => {
+        if (target.endsWith('/project/PROJ')) return { key: 'PROJ', projectTypeKey: 'software' };
+        if (method === 'GET') return { startAt: 0, total: 1,
+          [version === '3' ? 'fields' : 'values']: [{ fieldId: 'description', operations: ['set'] }] };
+        if (target.endsWith('/issue')) {
+          saved.push(body.fields.description);
+          return { key: 'PROJ-9', id: '10003' };
+        }
+        assert.equal(target, `${url}/rest/api/${version}/issue/PROJ-9/comment`);
+        saved.push(body.body);
+        return { id: '98' };
+      }, undefined, { attachmentSourceUrl: source });
+    assert.equal(saved.length, 2);
+    for (const formatted of saved) {
+      assert.deepEqual(exportedJiraLinks(formatted), [
+        source + 'cdn/storage/attachments/id', 'https://other.example.test/cdn/storage/attachments/id',
+      ]);
+    }
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0 });
+  }
+});
+
+test('Jira Cloud and Data Center export attachments to the created issue', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const bytes = Buffer.from([0x00, 0x80, 0xff]);
+  const names = ['Résumé.txt', 'Denied.bin', 'Unconfirmed.bin', 'Missing.bin'];
+  const cards = [{ cardId: 'one', title: 'Card', comments: [{ text: '![Saved](/cdn/storage/attachments/0/thumbnail) [Download](/cdn/storage/attachments/0) [Denied](/cdn/storage/attachments/1)' }],
+    attachments: names.map((name, id) => ({ id: String(id), name, type: 'text/plain' })) }];
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const sent = [];
+    let comment;
+    let created = false;
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000', cards,
+      async (target, { method, headers, body, multipartBoundary }) => {
+        if (target.endsWith('/project/PROJ')) return { key: 'PROJ', projectTypeKey: 'software' };
+        if (target.endsWith('/issue/PROJ-9/comment')) {
+          comment = body.body;
+          assert.equal(sent.length, 3);
+          return { id: '98' };
+        }
+        if (target === `${url}/rest/api/${version}/issue`) {
+          created = true;
+          return { key: 'PROJ-9', id: '10003' };
+        }
+        assert.equal(target, `${url}/rest/api/${version}/issue/PROJ-9/attachments`);
+        assert.equal(method, 'POST');
+        assert.equal(headers['X-Atlassian-Token'], 'no-check');
+        assert.match(headers.Authorization, /^Basic /);
+        const separator = Buffer.from('\r\n\r\n');
+        const offset = body.indexOf(separator) + separator.length;
+        const name = /; filename="([^"]+)"/.exec(body.toString('utf8', 0, offset))[1];
+        assert.equal(body.toString('utf8', 0, offset),
+          `--${multipartBoundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: text/plain\r\n\r\n`);
+        assert.deepEqual(body.subarray(offset, offset + bytes.length), bytes);
+        sent.push(name);
+        if (name === 'Denied.bin') throw Object.assign(new Error(), { status: 403 });
+        return name === 'Unconfirmed.bin' ? [] : [{ id: '81', filename: name, size: bytes.length }];
+      }, undefined, { attachmentSourceUrl: 'https://wekan.example.test', readAttachment: async (cardId, id) => {
+        assert.equal(created, true);
+        assert.equal(cardId, 'one');
+        return id === '3' ? null : bytes;
+      } });
+    const link = version === '3' ? url + '/rest/api/3/attachment/content/81'
+      : url + '/secure/attachment/81/R%C3%A9sum%C3%A9.txt';
+    assert.deepEqual(exportedJiraLinks(comment), [link, link, 'https://wekan.example.test/cdn/storage/attachments/1']);
+    if (version === '3') {
+      assert.deepEqual(comment.content[0].content[0], {
+        type: 'text', text: 'Saved', marks: [{ type: 'link', attrs: { href: link } }],
+      });
+    }
+    assert.deepEqual(sent, names.slice(0, -1));
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0,
+      skippedAttachments: 2, unknownAttachments: 1 });
+  }
+});
+
+test('Jira export matches board-visible scalar fields by name and verifies the saved values', async () => {
+  const { createJiraIssues, jiraExportCustomFields } = await import('../models/lib/jiraApiExport.js');
+  const definitions = new Map([
+    ['cost', { name: 'Cost', type: 'number' }],
+    ['reference', { name: 'Reference', type: 'text' }],
+    ['review', { name: 'Review day', type: 'date' }],
+    ['timestamp', { name: 'Review day', type: 'date', settings: { jiraDateTime: true } }],
+    ['duplicate', { name: 'Ambiguous', type: 'number' }],
+    ['secret', { name: 'Secret', type: 'number', adminOnly: true }],
+    ['wrong', { name: 'Long text', type: 'text' }],
+  ]);
+  const values = [['cost', 0], ['reference', 'PO-1'], ['review', new Date('2026-03-01T22:00:00Z')],
+    ['timestamp', new Date('2026-03-01T22:15:00Z')], ['duplicate', 9], ['secret', 2], ['wrong', 'Text']];
+  const customFieldValues = jiraExportCustomFields({ customFields: values.map(([_id, value]) => ({ _id, value })) }, definitions);
+  assert.equal(customFieldValues.some(field => field.name === 'Secret'), false);
+  const field = (id, name, type, plugin) => ({ fieldId: 'customfield_' + id, name, operations: ['set'],
+    schema: { type, custom: 'com.atlassian.jira.plugin.system.customfieldtypes:' + plugin } });
+  const metadata = [
+    field(10, 'Cost', 'number', 'float'),
+    field(11, 'Reference', 'string', 'textfield'),
+    field(12, 'Review day', 'date', 'datepicker'),
+    field(13, 'Ambiguous', 'number', 'float'),
+    field(14, 'Ambiguous', 'number', 'float'),
+    field(15, 'Long text', 'string', 'url'),
+    field(16, 'Cost', 'string', 'textfield'),
+    field(17, 'Review day', 'datetime', 'datetime'),
+  ];
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const submitted = { customfield_10: 0, customfield_11: 'PO-1', customfield_12: '2026-03-01', customfield_17: '2026-03-01T22:15:00.000+0000' };
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+      [{ cardId: 'one', title: 'Card', customFieldValues }], async (target, options) => {
+        if (target.includes('/createmeta/')) {
+          return { startAt: 0, total: metadata.length, [version === '3' ? 'fields' : 'values']: metadata };
+        }
+        if (options.method === 'POST') {
+          const sent = Object.fromEntries(Object.entries(options.body.fields).filter(([id]) => id.startsWith('customfield_')));
+          assert.deepEqual(sent, submitted);
+          return { id: '101', key: 'PROJ-9' };
+        }
+        assert.equal(target, url + `/rest/api/${version}/issue/PROJ-9?fields=project,customfield_10,customfield_11,customfield_12,customfield_17`);
+        return { id: '101', key: 'PROJ-9', fields: { ...submitted, customfield_11: null, customfield_17: '2026-03-02T00:15:00.000+0200', project: { key: 'PROJ' } } };
+      });
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0, skippedWorkFields: 3 });
+  }
+});
+
+test('Jira exports multiline custom fields in the destination rich-text format', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const customFieldValues = [{ name: 'Acceptance notes', type: 'text', value: '**Ready**\n\nSecond test' }];
+  const marks = [{ type: 'strong' }];
+  const doc = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks }] },
+    { type: 'paragraph', content: [{ type: 'text', text: 'Second test' }] },
+  ] };
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const expected = version === '3' ? doc : '*Ready*\n\nSecond test';
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+      [{ cardId: 'one', title: 'Card', customFieldValues }], async (target, options) => {
+        if (target.includes('/createmeta/')) {
+          const field = { fieldId: 'customfield_10', name: 'Acceptance notes', operations: ['set'],
+            schema: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' } };
+          return { startAt: 0, total: 1, [version === '3' ? 'fields' : 'values']: [field] };
+        }
+        if (options.method === 'POST') {
+          assert.deepEqual(options.body.fields.customfield_10, expected);
+          return { id: '101', key: 'PROJ-9' };
+        }
+        const saved = structuredClone(expected);
+        if (version === '3') saved.content[0].content = [
+          { type: 'text', text: 'Rea', marks }, { type: 'text', text: 'dy', marks },
+        ];
+        return { id: '101', key: 'PROJ-9', fields: { project: { key: 'PROJ' }, customfield_10: saved } };
+      });
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0 });
+  }
+});
+
+test('Jira export uses destination IDs for dropdowns and keeps multi-select assignments whole', async () => {
+  const { createJiraIssues, jiraExportCustomFields } = await import('../models/lib/jiraApiExport.js');
+  const definitions = new Map([
+    ['one', { name: 'Release channel', type: 'dropdown', settings: { dropdownItems: [{ _id: 'local', name: 'Beta' }] } }],
+    ['many', { name: 'Targets', type: 'dropdownMultiSelect', settings: {
+      dropdownItems: [{ _id: 'one', name: 'Desktop' }, { _id: 'two', name: 'Mobile' }],
+    } }],
+    ['missing', { name: 'Regions', type: 'dropdownMultiSelect', settings: {
+      dropdownItems: [{ _id: 'one', name: 'West' }, { _id: 'two', name: 'East' }],
+    } }],
+    ['disabled', { name: 'Previous channel', type: 'dropdown', settings: { dropdownItems: [{ _id: 'local', name: 'Beta' }] } }],
+    ['clear', { name: 'Optional channel', type: 'dropdown' }],
+  ]);
+  const customFieldValues = jiraExportCustomFields({ customFields: [
+    { _id: 'one', value: 'local' }, { _id: 'many', value: ['one', 'two'] }, { _id: 'missing', value: ['one', 'two'] },
+    { _id: 'disabled', value: 'local' }, { _id: 'clear', value: '' },
+  ] }, definitions);
+  const option = (id, value, disabled = false) => ({ id, value, disabled });
+  const field = (id, name, multi, allowedValues) => ({ fieldId: 'customfield_' + id, name, operations: ['set'],
+    required: false, allowedValues, schema: { type: multi ? 'array' : 'option', ...(multi ? { items: 'option' } : {}),
+      custom: 'com.atlassian.jira.plugin.system.customfieldtypes:' + (multi ? 'multiselect' : 'select') } });
+  const metadata = [
+    field(10, 'Release channel', false, [option('20', 'Beta')]),
+    field(11, 'Targets', true, [option('21', 'Desktop'), option('22', 'Mobile')]),
+    field(12, 'Regions', true, [option('23', 'West')]),
+    field(13, 'Previous channel', false, [option('24', 'Beta', true)]),
+    field(14, 'Optional channel', false, [option('25', 'Stable')]),
+  ];
+  const expected = { customfield_10: { id: '20' }, customfield_11: [{ id: '21' }, { id: '22' }], customfield_14: null };
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+      [{ cardId: 'one', title: 'Card', customFieldValues }], async (target, options) => {
+        if (target.includes('/createmeta/')) {
+          return { startAt: 0, total: metadata.length, [version === '3' ? 'fields' : 'values']: metadata };
+        }
+        if (options.method === 'POST') {
+          const sent = Object.fromEntries(Object.entries(options.body.fields).filter(([id]) => id.startsWith('customfield_')));
+          assert.deepEqual(sent, expected);
+          return { id: '101', key: 'PROJ-9' };
+        }
+        assert.equal(target, url + `/rest/api/${version}/issue/PROJ-9?fields=project,customfield_10,customfield_11,customfield_14`);
+        return { id: '101', key: 'PROJ-9', fields: { ...expected, customfield_11: [{ id: '22' }, { id: '21' }],
+          project: { key: 'PROJ' } } };
+      });
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0, skippedWorkFields: 2 });
+  }
+});
+
+test('Jira export creates and verifies web links only through the destination issue API', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const links = [
+    { title: 'Build', url: 'https://ci.invalid/build/9', summary: 'Receipt', relationship: 'builds' },
+    { title: 'Rejected', url: 'https://ci.invalid/rejected' },
+    { title: 'Unknown', url: 'https://ci.invalid/unknown' },
+    { title: 'Invalid', url: 'https://name:password@ci.invalid/private' },
+  ];
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const calls = [];
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+      [{ cardId: 'one', title: 'Card', jiraRemoteLinks: links }], async (target, options) => {
+        if (target.endsWith('/issue')) return { id: '101', key: 'PROJ-9' };
+        calls.push(target);
+        const path = url + `/rest/api/${version}/issue/PROJ-9/remotelink`;
+        const { relationship, ...object } = links[0];
+        if (options.method === 'GET') {
+          assert.equal(target, path + '/36');
+          return { id: 36, object, relationship };
+        }
+        assert.equal(target, path);
+        if (options.body.object.title === 'Rejected') throw Object.assign(new Error(), { status: 403 });
+        if (options.body.object.title === 'Unknown') throw Object.assign(new Error(), { status: 503 });
+        assert.deepEqual(options.body, { object, relationship });
+        return { id: 36, self: 'https://example.invalid/do-not-follow' };
+      });
+    assert.equal(calls.length, 4);
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0,
+      skippedWebLinks: 2, unknownWebLinks: 1 });
+  }
+});
+
+test('exports dated Jira worklogs without adjusting estimates or retrying uncertain posts', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const timeEntries = [
+    { date: '2026-03-01', hours: 1.25, note: 'Private note', author: 'Somebody' },
+    { date: '2026-03-02', hours: 1 },
+    { date: '2026-03-03', hours: 0.5 },
+    { date: '2026-02-30', hours: 0.5 },
+  ];
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const calls = [];
+    const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+      [{ cardId: 'one', title: 'Card', spentTime: 3, timeEntries }], async (target, options) => {
+        if (target.endsWith('/issue')) return { key: 'PROJ-9', id: '10003' };
+        calls.push(options.body);
+        assert.equal(target, url + `/rest/api/${version}/issue/PROJ-9/worklog?adjustEstimate=leave` +
+          (version === '3' ? '&notifyUsers=false' : ''));
+        assert.equal(options.method, 'POST');
+        if (calls.length === 2) throw Object.assign(new Error('Unavailable'), { status: 503 });
+        if (calls.length === 3) throw Object.assign(new Error('No permission'), { status: 403 });
+        return { ...options.body, id: '21', issueId: '10003' };
+      });
+    assert.deepEqual(calls, [
+      { started: '2026-03-01T00:00:00.000+0000', timeSpentSeconds: 4500 },
+      { started: '2026-03-02T00:00:00.000+0000', timeSpentSeconds: 3600 },
+      { started: '2026-03-03T00:00:00.000+0000', timeSpentSeconds: 1800 },
+    ]);
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0,
+      skippedWorklogs: 2, unknownWorklogs: 1 });
+  }
+});
+
+test('skips Jira worklogs when they would inflate a corrected total', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const result = await createJiraIssues({ url: 'https://jira.example.test', token: 'fixture' }, 'PROJ', '10000',
+    [{ cardId: 'one', title: 'Card', spentTime: 0.5, timeEntries: [{ date: '2026-03-01', hours: 1 }] }],
+    async (url, options) => {
+      assert.equal(url, 'https://jira.example.test/rest/api/2/issue');
+      assert.equal(options.method, 'POST');
+      return { key: 'PROJ-9', id: '10003' };
+    });
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0, skippedWorklogs: 1 });
+});
+
 test('round-trips Jira Environment and reports when the destination does not allow it', async () => {
   const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
   const { jiraIssueExtras, JIRA_ENVIRONMENT_FIELD } = await import('../models/lib/jiraIssueExtras.js');
@@ -234,6 +526,69 @@ test('exports imported Jira Smart Links and ordinary links as distinct ADF nodes
       if (method === 'GET') return { startAt: 0, total: 1, fields: [{ fieldId: 'description' }] };
       assert.equal(endpoint, credentials.url + '/rest/api/3/issue');
       assert.deepEqual(body.fields.description, original);
+      return { key: 'PROJ-9', id: '10003' };
+    });
+  assert.deepEqual(result.created, [{ cardId: 'one', id: 'PROJ-9' }]);
+});
+
+test('exports Jira Cloud code spans with their original spaces and link', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const code = { type: 'code' };
+  const link = { type: 'link', attrs: { href: 'https://example.test/guide' } };
+  const original = { version: 1, type: 'doc', content: [
+    { type: 'paragraph', content: [
+      { type: 'text', text: ' padded ', marks: [code] },
+      { type: 'text', text: ' and ' },
+      { type: 'text', text: ' `linked` ', marks: [link, code] },
+      { type: 'text', text: ' then ' },
+      { type: 'text', text: '   ', marks: [code] },
+    ] },
+  ] };
+  const description = jiraTextToMarkdown(original, adfPlainText);
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack.js');
+  const edited = structuredClone(original);
+  edited.content.push({ type: 'paragraph', content: [{ type: 'text', text: 'Follow-up' }] });
+  assert.deepEqual(jiraCloudDescription(description + '\n\nFollow-up', original), edited);
+  const result = await createJiraIssues(credentials, 'PROJ', '10000',
+    [{ cardId: 'one', title: 'Issue', description }], async (_endpoint, { method, body }) => {
+      if (method === 'GET') return { startAt: 0, total: 1, fields: [{ fieldId: 'description' }] };
+      assert.deepEqual(body.fields.description, original);
+      return { key: 'PROJ-9', id: '10003' };
+    });
+  assert.deepEqual(result.created, [{ cardId: 'one', id: 'PROJ-9' }]);
+});
+
+test('preserves Jira Cloud link metadata through description edits and export', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack.js');
+  const credentials = { url: 'https://example.atlassian.net', username: 'name@example.com', token: 'test-token' };
+  const shared = { href: 'https://example.test/guide', title: 'Guide' };
+  const original = { version: 1, type: 'doc', content: [
+    { type: 'paragraph', content: [
+      { type: 'text', text: 'First', marks: [{ type: 'link', attrs: {
+        ...shared, collection: 'docs--archive', id: 'one', occurrenceKey: 'révision > 1',
+      } }] },
+      { type: 'text', text: 'Second', marks: [{ type: 'link', attrs: { ...shared, id: 'two' } }] },
+      { type: 'text', text: 'Third', marks: [{ type: 'link', attrs: shared }] },
+    ] },
+  ] };
+  const description = jiraTextToMarkdown(original, adfPlainText);
+  const localEdit = description.replace('Second', 'Updated');
+  const expected = structuredClone(original);
+  expected.content[0].content[1].text = 'Updated';
+  assert.deepEqual(jiraCloudDescription(localEdit, original), expected);
+  assert.throws(() => jiraCloudDescription(
+    localEdit.replace(/jira-link-metadata:[^ ]+/, 'jira-link-metadata:%7B%22href%22%3A%22invalid%22%7D'), original),
+  /does not support this formatting/);
+  const result = await createJiraIssues(credentials, 'PROJ', '10000',
+    [{ cardId: 'one', title: 'Issue', description: localEdit }], async (_endpoint, { method, body }) => {
+      if (method === 'GET') return { startAt: 0, total: 1, fields: [{ fieldId: 'description' }] };
+      assert.deepEqual(body.fields.description, expected);
       return { key: 'PROJ-9', id: '10003' };
     });
   assert.deepEqual(result.created, [{ cardId: 'one', id: 'PROJ-9' }]);
@@ -1090,5 +1445,56 @@ test('Jira export sets resolution on a supported transition when creation omits 
     assert.deepEqual(result.created, [{ cardId: 'one', id: 'PROJ-9' }]);
     assert.equal(result.skippedWorkFields, confirmed ? undefined : allowed ? 1 : 2);
     assert.deepEqual(writes, [issuePath, ...(allowed ? [`${issuePath}/30/transitions`] : [])]);
+  }
+});
+
+test('Jira Cloud and Data Center export verified Scrum sprint IDs through writable create fields', async () => {
+  const { createJiraIssues } = await import('../models/lib/jiraApiExport.js');
+  const sprintField = 'customfield_10104';
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const base = `/rest/api/${version}`;
+    for (const mode of ['named', 'renamed', 'ambiguous', 'missing-field', 'unconfirmed']) {
+      const current = { id: 31, name: mode === 'renamed' ? 'Renamed' : 'Sprint A', state: 'active', originBoardId: 7 };
+      const catalog = [
+        current,
+        { id: 32, name: 'Sprint A', state: 'active', originBoardId: 8 },
+        { id: 33, name: 'Sprint A', state: 'closed', originBoardId: 7 },
+        ...(mode === 'ambiguous' ? [{ id: 34, name: 'Sprint A', state: 'future', originBoardId: 7 }] : []),
+      ];
+      const visible = mode === 'missing-field' ? [] : [{
+        fieldId: sprintField, operations: ['set'], schema: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' },
+      }];
+      const reference = mode === 'renamed' ? { id: '31' } : { name: 'Sprint A' };
+      let issueFields;
+      let boardReads = 0;
+      const result = await createJiraIssues({ url, token: 'fixture', username: 'name@example.com' }, 'PROJ', '10000',
+        [{ cardId: 'one', title: 'Card', sprint: reference }], async (target, { method, body }) => {
+          const endpoint = target.slice(url.length);
+          if (endpoint.startsWith(base + '/issue/createmeta/')) return {
+            startAt: 0, total: visible.length, [version === '3' ? 'fields' : 'values']: visible,
+          };
+          if (endpoint.startsWith('/rest/agile/1.0/board?')) {
+            boardReads++;
+            assert.equal(new URL(target).searchParams.get('projectKeyOrId'), 'PROJ');
+            return { startAt: 0, isLast: true, values: [{ id: 7 }] };
+          }
+          if (endpoint.startsWith('/rest/agile/1.0/board/7/sprint?')) return { startAt: 0, isLast: true, values: catalog };
+          if (method === 'POST' && endpoint === base + '/issue') {
+            issueFields = body.fields;
+            return { key: 'PROJ-9', id: '10003' };
+          }
+          assert.equal(endpoint, `${base}/issue/PROJ-9?fields=project,${sprintField}`);
+          const savedSprint = version === '2'
+            ? 'Sprint[id=31,name=Sprint A,state=ACTIVE]' : current;
+          return { id: '10003', key: 'PROJ-9', fields: {
+            project: { key: 'PROJ' }, [sprintField]: mode === 'unconfirmed' ? [] : [savedSprint],
+          } };
+        });
+      assert.equal(boardReads, mode === 'missing-field' ? 0 : 1);
+      assert.equal(issueFields[sprintField], ['ambiguous', 'missing-field'].includes(mode) ? undefined : 31);
+      assert.deepEqual(result, { created: [{ cardId: 'one', id: 'PROJ-9' }], remaining: 0,
+        ...(['named', 'renamed'].includes(mode) ? {} : { skippedSprints: 1 }),
+      });
+    }
   }
 });

@@ -9,14 +9,22 @@ export async function syncDependencies({ list, sourceKey, tasks, assertCurrent, 
   const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...taskById.keys()] } }, {
     transform: null, fields: { syncExternalId: 1, cardDependencies: 1, syncDependencyKeys: 1 },
   }).fetchAsync();
-  const references = cardScope ? await Cards.find({ ...listScope, deletedAt: null, syncSourceType: list.syncSource.type,
-    syncExternalId: { $in: [...taskById.keys()] },
+  const resolveOmittedTargets = ['quireapi', 'businessmapapi'].includes(list.syncSource?.type);
+  const referenceIds = new Set(taskById.keys());
+  if (resolveOmittedTargets) {
+    for (const task of tasks) {
+      for (const edge of task.dependencies || []) referenceIds.add(edge.ref);
+    }
+  }
+  const references = cardScope || resolveOmittedTargets ? await Cards.find({
+    ...listScope, deletedAt: null, syncSourceType: list.syncSource.type,
+    syncExternalId: { $in: [...referenceIds] },
   }, { transform: null, fields: { syncExternalId: 1 } }).fetchAsync() : cards;
   const cardIdByExternalId = new Map();
   const ambiguous = new Set();
   const verifiedTargets = new Map();
   for (const card of references) {
-    if (cardScope && cardIdByExternalId.has(card.syncExternalId)) ambiguous.add(card.syncExternalId);
+    if ((cardScope || resolveOmittedTargets) && cardIdByExternalId.has(card.syncExternalId)) ambiguous.add(card.syncExternalId);
     cardIdByExternalId.set(card.syncExternalId, card._id);
     if (cardScope) verifiedTargets.set(card.syncExternalId, {
       _id: card._id, syncExternalId: card.syncExternalId, listId: list._id, syncSourceKey: sourceKey,
@@ -75,7 +83,8 @@ export async function syncDependencies({ list, sourceKey, tasks, assertCurrent, 
         if (key && !checked.has(key)) preserveTargets.add(edge.cardId);
       }
     }
-    const changes = planSyncedDependencies(card, task.dependencies, cardIdByExternalId, preserveTargets);
+    const changes = planSyncedDependencies(card, task.dependencies, cardIdByExternalId,
+      preserveTargets, resolveOmittedTargets ? task.incompleteDependencyTypes : undefined);
     if (!changes) continue;
     if (dryRun) {
       markChanged?.(card._id);

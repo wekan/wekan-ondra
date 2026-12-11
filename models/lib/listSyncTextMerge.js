@@ -23,6 +23,11 @@ function setSyncDescriptionBaseline(baseline, sourceType, text) {
 // Compare selected scalar fields to the last accepted source values.
 // Legacy cards without a baseline must first agree with the source; guessing
 // would make an old local edit indistinguishable from an upstream change.
+function samePlannerInstant(a, b) {
+  return a === b || (typeof a === 'string' && typeof b === 'string' &&
+    Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b));
+}
+
 function planSyncTextMerge(tasks, cards, estimateMapping = null, timeMappings = {}) {
   const byId = new Map(), baselines = new Map(), conflicts = [];
   for (const card of [...cards].sort(compareSyncCardIds)) {
@@ -61,7 +66,8 @@ function planSyncTextMerge(tasks, cards, estimateMapping = null, timeMappings = 
         continue;
       }
       const known = Object.prototype.hasOwnProperty.call(baseline, field);
-      const same = field === 'duration' ? sameOpenProjectDuration : (a, b) => a === b;
+      const plannerDate = card.syncSourceType === 'plannerapi' && ['startDate', 'dueDate'].includes(field);
+      const same = field === 'duration' ? sameOpenProjectDuration : plannerDate ? samePlannerInstant : (a, b) => a === b;
       if (same(local, incoming)) baseline[field] = incoming;
       else if (known && same(local, baseline[field])) baseline[field] = incoming;
       else if (!known && field === 'reminderDate' && local === '') baseline[field] = incoming;
@@ -90,10 +96,10 @@ function syncTextSelector(card, boardId, listId) {
 const CORE_SYNC_FIELDS = ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS,
   'dueDate', 'startDate', 'reminderDate', 'dueComplete'];
 
-const SCOPED_DETAIL_FIELDS = ['notionPeople', 'teamworkPeople', 'asanaPeople', 'clickupPeople', 'linearPeople', 'plankaPeople', 'wrikePeople', 'mondayPeople', 'repositoryPeople', 'taigaPeople', 'kanboardPeople', 'redminePeople', 'basecampPeople', 'planePeople', 'deckPeople', 'todoistPeople', 'kanbanflowPeople', 'trelloPeople', 'jiraPeople', 'openProjectPeople',
+const SCOPED_DETAIL_FIELDS = ['notionPeople', 'teamworkPeople', 'asanaPeople', 'clickupPeople', 'linearPeople', 'plankaPeople', 'wrikePeople', 'mondayPeople', 'repositoryPeople', 'taigaPeople', 'kanboardPeople', 'redminePeople', 'meistertaskPeople', 'businessmapPeople', 'plannerPeople', 'fizzyPeople', 'basecampPeople', 'planePeople', 'deckPeople', 'todoistPeople', 'kanbanflowPeople', 'trelloPeople', 'jiraPeople', 'openProjectPeople',
   'openProjectResponsiblePeople', 'openProjectWatchers', 'timeEntries', 'comments', 'labels', 'checklists'];
 
-const SCOPED_WRITE_BACK_SOURCES = new Set(['jira', 'openproject', 'teamworkapi', 'kanboard', 'vikunjaapi', 'planka', 'trellolist', 'gitlab', 'mstodo', 'googletasks', 'todoistapi']);
+const SCOPED_WRITE_BACK_SOURCES = new Set(['jira', 'openproject', 'teamworkapi', 'meistertaskapi', 'plannerapi', 'kanboard', 'vikunjaapi', 'planka', 'trellolist', 'gitlab', 'mstodo', 'googletasks', 'todoistapi', 'basecamp']);
 
 function canApplyScopedSync(source) {
   return Boolean(source?.type && source.enabled !== false &&
@@ -103,10 +109,10 @@ function canApplyScopedSync(source) {
       (SOURCE_PLANNING[source.type] || []).includes(field) ||
       (field === 'subtasks' && SUBTASK_SYNC_SOURCES.includes(source.type)) ||
       (source.type === 'googletasks' && field === 'taskOrder') ||
-      (source.type === 'taiga' && field === 'attachments') ||
+      (['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && field === 'attachments') ||
       (source.type === 'openproject' && field === 'openProjectHierarchy') ||
       (field === 'dependencies' && DEPENDENCY_SYNC_SOURCES.includes(source.type)) ||
-      (source.type === 'jira' && ['jiraHistory', 'jiraVoterIdentities'].includes(field))));
+      (source.type === 'jira' && ['jiraHistory', 'jiraVoterIdentities', 'jiraWebLinks'].includes(field))));
 }
 
 function selectSyncTextFields(tasks, fields) {
@@ -117,4 +123,17 @@ function selectSyncTextFields(tasks, fields) {
     return selected;
   });
 }
-module.exports = { SCOPED_WRITE_BACK_SOURCES, canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, compareSyncCardIds, setSyncDescriptionBaseline };
+// Keep a local edit until it agrees with the source or is explicitly reverted.
+function openProjectCustomFieldMerge(local, incoming, previous, type, mappingChanged = false) {
+  const multi = type === 'dropdownMultiSelect';
+  const snapshot = value => descriptionDigest(JSON.stringify(multi && Array.isArray(value) ? [...value].sort() : value));
+  const remote = snapshot(incoming);
+  const current = snapshot(local);
+  if (mappingChanged && current !== undefined && current !== remote) return;
+  const emptyChoice = multi ? snapshot([]) : type === 'dropdown' ? snapshot('') : undefined;
+  const clearedChoice = current === undefined && previous === emptyChoice;
+  if (previous !== undefined && current !== previous && current !== remote && !clearedChoice) return;
+  return { snapshot: remote, changed: current !== remote };
+}
+
+module.exports = { SCOPED_WRITE_BACK_SOURCES, canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, compareSyncCardIds, setSyncDescriptionBaseline, openProjectCustomFieldMerge };

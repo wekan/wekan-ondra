@@ -53,8 +53,121 @@ async function main() {
     customfield_8: [],
   } }, { skipFields: ['customfield_6'] });
   assert.deepEqual(shapes.custom_fields, {
-    customfield_1: ['a', 'b'], customfield_2: 'Ann', customfield_3: 'rich', customfield_4: 'Parent', customfield_5: ['Sprint 7'],
+    customfield_1: ['a', 'b'], customfield_2: 'Ann', customfield_3: 'rich', customfield_4: ['Parent', 'Child'], customfield_5: ['Sprint 7'],
   });
+
+  assert.deepEqual(importedCustomFieldValues(shapes, planImportedCustomFields([shapes]).fields)
+    .find(field => field.name === 'customfield_4'), { name: 'customfield_4', value: 'Parent, Child' });
+
+  const document = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+    content: [{ type: 'text', text: 'Approved', marks: [{ type: 'strong' }] }],
+  }] };
+  const richIssue = { key: 'X-1', fields: { customfield_42: document } };
+  const richExtra = jiraIssueExtras(richIssue, { names: { customfield_42: 'Review notes' } });
+  assert.equal(richExtra.custom_fields['Review notes'], '**Approved**');
+  const { fields: richFields } = planImportedCustomFields([richExtra]);
+  assert.deepEqual(importedCustomFieldValues(richExtra, richFields), [{ name: 'Review notes', value: '**Approved**' }]);
+  const multipleDocuments = jiraIssueExtras({ fields: { customfield_42: [document, 'Follow-up'] } });
+  assert.deepEqual(multipleDocuments.custom_fields.customfield_42, ['**Approved**', 'Follow-up']);
+
+  const textarea = { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' };
+  const names = { customfield_42: 'Review notes', customfield_43: 'Reference' };
+  const schema = { customfield_42: textarea, customfield_43: {
+    type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textfield',
+  } };
+  const wikiFields = { fields: { customfield_42: '*Approved*\n\nNext line', customfield_43: '*Literal*' } };
+  assert.deepEqual(jiraIssueExtras(wikiFields, { names, schema }).custom_fields, {
+    'Review notes': '**Approved**\n\nNext line', Reference: '*Literal*',
+  });
+  assert.equal(jiraIssueExtras(wikiFields, { names }).custom_fields['Review notes'], '*Approved*\n\nNext line');
+  assert.equal(jiraIssueExtras({ fields: { customfield_42: '**Local**' } }, { names, schema, markdown: true })
+    .custom_fields['Review notes'], '**Local**');
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const scoped = scopedExternalDocument({
+    issues: [{ key: 'X-1', fields: { summary: 'Issue', ...wikiFields.fields } }], names, schema,
+  });
+  const review = scoped.customFields.find(field => field.name === 'Review notes');
+  const stored = scoped.cards[0].customFields.find(field => field._id === review._id).value;
+  assert.equal(stored, '**Approved**\n\nNext line');
+  const { jiraDataCenterDescription } = require('../models/lib/jiraDescriptionWriteBack.js');
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  assert.equal(jiraDataCenterDescription(stored, null, jiraWikiToMarkdown),
+    wikiFields.fields.customfield_42);
+
+  const { JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS } = await import('../models/lib/jiraIssueExtras.js');
+  const customFieldNames = { customfield_51: 'Review day', customfield_52: 'Channel', customfield_53: 'Targets', customfield_54: 'Bad date' };
+  const typed = {
+    issues: [{ key: 'X-2', fields: { summary: 'Typed fields', customfield_51: '2028-02-29',
+      customfield_52: { value: 'Beta' }, customfield_53: [{ value: 'Desktop, beta' }, { value: 'Mobile' }],
+      customfield_54: '2026-02-29' } }],
+    names: customFieldNames,
+    schema: {
+      customfield_51: JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS.date, customfield_52: JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS.dropdown,
+      customfield_53: JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS.dropdownMultiSelect, customfield_54: JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS.date,
+    },
+  };
+  const typedBoard = scopedExternalDocument(typed);
+  assert.deepEqual(typedBoard.customFields.map(({ name, type }) => [name, type]),
+    [['Review day', 'date'], ['Channel', 'dropdown'], ['Targets', 'dropdownMultiSelect']]);
+  assert.match(typedBoard.importUnsupported[0].reason, /Jira custom field schema/);
+  const targetField = typedBoard.customFields.find(field => field.name === 'Targets');
+  assert.deepEqual(targetField.settings.dropdownItems.map(item => item.name), ['Desktop, beta', 'Mobile']);
+  const dateField = typedBoard.customFields.find(field => field.name === 'Review day');
+  assert.equal(dateField.settings.jiraDateOnly, true);
+  assert.equal(typedBoard.cards[0].customFields.find(field => field._id === dateField._id).value.toISOString(), '2028-02-29T00:00:00.000Z');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const typedFile = formatters.jira({ board: { title: 'Typed fields' }, items: [{ cardId: 'one', title: 'Typed',
+    customFields: { 'Review day': '2028-02-29', Channel: 'Beta', Targets: ['Desktop, beta', 'Mobile'] },
+    customFieldTypes: { 'Review day': 'date', Channel: 'dropdown', Targets: 'dropdownMultiSelect' },
+  }] });
+  assert.equal(typedFile.schema.customfield_90001.custom, JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS.date.custom);
+  assert.deepEqual(scopedExternalDocument(typedFile).customFields.map(({ name, type }) => [name, type]),
+    [['Review day', 'date'], ['Channel', 'dropdown'], ['Targets', 'dropdownMultiSelect']]);
+
+  const { jiraDescriptionWithLinks } = await import('../models/lib/jiraIssueExtras.js');
+  const webLink = { object: { title: 'Build [9]', url: 'https://ci.invalid/build/(9)?one=1&two=2',
+    summary: 'CI receipt', icon: { url16x16: 'https://ci.invalid/icon' } }, relationship: 'builds' };
+  const expectedLink = { object: { title: webLink.object.title, url: webLink.object.url, summary: webLink.object.summary },
+    relationship: webLink.relationship };
+  const linksIssue = { key: 'X-3', fields: { summary: 'Web links' }, remotelinks: [
+    webLink, { object: { url: 'https://user:password@ci.invalid/private' } },
+  ] };
+  const linkExtras = jiraIssueExtras(linksIssue);
+  assert.equal(linkExtras.remoteLinks.length, 1);
+  assert.match(linkExtras.unsupported[0].reason, /Invalid Jira web link/);
+  const linksText = jiraDescriptionWithLinks('Build notes', linkExtras.remoteLinks);
+  assert.equal(linksText, 'Build notes\n\n**Links**\n\n- [Build  9](<https://ci.invalid/build/(9)?one=1&two=2>)');
+  const linksFile = formatters.jira({ board: { title: 'Links' }, items: [{ cardId: 'one', title: 'Web links',
+    description: linksText, jiraRemoteLinks: linkExtras.remoteLinks }] });
+  assert.equal(linksFile.issues[0].fields.description, 'Build notes');
+  assert.deepEqual(linksFile.issues[0].remotelinks, [expectedLink]);
+  const linksBoard = scopedExternalDocument(linksFile);
+  assert.equal(linksBoard.cards[0].description, linksText);
+  assert.deepEqual(linksBoard.cards[0].jiraRemoteLinks, linkExtras.remoteLinks);
+
+  const duplicateNames = { customfield_51: 'Risk', customfield_52: 'Risk ', customfield_53: 'customfield_51' };
+  const sharedPrefix = 'R'.repeat(100);
+  const longNames = { customfield_54: `${sharedPrefix} first`, customfield_55: `${sharedPrefix} second` };
+  const longNameIssues = [
+    jiraIssueExtras({ fields: { customfield_54: 'First' } }, { names: longNames }),
+    jiraIssueExtras({ fields: { customfield_55: 'Second' } }, { names: longNames }),
+  ];
+  const { fields: longNameFields } = planImportedCustomFields(longNameIssues);
+  assert.deepEqual(longNameIssues.map(issue => importedCustomFieldValues(issue, longNameFields)), [
+    [{ name: 'customfield_54', value: 'First' }],
+    [{ name: 'customfield_55', value: 'Second' }],
+  ]);
+  const duplicateIssue = jiraIssueExtras({ fields: { customfield_51: 3, customfield_52: 'High', customfield_53: false } },
+    { names: duplicateNames });
+  assert.deepEqual(duplicateIssue.custom_fields, { customfield_51: 3, customfield_52: 'High', customfield_53: false });
+  assert.deepEqual(jiraIssueExtras({ fields: { customfield_52: 'Low' } }, { names: duplicateNames }).custom_fields,
+    { customfield_52: 'Low' });
+
+  const statusNames = { customfield_51: 'Jira source status' };
+  const withoutStatus = jiraIssueExtras({ fields: { customfield_51: 'Reviewed' } }, { names: statusNames });
+  const withStatus = jiraIssueExtras({ fields: { status: { name: 'Open' }, customfield_51: 'Reviewed' } }, { names: statusNames });
+  assert.deepEqual(withoutStatus.custom_fields, { customfield_51: 'Reviewed' });
+  assert.deepEqual(withStatus.custom_fields, { customfield_51: 'Reviewed', 'Jira source status': 'Open' });
 
   // Sub-tasks imported alongside link to their parent instead of a checklist.
   const both = new Set(['P-1', 'P-2']);
@@ -87,11 +200,33 @@ async function main() {
   assert.doesNotMatch(creator, /sort: -1/);
   assert.match(creator, /\.\.\.extra\.tags/);
   assert.match(creator, /importedCustomFieldValues\(extra, fieldPlan\)/);
-  assert.match(creator, /insertImportedChecklists\(importedChecklists\(extra\.checklists\)/);
-  assert.match(creator, /insertImportedComments\(comments,/);
+  assert.match(creator, /insertImportedChecklists\(importedChecklists\(extra\.checklists, this\.members\)/);
+  assert.match(creator, /insertImportedComments\(threadImportedComments\(comments\),/);
   assert.match(creator, /\$set: \{ parentId \}/);
 
   console.log('  ok - Jira comments, sub-tasks, parents, custom fields, labels and pagination import');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
+
+require('node:test').test('Jira scoped import resolves renamed issue references only from matching IDs', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const { jiraIssueReferenceResolver, addJiraSyncDependencies } = require('../models/lib/jiraIssueDependencies');
+  const link = { type: { name: 'Blocks' }, outwardIssue: { id: '101', key: 'OLD-1' } };
+  const issues = [
+    { id: 101, key: 'NEW-1', fields: { summary: 'Parent', issuelinks: [],
+      subtasks: [{ id: '102', key: 'OLD-2', fields: { summary: 'Child' } }] } },
+    { id: '102', key: 'NEW-2', fields: { summary: 'Child', parent: { id: '101', key: 'OLD-1' },
+      issuelinks: [link] } },
+  ];
+  const scoped = scopedExternalDocument({ issues });
+  const [parent, child] = scoped.cards;
+  assert.equal(child.parentId, parent._id);
+  assert.deepEqual(child.cardDependencies, [{ cardId: parent._id, type: 'blocks' }]);
+  assert.equal(scoped.checklists?.length || 0, 0);
+  assert.equal(jiraIssueReferenceResolver(issues)({ key: 'NEW-2', id: '101' }), undefined);
+  assert.equal(jiraIssueReferenceResolver([...issues, { id: '101', key: 'OTHER-1' }])({ id: '101', key: 'OLD-1' }), undefined);
+  assert.equal(jiraIssueReferenceResolver(issues)({ key: 'OLD-1' }), 'OLD-1');
+  assert.deepEqual(addJiraSyncDependencies(issues, [{ externalId: 'NEW-2' }])[0].dependencies,
+    [{ ref: 'NEW-1', type: 'blocks' }]);
+});

@@ -1,3 +1,4 @@
+import { restorePortableAttachmentComment, restorePortableAttachmentLinks } from './lib/portableAttachments';
 import { membersMode, membersMappingFor, importedPeople } from '/models/lib/importMembersMode';
 import { Meteor } from 'meteor/meteor';
 import { ReactiveCache } from '/imports/reactiveCache';
@@ -63,9 +64,9 @@ export class KanboardCreator {
     // person importing - the same for every source (models/lib/importMembersMode.js).
     this.membersMode = membersMode(data);
     this.members = membersMappingFor(data, () => Meteor.userId());
-    this.lists = {};
+    this.lists = Object.create(null);
     this.listIdsByColumn = [];
-    this.swimlanes = {};
+    this.swimlanes = Object.create(null);
     this.cardIds = [];
     this.customFieldIds = {};
     // The import selection (#1173). Raw external documents are not pruned of
@@ -74,6 +75,7 @@ export class KanboardCreator {
     const fields = data && Array.isArray(data.importFields)
       ? data.importFields.filter(field => typeof field === 'string') : [];
     this.wantsScrum = fields.length === 0 || fields.includes('scrum');
+    this.wantsWorklogPeople = fields.length === 0 || (fields.includes('dates') && fields.includes('people'));
     // A parser's attachments are nested in its tasks, where the pruning of
     // models/lib/importParts.js does not reach.
     this.wantsAttachments = fields.length === 0 || fields.includes('attachments');
@@ -99,6 +101,10 @@ export class KanboardCreator {
   _tasks(data) {
     if (Array.isArray(data)) return data;
     return data.tasks || [];
+  }
+
+  peopleForMapping(board) {
+    return importedPeople(this._tasks(board), { includeWorklogs: this.wantsWorklogPeople });
   }
 
   _columnNames(data) {
@@ -130,12 +136,23 @@ export class KanboardCreator {
     const title =
       (data.board && (data.board.name || data.board.title)) ||
       `Imported Kanboard Board ${this._now()}`;
+    const announcement = this.source === 'openproject' && data.board?.announcement;
     const boardToCreate = {
       ...plannedBoardFields(this),
-      ...(this.source === 'openproject' && typeof data.board?.description === 'string' && data.board.description.trim()
+      ...(['openproject', 'businessmapapi'].includes(this.source) && typeof data.board?.description === 'string' && data.board.description.trim()
         ? { description: data.board.description } : {}),
+      ...(this.source === 'openproject' ? {
+        ...(typeof data.board?.allowsListPolicies === 'boolean' ? { allowsListPolicies: data.board.allowsListPolicies } : {}),
+        ...(typeof data.board?.allowsSplitLists === 'boolean' ? { allowsSplitLists: data.board.allowsSplitLists } : {}),
+        ...(data.board?.personWipLimit ? { personWipLimit: data.board.personWipLimit } : {}),
+      } : {}),
+      ...(announcement ? { announcement: {
+        ...announcement, updatedAt: announcement.updatedAt ? new Date(announcement.updatedAt) : this._now(),
+      } } : {}),
       archived: false,
-      color: 'belize',
+      color: this.source === 'openproject' && data.board?.color ? data.board.color : 'belize',
+      ...(this.source === 'openproject' && data.board?.customThemeColors
+        ? { customThemeColors: data.board.customThemeColors } : {}),
       createdAt: this._now(),
       labels: [],
       members: [
@@ -165,7 +182,12 @@ export class KanboardCreator {
     // itself (Kanri), or in the board's `label_colors` { name: color } (Taiga's
     // tags_colors, already mapped to WeKan label colors).
     const sourceColors = data.label_colors && typeof data.label_colors === 'object' ? data.label_colors : {};
-    for (const { name, color } of planImportedLabels(this._tasks(data), LABEL_COLORS)) {
+    const catalog = this.source === 'openproject' ? data.boardLabels || [] : [];
+    const importedLabels = new Map(catalog.map(label => [label.name, label]));
+    for (const label of planImportedLabels(this._tasks(data), LABEL_COLORS)) {
+      if (!importedLabels.has(label.name)) importedLabels.set(label.name, label);
+    }
+    for (const { name, color } of importedLabels.values()) {
       const named = Object.prototype.hasOwnProperty.call(sourceColors, name) ? sourceColors[name] : undefined;
       const chosen = color === 'black' && LABEL_COLORS.includes(named) ? named : color;
       boardToCreate.labels.push({ _id: Random.id(6), color: chosen, name });
@@ -190,13 +212,17 @@ export class KanboardCreator {
 
   async createSwimlanes(data, boardId) {
     let sort = 0;
+    const laneColors = this.source === 'openproject'
+      ? new Map((data.swimlanes || []).map(lane => [lane.name, lane.color])) : new Map();
     for (const name of this._swimlaneNames(data)) {
+      const color = laneColors.get(name);
       const swimlaneId = await Swimlanes.direct.insertAsync({
         archived: false,
         boardId,
         createdAt: this._now(),
         title: name,
         sort,
+        ...(color ? { color } : {}),
       });
       this.swimlanes[name] = swimlaneId;
       sort += 1;
@@ -205,23 +231,29 @@ export class KanboardCreator {
 
   // A column's limit: `wip_limit` (Obsidian Kanban's "## Lane (5)") or
   // Kanboard's own `task_limit`; 0 or nothing is no limit.
-  _columnLimit(data, name) {
-    const column = (Array.isArray(data.columns) ? data.columns : []).find(c => (c.title || c.name) === name);
+  _columnLimit(column) {
+    if (column?.wipLimit) return column.wipLimit;
     const limit = column ? Number(column.wip_limit ?? column.task_limit) : NaN;
-    return Number.isInteger(limit) && limit > 0 ? limit : undefined;
+    return Number.isInteger(limit) && limit > 0 ? { value: limit, enabled: true, soft: false } : undefined;
   }
 
   async createLists(data, boardId) {
     let sort = 0;
     for (const name of this._columnNames(data)) {
-      const limit = this._columnLimit(data, name);
+      const column = (Array.isArray(data.columns) ? data.columns : []).find(c => (c.title || c.name) === name);
+      const wipLimit = this._columnLimit(column);
+      const { color, cardsUseListColor, policy, split } = this.source === 'openproject' ? column || {} : {};
       const listId = await Lists.direct.insertAsync({
         archived: false,
         boardId,
         createdAt: this._now(),
         title: name,
         sort,
-        ...(limit ? { wipLimit: { value: limit, enabled: true, soft: false } } : {}),
+        ...(wipLimit ? { wipLimit } : {}),
+        ...(color ? { color } : {}),
+        ...(typeof cardsUseListColor === 'boolean' ? { cardsUseListColor } : {}),
+        ...(policy ? { policy } : {}),
+        ...(typeof split === 'boolean' ? { split } : {}),
       });
       this.lists[name] = listId;
       this.listIdsByColumn.push(listId);
@@ -233,7 +265,7 @@ export class KanboardCreator {
     const board = await ReactiveCache.getBoard(boardId);
     const firstSwimlane = Object.values(this.swimlanes)[0];
     const tasks = this._tasks(data);
-    const fieldIds = await this.createCustomFields(tasks, boardId, data.openProjectChoiceCatalogs);
+    const fieldIds = await this.createCustomFields(tasks, boardId, data.openProjectChoiceCatalogs, data.portableDropdownCatalogs, data.portableFieldDefinitions);
     const cardIds = this.cardIds;
     for (let index = 0; index < tasks.length; index += 1) {
       const task = tasks[index];
@@ -254,6 +286,10 @@ export class KanboardCreator {
         userId: this._user(),
         labelIds: [],
       };
+      if (this.source === 'openproject' && task.cardKind) cardToCreate.cardKind = task.cardKind;
+      if (this.source === 'openproject' && task.splitDone && cardToCreate.listId) {
+        cardToCreate.flow = { ...cardToCreate.flow, splitDoneListId: cardToCreate.listId };
+      }
       if (cardToCreate.archived) cardToCreate.archivedAt = this._now();
       for (const t of task.tags || []) {
         const name = typeof t === 'string' ? t : t.name;
@@ -280,7 +316,10 @@ export class KanboardCreator {
       }
       // Subtasks of many sources arrive as checklists.
       await insertImportedChecklists(plan.checklists, { boardId, cardId, now: this._now() });
-      await insertImportedComments(plan.comments, { boardId, cardId, now: this._now(), importerId: this._user() });
+      const urls = await this.createAttachments(task.attachments, { boardId, cardId, index });
+      const comments = urls && Object.keys(urls).length
+        ? plan.comments.map(comment => restorePortableAttachmentComment(comment, urls)) : plan.comments;
+      await insertImportedComments(comments, { boardId, cardId, now: this._now(), importerId: this._user() });
       // Reactions WeKan could not keep (models/lib/importedReactions.js).
       const unknown = plan.comments.reduce((sum, c) => sum + (c.reactionsUnknown || 0), 0);
       const unmapped = plan.comments.reduce((sum, c) => sum + (c.reactionsUnmapped || 0), 0);
@@ -292,7 +331,12 @@ export class KanboardCreator {
         this.losses.push({ path: `/tasks/${index}/comments/reactions`,
           reason: `${unmapped} reaction(s) of people not mapped to a WeKan user are not imported` });
       }
-      await this.createAttachments(task.attachments, { boardId, cardId, index });
+      if (urls && Object.keys(urls).length) {
+        const description = restorePortableAttachmentLinks(cardToCreate.description, urls);
+        if (description !== cardToCreate.description) {
+          await Cards.direct.updateAsync(cardId, { $set: { description } }, { getAutoValues: false });
+        }
+      }
     }
     await this.createLinks(tasks, cardIds);
   }
@@ -307,6 +351,7 @@ export class KanboardCreator {
   // can not be fetched is recorded as a loss of the import, never fatal.
   async createAttachments(attachments, { boardId, cardId, index }) {
     if (!Meteor.isServer || !this.wantsAttachments || !Array.isArray(attachments) || !attachments.length) return;
+    const urls = Object.create(null);
     const Attachments = require('/models/attachments').default;
     const { downloadImportAttachment } = require('/models/lib/importAttachmentDownload');
     for (const att of attachments) {
@@ -317,22 +362,27 @@ export class KanboardCreator {
           lost(downloaded.lost);
           continue;
         }
-        await Attachments.writeAsync(downloaded.buffer, {
+        const fileRef = await Attachments.writeAsync(downloaded.buffer, {
           fileName: att.name || 'attachment',
           type: downloaded.type || 'application/octet-stream',
           userId: this._user(),
           meta: { boardId, cardId, source: 'import' },
         }, true);
+        if (att.reference && fileRef?._id) {
+          const { generateUniversalAttachmentUrl } = require('/models/lib/universalUrlGenerator');
+          urls[att.reference] = generateUniversalAttachmentUrl(fileRef._id);
+        }
       } catch (error) {
         lost(`download failed (${(error && error.message) || error})`);
       }
     }
+    return urls;
   }
 
   // One board custom field per source field name (see planImportedCustomFields).
-  async createCustomFields(tasks, boardId, openProjectChoiceCatalogs) {
+  async createCustomFields(tasks, boardId, openProjectChoiceCatalogs, portableDropdownCatalogs, fieldDefinitions) {
     const fieldSources = openProjectChoiceCatalogs ? [...tasks, { custom_fields: {}, openProjectChoiceCatalogs }] : tasks;
-    const customFieldPlan = planImportedCustomFields(fieldSources);
+    const customFieldPlan = planImportedCustomFields(fieldSources, portableDropdownCatalogs, { allowLinkedCatalogs: this.source === 'openproject', fieldDefinitions });
     this.customFieldPlan = customFieldPlan.fields;
     this.losses.push(...customFieldPlan.unsupported);
     const ids = this.customFieldIds;
@@ -340,7 +390,7 @@ export class KanboardCreator {
       ids[field.name] = await writeImportedEntity(CustomFields, {
         boardIds: [boardId], name: field.name, type: field.type, settings: field.settings || {},
         showOnCard: false, automaticallyOnCard: false, alwaysOnCard: false,
-        showLabelOnMiniCard: false, createdAt: this._now(),
+        showLabelOnMiniCard: false, ...field.display, createdAt: this._now(),
       });
     }
     return ids;
@@ -416,11 +466,15 @@ export class KanboardCreator {
     this.placeholderIds = [];
     if (Meteor.isServer && this.membersMode !== 'me') {
       const { createImportPlaceholders } = require('/server/lib/importPlaceholderUsers');
-      this.placeholderIds = await createImportPlaceholders(importedPeople(this._tasks(board)), this.members, { source: this.source });
+      this.placeholderIds = await createImportPlaceholders(this.peopleForMapping(board), this.members, { source: this.source });
     }
     const boardId = await this.createBoard(board);
     await this.createSwimlanes(board, boardId);
     await this.createLists(board, boardId);
+    if (this.source === 'openproject' && board.board?.commitmentList) {
+      const commitmentListId = this.lists[board.board.commitmentList];
+      if (commitmentListId) await Boards.updateAsync(boardId, { $set: { commitmentListId } });
+    }
     await this.createCards(board, boardId);
     await this.createScrumPlanning(board, boardId);
     await recordImportLosses({

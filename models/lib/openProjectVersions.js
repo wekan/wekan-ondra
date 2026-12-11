@@ -1,3 +1,6 @@
+const OPENPROJECT_PRIORITY_PREFIX = 'priority:';
+const OPENPROJECT_PHASE_PREFIX = 'OpenProject phase: ';
+const OPENPROJECT_CATEGORY_PREFIX = 'OpenProject category: ';
 const OPENPROJECT_LABEL_PREFIX = 'OpenProject label: ';
 const OPENPROJECT_OBSERVED_VERSION_PREFIX = 'observed-in:';
 const OPENPROJECT_CHOICE_TYPES_BY_RESOURCE = {
@@ -8,10 +11,10 @@ const OPENPROJECT_CHOICE_TYPES_BY_RESOURCE = {
 const OPENPROJECT_LABEL_COLLECTIONS = [
   { remote: 'targetVersions', field: 'openProjectTargetVersionLabels', prefix: 'version:' },
   { remote: 'observedInVersions', field: 'observedVersionLabels', prefix: OPENPROJECT_OBSERVED_VERSION_PREFIX },
-  { remote: 'projectPhase', single: true, field: 'openProjectPhaseLabels', prefix: 'OpenProject phase: ' },
-  { remote: 'priority', single: true, field: 'openProjectPriorityLabels', prefix: 'priority:' },
+  { remote: 'projectPhase', single: true, field: 'openProjectPhaseLabels', prefix: OPENPROJECT_PHASE_PREFIX },
+  { remote: 'priority', single: true, field: 'openProjectPriorityLabels', prefix: OPENPROJECT_PRIORITY_PREFIX },
   { remote: 'labels', field: 'openProjectLabels', prefix: OPENPROJECT_LABEL_PREFIX },
-  { remote: 'categories', legacy: 'category', field: 'openProjectCategoryLabels', prefix: 'OpenProject category: ' },
+  { remote: 'categories', legacy: 'category', field: 'openProjectCategoryLabels', prefix: OPENPROJECT_CATEGORY_PREFIX },
 ];
 
 // An empty targetVersions array explicitly removes all assignments. A missing
@@ -35,6 +38,12 @@ function openProjectEmbeddedVersions(workPackage) {
   return legacy && !versions.some(version => String(version?.id) === String(legacy.id)) ? [...versions, legacy] : versions;
 }
 
+function openProjectEmbeddedObservedVersions(workPackage) {
+  const versions = workPackage?._embedded?.observedInVersions;
+  const rows = Array.isArray(versions) ? versions : versions?.elements;
+  return Array.isArray(rows) ? rows : [];
+}
+
 function openProjectChoicePath(href) {
   if (typeof href !== 'string') return undefined;
   return /(?:^|\/)api\/v3\/(?:users|groups|placeholder_users|versions|custom_options|custom_field_items)\/[1-9]\d{0,15}\/?$/
@@ -56,6 +65,18 @@ function openProjectChoiceParent(href, value) {
   const parent = openProjectChoicePath(value);
   return href?.startsWith('/api/v3/custom_field_items/') &&
     parent?.startsWith('/api/v3/custom_field_items/') && parent !== href ? parent : undefined;
+}
+
+function openProjectHierarchyTrail(choice, choicesByPath) {
+  const trail = [];
+  const seen = new Set();
+  for (let item = choice; item; item = choicesByPath.get(item.parent)) {
+    if (seen.has(item.href) || trail.length === 100) return undefined;
+    if (typeof item.title !== 'string' || !item.title.trim()) break;
+    seen.add(item.href);
+    trail.unshift(item.title);
+  }
+  return trail.length > 1 ? trail : undefined;
 }
 
 function openProjectChoiceText(href, value) {
@@ -108,4 +129,101 @@ function openProjectVersionMetadata(version) {
   };
 }
 
-module.exports = { OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, validOpenProjectVersionSharing, openProjectVersionMetadata, openProjectPlanningAssignmentId, openProjectPlanningLinkId, openProjectIdsByTitle, openProjectTitleKey, OPENPROJECT_LABEL_COLLECTIONS, OPENPROJECT_LABEL_PREFIX, OPENPROJECT_OBSERVED_VERSION_PREFIX, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectChoicePath, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_WEIGHT_PATTERN, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText };
+const OPENPROJECT_LABEL_PATH = /^\/api\/v3\/labels\/[1-9]\d{0,15}$/;
+const labelNameKey = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+const validOpenProjectLabelName = value => typeof value === 'string' && value === value.trim() &&
+  value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
+
+function sameOpenProjectLabels(actual, expected, saved) {
+  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+  const hrefs = actual.filter(link => link?.href !== null).map(link => link?.href);
+  if (new Set(hrefs).size !== hrefs.length || hrefs.some(href =>
+    typeof href !== 'string' || !OPENPROJECT_LABEL_PATH.test(href))) return false;
+  const unmatched = [...actual];
+  for (const link of expected) {
+    const index = unmatched.findIndex(candidate => candidate && (
+      link.href !== null ? candidate.href === link.href
+        : (saved ? candidate.href !== null : candidate.href === null) &&
+          labelNameKey(candidate.title) === labelNameKey(link.title)
+    ));
+    if (index < 0) return false;
+    unmatched.splice(index, 1);
+  }
+  return true;
+}
+
+function planOpenProjectLabelWriteBack(card, boardLabels, remote) {
+  const links = remote?._links?.labels;
+  if (card.archived || card.deletedAt || !card.syncLastSource || remote?.readonly === true || !Array.isArray(links)) return;
+  const assigned = new Map(links.map(link => [labelNameKey(link?.title), link?.href]));
+  if (assigned.size !== links.length || links.some(link => !validOpenProjectLabelName(link?.title) ||
+      typeof link.href !== 'string' || !OPENPROJECT_LABEL_PATH.test(link.href)) ||
+      new Set(assigned.values()).size !== links.length) return;
+  const titles = ids => (ids || []).map(id => boardLabels.get(id))
+    .filter(name => name?.startsWith(OPENPROJECT_LABEL_PREFIX))
+    .map(name => name.slice(OPENPROJECT_LABEL_PREFIX.length).trim());
+  const previous = titles(card.syncLabelIds).map(labelNameKey);
+  if (previous.length !== assigned.size || new Set(previous).size !== previous.length ||
+      previous.some(name => !assigned.has(name))) return;
+  const desired = titles(card.labelIds);
+  const keys = desired.map(labelNameKey);
+  if (desired.some(name => !validOpenProjectLabelName(name)) || new Set(keys).size !== keys.length ||
+      (keys.length === assigned.size && keys.every(name => assigned.has(name)))) return;
+  return desired.map((title, index) => assigned.has(keys[index])
+    ? { href: assigned.get(keys[index]) } : { href: null, title });
+}
+
+const OPENPROJECT_VERSION_PATH = /^\/api\/v3\/versions\/[1-9]\d{0,15}$/;
+
+const OPENPROJECT_CATEGORY_PATH = /^\/api\/v3\/categories\/[1-9]\d{0,15}$/;
+
+function planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links, prefix, path) {
+  if (card.archived || card.deletedAt || !card.syncLastSource || remote?.readonly === true || !Array.isArray(links)) return;
+  const assigned = new Set(links.map(link => link?.title));
+  if (assigned.size !== links.length || new Set(links.map(link => link?.href)).size !== links.length ||
+      links.some(link => !validOpenProjectLabelName(link?.title) || !path.test(link?.href || ''))) return;
+  const linkNames = ids => (ids || []).map(id => boardLabels.get(id))
+    .filter(name => name?.startsWith(prefix))
+    .map(name => name.slice(prefix.length));
+  const baseline = linkNames(card.syncLabelIds);
+  if (baseline.length !== assigned.size || new Set(baseline).size !== baseline.length ||
+      baseline.some(name => !assigned.has(name))) return;
+  const desired = linkNames(card.labelIds);
+  if (desired.some(name => !validOpenProjectLabelName(name)) || new Set(desired).size !== desired.length ||
+      (desired.length === assigned.size && desired.every(name => assigned.has(name)))) return;
+  return desired;
+}
+
+function planOpenProjectObservedVersionWriteBack(card, boardLabels, remote) {
+  return planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, remote?._links?.observedInVersions,
+    OPENPROJECT_OBSERVED_VERSION_PREFIX, OPENPROJECT_VERSION_PATH);
+}
+
+function planOpenProjectCategoryLabelWriteBack(card, boardLabels, remote) {
+  const relations = remote?._links || {};
+  const single = !Object.hasOwn(relations, 'categories');
+  const current = relations.category;
+  const links = single ? current === undefined ? undefined
+    : current === null || current?.href === null ? [] : [current] : relations.categories;
+  const desired = planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links,
+    OPENPROJECT_CATEGORY_PREFIX, OPENPROJECT_CATEGORY_PATH);
+  return single && desired?.length > 1 ? undefined : desired;
+}
+
+function planOpenProjectSingleLabelWriteBack(card, boardLabels, remote) {
+  const values = {};
+  for (const [field, prefix, path] of [
+    ['priority', OPENPROJECT_PRIORITY_PREFIX, /^\/api\/v3\/priorities\/[1-9]\d{0,15}$/],
+    ['projectPhase', OPENPROJECT_PHASE_PREFIX, /^\/api\/v3\/project_phases\/[1-9]\d{0,15}$/],
+  ]) {
+    const current = remote?._links?.[field];
+    if (current === undefined || (field === 'priority' && !current?.href)) continue;
+    const links = current === null || current?.href === null ? [] : [current];
+    const desired = planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links, prefix, path);
+    if (desired?.length === 1) values[field] = desired[0];
+    else if (field === 'projectPhase' && desired?.length === 0) values[field] = null;
+  }
+  return values;
+}
+
+module.exports = { openProjectHierarchyTrail, planOpenProjectSingleLabelWriteBack, OPENPROJECT_PRIORITY_PREFIX, OPENPROJECT_PHASE_PREFIX, planOpenProjectCategoryLabelWriteBack, OPENPROJECT_CATEGORY_PREFIX, OPENPROJECT_CATEGORY_PATH, planOpenProjectObservedVersionWriteBack, OPENPROJECT_VERSION_PATH, planOpenProjectLabelWriteBack, sameOpenProjectLabels, OPENPROJECT_LABEL_PATH, validOpenProjectLabelName, OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, validOpenProjectVersionSharing, openProjectVersionMetadata, openProjectPlanningAssignmentId, openProjectPlanningLinkId, openProjectIdsByTitle, openProjectTitleKey, OPENPROJECT_LABEL_COLLECTIONS, OPENPROJECT_LABEL_PREFIX, OPENPROJECT_OBSERVED_VERSION_PREFIX, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectEmbeddedObservedVersions, openProjectChoicePath, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_WEIGHT_PATTERN, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText };

@@ -145,10 +145,16 @@ template(name="directApiExport")
         label
           | {{_ 'list-sync-project-key'}}
           select(name="project" disabled=exportBusy)
-            if directExport.issueTypes
+            if issueTypesOrBuckets
               option(value="")
             each exportProjects
               option(value=id) {{name}}
+        if exportBuckets.length
+          label
+            | {{_ 'list'}}
+            select(name="bucket" disabled=exportBusy)
+              each exportBuckets
+                option(value=id) {{name}}
         if issueTypes.length
           label
             | {{_ 'type'}}
@@ -175,6 +181,10 @@ template(name="directApiExport")
           label
             input(type="checkbox" name="updateProjectCategory" disabled=exportBusy)
             |  {{_ 'change'}} {{_ 'event-category'}}
+        if showTimeEntryActivity
+          label
+            | {{_ 'time-entries'}} · {{_ 'activity'}} #
+            input(type="text" name="timeEntryActivity" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" disabled=exportBusy)
         if canSubmitExport
           button.primary(type="submit" value="export" disabled=exportBusy) {{_ 'export'}}
       if exportBusy
@@ -189,6 +199,8 @@ template(name="directApiExport")
           p {{_ 'scrum-releases'}} — {{_ 'completed'}} {{createdVersions}}
         if skippedVersions
           p {{_ 'scrum-releases'}} — {{_ 'sync-report-skipped'}} {{skippedVersions}}
+        if skippedSprints
+          p(role="status") {{_ 'scrum-sprint'}} — {{_ 'sync-report-skipped'}} {{skippedSprints}}
         if skippedVersionStatuses
           p {{_ 'scrum-releases'}} — {{_ 'status'}} — {{_ 'sync-report-skipped'}} {{skippedVersionStatuses}}
         if versionOutcomeUnknown
@@ -200,6 +212,10 @@ template(name="directApiExport")
           p(role="status") {{dependencyResult this}}
         if skippedParents
           p {{_ 'export-card-subtasks'}} — {{_ 'sync-report-skipped'}} {{skippedParents}}
+        if skippedChecklistItems
+          p(role="status") {{_ 'checklists'}} — {{_ 'sync-report-skipped'}} {{skippedChecklistItems}}
+        if skippedDescriptions
+          p(role="status") {{_ 'description'}} — {{_ 'sync-report-skipped'}} {{skippedDescriptions}}
         if skippedWorkFields
           p(role="status") {{_ 'custom-fields'}} — {{_ 'sync-report-skipped'}} {{skippedWorkFields}}
         if skippedPeople
@@ -210,6 +226,18 @@ template(name="directApiExport")
           p(role="status") {{_ 'comments'}} — {{_ 'sync-report-skipped'}} {{skippedComments}}
         if unknownComments
           p(role="status") {{_ 'comments'}} — {{_ 'flow-unknown'}} {{unknownComments}}
+        if skippedAttachments
+          p(role="status") {{_ 'attachments'}} — {{_ 'sync-report-skipped'}} {{skippedAttachments}}
+        if unknownAttachments
+          p(role="status") {{_ 'attachments'}} — {{_ 'flow-unknown'}} {{unknownAttachments}}
+        if skippedWebLinks
+          p(role="status") {{_ 'link'}} — {{_ 'sync-report-skipped'}} {{skippedWebLinks}}
+        if unknownWebLinks
+          p(role="status") {{_ 'link'}} — {{_ 'flow-unknown'}} {{unknownWebLinks}}
+        if skippedWorklogs
+          p(role="status") {{_ 'time-entries'}} — {{_ 'sync-report-skipped'}} {{skippedWorklogs}}
+        if unknownWorklogs
+          p(role="status") {{_ 'time-entries'}} — {{_ 'flow-unknown'}} {{unknownWorklogs}}
         if skippedTimeEstimates
           p(role="status") {{_ 'workload-estimated-hours'}} — {{_ 'sync-report-skipped'}} {{skippedTimeEstimates}}
         if skippedStartDates

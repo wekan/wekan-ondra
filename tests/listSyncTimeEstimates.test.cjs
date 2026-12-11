@@ -41,6 +41,28 @@ test('Jira Environment maps rich text, explicit clears and missing values throug
     after: { ...after, customFields: [{ _id: 'unmapped', value: 'extra' }] } }), /unmapped-field-change/);
 });
 
+test('Jira creator maps a display name through the Sync journal as a read-only field', () => {
+  const { validateStep } = require('../server/lib/syncOperationJournal');
+  const source = { type: 'jira', fields: ['jiraCreator'], writeBack: true };
+  const definition = { _id: 'creator', type: 'text', name: 'Jira creator' };
+  const mappings = time.syncTimeMappings(source, [definition]);
+  assert.equal(mappings.jiraCreator.jiraReadOnly, true);
+  const externalId = 'DEMO-1';
+  const parse = creator => time.addSyncTimeEstimates([{ externalId }], { issues: [{ key: externalId,
+    fields: { creator, reporter: { displayName: 'Different person' } },
+  }] }, mappings)[0];
+  const mapped = parse({ displayName: 'Source Creator', accountId: 'private-id', emailAddress: 'private@example.test' });
+  assert.deepEqual(mapped, { externalId, jiraCreator: 'Source Creator' });
+  for (const creator of [null, undefined, { accountId: 'private-id' }]) {
+    assert.deepEqual(parse(creator), { externalId });
+  }
+  const card = { _id: 'card', boardId: 'board', listId: 'list', syncSourceType: 'jira',
+    ...time.syncValueChanges({ jiraCreator: mapped.jiraCreator }, null, null, mappings),
+    syncLastSource: time.syncTimeBaseline(mapped, mappings) };
+  assert.deepEqual(time.cardSyncTimes(card, mappings), { jiraCreator: 'Source Creator' });
+  assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: card }));
+});
+
 test('Jira issue type maps through the Sync journal and resolves only an allowed same-level type', () => {
   const { jiraIssueTypeChange } = require('../models/lib/jiraIssueType');
   const { validateStep } = require('../server/lib/syncOperationJournal');
@@ -114,7 +136,7 @@ test('OpenProject people mappings retain canonical links and ignore undisclosed 
   assert.doesNotThrow(() => validateStep({ kind: 'create', cardId: 'card', before: null, after: card }));
 });
 
-test('OpenProject single-category Sync tracks set, clear and unsupported plural responses', () => {
+test('OpenProject single-category Sync tracks legacy and collection links without flattening multiple categories', () => {
   const { openProjectTextValue, OPENPROJECT_TEXT_FIELDS } = require('../models/lib/openProjectDurations');
   const { syncTimeMappings, addSyncTimeEstimates } = require('../models/lib/listSyncTimeEstimates');
   const source = { type: 'openproject', fields: ['category'], writeBack: true };
@@ -129,13 +151,16 @@ test('OpenProject single-category Sync tracks set, clear and unsupported plural 
     { id: 1, _links: { category } },
     { id: 2, _links: { category: { href: null } } },
     { id: 3, _links: { category, categories: [category] } },
+    { id: 4, _links: { category, categories: [] } },
+    { id: 5, _links: { category, categories: [category, { href: '/api/v3/categories/9', title: 'Other' }] } },
+    { id: 6, _links: { category, categories: [{ href: '/api/v3/categories/8' }] } },
   ];
   assert.equal(openProjectTextValue(items[0], 'category'), 'Release');
   assert.equal(openProjectTextValue(items[1], 'category'), null);
   assert.equal(openProjectTextValue(items[2], 'category'), undefined);
   const tasks = addSyncTimeEstimates(items.map(item => ({ externalId: String(item.id) })),
     { _embedded: { elements: items } }, mappings);
-  assert.deepEqual(tasks.map(task => task.category), ['Release', null, undefined]);
+  assert.deepEqual(tasks.map(task => task.category), ['Release', null, 'Release', null, undefined, undefined]);
 });
 
 test('OpenProject scheduling maps false as a value and keeps missing flags distinct', () => {
@@ -143,8 +168,11 @@ test('OpenProject scheduling maps false as a value and keeps missing flags disti
   const fields = [
     { _id: 'manual', name: 'OpenProject manual scheduling', type: 'checkbox' },
     { _id: 'days', name: 'OpenProject allow non-working days', type: 'checkbox' },
+    { _id: 'custom-days', name: 'OpenProject allow non-working days', type: 'checkbox', settings: { openProjectScalarType: 'Boolean' } },
   ];
   const mapped = time.syncTimeMappings(source, fields);
+  assert.equal(mapped.ignoreNonWorkingDays.localFieldId, 'days');
+  assert.throws(() => time.syncTimeMappings(source, [fields[0], fields[2]]), /requires exactly one OpenProject checkbox field/);
   const parseFlags = flags => time.addSyncTimeEstimates([{ externalId: '5' }],
     { _embedded: { elements: [{ id: 5, ...flags }] } }, mapped)[0];
   assert.deepEqual(parseFlags({ scheduleManually: false }), { externalId: '5', scheduleManually: false });
@@ -351,8 +379,16 @@ test('OpenProject backlog position requires a whole number and keeps missing sep
     { _embedded: { elements: [{ id: 1, ...values }] } }, mappings)[0];
   assert.deepEqual(read({}), { externalId: '1' });
   assert.equal(read({ position: 137 }).position, 137);
+  assert.equal(read({ position: 1, wekanSourceBacklogPosition: 137 }).position, 137);
+  assert.equal(read({ wekanSourceBacklogPosition: 0 }).position, 0);
+  assert.equal(read({ position: 1, wekanSourceBacklogPosition: null }).position, null);
+  assert.equal(read({ position: 1, wekanSourceBacklogPosition: -1 }).position, 1);
   assert.equal(read({ position: 0 }).position, 0);
   assert.equal(read({ position: null }).position, null);
+  const { openProjectHasClearedMappedValue } = require('../models/lib/openProjectDurations');
+  const cleared = { syncSourceType: 'openproject', syncLastSource: time.syncTimeBaseline({ position: null }, mappings) };
+  assert.equal(openProjectHasClearedMappedValue(cleared, 'position', 'rank', 'position', 'rank'), true);
+  assert.equal(openProjectHasClearedMappedValue(cleared, 'position', 'rank', 'position', 'hours'), false);
   for (const position of [2.5, -1, '137']) {
     assert.throws(() => read({ position }), /Invalid OpenProject backlog position/);
   }
@@ -409,6 +445,36 @@ test('OpenProject Sync stores the source work package path without changing card
   assert.deepEqual(read({ wekanSourceWorkPackage: fallback }), { externalId: '16', self: fallback });
   assert.deepEqual(read({ _links: { self: { href: href + '/activities' } } }), { externalId: '16' });
   assert.deepEqual(read({}), { externalId: '16' });
+});
+
+test('OpenProject Sync preserves a source workspace path independently of its name', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['project', 'projectReference'] }, [
+    { _id: 'workspace-title', name: 'OpenProject workspace name', type: 'text' },
+    { _id: 'workspace-path', name: 'OpenProject source workspace path', type: 'text' },
+  ]);
+  const read = row => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, ...row }] } }, mappings)[0];
+  assert.deepEqual(read({ _links: { project: { href: '/api/v3/projects/11', title: 'Roadmap' } } }),
+    { externalId: '16', project: 'Roadmap', projectReference: '/api/v3/projects/11' });
+  assert.deepEqual(read({ wekanSourceWorkspace: '/api/v3/workspaces/11' }),
+    { externalId: '16', projectReference: '/api/v3/workspaces/11' });
+  assert.deepEqual(read({ wekanSourceWorkspace: 'https://other.invalid/api/v3/workspaces/11' }), { externalId: '16' });
+});
+
+test('OpenProject Sync clears the source parent path only for an explicit source unlink', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['parentReference'] }, [
+    { _id: 'source-parent', name: 'OpenProject source parent path', type: 'text' },
+  ]);
+  const read = row => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, ...row }] } }, mappings)[0];
+  const href = '/api/v3/work_packages/127';
+  assert.equal(read({ _links: { parent: { href } } }).parentReference, href);
+  assert.equal(read({ _links: { parent: { href: null } } }).parentReference, null);
+  assert.equal(read({ _links: { parent: null } }).parentReference, null);
+  assert.equal(read({}).parentReference, undefined);
+  assert.equal(read({ _links: { parent: { href } }, wekanSourceParent: null }).parentReference, undefined);
+  const card = { customFields: [{ _id: 'source-parent', value: href }] };
+  assert.deepEqual(time.syncValueChanges({ parentReference: null }, card, null, mappings).customFields, []);
 });
 
 test('OpenProject Sync stores the Markdown reference without replacing it when absent', () => {
@@ -476,6 +542,15 @@ test('OpenProject derived dates map to date fields and reject invalid calendar d
   assert.deepEqual(time.cardSyncTimes(card, mappings), changes);
   assert.deepEqual(time.cardSyncTimes({ customFields: [{ _id: 'start', value: '' }] }, mappings), { derivedStartDate: null });
   assert.deepEqual(time.syncValueChanges({ derivedStartDate: null }, card, null, mappings).customFields, []);
+  const { openProjectHasClearedMappedValue } = require('../models/lib/openProjectDurations');
+  const hasClear = (card, id) => openProjectHasClearedMappedValue(card, 'derivedStartDate', id, 'derivedStartDate', 'date');
+  const cleared = { syncSourceType: 'openproject', customFields: [],
+    syncLastSource: time.syncTimeBaseline({ derivedStartDate: null }, mappings) };
+  assert.equal(hasClear(cleared, 'start'), true);
+  assert.equal(hasClear(cleared, 'replacement'), false);
+  assert.equal(hasClear({ ...cleared, customFields: card.customFields }, 'start'), false);
+  const previouslySet = { ...cleared, syncLastSource: time.syncTimeBaseline(changes, mappings) };
+  assert.equal(hasClear(previouslySet, 'start'), false);
 });
 
 test('OpenProject read-only status is mirrored as a checkbox', () => {
@@ -504,6 +579,9 @@ test('OpenProject scheduled duration preserves calendar units and explicit clear
   assert.deepEqual(time.cardSyncTimes(written, mappings), { duration: 'P2D' });
   assert.deepEqual(time.syncValueChanges({ duration: parse({ duration: null }).duration }, written, null, mappings),
     { customFields: [] });
+  const { openProjectHasClearedMappedValue } = require('../models/lib/openProjectDurations');
+  const cleared = { syncSourceType: 'openproject', syncLastSource: time.syncTimeBaseline({ duration: null }, mappings) };
+  assert.equal(openProjectHasClearedMappedValue(cleared, 'duration', 'schedule', 'duration', 'duration'), true);
   assert.equal(parse({}).duration, undefined);
   assert.throws(() => parse({ duration: 'P2DT' }), /Invalid OpenProject scheduled duration/);
 });
@@ -586,4 +664,60 @@ test('OpenProject Sync mirrors origin fields as read-only board text', () => {
   assert.deepEqual(parse({ originId: null }), { externalId: '5', originId: null });
   assert.deepEqual(parse({}), { externalId: '5' });
   assert.throws(() => parse({ originUrl: 'https://user:password@issues.example.test/' }), /Invalid OpenProject origin URL/);
+});
+
+test('OpenProject Sync stores the source file links path and tolerates omission', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['fileLinks'] }, [
+    { _id: 'file-links', name: 'OpenProject source file links path', type: 'text' },
+  ]);
+  const read = links => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _links: links }] } }, mappings)[0];
+  const href = '/api/v3/work_packages/16/file_links';
+  const task = read({ fileLinks: { href } });
+  assert.equal(task.fileLinks, href);
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(task, null, null, mappings), mappings), { fileLinks: href });
+  assert.equal(read({ fileLinks: { href: 'https://other.invalid' + href } }).fileLinks, undefined);
+  assert.equal(read({}).fileLinks, undefined);
+});
+
+test('OpenProject Sync stores complete file link records and distinguishes omission from empty', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['fileLinkRecords'] }, [
+    { _id: 'files', name: 'OpenProject source file link records', type: 'text' },
+  ]);
+  const read = fileLinks => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _embedded: { fileLinks } }] } }, mappings)[0].fileLinkRecords;
+  const row = { _type: 'FileLink', id: 2, originData: { id: 3, name: 'Report.pdf' } };
+  assert.equal(read({ total: 1, _embedded: { elements: [row] } }), JSON.stringify([row]));
+  assert.equal(read({ total: 2, _embedded: { elements: [row] } }), undefined);
+  assert.equal(read([]), '[]');
+  assert.equal(read(undefined), undefined);
+});
+
+test('OpenProject Sync maps repository issues only from a complete snapshot', () => {
+  const field = 'repositoryIssueRecords';
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: [field] }, [
+    { _id: 'issues', name: 'OpenProject source repository issues', type: 'text' },
+  ]);
+  const read = repositoryIssues => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _embedded: { repositoryIssues } }] } }, mappings)[0][field];
+  const row = { _type: 'RepositoryIssue', id: 2, displayId: '12', title: 'Linked issue' };
+  assert.equal(read([row]), JSON.stringify([row]));
+  assert.equal(read([row, row]), undefined);
+  assert.equal(read({ total: 2, elements: [row] }), undefined);
+  assert.equal(read([]), '[]');
+  assert.equal(read(undefined), undefined);
+});
+
+test('OpenProject Sync stores relation records with lag and preserves unknown data', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['relationRecords'] }, [
+    { _id: 'relations', name: 'OpenProject source relation records', type: 'text' },
+  ]);
+  const read = relations => time.addSyncTimeEstimates([{ externalId: '16' }],
+    { _embedded: { elements: [{ id: 16, _embedded: { relations } }] } }, mappings)[0].relationRecords;
+  const row = { id: 1, type: 'precedes', lag: 2,
+    _links: { from: { href: '/api/v3/work_packages/16' }, to: { href: '/api/v3/work_packages/20' } } };
+  assert.equal(read([row]), JSON.stringify([row]));
+  assert.equal(read([]), '[]');
+  assert.equal(read(undefined), undefined);
+  assert.equal(read({ total: 2, elements: [row] }), undefined);
 });

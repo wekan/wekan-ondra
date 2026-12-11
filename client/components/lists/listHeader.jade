@@ -603,6 +603,10 @@ template(name="listSyncPopup")
                 p {{_ 'sync-preview-archive'}}: {{archived}}
               if hasTimeEntryCount
                 p.sync-time-entries-updated {{_ 'sync-preview-update'}} — {{_ 'time-entries'}} ({{timeEntriesUpdated}})
+              if attachmentFailures
+                p.sync-attachments-skipped {{_ 'sync-report-skipped'}} — {{_ 'attachments'}} ({{attachmentFailures}})
+              if attachmentDeferred
+                p.sync-attachments-pending {{_ 'pending'}} — {{_ 'attachments'}} ({{attachmentDeferred}})
               each sourceRows
                 p {{path}}: {{count}} — {{_ reasonLabel}}
               if coverage.source.truncated
@@ -632,6 +636,19 @@ template(name="listSyncPopup")
                     |  {{_ 'yes'}}
                   else
                     |  {{_ 'no'}}
+              else if sprintMetadata
+                p.sync-preview-sprint-metadata
+                  strong {{_ actionLabel}} — {{_ 'scrum-sprint'}}: {{title}}
+                  if sprintName
+                    |  → {{sprintName}}
+                  if sprintGoalChanged
+                    |  · {{_ 'scrum-sprint-goal'}}
+                  if sprintStartChanged
+                    |  · {{_ 'start'}}
+                  if sprintEndChanged
+                    |  · {{_ 'card-end'}}
+                  if jiraSprintWriteBack
+                    span.quiet  · WeKan → Jira
               else if releaseMetadata
                 p.sync-preview-release-metadata
                   strong {{_ actionLabel}} — {{_ 'scrum-release'}}: {{title}}
@@ -658,6 +675,8 @@ template(name="listSyncPopup")
                   strong {{_ actionLabel}}: {{externalId}} — {{title}}
                   if fieldsText
                     span — {{fieldsText}}
+                  if openProjectLabelWriteBack
+                    span.quiet  · {{_ 'labels'}} WeKan → OpenProject
             if truncated
               p.quiet {{_ 'sync-preview-truncated'}}
           h4 {{_ 'sync-preview-omissions'}}
@@ -782,6 +801,10 @@ template(name="scopedSyncHistoryPopup")
             if hasCounts
               p {{_ 'sync-preview-update'}}: {{updated}}
               p {{_ 'sync-preview-archive'}}: {{archived}}
+            if attachmentFailures
+              p.sync-attachments-skipped {{_ 'sync-report-skipped'}} — {{_ 'attachments'}} ({{attachmentFailures}})
+            if attachmentDeferred
+              p.sync-attachments-pending {{_ 'pending'}} — {{_ 'attachments'}} ({{attachmentDeferred}})
         else
           p {{_ 'sync-report-empty'}}
   else

@@ -1,4 +1,5 @@
 'use strict';
+const { hasOpenProjectScalarType, openProjectBacklogPosition } = require('./openProjectDurations');
 const { isoDurationHours, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, validOpenProjectWorkValue, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('./openProjectDurations');
 const { isCalendarDate } = require('./listSyncIssueDueDates');
 const { cardSyncEstimate, estimateChanges } = require('./listSyncEstimate');
@@ -66,7 +67,8 @@ function syncTimeMappings(source, definitions = [], estimateMapping = null) {
       ? (readOnly || OPENPROJECT_TIME_FIELDS[field]) : undefined;
     const fieldType = { date: 'date', boolean: 'checkbox', text: 'text' }[readOnly?.unit] || 'number';
     const matches = definitions.filter(definition => definition.type === fieldType &&
-      (openProject ? definition.name === openProject.name : definition.settings?.jiraTimeField === spec.key));
+      (openProject ? definition.name === openProject.name && !hasOpenProjectScalarType(definition)
+        : definition.settings?.jiraTimeField === spec.key));
     if (openProject && matches.length !== 1) {
       invalid(`Sync ${field} requires exactly one OpenProject ${fieldType === 'number' ? 'numeric' : fieldType} field named "${openProject.name}" on this board.`);
     }
@@ -139,6 +141,11 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
         else if (JIRA_SYNC_TEXT_FIELDS[field].valid(link?.name)) result[field] = link.name;
         continue;
       }
+      if (field === 'jiraCreator') {
+        const name = source.creator?.displayName;
+        if (JIRA_SYNC_TEXT_FIELDS[field].valid(name)) result[field] = name;
+        continue;
+      }
       if (field === 'jiraIssueType') {
         if (source.issuetype === undefined) continue;
         const name = source.issuetype?.name;
@@ -172,7 +179,8 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
           }
           continue;
         }
-        const value = mapping.unit === 'text' ? openProjectTextValue(item, mapping.remote) : item?.[mapping.remote];
+        const value = field === 'position' ? openProjectBacklogPosition(item)
+          : mapping.unit === 'text' ? openProjectTextValue(item, mapping.remote, { allowSingleCategoryCollection: true }) : item?.[mapping.remote];
         if (value === undefined) continue;
         if (mapping.unit === 'boolean') {
           if (typeof value !== 'boolean') invalid(`Invalid OpenProject ${mapping.remote}: expected a boolean.`);

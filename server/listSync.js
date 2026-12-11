@@ -1,4 +1,6 @@
 import { fieldReadContext } from '/server/lib/adminFieldReadContext';
+import { jiraDescriptionWithoutLinks, jiraRemoteLinkRecords } from '/models/lib/jiraRemoteLinks';
+import { planOpenProjectLabelWriteBack, planOpenProjectObservedVersionWriteBack, planOpenProjectCategoryLabelWriteBack, planOpenProjectSingleLabelWriteBack } from '/models/lib/openProjectVersions';
 import '/server/notifications/storedRulePlans';
 import '/server/notifications/storedWebhooks';
 import '/server/notifications/storedDelivery';
@@ -31,7 +33,7 @@ import Attachments from '/models/attachments';
 import CardComments from '/models/cardComments';
 import Boards from '/models/boards';
 import CustomFields from '/models/customFields';
-import { openProjectChoiceResource, matchingOpenProjectHierarchyFields, mergeOpenProjectHierarchyChoices, previewOpenProjectHierarchySelections, syncOpenProjectHierarchySelections } from '/server/lib/openProjectHierarchyChoices';
+import { openProjectChoiceResource, matchingOpenProjectHierarchyFields, mergeOpenProjectHierarchyChoices, previewOpenProjectHierarchySelections, syncOpenProjectHierarchySelections, inspectOpenProjectCustomConflicts, resolveOpenProjectCustomField } from '/server/lib/openProjectHierarchyChoices';
 const { syncEstimateMapping, addSyncEstimates, cardSyncEstimate } = require('/models/lib/listSyncEstimate');
 const { MAPPED_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdentities, addSyncTimeEstimates, cardSyncTimes, syncTimeBaseline, syncValueChanges } = require('/models/lib/listSyncTimeEstimates');
 import ListSyncCredentials from '/models/listSyncCredentials';
@@ -51,10 +53,10 @@ const { withSyncRunReport } = require('/server/lib/syncRunReport');
 const { canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, setSyncDescriptionBaseline } = require('/models/lib/listSyncTextMerge');
 const { syncSourceKey, normalizeSyncSource } = require('/models/lib/listSyncSourceIdentity');
 const { syncPlanningFields, sourcePlanning, resolvePlanningRecords, planningRecords, sourceProjectPlanning, localPlanning,
-  planCardPlanning } = require('/models/lib/listSyncPlanning');
+  planCardPlanning, planJiraCatalogSprintEdits } = require('/models/lib/listSyncPlanning');
 import { planningUnavailable, readBoardPlanningRecords, createPlanningRecords, recordPlanningHistory } from '/server/lib/listSyncPlanning';
 const { readSyncCredential, sweepSyncCredentials } = require('/server/lib/listSyncConfiguration');
-const { describeSyncConflict, planSyncConflictResolution } = require('/server/lib/listSyncConflict');
+const { describeSyncConflict, planSyncConflictResolution, SCOPED_SYNC_CONFLICT_FIELDS } = require('/server/lib/listSyncConflict');
 const { readSyncTarget, replaceSyncTarget, describeCreationConflict } = require('/server/lib/listSyncTarget');
 const { syncCoverage, prepareSyncWrites, describeSyncPreview, sameOpenProjectTimeEntries, previewIssueLabels, previewMirroredComments } = require('/server/lib/listSyncPreview');
 const { MIRRORED_COMMENT_IDS } = require('/models/lib/listSyncIssueDetails');
@@ -64,11 +66,11 @@ import { syncSubtasks } from '/server/lib/listSyncSubtasks';
 import { syncDependencies } from '/server/lib/listSyncDependencies';
 import { jiraSyncVoterMembers } from '/models/lib/jiraSyncVoterMembers';
 import { syncIssueDetails } from '/server/lib/listSyncIssueDetails';
-import { syncPlankaChecklists } from '/server/lib/plankaSyncChecklists';
+import { sourceChecklistSync } from '/server/lib/listSyncChecklists';
 import { syncGoogleTaskOrder } from '/server/lib/listSyncGoogleTaskOrder';
 const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
 import { syncTodoistOccurrences } from '/server/lib/listSyncTodoistOccurrences';
-import { writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToVikunja, writeBackToTeamwork, writeBackToKanboard, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
+import { writeBackToBasecamp, writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToVikunja, writeBackToTeamwork, writeBackToMeisterTask, writeBackToPlanner, writeBackToKanboard, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
 // Empty/whitespace source text is a real comparison baseline. Keep schema
 // validation and hooks, but do not clean these values into missing/trimmed data.
 const SYNC_TEXT_WRITE_OPTIONS = { removeEmptyStrings: false, trimStrings: false };
@@ -94,7 +96,7 @@ export async function syncOneList(list, options = {}) {
           assertCurrent: lease.assertCurrent,
         });
       }
-      if (!options.dryRun && (options.targetCard || options.targetSwimlane)) {
+      if (!options.dryRun && !options.resolution && (options.targetCard || options.targetSwimlane)) {
         if (!options.assertConflictAccess || await options.assertConflictAccess()) throw new Meteor.Error('not-authorized');
         const target = options.targetCard ? { type: 'card', id: options.targetCard.cardId }
           : { type: 'swimlane', id: options.targetSwimlane.swimlaneId };
@@ -141,6 +143,10 @@ const MEMBER_SYNC_DETAILS = {
   mondayapi: ['monday.com', 'mondayPeopleUpdated', 'mondaySyncedMemberIds'],
   taiga: ['Taiga', 'taigaPeopleUpdated', 'taigaSyncedMemberIds'],
   kanboard: ['Kanboard', 'kanboardPeopleUpdated', 'kanboardSyncedMemberIds'],
+  fizzyapi: ['Fizzy', 'fizzyPeopleUpdated', 'fizzySyncedMemberIds'],
+  plannerapi: ['Microsoft Planner', 'plannerPeopleUpdated', 'plannerSyncedMemberIds'],
+  businessmapapi: ['Businessmap', 'businessmapPeopleUpdated', 'businessmapSyncedMemberIds'],
+  meistertaskapi: ['MeisterTask', 'meistertaskPeopleUpdated', 'meistertaskSyncedMemberIds'],
   redmineapi: ['Redmine', 'redminePeopleUpdated', 'redmineSyncedMemberIds'],
   basecamp: ['Basecamp', 'basecampPeopleUpdated', 'basecampSyncedMemberIds'],
   planeapi: ['Plane', 'planePeopleUpdated', 'planeSyncedMemberIds'],
@@ -209,10 +215,14 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   assertConflictAccess, recordCoverage, scheduled = false, writeBackIo = {}, targetCard, targetSwimlane } = {}, { assertCurrent }) {
   const scoped = targetCard || targetSwimlane;
   const scopedRun = Boolean(scoped && !dryRun);
-  const scopedSettings = scoped ? await readScopedSyncSettings(list,
-    targetCard ? 'card' : 'swimlane', targetCard ? targetCard.cardId : targetSwimlane.swimlaneId) : undefined;
+  const scopeType = targetCard ? 'card' : 'swimlane';
+  const scopeId = targetCard ? targetCard.cardId : targetSwimlane?.swimlaneId;
+  const scopedSettings = scoped ? await readScopedSyncSettings(list, scopeType, scopeId) : undefined;
   const source = scopedSettings ? applyScopedSyncSettings(list.syncSource, scopedSettings) : list.syncSource;
-  if (scopedRun && (resolution || scheduled || !assertConflictAccess || !canApplyScopedSync(source))) {
+  const scopedResolutionAllowed = resolution && (SCOPED_SYNC_CONFLICT_FIELDS.includes(resolution.field) ||
+    (resolution.field.startsWith('openProjectCustom:') && source?.type === 'openproject'));
+  if (scopedRun && (scheduled || !assertConflictAccess ||
+      (resolution ? !scopedResolutionAllowed : !canApplyScopedSync(source)))) {
     return { error: 'Run List Sync to use these settings.' };
   }
   if (dryRun && resolution) return { error: 'Preview cannot resolve conflicts.' };
@@ -246,9 +256,11 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     : scopedSettings?.credential || await readSyncCredential(ListSyncCredentials, list);
 
   let parsed, sourceKey, sourceCoverage, estimateMapping;
+  let openProjectLabelPreviewPackages;
   // Planning (models/lib/listSyncPlanning.js): the selected fields, and the
   // issues' sprints and releases when the board can take them this run.
   let planningFields = [], planningByIssue = new Map(), projectPlanning = [], planningSkipped = null;
+  let jiraSprintCatalog;
   let timeMappings = {};
   const readTimeMappings = async () => syncTimeMappings(source,
     source.fields?.some(field => MAPPED_FIELDS.includes(field))
@@ -280,7 +292,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     assertCurrent = async () => {
       await assertScopedCurrent();
       await assertConflictAccess();
-      if (!await Lists.findOneAsync({ ...listSelector, archived: { $ne: true } })) {
+      if (!await Lists.findOneAsync({ ...listSelector, archived: { $ne: true } }) ||
+          (resolution && (await readScopedSyncSettings(list, scopeType, scopeId))?.version !== scopedSettings?.version)) {
         throw new Meteor.Error('sync-settings-changed', 'Sync settings changed. Run Sync again.');
       }
     };
@@ -325,7 +338,9 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         const cardScope = scopedRun ? await scopedWriteBackCards(list, source, sourceKey, targetCard, targetSwimlane) : undefined;
         if (scopedRun && !cardScope) return { error: 'There are no active linked cards in this Sync scope.' };
         const options = { list, source, sourceKey, credential, assertCurrent, ...writeBackIo, cardScope,
-          catalogActor: !scopedRun && !scheduled && source.fields?.includes('releases') ? currentSyncActor() : undefined };
+          catalogActor: !scopedRun && !scheduled &&
+            (source.fields?.includes('releases') || (source.type === 'jira' && source.fields?.includes('sprint')))
+            ? currentSyncActor() : undefined };
         if (source.type === 'todoistapi') await writeBackToTodoist(options);
         else if (source.type === 'googletasks') await writeBackToGoogleTasks(options);
         else if (source.type === 'mstodo') await writeBackToMicrosoftToDo({ ...options, msTodoLabelSnapshots });
@@ -334,10 +349,14 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
           ...options, estimateMapping,
           assertCurrent: async () => { await options.assertCurrent(); await assertEstimateMapping(); },
         });
+        else if (source.type === 'plannerapi') await writeBackToPlanner(options);
+        else if (source.type === 'meistertaskapi') await writeBackToMeisterTask(options);
+        else if (source.type === 'basecamp') await writeBackToBasecamp(options);
         else if (source.type === 'kanboard') await writeBackToKanboard(options);
         else if (source.type === 'vikunjaapi') await writeBackToVikunja(options);
         else if (source.type === 'openproject') await writeBackToOpenProject({
           ...options, estimateMapping, timeMappings,
+          assertCustomFieldAccess: hierarchySelected && !scheduled ? assertHierarchyAccess : undefined,
           assertCurrent: async () => { await options.assertCurrent(); await assertTimeMappings(); await assertEstimateMapping(); },
         });
         else if (source.type === 'jira') await writeBackToJira({
@@ -364,6 +383,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     const raw = await fetcher(estimateMapping ? { ...source, estimateFieldId: estimateMapping.estimateFieldId } : source,
       credential, { notionBodyResume, notionRollupResume });
     validateImportSourceShape(source.type, raw);
+    if (dryRun && source.type === 'openproject' && source.writeBack && source.writeBackSince &&
+        source.fields?.includes('labels') && !source.statusId && !source.filterId) {
+      openProjectLabelPreviewPackages = new Map(raw._embedded.elements.map(item => [String(item.id), item]));
+    }
     if (source.type === 'jira') jiraProjectComponents = raw.jiraProjectComponents;
     if (resumeNotionBody && raw.bodyCheckpoint !== notionBodyResume) {
       await assertCurrent();
@@ -382,6 +405,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     if (source.fields?.includes('repositoryPeople') ||
         (source.type === 'taiga' && source.fields?.includes('taigaPeople')) ||
         (source.type === 'kanboard' && source.fields?.includes('kanboardPeople')) ||
+        (source.type === 'meistertaskapi' && source.fields?.includes('meistertaskPeople')) ||
+        (source.type === 'businessmapapi' && source.fields?.includes('businessmapPeople')) ||
+        (source.type === 'plannerapi' && source.fields?.includes('plannerPeople')) ||
+        (source.type === 'fizzyapi' && source.fields?.includes('fizzyPeople')) ||
         (source.type === 'redmineapi' && source.fields?.includes('redminePeople')) ||
         (source.type === 'basecamp' && source.fields?.includes('basecampPeople')) ||
         (source.type === 'planeapi' && source.fields?.includes('planePeople')) ||
@@ -432,15 +459,21 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       if (!planningSkipped) {
         planningByIssue = sourcePlanning(source.type, raw, planningFields, { includeJiraHistory: source.fields?.includes('jiraHistory') });
         projectPlanning = sourceProjectPlanning(source.type, raw, planningFields);
+        if (dryRun && !scoped && source.type === 'jira' && source.enabled !== false && source.writeBack &&
+            source.writeBackSince && planningFields.includes('sprint') && !source.statusId && !source.filterId &&
+            !raw.jiraProjectSprintsUnavailable) {
+          jiraSprintCatalog = raw.jiraProjectSprints;
+        }
       }
     }
     const planningActive = planningFields.length > 0 && !planningSkipped;
     if (!planningActive) planningFields = [];
     parsed = source.type === 'todoistapi'
       ? parser(raw, undefined, { forSync: true, includeEmptyDiscussion: source.writeBack === true })
-      : source.type === 'googletasks' ? parser(raw, {
+      : source.type === 'openproject' ? parser(raw, undefined, { forSync: true })
+        : source.type === 'googletasks' ? parser(raw, {
         syncSubtasks: source.fields?.includes('subtasks'), syncOrder: source.fields?.includes('taskOrder'),
-      }) : ['onenote', 'teams', 'googlekeep'].includes(source.type) ? parser(raw, { forSync: true }) : parser(raw);
+      }) : ['jira', 'onenote', 'teams', 'googlekeep'].includes(source.type) ? parser(raw, { forSync: true }) : parser(raw);
     if (source.type === 'taiga' && source.fields?.includes('subtasks')) {
       // The Taiga API reads the full project. An absent parent is a removal.
       parsed.tasks = parsed.tasks.map(task => ({ ...task, parent_ref: task.parent_ref ?? null }));
@@ -462,7 +495,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         return false;
       });
     }
-    if (source.type === 'openproject' && source.fields?.includes('timeEntries')) {
+    if (source.type === 'openproject' && source.fields?.includes('timeEntries') && Array.isArray(raw.timeEntries)) {
       openProjectEntries = openProjectTimeEntriesByPackage(raw.timeEntries, parsed.tasks);
     }
     if (source.type === 'jira' && source.fields?.includes('dependencies')) {
@@ -537,7 +570,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         hierarchyLinkKeys: parsed.openProjectHierarchyLinkKeys,
         scalarFieldKeys: parsed.openProjectScalarFieldKeys,
         planningByIssue,
-        tasks: source.fields?.includes('comments') ? parsed.tasks : undefined,
+        tasks: parsed.tasks,
       } : undefined;
       sourceCoverage = describeSyncSourceCoverage(source.type, raw, source.fields, estimateMapping, timeMappings, openProjectDetails);
     }
@@ -593,12 +626,16 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   conflictScope = assertConflictAccess ? await assertConflictAccess() : null;
   if ((dryRun || scopedRun) && conflictScope) return { error: 'Full-list write access is required to preview Sync.' };
 
-  const histories = source.type === 'jira' && source.fields?.includes('jiraHistory')
-    ? new Map(parsed.tasks.filter(task => Array.isArray(task.jiraHistory))
-      .map(task => [task.externalId, task.jiraHistory])) : new Map();
+  const jiraCollections = source.type === 'jira' ? [
+    { field: 'jiraHistory', taskField: 'jiraHistory', cardField: 'jiraIssueHistory', resultField: 'jiraHistoryUpdated' },
+    { field: 'jiraWebLinks', taskField: 'jiraRemoteLinks', cardField: 'jiraRemoteLinks', resultField: 'jiraWebLinksUpdated' },
+  ].filter(({ field }) => source.fields?.includes(field)).map(spec => ({ ...spec,
+    rows: new Map(parsed.tasks.filter(task => Array.isArray(task[spec.taskField]))
+      .map(task => [task.externalId, task[spec.taskField]])),
+  })) : [];
   const { isDeepStrictEqual } = require('node:util');
-  const historyChanged = card => histories.has(card.syncExternalId) &&
-    !isDeepStrictEqual(histories.get(card.syncExternalId), card.jiraIssueHistory || []);
+  const jiraCollectionChanged = ({ rows, cardField }, card) => rows.has(card.syncExternalId) &&
+    !isDeepStrictEqual(rows.get(card.syncExternalId), card[cardField] || []);
   const discussionId = source.type === 'todoistapi' ? todoistDiscussionId(source.projectKey) : null;
   const discussionMissing = discussionId && !parsed.tasks.some(task => String(task.externalId) === discussionId);
   let existingCards = (
@@ -610,7 +647,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     _id: c._id,
     ...(scoped ? { swimlaneId: c.swimlaneId } : {}),
     syncExternalId: c.syncExternalId,
-    ...(dryRun && histories.size ? { jiraIssueHistory: c.jiraIssueHistory } : {}),
+    ...(dryRun ? Object.fromEntries(jiraCollections.map(({ cardField }) => [cardField, c[cardField]])) : {}),
     syncSourceType: c.syncSourceType,
     syncSourceKey: c.syncSourceKey,
     syncLastSource: c.syncLastSource,
@@ -619,7 +656,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
-    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
     ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
       dueAt: c.dueAt,
       dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
@@ -654,7 +691,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
 
   const scopedSubtasks = Boolean(scoped && SUBTASK_SYNC_SOURCES.includes(source.type) && source.fields?.includes('subtasks'));
   const scopedDependencies = Boolean(scoped && DEPENDENCY_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dependencies'));
-  const requireCompleteDependencies = source.type === 'notionapi' ||
+  const requireCompleteDependencies = ['notionapi', 'businessmapapi'].includes(source.type) ||
     (scopedDependencies && ['jira', 'openproject', 'vikunjaapi'].includes(source.type));
   const scopedGoogleOrder = Boolean(scoped && source.type === 'googletasks' && source.fields?.includes('taskOrder'));
   const structureTasks = scopedSubtasks || scopedDependencies || scopedGoogleOrder ? parsed.tasks : undefined;
@@ -693,7 +730,18 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   }
 
   const merge = planSyncTextMerge(externalTasks, existingCards, estimateMapping, timeMappings);
-  const plan = merge.conflicts.length ? null : planListSyncReconcile({ externalTasks: merge.tasks, existingCards });
+  const hierarchyAllowed = !hierarchySelected || (await Boards.findOneAsync(list.boardId))?.hasAdmin(currentSyncActor());
+  const customConflicts = hierarchySelected && hierarchyAllowed && !merge.conflicts.length
+    ? await inspectOpenProjectCustomConflicts(list.boardId, sourceKey, parsed.tasks, existingCards) : [];
+  if (scoped) {
+    for (const conflict of [...merge.conflicts, ...customConflicts]) {
+      if (conflict.customField || SCOPED_SYNC_CONFLICT_FIELDS.includes(conflict.field)) {
+        conflict.resolutionScope = [scopeType, scopeId, scopedSettings?.version];
+      }
+    }
+  }
+  const plan = merge.conflicts.length || customConflicts.length ? null
+    : planListSyncReconcile({ externalTasks: merge.tasks, existingCards });
   const syncSourceSubtasks = SUBTASK_SYNC_SOURCES.includes(source.type) && source.fields?.includes('subtasks');
   const archiveConflicts = [];
   const creationConflicts = [];
@@ -738,18 +786,24 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       }
     }
   }
-  const conflicts = merge.conflicts.length ? merge.conflicts : archiveConflicts.length ? archiveConflicts : creationConflicts;
+  const conflicts = merge.conflicts.length ? merge.conflicts : customConflicts.length ? customConflicts : archiveConflicts.length ? archiveConflicts : creationConflicts;
   prepareSyncWrites(plan, merge.baselines);
   // Planning: each issue's sprint and releases in this board's records, the
   // missing records planned with ids derived from their source, and each
   // card's planning merged against its baseline. An explicitly selected project
   // catalog can also supply records independently of card assignments.
   const creationPlanning = new Map();
-  let planningCreate = [], releaseMetadataUpdates = [];
+  let planningCreate = [], releaseMetadataUpdates = [], sprintMetadataUpdates = [], sprintWriteBack = [];
   if (plan && !conflicts.length && planningFields.length) {
-    const { resolved, create, releaseMetadataUpdates: metadataUpdates } = resolvePlanningRecords({ boardId: list.boardId, system: source.type,
-      origin: normalizeSyncSource(source).url, records: [...projectPlanning, ...planningRecords(planningByIssue)],
-      existing: await readBoardPlanningRecords(list.boardId) });
+    const origin = normalizeSyncSource(source).url;
+    const existing = await readBoardPlanningRecords(list.boardId);
+    const { resolved, create, releaseMetadataUpdates: releaseUpdates, sprintMetadataUpdates: sprintUpdates } = resolvePlanningRecords({
+      boardId: list.boardId, system: source.type, origin,
+      records: [...projectPlanning, ...planningRecords(planningByIssue)], existing,
+    });
+    if (jiraSprintCatalog?.length && (await Boards.findOneAsync(list.boardId))?.hasAdmin(currentSyncActor())) {
+      sprintWriteBack = planJiraCatalogSprintEdits({ jiraProjectSprints: jiraSprintCatalog }, existing.sprints, origin);
+    }
     const named = new Set(projectPlanning.map(record => resolved.get(`${record.kind}:${record.recordId}`)._id));
     const nameRecords = scrum => {
       if (scrum.sprintId) named.add(scrum.sprintId);
@@ -778,7 +832,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       creationPlanning.set(String(task.externalId), result);
     }
     planningCreate = create.filter(row => named.has(row.document._id));
-    if (!conflictScope && !resolution && !scoped) releaseMetadataUpdates = metadataUpdates;
+    if (!conflictScope && !resolution && !scoped) {
+      releaseMetadataUpdates = releaseUpdates;
+      sprintMetadataUpdates = sprintUpdates;
+    }
   }
   const scopedCards = scoped ? {
     _id: { $in: existingCards.map(card => card._id) }, archived: false, deletedAt: null,
@@ -802,12 +859,25 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       await syncGoogleTaskOrder({ list, sourceKey, tasks: structureTasks, cardScope: scopedCards,
         since: source.googleTaskOrderWriteBackSince, dryRun: true, markChanged: id => taskOrderUpdates.add(id) });
     }
-    const hierarchyAllowed = !hierarchySelected || (await Boards.findOneAsync(list.boardId))?.hasAdmin(currentSyncActor());
     const hierarchy = plan && hierarchySelected && hierarchyAllowed
       ? await previewOpenProjectHierarchySelections(list.boardId, parsed.tasks, existingCards, plan,
         { scoped: Boolean(scoped), sourceKey }) : undefined;
-    const issueLabels = selectedSourceLabels ? previewIssueLabels(parsed.tasks, source.type,
-      (await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }))?.labels) : undefined;
+    const boardLabels = selectedSourceLabels
+      ? (await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }))?.labels : undefined;
+    const issueLabels = selectedSourceLabels ? previewIssueLabels(parsed.tasks, source.type, boardLabels, existingCards) : undefined;
+    const openProjectLabelWrites = new Set();
+    if (plan && openProjectLabelPreviewPackages && boardLabels) {
+      const byId = new Map(boardLabels.map(label => [label._id, label.name]));
+      for (const card of existingCards) {
+        const remote = openProjectLabelPreviewPackages.get(card.syncExternalId);
+        if (!plan.toArchive.includes(card._id) &&
+            (planOpenProjectLabelWriteBack(card, byId, remote) || planOpenProjectObservedVersionWriteBack(card, byId, remote) ||
+              planOpenProjectCategoryLabelWriteBack(card, byId, remote) ||
+              Object.keys(planOpenProjectSingleLabelWriteBack(card, byId, remote)).length)) {
+          openProjectLabelWrites.add(card._id);
+        }
+      }
+    }
     const mirroredComments = plan && source.fields?.includes('comments') &&
       (Object.hasOwn(MIRRORED_COMMENT_IDS, source.type) || (scoped && COMMENT_SYNC_SOURCES.includes(source.type)))
       ? previewMirroredComments(parsed.tasks, existingCards, await CardComments.find({
@@ -818,11 +888,12 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         openProjectSentCommentId: 1, plankaSentCommentId: 1, text: 1, openProjectActivityDetailLengths: 1, openProjectJournal: 1 } }).fetchAsync(), source.type)
       : undefined;
     const checklistUpdates = [];
-    if (scoped && plan && source.type === 'planka' && source.fields?.includes('checklists')) {
+    const syncChecklists = source.fields?.includes('checklists') && sourceChecklistSync[source.type];
+    if (scoped && plan && syncChecklists) {
       const tasks = new Map(parsed.tasks.map(task => [String(task.externalId), task]));
       const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey };
       for (const card of existingCards) {
-        if (await syncPlankaChecklists({ card, scope, task: tasks.get(card.syncExternalId), dryRun: true })) {
+        if (await syncChecklists({ card, scope, task: tasks.get(card.syncExternalId), dryRun: true })) {
           checklistUpdates.push(card._id);
         }
       }
@@ -836,8 +907,9 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         markChanged: id => repositoryDetailUpdates.add(id), dryRun: true });
     }
     const attachmentUpdates = [];
-    if (plan && source.type === 'taiga' && source.fields?.includes('attachments')) {
-      const { planTaigaAttachments } = require('/models/lib/listSyncIssueDetails');
+    if (plan && ['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && source.fields?.includes('attachments')) {
+      const { planMirroredAttachments } = require('/models/lib/listSyncIssueDetails');
+      const { planFizzyAttachments } = require('/server/lib/fizzySyncAttachments');
       const tasks = new Map(parsed.tasks.map(task => [String(task.externalId), task]));
       const archived = new Set(plan.toArchive);
       const cards = existingCards.filter(card => !card.archived && !card.deletedAt && !archived.has(card._id));
@@ -852,14 +924,20 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         filesByCard.set(file.meta.cardId, rows);
       }
       for (const card of cards) {
-        if (planTaigaAttachments(tasks.get(card.syncExternalId), filesByCard.get(card._id) || [], sourceKey).changed) {
+        const task = tasks.get(card.syncExternalId);
+        const files = filesByCard.get(card._id) || [];
+        const changed = source.type === 'fizzyapi'
+          ? planFizzyAttachments(task, files, sourceKey, source.url).length > 0
+          : planMirroredAttachments(task, files, sourceKey, source.type === 'openproject' ? 'openProject' : source.type).changed;
+        if (changed) {
           attachmentUpdates.push(card._id);
         }
       }
     }
-    const historyUpdates = plan && histories.size
-      ? existingCards.filter(card => !card.archived && !card.deletedAt &&
-        !plan.toArchive.includes(card._id) && historyChanged(card)).map(card => card._id) : [];
+    const jiraCollectionUpdates = plan ? jiraCollections.flatMap(collection =>
+      existingCards.filter(card => !card.archived && !card.deletedAt &&
+        !plan.toArchive.includes(card._id) && jiraCollectionChanged(collection, card))
+        .map(card => [card._id, collection.field])) : [];
     const voterUpdates = [];
     if (scoped && plan && jiraVoterSnapshots?.size) {
       const { idsFor } = await readJiraVoterMappings(list.boardId, source);
@@ -881,11 +959,14 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     }).countAsync()) return { error: 'Cards moved or changed. Run preview again.' };
     const cardsById = new Map(existingCards.map(card => [card._id, card]));
     const tasksById = new Map(externalTasks.map(task => [String(task.externalId), task]));
-    return { ...(scoped ? { canApply: Boolean(hierarchyAllowed && canApplyScopedSync(source)), writeBack: source.writeBack === true, writeBackProvider: listSyncProvider(source.type)?.name } : {}), preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates, subtaskUpdates, dependencyUpdates, taskOrderUpdates, voterUpdates, historyUpdates, attachmentUpdates, repositoryDetailUpdates, hierarchy, releaseMetadataUpdates,
+    return { ...(scoped ? { canApply: Boolean(hierarchyAllowed && canApplyScopedSync(source)), writeBack: source.writeBack === true, writeBackProvider: listSyncProvider(source.type)?.name } : {}), preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, openProjectLabelWrites, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates, subtaskUpdates, dependencyUpdates, taskOrderUpdates, voterUpdates, jiraCollectionUpdates, attachmentUpdates, repositoryDetailUpdates, hierarchy, releaseMetadataUpdates, sprintMetadataUpdates, sprintWriteBack,
       coverage: scoped ? undefined : { ...syncCoverage(parsed, source), source: sourceCoverage }, blocked: conflicts.length > 0 }),
-      conflicts: conflicts.slice(0, 50).map(conflict => targetSwimlane
-        ? { title: cardsById.get(conflict.cardId)?.title || '', field: conflict.field }
-        : describeSyncConflict(conflict, cardsById.get(conflict.cardId), tasksById.get(conflict.externalId), list, sourceKey, existingCards)) };
+      conflicts: conflicts.slice(0, 50).map(conflict => {
+        const card = cardsById.get(conflict.cardId);
+        if (targetSwimlane && !conflict.resolutionScope) return { field: conflict.field, title: card?.title || '' };
+        const preview = describeSyncConflict(conflict, card, tasksById.get(conflict.externalId), list, sourceKey, existingCards);
+        return targetSwimlane ? { ...preview, title: card?.title || '' } : preview;
+      }) };
   }
   if (resolution) {
     if (resolution.field === 'creation') {
@@ -899,12 +980,37 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       const changed = await replaceSyncTarget(ListSyncTargets, creationTargets.get(preview.externalId));
       return changed ? { resolved: true } : { error: 'The replacement target changed. Run Sync again.' };
     }
+    if (resolution.field.startsWith('openProjectCustom:')) {
+      await assertHierarchyAccess();
+      const conflict = customConflicts.find(row => row.cardId === resolution.cardId && row.field === resolution.field);
+      const card = conflict && existingCards.find(row => row._id === conflict.cardId);
+      const preview = card && describeSyncConflict(conflict, card, null, list, sourceKey);
+      if (preview?.fingerprint !== resolution.fingerprint || !['local', 'source'].includes(resolution.choice)) {
+        return { error: 'This conflict changed. Run Sync again to review the current values.' };
+      }
+      const currentScope = await assertConflictAccess();
+      const changes = await resolveOpenProjectCustomField(card, conflict.customField,
+        list.boardId, resolution.choice, assertHierarchyAccess);
+      if (!changes || !await Lists.findOneAsync(listSelector)) return { error: 'Sync settings changed. Run Sync again.' };
+      await assertHierarchyAccess();
+      const { exactFieldSelector } = require('/models/lib/exactFieldSelector');
+      const selector = { ...syncTextSelector(card, list.boardId, list._id), deletedAt: null,
+        ...(targetSwimlane ? { swimlaneId: targetSwimlane.swimlaneId } : {}),
+        ...exactFieldSelector(card, ['customFields']) };
+      const changed = await fieldReadContext.exit(() => Cards.updateAsync(
+        currentScope ? { $and: [selector, currentScope] } : selector,
+        { $set: { ...changes, dateLastActivity: new Date() } }, SYNC_TEXT_WRITE_OPTIONS));
+      return changed ? { resolved: true } : { error: 'The card changed. Run Sync again to review the current values.' };
+    }
     const plan = planSyncConflictResolution(conflicts, existingCards, externalTasks, list, sourceKey, resolution, estimateMapping, timeMappings);
     if (!plan) return { error: 'This conflict changed. Run Sync again to review the current values.' };
     const currentScope = assertConflictAccess ? await assertConflictAccess() : null;
     await assertCurrent();
     if (!await Lists.findOneAsync(listSelector)) return { error: 'Sync settings changed. Run Sync again.' };
-    const selector = syncTextSelector(plan.card, list.boardId, list._id);
+    await assertTimeMappings();
+    await assertEstimateMapping();
+    const selector = { ...syncTextSelector(plan.card, list.boardId, list._id),
+      ...(scoped ? { deletedAt: null } : {}), ...(targetSwimlane ? { swimlaneId: targetSwimlane.swimlaneId } : {}) };
     // This snapshot selector is built from persisted server data, not a field
     // search from the caller. Keep it exact; the driver still checks write access.
     // Assignment loss between the read and write must fail the same atomic
@@ -988,28 +1094,39 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         return updated;
       }, 'OpenProject time entries did not finish; the next Sync tries again.']);
     }
-    if (source.type === 'jira' && source.fields?.includes('jiraHistory')) {
-      steps.push(['jiraHistoryUpdated', async () => {
-        if (!histories.size) return 0;
+    for (const collection of jiraCollections) {
+      const { rows, cardField, resultField } = collection;
+      steps.push([resultField, async () => {
+        if (!rows.size) return 0;
         const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey,
           syncSourceType: 'jira', archived: false, deletedAt: null, ...scopedCards };
-        const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...histories.keys()] } }, {
-          fields: { syncExternalId: 1, jiraIssueHistory: 1 },
+        const webLinks = collection.field === 'jiraWebLinks';
+        const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...rows.keys()] } }, {
+          fields: { syncExternalId: 1, [cardField]: 1, ...(webLinks ? { description: 1 } : {}) },
         }).fetchAsync();
         let updated = 0;
         for (const card of cards) {
-          if (!historyChanged(card)) continue;
-          const history = histories.get(card.syncExternalId);
+          if (!jiraCollectionChanged(collection, card)) continue;
+          const values = rows.get(card.syncExternalId);
+          const selector = { ...scope, _id: card._id, syncExternalId: card.syncExternalId };
+          const modifier = values.length ? { $set: { [cardField]: values } } : { $unset: { [cardField]: '' } };
+          if (webLinks) {
+            const description = jiraDescriptionWithoutLinks(card.description, jiraRemoteLinkRecords(card[cardField]));
+            if (description !== card.description) {
+              // Strip only the exact old generated footer, and retry if the description changed concurrently.
+              selector.description = card.description;
+              modifier.$set = { ...modifier.$set, description };
+            }
+          }
           await assertCurrent();
-          const modified = await Cards.updateAsync({ ...scope, _id: card._id, syncExternalId: card.syncExternalId },
-            history.length ? { $set: { jiraIssueHistory: history } } : { $unset: { jiraIssueHistory: '' } },
-            SYNC_TEXT_WRITE_OPTIONS);
+          const modified = await Cards.updateAsync(selector, modifier, SYNC_TEXT_WRITE_OPTIONS);
           if (!modified) throw new Error('The synced card moved.');
           scopedUpdates?.add(card._id);
           updated += 1;
         }
         return updated;
-      }, 'Jira history did not finish; the next Sync tries again.']);
+      }, collection.field === 'jiraHistory' ? 'Jira history did not finish; the next Sync tries again.'
+        : 'Jira web links did not finish; the next Sync tries again.']);
     }
     const syncPeople = (snapshots, resultField, ownershipField, memberField, errorMessage) => {
       if (!snapshots?.size) return;
@@ -1115,8 +1232,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       ...(scopedWriteBackError ? { error: scopedWriteBackError } : {}) };
     const selectedComments = COMMENT_SYNC_SOURCES.includes(source.type) && source.fields?.includes('comments');
     const selectedLabels = selectedSourceLabels;
-    const selectedAttachments = source.type === 'taiga' && source.fields?.includes('attachments');
-    const selectedChecklists = source.type === 'planka' && source.fields?.includes('checklists');
+    const selectedAttachments = ['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && source.fields?.includes('attachments');
+    const selectedChecklists = Boolean(sourceChecklistSync[source.type]) && source.fields?.includes('checklists');
     if (!source.issueDetails && !selectedComments && !selectedLabels && !selectedAttachments && !selectedChecklists) return result;
     try {
       await assertCurrent();
@@ -1127,7 +1244,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       if (selectedComments || selectedLabels || selectedChecklists) {
         if (e instanceof Meteor.Error) throw e;
         await assertCurrent();
-        const error = selectedChecklists ? 'Planka checklists or other selected details did not finish; the next Sync tries again.'
+        const error = selectedChecklists ? 'Source checklists or other selected details did not finish; the next Sync tries again.'
           : selectedLabels ? 'Source labels or comments did not finish; the next Sync tries again.'
             : 'Task comments did not finish; the next Sync tries again.';
         if (scopedRun) return { ...result, error };
@@ -1143,7 +1260,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       return result;
     }
   };
-  if (planningCreate.length || releaseMetadataUpdates.length ||
+  if (planningCreate.length || releaseMetadataUpdates.length || sprintMetadataUpdates.length ||
       (scopedRun && planningFields.length && plan.toUpdate.some(row => row.changes.scrum))) {
     // The board must still take planning when its records are made; the card
     // writes below compare each card's planning themselves.
@@ -1154,7 +1271,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       return { error };
     }
     await assertCurrent();
-    await createPlanningRecords({ boardId: list.boardId, create: planningCreate, releaseMetadataUpdates, actorId: runActor, now, assertCurrent });
+    await createPlanningRecords({ boardId: list.boardId, create: planningCreate, releaseMetadataUpdates, sprintMetadataUpdates, actorId: runActor, now, assertCurrent });
   }
   // Only when something is created: finding the default swimlane may create one.
   const swimlaneId = plan.toCreate.length ? list.swimlaneId || (board && (await board.getDefaultSwimlineAsync())._id) || '' : '';

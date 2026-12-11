@@ -794,3 +794,78 @@ test('provider catalog edits retain their original baseline until the provider c
   assert.throws(() => editReleaseCatalog(provenance, 'planned', { jiraArchived: true }), /Unsupported field/);
   assert.throws(() => editReleaseCatalog(document.provenance, 'released', { openProjectVersionLocked: true }), /planned releases/);
 });
+
+test('OpenProject project Sync updates planned sprint names and dates without overwriting local edits', () => {
+  const date = value => new Date(value + 'T00:00:00Z');
+  const sprint = (name, startDate, finishDate) => ({ id: 21, name, startDate, finishDate });
+  const plan = (remote, sprints = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'openproject', origin: ORIGIN,
+    existing: { sprints }, records: P.sourceProjectPlanning('openproject', {
+      openProjectPlanningCatalog: { sprints: [remote] },
+    }, ['sprint']),
+  });
+  const initial = plan(sprint('First', '2026-12-01', '2026-12-15')).create[0].document;
+  const changed = sprint('Renamed', '2026-12-02', '2026-12-16');
+  const [update] = plan(changed, [initial]).sprintMetadataUpdates;
+  assert.deepEqual(update.changes, { name: 'Renamed', plannedStart: '2026-12-02', plannedEnd: '2026-12-16' });
+  assert.equal(update.previous.plannedStart.toISOString(), '2026-12-01T00:00:00.000Z');
+  const after = { ...initial, name: 'Renamed', plannedStart: date('2026-12-02'),
+    plannedEnd: date('2026-12-16'), provenance: { ...initial.provenance, ...update.metadata } };
+  assert.deepEqual(plan(changed, [after]).sprintMetadataUpdates, []);
+  assert.deepEqual(plan(sprint('Renamed', '2026-12-02', null), [after]).sprintMetadataUpdates[0].changes,
+    { plannedEnd: null });
+  assert.deepEqual(plan(changed, [{ ...initial, state: 'active' }]).sprintMetadataUpdates, []);
+  assert.deepEqual(plan(changed, [{ ...initial, name: 'Edited locally' }]).sprintMetadataUpdates[0].changes,
+    { plannedStart: '2026-12-02', plannedEnd: '2026-12-16' });
+  assert.deepEqual(plan(sprint('First', '2026-12-12', '2026-12-16'),
+    [{ ...initial, plannedEnd: date('2026-12-09') }]).sprintMetadataUpdates, []);
+  const older = { ...initial, provenance: { system: 'openproject', projectId: ORIGIN, recordId: '21' } };
+  assert.deepEqual(plan(changed, [older]).sprintMetadataUpdates, []);
+  const [baseline] = plan(sprint('First', '2026-12-01', '2026-12-15'), [older]).sprintMetadataUpdates;
+  assert.deepEqual(baseline.changes, {});
+  assert.equal(Object.keys(baseline.metadata).length, 3);
+});
+
+test('Jira project Sync tracks planned sprint goals and preserves timestamp precision', () => {
+  const plan = (sprint, sprints = []) => P.resolvePlanningRecords({
+    boardId: 'board', system: 'jira', origin: ORIGIN, existing: { sprints },
+    records: P.sourceProjectPlanning('jira', { jiraProjectSprints: [sprint] }, ['sprint']),
+  });
+  const first = { id: 17, name: 'First', state: 'future', goal: 'Initial goal',
+    startDate: '2026-12-01T12:15:00+02:00', endDate: '2026-12-15T12:15:00+02:00' };
+  const existing = plan(first).create[0].document;
+  const next = { ...first, name: 'Renamed', goal: '', startDate: '2026-12-02T12:15:00+02:00' };
+  const changes = { name: 'Renamed', goal: '', plannedStart: '2026-12-02T10:15:00.000Z' };
+  assert.deepEqual(plan(next, [existing]).sprintMetadataUpdates[0].changes, changes);
+  const localGoal = plan(next, [{ ...existing, goal: 'Local change' }]).sprintMetadataUpdates[0];
+  assert.deepEqual(localGoal.changes, { name: 'Renamed', plannedStart: '2026-12-02T10:15:00.000Z' });
+  assert.equal(localGoal.metadata.syncCatalogGoalHash, undefined);
+  const missingGoal = { ...next };
+  delete missingGoal.goal;
+  assert.equal(plan(missingGoal, [existing]).sprintMetadataUpdates[0].changes.goal, undefined);
+  assert.deepEqual(plan({ ...next, state: 'closed' }, [existing]).sprintMetadataUpdates, []);
+});
+
+test('Jira future sprint write-back plans only locally changed fields with current source baselines', () => {
+  const remote = { id: 17, name: 'Sprint', state: 'future', goal: 'Initial goal',
+    startDate: '2028-03-01T10:00:00+02:00', endDate: '2028-03-14T10:00:00+02:00' };
+  const existing = P.resolvePlanningRecords({ boardId: 'board', system: 'jira', origin: ORIGIN,
+    existing: {}, records: P.sourceProjectPlanning('jira', { jiraProjectSprints: [remote] }, ['sprint']),
+  }).create[0].document;
+  const local = { ...existing, goal: '', plannedStart: new Date('2028-03-02T08:00:00.000Z') };
+  const { before, fields } = P.planJiraCatalogSprintEdit(local, remote, ORIGIN);
+  assert.deepEqual(fields, { goal: '', plannedStart: '2028-03-02T08:00:00.000Z' });
+  assert.deepEqual(P.planJiraCatalogSprintEdits({ jiraProjectSprints: [remote] }, [local], ORIGIN)
+    .map(edit => edit.change.fields), [fields]);
+  assert.deepEqual(P.planJiraCatalogSprintEdits({ jiraProjectSprints: [remote] },
+    [local, { ...local, _id: 'duplicate' }], ORIGIN), []);
+  assert.deepEqual(P.planJiraCatalogSprintEdits({ jiraProjectSprints: [remote], jiraProjectSprintsUnavailable: true },
+    [local], ORIGIN), []);
+  assert.deepEqual(before, { goal: 'Initial goal', plannedStart: '2028-03-01T08:00:00.000Z',
+    plannedEnd: '2028-03-14T08:00:00.000Z' });
+  assert.deepEqual(P.planJiraCatalogSprintEdit(local, { ...remote, goal: 'Remote edit' }, ORIGIN).fields,
+    { plannedStart: '2028-03-02T08:00:00.000Z' });
+  assert.equal(P.planJiraCatalogSprintEdit(local, { ...remote, state: 'active' }, ORIGIN), undefined);
+  assert.equal(P.planJiraCatalogSprintEdit({ ...existing, plannedStart: null }, remote, ORIGIN), undefined);
+  assert.equal(P.planJiraCatalogSprintEdit({ ...existing, plannedStart: new Date('2028-03-20T08:00:00Z') }, remote, ORIGIN), undefined);
+});

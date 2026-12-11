@@ -1,12 +1,115 @@
+import { exportCardAttachments, rewriteAttachmentComments, sourceAttachmentLinkExporter } from './apiAttachmentExport.js';
+import { isDeepStrictEqual } from 'node:util';
 import { applyJiraStatusTransition } from './jiraStatusTransition.js';
 import { exportDay, planExportDependencies } from './exportFields.js';
-import { jiraApiClient, jiraCreateMetadataTotal, listCreateIssueTypes, listJiraCloudCreateHierarchy, readJiraProjectVersions } from './apiImport/jira.js';
-import { jiraCloudDescription, jiraDataCenterDescription } from './jiraDescriptionWriteBack.js';
+import { jiraApiClient, jiraCreateMetadataTotal, listCreateIssueTypes, listJiraCloudCreateHierarchy, readJiraProjectSprints, readJiraProjectVersions } from './apiImport/jira.js';
+import { jiraCloudDescription, jiraDataCenterDescription, sameJiraRichText } from './jiraDescriptionWriteBack.js';
+import { JIRA_PLANNING_SCHEMA, jiraSprintCatalog } from './jiraScrumPlanning.js';
+import { jiraOpenSprintId } from './listSyncWriteBack.js';
 import { jiraWikiToMarkdown } from './jiraWikiMarkup.js';
 import { cardParentIds } from './cardParents.js';
-import { planImportedLinks } from './importedTaskPlan.js';
-import { jiraPersonUpdate, jiraResolutionOption, validJiraResolution } from './jiraSyncTextFields.js';
+import { importedCustomFieldName, planImportedLinks } from './importedTaskPlan.js';
+import { jiraPersonUpdate, jiraResolutionOption, JIRA_SYNC_PEOPLE_FIELDS, validJiraResolution, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 import { isJiraStoryPointsField } from './jiraEstimateMapping.js';
+
+import { isCalendarDate } from './listSyncIssueDueDates.js';
+
+import { jiraRemoteLinkRecords, reservedJiraCustomFieldNames } from './jiraIssueExtras.js';
+
+const jiraCustomFieldId = /^customfield_[1-9]\d{0,15}$/;
+const jiraCustomFieldTypes = {
+  number: { type: 'number', plugin: 'float' },
+  text: { type: 'string', plugin: 'textfield' },
+  richText: { type: 'string', plugin: 'textarea' },
+  date: { type: 'date', plugin: 'datepicker' },
+  jiraDateTime: { type: 'datetime', plugin: 'datetime' },
+  dropdown: { type: 'option', plugin: 'select' },
+  dropdownMultiSelect: { type: 'array', items: 'option', plugin: 'multiselect' },
+};
+const reservedCustomFieldNames = new Set([...reservedJiraCustomFieldNames,
+  ...Object.values(JIRA_SYNC_PEOPLE_FIELDS).map(field => field.name)]);
+
+export function jiraExportCustomFields(card, definitions, estimateFieldId) {
+  return (card.customFields || []).flatMap(({ _id, value }) => {
+    const field = definitions.get(_id);
+    if (!field || field.adminOnly || _id === estimateFieldId || field.settings?.jiraTimeField ||
+        !Object.hasOwn(jiraCustomFieldTypes, field.type) || reservedCustomFieldNames.has(field.name)) return [];
+    let exported = value;
+    const type = field.type === 'date' && field.settings?.jiraDateTime === true ? 'jiraDateTime' : field.type;
+    if (field.type === 'date' && value instanceof Date) {
+      exported = type === 'jiraDateTime' && Number.isFinite(value.getTime()) ? value.toISOString() : exportDay(value);
+    }
+    if (field.type === 'dropdown' || field.type === 'dropdownMultiSelect') {
+      const byId = new Map((field.settings?.dropdownItems || []).map(item => [item._id, item.name]));
+      exported = field.type === 'dropdown' ? value === '' ? null : byId.get(value)
+        : Array.isArray(value) ? value.map(id => byId.get(id)) : undefined;
+    }
+    return [{ name: importedCustomFieldName(field.name), type, value: exported }];
+  });
+}
+
+function jiraCustomFieldValue(value, target, cloud) {
+  const { type, allowedValues, required } = target;
+  if (target.richText) {
+    if (typeof value !== 'string' || value.includes('\0')) return undefined;
+    if (!value.trim()) return required === false ? null : undefined;
+    try {
+      return cloud ? jiraCloudDescription(value, null, { mediaReferencesAsText: true })
+        : jiraDataCenterDescription(value, null, jiraWikiToMarkdown) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (type === 'text') {
+    return typeof value === 'string' && value.length <= 255 && !/[\r\n\x00]/.test(value) ? value : undefined;
+  }
+  if (type === 'number') return Number.isFinite(value) ? value : undefined;
+  if (type === 'date') return isCalendarDate(value) ? value : undefined;
+  if (type === 'jiraDateTime') {
+    return validJiraResolutionTimestamp(value) ? new Date(value).toISOString().replace(/Z$/, '+0000') : undefined;
+  }
+  const multi = type === 'dropdownMultiSelect';
+  const names = multi ? value : value === null ? [] : [value];
+  if (!Array.isArray(names)) return undefined;
+  if (!names.length) return required === false ? multi ? [] : null : undefined;
+  if (!Array.isArray(allowedValues)) return undefined;
+  const choices = [];
+  for (const name of names) {
+    if (typeof name !== 'string' || !name.trim()) return undefined;
+    const matches = allowedValues.filter(option => option?.value === name && option.disabled !== true &&
+      typeof option.id === 'string' && /^[1-9]\d{0,15}$/.test(option.id));
+    if (matches.length !== 1 || choices.some(choice => choice.id === matches[0].id)) return undefined;
+    choices.push({ id: matches[0].id });
+  }
+  return multi ? choices : choices[0];
+}
+
+function jiraCustomFieldAssignments(values, targets, fields, cloud) {
+  const candidates = new Map();
+  for (const { name, type, value } of values) {
+    if (typeof name !== 'string' || jiraCustomFieldId.test(name)) continue;
+    const matches = targets.filter(target => target.type === type && target.name === name);
+    if (matches.length !== 1 || Object.hasOwn(fields, matches[0].id)) continue;
+    const target = matches[0];
+    const entries = candidates.get(target.id) || [];
+    entries.push({ value: jiraCustomFieldValue(value, target, cloud), type });
+    candidates.set(target.id, entries);
+  }
+  return [...candidates].filter(([, values]) => values.length === 1 && values[0].value !== undefined)
+    .map(([id, [{ value, type }]]) => [id, value, type]);
+}
+
+function sameJiraCustomFieldValue(actual, expected, type) {
+  if (type === 'jiraDateTime') return validJiraResolutionTimestamp(actual) && Date.parse(actual) === Date.parse(expected);
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+    const ids = new Set(actual.map(value => value?.id));
+    return expected.every(value => ids.has(value.id));
+  }
+  if (expected?.type === 'doc') return sameJiraRichText(actual, expected, true, isDeepStrictEqual);
+  if (expected && typeof expected === 'object') return actual?.id === expected.id;
+  return actual === expected;
+}
 
 const optionLabels = { fixVersions: 'version:', versions: 'affects:', components: 'component:' };
 const peopleFields = ['assignee', 'reporter'];
@@ -27,6 +130,8 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
   const startDates = new Set();
   const wantsStart = requested.has('startDate');
   const pointFields = new Set();
+  const sprintFields = new Set();
+  const customFieldTargets = [];
   const wantsPoints = requested.has('storyPoints');
   function registerField(field, metadata) {
     const canSet = metadata?.operations === undefined ||
@@ -36,19 +141,36 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
       available.set(field, metadata);
     } else if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
       available.set(field, metadata.allowedValues);
-    } else if (!optionFields.has(field) && field !== 'startDate' && field !== 'storyPoints' && !peopleFields.includes(field) && requested.has(field) && canSet) {
+    } else if (!optionFields.has(field) && field !== 'startDate' && field !== 'storyPoints' && field !== 'sprint' && !peopleFields.includes(field) && requested.has(field) && canSet) {
       available.set(field, field);
+    }
+    if (requested.has('customFieldValues') && jiraCustomFieldId.test(field) && Array.isArray(metadata?.operations) &&
+        metadata.operations.includes('set') && typeof metadata.name === 'string' &&
+        metadata.name.trim().toLowerCase() !== 'start date' && !isJiraStoryPointsField(metadata.schema, metadata.name)) {
+      for (const [type, spec] of Object.entries(jiraCustomFieldTypes)) {
+        if (metadata.schema?.type === spec.type && (!spec.items || metadata.schema.items === spec.items) &&
+            metadata.schema.custom === 'com.atlassian.jira.plugin.system.customfieldtypes:' + spec.plugin) {
+          customFieldTargets.push({ id: field, name: importedCustomFieldName(metadata.name),
+            type: type === 'richText' ? 'text' : type, richText: type === 'richText',
+            allowedValues: metadata.allowedValues, required: metadata.required });
+        }
+      }
     }
     if (wantsStart && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
         typeof metadata?.name === 'string' && metadata.name.trim().toLowerCase() === 'start date' &&
         metadata.schema?.type === 'date' &&
         canSet) startDates.add(field);
+    if (requested.has('sprint') && jiraCustomFieldId.test(field || '') &&
+        Array.isArray(metadata?.operations) && metadata.operations.includes('set') &&
+        metadata.schema?.custom === JIRA_PLANNING_SCHEMA.sprint) sprintFields.add(field);
     if (wantsPoints && /^customfield_[1-9]\d{0,15}$/.test(field || '') &&
         canSet && isJiraStoryPointsField(metadata?.schema, metadata?.name)) pointFields.add(field);
   }
   function finish() {
     if (startDates.size === 1) available.set('startDate', [...startDates][0]);
     if (pointFields.size === 1) available.set('storyPoints', [...pointFields][0]);
+    if (sprintFields.size === 1) available.set('sprint', [...sprintFields][0]);
+    if (customFieldTargets.length) available.set('customFieldValues', customFieldTargets);
     return available;
   }
   const base = `/rest/api/${cloud ? '3' : '2'}/issue/createmeta`;
@@ -352,6 +474,60 @@ async function exportIssueComments(client, base, key, comments, eligibleProject)
   return { skipped, unknown };
 }
 
+async function exportIssueWebLinks(client, base, key, records) {
+  const links = jiraRemoteLinkRecords(records);
+  const path = `${base}/issue/${key}/remotelink`;
+  let skipped = records.length - links.length;
+  let unknown = 0;
+  for (const { relationship, ...object } of links) {
+    let created;
+    try {
+      created = await client.post(path, { object, ...(relationship ? { relationship } : {}) });
+    } catch (error) {
+      if (error?.status >= 400 && error.status < 500 && error.status !== 408) skipped++;
+      else unknown++;
+      continue;
+    }
+    const id = created?.id;
+    const saved = Number.isSafeInteger(id) && id > 0
+      ? await client.get(`${path}/${id}`).catch(() => undefined) : undefined;
+    if (!saved || saved.id !== id || Object.entries(object).some(([field, value]) => saved.object?.[field] !== value) ||
+        (relationship && relationship !== saved.relationship)) unknown++;
+  }
+  return { skipped, unknown };
+}
+
+async function exportIssueWorklogs(client, base, key, issueId, entries, spentTime) {
+  const worklogs = entries.flatMap(({ date, hours }) => {
+    const timeSpentSeconds = Math.round(hours * 3600);
+    return isCalendarDate(date) && Number.isSafeInteger(timeSpentSeconds) && timeSpentSeconds > 0 && hours <= 1000
+      ? [{ started: date + 'T00:00:00.000+0000', timeSpentSeconds }]
+      : [];
+  });
+  const total = worklogs.reduce((sum, row) => sum + row.timeSpentSeconds, 0);
+  // A negative correction cannot be represented as a Jira worklog.
+  if (!Number.isFinite(spentTime) || total > Math.round(spentTime * 3600)) {
+    return { skipped: entries.length, unknown: 0 };
+  }
+  let skipped = entries.length - worklogs.length;
+  let unknown = 0;
+  const path = `${base}/issue/${key}/worklog?adjustEstimate=leave${client.cloud ? '&notifyUsers=false' : ''}`;
+  for (const body of worklogs) {
+    try {
+      const result = await client.post(path, body);
+      if (typeof result?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.id) ||
+          result.issueId !== issueId || result.timeSpentSeconds !== body.timeSpentSeconds ||
+          typeof result.started !== 'string' || Date.parse(result.started) !== Date.parse(body.started)) {
+        unknown++;
+      }
+    } catch (error) {
+      if (error?.status >= 400 && error.status < 500 && error.status !== 408) skipped++;
+      else unknown++;
+    }
+  }
+  return { skipped, unknown };
+}
+
 export async function assignJiraProjectCategory(credentials, projectKey, categoryName, request) {
   if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Choose a Jira project');
   if (typeof categoryName !== 'string' || !categoryName.trim()) return 'skipped';
@@ -388,7 +564,7 @@ export async function assignJiraProjectCategory(credentials, projectKey, categor
 }
 
 export async function createJiraIssues(credentials, projectKey, issueTypeId, cards, request, subtaskTypeId,
-  { releaseCandidates = [], getProjectCategory } = {}) {
+  { releaseCandidates = [], getProjectCategory, readAttachment, attachmentSourceUrl } = {}) {
   if (typeof projectKey !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}$/i.test(projectKey)) throw new Error('Choose a Jira project');
   if (typeof issueTypeId !== 'string' || !/^[1-9]\d{0,15}$/.test(issueTypeId)) throw new Error('Choose a Jira issue type');
   if (subtaskTypeId && (subtaskTypeId === issueTypeId || !/^[1-9]\d{0,15}$/.test(subtaskTypeId))) {
@@ -420,13 +596,14 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   const { parentOf, order, skippedParents } = hierarchy;
   const base = `/rest/api/${cloud ? '3' : '2'}`;
   const requestedByType = new Map();
-  const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking, environment, resolution, workflowStatus, assignee, reporter, fixVersions, storyPoints }, index) => {
+  const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking, environment, resolution, workflowStatus, assignee, reporter, fixVersions, sprint, storyPoints, customFieldValues = [] }, index) => {
     const typeId = hierarchy.types?.get(index) || (parentOf.has(index) ? subtaskTypeId : issueTypeId);
     if (!requestedByType.has(typeId)) requestedByType.set(typeId, new Set());
     const requested = requestedByType.get(typeId);
     const summary = typeof title === 'string' ? title.trim() : '';
     if (!summary) throw new Error('Each exported card needs a title');
     const fields = { project: { key: projectKey }, issuetype: { id: typeId }, summary };
+    if (sprint?.id || sprint?.name) requested.add('sprint');
     if (typeof description === 'string' && description.trim()) requested.add('description');
     if (typeof environment === 'string' && environment.trim()) requested.add('environment');
     if (validJiraResolution(resolution)) requested.add('resolution');
@@ -467,7 +644,8 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       }
     }
     if (names.some(validLabel)) requested.add('labels');
-    return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, points };
+    if (customFieldValues.length) requested.add('customFieldValues');
+    return { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, sprint, points, customFieldValues };
   });
 
   const { pendingArchives = new Map(), ...versionResult } =
@@ -478,11 +656,13 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     availableByType.set(typeId, requested.size
       ? await availableCreateFields(client, projectKey, typeId, requested) : new Map());
   }
+  const sourceLinks = attachmentSourceUrl ? sourceAttachmentLinkExporter(attachmentSourceUrl) : undefined;
   for (const { fields, typeId, description, environment } of requests) {
     for (const [field, value] of Object.entries({ description, environment })) {
       if (typeof value !== 'string' || !value.trim() || !availableByType.get(typeId).has(field)) continue;
-      fields[field] = cloud ? jiraCloudDescription(value, null, { mediaReferencesAsText: true })
-        : jiraDataCenterDescription(value, null, jiraWikiToMarkdown);
+      const text = field === 'description' && sourceLinks ? sourceLinks(value) : value;
+      fields[field] = cloud ? jiraCloudDescription(text, null, { mediaReferencesAsText: true })
+        : jiraDataCenterDescription(text, null, jiraWikiToMarkdown);
     }
   }
   let skippedDueDates = 0;
@@ -490,9 +670,17 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   let skippedLabels = 0;
   let skippedTimeEstimates = 0;
   let skippedWorkFields = 0;
+  let skippedSprints = 0;
+  let sprintCatalog;
   let skippedPeople = 0;
   let skippedComments = 0;
   let unknownComments = 0;
+  let skippedAttachments = 0;
+  let unknownAttachments = 0;
+  let skippedWebLinks = 0;
+  let unknownWebLinks = 0;
+  let skippedWorklogs = 0;
+  let unknownWorklogs = 0;
   // Service Management comments need an explicit customer/internal visibility policy.
   const commentProject = cards.some(card => card.comments?.length)
     ? await client.get(`${base}/project/${encodeURIComponent(projectKey)}`).catch(() => undefined) : undefined;
@@ -504,9 +692,16 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     ...versionResult,
     ...(pendingArchives.size ? { skippedVersionStatuses: pendingArchives.size } : {}),
     ...(skippedWorkFields ? { skippedWorkFields } : {}),
+    ...(skippedSprints ? { skippedSprints } : {}),
     ...(skippedPeople ? { skippedPeople } : {}),
     ...(skippedComments ? { skippedComments } : {}),
     ...(unknownComments ? { unknownComments } : {}),
+    ...(skippedAttachments ? { skippedAttachments } : {}),
+    ...(unknownAttachments ? { unknownAttachments } : {}),
+    ...(skippedWebLinks ? { skippedWebLinks } : {}),
+    ...(unknownWebLinks ? { unknownWebLinks } : {}),
+    ...(skippedWorklogs ? { skippedWorklogs } : {}),
+    ...(unknownWorklogs ? { unknownWorklogs } : {}),
     ...(skippedParents ? { skippedParents } : {}),
     ...(skippedDueDates ? { skippedDueDates } : {}),
     ...(skippedStartDates ? { skippedStartDates } : {}),
@@ -516,7 +711,7 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   const created = [];
   const keysByIndex = new Map();
   for (const [position, index] of order.entries()) {
-    const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, points } = requests[index];
+    const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, sprint, points, customFieldValues } = requests[index];
     const remaining = requests.length - position - 1;
     const available = availableByType.get(typeId);
     if (parentOf.has(index)) fields.parent = { key: keysByIndex.get(parentOf.get(index)) };
@@ -568,6 +763,21 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       if (person) fields[field] = person;
       else omittedPeople += 1;
     }
+    const sprintField = available.get('sprint');
+    let selectedSprint;
+    if (sprint && sprintField) {
+      sprintCatalog ??= readJiraProjectSprints(client.get, projectKey).then(result =>
+        jiraSprintCatalog(result.jiraProjectSprintsUnavailable ? [] : result.jiraProjectSprints)).catch(() => new Map());
+      const matches = [...(await sprintCatalog).values()].filter(option => option.state !== 'closed' &&
+        (sprint.id ? sprint.id === option.id : sprint.name === option.name));
+      if (matches.length === 1) {
+        selectedSprint = matches[0].id;
+        fields[sprintField] = Number(selectedSprint);
+      }
+    }
+    if (sprint && !selectedSprint) skippedSprints += 1;
+    const assignments = jiraCustomFieldAssignments(customFieldValues, available.get('customFieldValues') || [], fields, cloud);
+    for (const [id, value] of assignments) fields[id] = value;
     let result;
     try {
       result = await post(`${base}/issue`, { fields });
@@ -584,9 +794,53 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     }
     created.push({ cardId, id: key });
     keysByIndex.set(index, key);
-    const comments = await exportIssueComments(client, base, key, cards[index].comments || [], eligibleCommentProject);
+    skippedWorkFields += customFieldValues.length - assignments.length;
+    if (assignments.length || selectedSprint) {
+      const fieldNames = [...assignments.map(([id]) => id), ...(selectedSprint ? [sprintField] : [])].join(',');
+      const saved = await client.get(`${base}/issue/${key}?fields=project,${fieldNames}`).catch(() => undefined);
+      const savedProjectKey = saved?.fields?.project?.key;
+      const confirmed = typeof result.id === 'string' && saved?.id === result.id && saved.key === key &&
+        typeof savedProjectKey === 'string' && savedProjectKey.toUpperCase() === projectKey.toUpperCase();
+      skippedWorkFields += assignments.filter(([id, value, type]) => !confirmed || !sameJiraCustomFieldValue(saved.fields?.[id], value, type)).length;
+      if (selectedSprint && (!confirmed || jiraOpenSprintId(saved.fields, sprintField, await sprintCatalog) !== selectedSprint)) {
+        skippedSprints += 1;
+      }
+    }
+    let attachmentLinks;
+    if (readAttachment && cards[index].attachments?.length) {
+      const files = await exportCardAttachments(cards[index], {
+        readAttachment,
+        send: (body, boundary) => client.uploadAttachment(`${base}/issue/${key}/attachments`, body, boundary),
+        confirmed: (result, { fileName, size }) => {
+          if (!Array.isArray(result) || result.length !== 1) return undefined;
+          const file = result[0];
+          if (!/^[1-9]\d{0,19}$/.test(String(file?.id)) || file.filename !== fileName || file.size !== size) return undefined;
+          if (cloud) return `${credentials.url}${base}/attachment/content/${file.id}`;
+          const name = encodeURIComponent(fileName).replace(/[()]/g, character => character === '(' ? '%28' : '%29');
+          return `${credentials.url}/secure/attachment/${file.id}/${name}`;
+        },
+      });
+      skippedAttachments += files.skipped;
+      unknownAttachments += files.unknown;
+      attachmentLinks = files.links;
+    }
+    const commentRecords = rewriteAttachmentComments(cards[index].comments || [], attachmentSourceUrl, attachmentLinks);
+    const comments = await exportIssueComments(client, base, key, commentRecords, eligibleCommentProject);
     skippedComments += comments.skipped;
     unknownComments += comments.unknown;
+    if (cards[index].jiraRemoteLinks?.length) {
+      const links = await exportIssueWebLinks(client, base, key, cards[index].jiraRemoteLinks);
+      skippedWebLinks += links.skipped;
+      unknownWebLinks += links.unknown;
+    }
+    const { timeEntries, spentTime } = cards[index];
+    if (timeEntries?.length) {
+      if (typeof result.id === 'string' && /^[1-9]\d{0,19}$/.test(result.id)) {
+        const worklogs = await exportIssueWorklogs(client, base, key, result.id, timeEntries, spentTime);
+        skippedWorklogs += worklogs.skipped;
+        unknownWorklogs += worklogs.unknown;
+      } else skippedWorklogs += timeEntries.length;
+    }
     let transitionedResolution = false;
     if (validJiraResolution(workflowStatus)) {
       // The issue already exists, so never retry its creation if the transition fails.

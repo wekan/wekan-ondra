@@ -33,6 +33,18 @@ const documents = {
     { id: 101, stackId: 12, title: 'Buy milk', duedate: '2026-12-01T10:00:00+02:00', done: true },
     { id: 102, stackId: 12, title: 'Post a letter', duedate: null, done: false },
   ] }] },
+  plannerapi: { plannerApi: true, plan: { id: 'Plan_1', title: 'Errands' }, buckets: [],
+    tasks: [{ id: 'Task_1', planId: 'Plan_1', title: 'One' }, { id: 'Task_2', planId: 'Plan_1', title: 'Two' }] },
+  businessmapapi: { businessmapApi: true, board: { board_id: 8, name: 'Errands' },
+    tasks: [{ card_id: 1, board_id: 8, title: 'One' }, { card_id: 2, board_id: 8, title: 'Two' }] },
+  meistertaskapi: { meistertask: true, project: { id: 8, name: 'Errands' }, sections: [],
+    tasks: [{ id: 1, name: 'One', status: 1 }, { id: 2, name: 'Two', status: 2 }] },
+  fizzyapi: { fizzyApi: true, board: { id: 'B1', name: 'Fizzy' }, columns: [],
+    tasks: [{ id: 'Card1', title: 'One' }, { id: 'Card2', title: 'Two', closed: true }] },
+  quireapi: { quire: true, project: { oid: 'Project_1', name: 'Errands' }, tasks: [
+    { oid: 'Task_1', id: 1, name: 'Buy milk', parentOid: null },
+    { oid: 'Task_2', id: 2, name: 'Post a letter', parentOid: 'Task_1' },
+  ] },
   basecamp: { basecamp: true, project: { id: '77', name: 'Errands' }, cardTables: [
     { id: '1', lists: [{ id: '2', cards: [{ id: '101', title: 'Buy milk' }] }] },
   ], todolists: [{ id: '3', todos: [{ id: '102', title: 'Post a letter' }] }] },
@@ -157,7 +169,7 @@ test('Basecamp Sync binds the token and project to a validated account address',
   const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
   const source = normalizeSyncSource({ type: 'basecamp', url: 'https://3.basecampapi.com/123/', projectKey: '77' });
   assert.deepEqual(apiSync.apiSyncCredentials('basecamp', source, { token: 'fixture' }), { account: '123', token: 'fixture' });
-  assert.deepEqual(apiSync.listSyncFields('basecamp'), ['title', 'description', 'basecampPeople', 'dueDate', 'startDate']);
+  assert.deepEqual(apiSync.listSyncFields('basecamp'), ['title', 'description', 'comments', 'basecampPeople', 'checklists', 'attachments', 'dueDate', 'startDate', 'dueComplete']);
   assert.notEqual(syncSourceKey(source), syncSourceKey({ ...source, url: 'https://3.basecampapi.com/124' }));
   for (const url of ['https://3.basecampapi.com.evil.test/123', 'https://3.basecampapi.com/123?account=2',
     'https://someone@3.basecampapi.com/123', 'http://3.basecampapi.com/123', 'https://3.basecampapi.com/123/projects/77']) {

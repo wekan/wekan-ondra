@@ -1,3 +1,4 @@
+import { ALLOWED_COLORS } from '../../config/const.js';
 import { boardApiImportService } from './apiImportServices.js';
 import { validateImportSourceShape } from './importSourceShape.js';
 import { jiraEstimateValue, validateJiraEstimateMapping } from './jiraEstimateMapping.js';
@@ -8,8 +9,8 @@ import { parseOrgMode } from './orgModeFormat.js';
 import { parseTaskwarrior } from './taskwarriorFormat.js';
 import { parseTaiga } from './taigaFormat.js';
 import { parseTodoTxt } from './todoTxtFormat.js';
-import { jiraDescriptionWithLinks, jiraIssueExtras, jiraPageWarnings } from './jiraIssueExtras.js';
-import { jiraIssueDependency } from './jiraIssueDependencies.js';
+import { jiraDescriptionWithLinks, jiraIssueExtras, jiraPageWarnings, jiraPortableLabelColors, planJiraCustomFields } from './jiraIssueExtras.js';
+import { jiraIssueDependency, jiraIssueReferenceResolver } from './jiraIssueDependencies.js';
 import { jiraTimeTracking, JIRA_ESTIMATE_FIELDS } from './jiraTimeTracking.js';
 import { jiraScrumListCategories, jiraScrumMetadata } from './jiraScrumMetadata.js';
 import { jiraScrumPlanning } from './jiraScrumPlanning.js';
@@ -17,18 +18,20 @@ import { taskCardId } from './externalScrumPlanning.js';
 import { normalizeScrumTransfer } from './scrumTransfer.js';
 import { scopedGithubIssues, scopedGitlabIssues, SCOPED_EXTERNAL_JSON_FORMATS } from './exportFields.js';
 import { importedPeople, membersMappingFor } from './importMembersMode.js';
+import { importedReactions } from './importedReactions.js';
 import { jiraTextIsMarkdown } from './jiraWikiMarkup.js';
-import { importedBlockedFlow, importedChecklists, importedComment, importedDate, importedCustomFieldValues, planImportedCustomFields, planImportedLinks } from './importedTaskPlan.js';
+import { importedBlockedFlow, importedContainerColors, importedChecklists, importedComment, importedDate, importedCustomFieldValues, importedListLimits, importedListFlow, planImportedCustomFields, planImportedLinks, SCOPED_PORTABLE_CUSTOM_FIELD_TYPES } from './importedTaskPlan.js';
 
-function jiraTasks(document, includeScrum, planning, estimateMapping, includePeopleReferences) {
+function jiraTasks(document, includeScrum, planning, estimateMapping, includePeopleReferences, includeDates) {
   const issues = document.issues;
   if (!Array.isArray(issues) || !issues.every(issue => issue && typeof issue.key === 'string' &&
       issue.fields && typeof issue.fields.summary === 'string')) throw new Error('Invalid Jira issue collection');
-  const tasks = parseJira(document).tasks;
+  const resolveReference = jiraIssueReferenceResolver(issues);
+  const tasks = parseJira(document, { resolveReference }).tasks;
   const importedKeys = new Set(issues.map(issue => issue.key));
   return tasks.map((task, index) => {
     const issue = issues[index];
-    const extra = jiraIssueExtras(issue, { importedKeys, names: document.names || {}, markdown: jiraTextIsMarkdown(document), includePeopleReferences,
+    const extra = jiraIssueExtras(issue, { importedKeys, resolveReference, names: document.names ?? {}, schema: document.schema, markdown: jiraTextIsMarkdown(document), includePeopleReferences, includeDates,
       skipFields: [...(planning?.skipFields || []), ...(estimateMapping ? [estimateMapping.estimateFieldId] : [])] });
     const time = jiraTimeTracking(issue.fields);
     const estimates = JIRA_ESTIMATE_FIELDS
@@ -40,12 +43,25 @@ function jiraTasks(document, includeScrum, planning, estimateMapping, includePeo
       ref: issue.key,
       ...(includeScrum ? { scrum: jiraScrumMetadata(issue.fields).card } : {}),
       description: jiraDescriptionWithLinks(task.description, extra.remoteLinks),
+      jiraRemoteLinks: extra.remoteLinks,
+      color: extra.color,
+      blocked: extra.blocked,
+      blocked_reason: extra.blocked_reason,
+      cardKind: extra.cardKind,
+      splitDone: extra.splitDone,
+      date_started: extra.cardDates?.startAt ?? task.date_started,
+      date_received: extra.cardDates?.receivedAt,
+      date_end: extra.cardDates?.endAt,
+      date_reminder: extra.cardDates?.reminderAt,
+      recurrence: extra.recurrence,
+      due_complete: extra.dueComplete,
       comments: extra.comments,
       attachments: extra.attachments,
       watchers: extra.watchers,
       requested_by: task.requested_by || issue.fields.reporter?.accountId,
       tags: [...(Array.isArray(task.tags) ? task.tags : []), ...extra.tags],
       custom_fields: { ...extra.custom_fields, ...Object.fromEntries(estimates) },
+      custom_field_types: extra.custom_field_types,
       worklogs: extra.worklogs,
       unsupported: extra.unsupported.flatMap(({ path, reason }) => {
         const field = path.slice(`/issues/${issue.key || '?'}`.length);
@@ -58,16 +74,16 @@ function jiraTasks(document, includeScrum, planning, estimateMapping, includePeo
       date_creation: issue.fields.created,
       date_modified: issue.fields.updated,
       dependencies: (Array.isArray(issue.fields.issuelinks) ? issue.fields.issuelinks : [])
-        .map(jiraIssueDependency).filter(Boolean),
+        .map(link => jiraIssueDependency(link, resolveReference)).filter(Boolean),
     };
   });
 }
 
-function openProjectTasks(document) {
+function openProjectTasks(document, importFields) {
   const rows = document._embedded?.elements ?? document.elements;
   if (!Array.isArray(rows) || !rows.every(row => row && (Number.isSafeInteger(row.id) || typeof row.id === 'string') &&
       typeof row.subject === 'string')) throw new Error('Invalid OpenProject work package collection');
-  return parseOpenProject(document);
+  return parseOpenProject(document, importFields);
 }
 
 function deckTasks(document) {
@@ -150,7 +166,7 @@ export function scopedJiraImportPath(document) {
 // references are local to this document, never IDs taken from the target board.
 export function scopedExternalDocument(document, { includeScrum = true, includeLists = true,
   includeSubtasks = true, includeDependencies = true, includePeople = true, mappedUserId, peopleMapping,
-  previewPeople = false, includeDates = true, includeLabels = true, includeCustomFields = true, anonymizePeople = false, parsedFileFormat } = {}) {
+  previewPeople = false, includeDates = true, includeLabels = true, includeCustomFields = true, anonymizePeople = false, parsedFileFormat, importFields } = {}) {
   const apiSource = document.scopedApiSource;
   if (apiSource !== undefined) {
     document = document.scopedApiDocument;
@@ -170,10 +186,11 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
   const estimate = estimateMapping ? { sourceId: 'jira-estimate', unit: estimateMapping.estimateUnit, mapping: estimateMapping } : null;
   const planning = jira && includeScrum && Array.isArray(document.issues) ? jiraScrumPlanning(document, { estimate }) : null;
   const parser = scopedParsers[sourceKey] || (apiSource && EXTERNAL_PARSERS[sourceKey]);
-  const parsed = jira ? null : parsedFileFormat ? document : parseText ? parseText(document.text) : parser(document);
+  const parsed = jira ? null : parsedFileFormat ? document : parseText ? parseText(document.text)
+    : parser(document, ['openproject', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'fizzyapi'].includes(sourceKey) ? importFields : undefined);
   if (apiSource && !(jira ? document.issues.length : parsed.tasks.length)) throw new Error('API import contains no cards');
   if (!apiSource && (parseText || parsedFileFormat) && !parsed.tasks.length) throw new Error('File import contains no cards');
-  const tasks = jira ? jiraTasks(document, includeScrum, planning, estimateMapping, includePeople && !anonymizePeople) : parsed.tasks;
+  const tasks = jira ? jiraTasks(document, includeScrum, planning, estimateMapping, includePeople && !anonymizePeople, includeDates) : parsed.tasks;
   const componentPeople = new Map();
   if (jira && includeLabels && includePeople && Array.isArray(document.jiraProjectComponents)) {
     const used = new Set(tasks.flatMap(task => task.tags.map(tag => {
@@ -187,7 +204,11 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
   }
   if (previewPeople) {
     if (!includePeople) return { people: [] };
-    const people = new Map(importedPeople(tasks.map(task => ({ ...task, comments: [] })), { includeWorklogs: includeDates })
+    const previewReactions = ['jira', 'openproject'].includes(sourceKey) && !anonymizePeople &&
+      (!importFields?.length || importFields.includes('comments'));
+    const people = new Map(importedPeople(tasks.map(task => ({
+      ...task, comments: previewReactions ? (task.comments || []).map(comment => ({ reactions: comment?.reactions })) : [],
+    })), { includeWorklogs: includeDates })
       .map(person => [person.key, person]));
     for (const roles of componentPeople.values()) {
       for (const [, person] of roles) {
@@ -198,7 +219,8 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
     return { people: [...people.values()] };
   }
   const transfer = includeScrum && (jira ? planning?.transfer : parsed.scrumTransfer);
-  const categories = jira && includeScrum && includeLists ? jiraScrumListCategories(document.issues) : new Map();
+  const categories = jira && includeScrum && includeLists
+    ? jiraScrumListCategories(document.issues, jiraTextIsMarkdown(document), document.wekanListCategories) : new Map();
   const references = new Map();
   for (const [index, task] of tasks.entries()) {
     const key = String(task.ref ?? task.externalId ?? '');
@@ -214,6 +236,23 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
       });
     }
   }
+  if (sourceKey === 'openproject' && includeLists && Array.isArray(document.wekanLists)) {
+    const exportedListNames = new Set(document.wekanLists);
+    for (const column of parsed.columns) {
+      if (!exportedListNames.has(column.title)) continue;
+      lists.set(column.title, { ...column, _id: `list-${lists.size + 1}` });
+    }
+  }
+  if (jira && includeLists && jiraTextIsMarkdown(document) && Array.isArray(document.wekanLists)) {
+    const colors = importedContainerColors(document.wekanListColors, ALLOWED_COLORS, true);
+    const limits = importedListLimits(document.wekanListLimits);
+    const flow = importedListFlow(document.wekanListFlow);
+    for (const title of document.wekanLists) {
+      if (typeof title !== 'string' || !title.trim() || lists.has(title)) continue;
+      const category = categories.get(title);
+      lists.set(title, { _id: `list-${lists.size + 1}`, title, ...colors.get(title), ...limits.get(title), ...flow.get(title), ...(category ? { scrum: { category } } : {}) });
+    }
+  }
   const swimlanes = new Map();
   if (sourceKey === 'kanboard' && includeLists && document.swimlanes?.length) {
     for (const { name } of parsed.swimlanes) {
@@ -221,12 +260,32 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
       swimlanes.set(name, { _id: `lane-${swimlanes.size + 1}`, title: name });
     }
   }
+  if (sourceKey === 'openproject' && includeLists && Array.isArray(document.wekanSwimlanes)) {
+    const exportedLaneNames = new Set(document.wekanSwimlanes);
+    for (const { name, color } of parsed.swimlanes) {
+      if (!exportedLaneNames.has(name)) continue;
+      swimlanes.set(name, { _id: `lane-${swimlanes.size + 1}`, title: name, ...(color ? { color } : {}) });
+    }
+  }
+  if (jira && includeLists && jiraTextIsMarkdown(document) && Array.isArray(document.wekanSwimlanes)) {
+    const colors = importedContainerColors(document.wekanSwimlaneColors, ALLOWED_COLORS);
+    for (const title of document.wekanSwimlanes) {
+      if (typeof title !== 'string' || !title.trim() || swimlanes.has(title)) continue;
+      swimlanes.set(title, { _id: `lane-${swimlanes.size + 1}`, title, ...colors.get(title) });
+    }
+  }
   const labels = new Map();
+  const jiraLabelColors = jira && includeLabels ? jiraPortableLabelColors(document) : new Map();
   const components = jiraProjectComponents(jira ? document.jiraProjectComponents : []);
   const fieldSources = parsed?.openProjectChoiceCatalogs
     ? [...tasks, { custom_fields: {}, openProjectChoiceCatalogs: parsed.openProjectChoiceCatalogs }]
     : tasks;
-  const { fields, unsupported: fieldLosses } = planImportedCustomFields(fieldSources);
+  const { fields, unsupported: fieldLosses } = jira && includeCustomFields
+    ? planJiraCustomFields(fieldSources, document) : planImportedCustomFields(fieldSources, parsed?.portableDropdownCatalogs, {
+      allowLinkedCatalogs: sourceKey === 'openproject',
+      fieldDefinitions: includeCustomFields && Array.isArray(parsed?.portableFieldDefinitions)
+        ? parsed.portableFieldDefinitions.filter(field => SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(field?.type)) : undefined,
+    });
   const warnings = jira ? jiraPageWarnings(document) : parsed.warnings || [];
   const links = planImportedLinks(tasks.map(task => ({
     ref: task.ref,
@@ -254,6 +313,7 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
   const members = memberId ? membersMappingFor({ membersMode: 'me' }, () => memberId) : {};
   const mapping = new Map((includePeople ? peopleMapping || [] : []).map(row => [row.source, row.userId]));
   const resolve = source => memberId || mapping.get(String(source).trim());
+  const checklistMembers = memberId ? members : Object.fromEntries(mapping);
   for (const [index, task] of tasks.entries()) {
     const assignees = [task.owner_id || task.owner_username || task.owner_name, ...(task.assignees || [])].filter(Boolean);
     const watchers = task.watchers || [];
@@ -277,7 +337,7 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
     }
     const cardId = cardIdAt(index);
     const labelIds = [];
-    for (const tag of Array.isArray(task.tags) ? task.tags : []) {
+    for (const tag of includeLabels && Array.isArray(task.tags) ? task.tags : []) {
       const value = typeof tag === 'string' ? tag : tag?.name;
       const name = typeof value === 'string' ? value.trim() : '';
       if (!name) continue;
@@ -290,11 +350,13 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
           })),
         } : {}),
         color: typeof tag === 'object' && typeof tag.color === 'string' && /^[0-9a-f]{6}$/i.test(tag.color)
-          ? `#${tag.color}` : tag?.color });
+          ? `#${tag.color}` : tag?.color ?? jiraLabelColors.get(name) });
       labelIds.push(labels.get(name)._id);
     }
     const openProjectAssignee = sourceKey === 'openproject' && task.owner_username
       ? resolve(task.owner_username) : undefined;
+    const statusCompletion = ['jira', 'openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(sourceKey);
+    const dueComplete = statusCompletion ? (includeDates ? task.due_complete : undefined) : task.due_complete === true;
     cards.push({
       _id: cardId, title: task.title, description: task.description, labelIds,
       customFields: [...importedCustomFieldValues(task, fields).map(field => ({ _id: fieldIds.get(field.name), value: field.value })),
@@ -304,26 +366,36 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
       cardDependencies: (dependencies.get(index) || []).map(dep => ({ cardId: cardIdAt(dep.target), type: dep.type })),
       receivedAt: importedDate(task.date_received), createdAt: importedDate(task.date_creation), startAt: importedDate(task.date_started), dueAt: importedDate(task.date_due),
       modifiedAt: importedDate(task.date_modified), reminderAt: importedDate(task.date_reminder),
-      endAt: importedDate(task.date_end), dueComplete: task.due_complete === true, archived: task.archived === true,
+      endAt: importedDate(task.date_end),
+      ...(typeof dueComplete === 'boolean' ? { dueComplete } : {}),
+      archived: task.archived === true,
       spentTime: task.spentTime ?? (Number(task.spent_hours) > 0 && Number.isFinite(Number(task.spent_hours))
         ? Number(task.spent_hours) : undefined),
       flow: importedBlockedFlow(task.blocked, task.blocked_reason),
+      ...(['jira', 'openproject'].includes(sourceKey) && task.cardKind ? { cardKind: task.cardKind } : {}),
+      ...(['jira', 'openproject'].includes(sourceKey) && task.splitDone === true ? { splitDone: true } : {}),
       color: task.color, recurrenceInterval: task.recurrence, worklogs: task.worklogs, requestedBy: task.requested_by,
       assignedBy: task.assigned_by, isOvertime: task.isOvertime,
       members: [...new Set(assignees.map(resolve).filter(Boolean))],
       ...(openProjectAssignee ? { assignees: [openProjectAssignee] } : {}),
       watchers: [...new Set(watchers.map(resolve).filter(Boolean))],
       scrum: task.scrum,
+      ...(jira && task.jiraRemoteLinks?.length ? { jiraRemoteLinks: task.jiraRemoteLinks } : {}),
       ...(jira && task.jiraHistory?.length ? {
         jiraIssueHistory: includePeople ? task.jiraHistory : task.jiraHistory.map(({ author, ...event }) => event),
       } : {}),
     });
     for (const attachment of task.attachments || []) attachments.push({ ...attachment, cardId });
     for (const comment of task.comments || []) {
-      const note = importedComment(includePeople ? comment : { ...comment, author: undefined, authorName: undefined }, members);
-      if (note) comments.push({ ...note, cardId });
+      const note = importedComment({ ...comment, reactions: undefined,
+        ...(!includePeople ? { author: undefined, authorName: undefined } : {}),
+      }, members);
+      if (!note) continue;
+      const reactions = includePeople && !anonymizePeople && ['jira', 'openproject'].includes(sourceKey)
+        ? importedReactions(comment?.reactions, checklistMembers).reactions : [];
+      comments.push({ ...note, ...(reactions.length ? { reactions } : {}), cardId });
     }
-    for (const checklist of importedChecklists(task.checklists)) {
+    for (const checklist of importedChecklists(task.checklists, checklistMembers)) {
       const checklistId = `checklist-${checklists.length + 1}`;
       checklists.push({ _id: checklistId, cardId, title: checklist.title, sort: checklist.sort });
       checklistItems.push(...checklist.items.map(item => ({ ...item, cardId, checklistId })));

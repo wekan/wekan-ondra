@@ -100,11 +100,28 @@ test('Jira Cloud imports additional list paragraphs and code inside one list ite
       ] },
     ] }],
   } } }] };
+  source.names = { customfield_42: 'Review notes', customfield_43: 'Deployment location',
+    customfield_44: 'Risk', customfield_45: 'Risk', customfield_46: 'Review trail' };
+  source.issues[0].fields.customfield_44 = 3;
+  source.issues[0].fields.customfield_45 = 'High';
+  source.issues[0].fields.customfield_43 = { value: 'Europe', child: { value: 'Finland' } };
+  source.issues[0].fields.customfield_42 = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+    content: [{ type: 'text', text: 'Approved', marks: [{ type: 'strong' }] }],
+  }] };
+  source.issues[0].fields.customfield_46 = [source.issues[0].fields.customfield_42, 'Follow-up'];
   const boardId = await page.evaluate(document => Meteor.callAsync('importBoard', document, { membersMode: 'me' }, 'jira'), source);
   expect(boardId).toBeTruthy();
   try {
     const board = db.findOne('boards', { _id: boardId });
     const card = db.findOne('cards', { boardId });
+    const reviewNotes = db.findOne('customFields', { boardIds: boardId, name: 'Review notes' });
+    expect(card.customFields).toContainEqual({ _id: reviewNotes._id, value: '**Approved**' });
+    const location = db.findOne('customFields', { boardIds: boardId, name: 'Deployment location' });
+    expect(card.customFields).toContainEqual({ _id: location._id, value: 'Europe, Finland' });
+    for (const [name, value] of [['customfield_44', 3], ['customfield_45', 'High'], ['Review trail', '**Approved**, Follow-up']]) {
+      const field = db.findOne('customFields', { boardIds: boardId, name });
+      expect(card.customFields).toContainEqual({ _id: field._id, value });
+    }
     expect(card.description).toContain('js jira-code-id:build-code:no-eol');
     expect(card.description).toContain('js jira-code-no-eol');
     expect(card.description).toContain('<div data-jira-panel="warning">');
@@ -278,18 +295,37 @@ test('a Jira Server export: wiki markup becomes formatted text and every person 
   }
 });
 
-test('a Jira Server issue brings its affected versions, votes, web links and worklog, and the Jira export round-trips its Markdown', async ({ loggedInPage: page, request, user }) => {
+const westernTimeZoneTest = test.extend({ timezoneId: 'America/Los_Angeles' });
+
+westernTimeZoneTest('a Jira Server issue brings its affected versions, votes, web links and worklog, and the Jira export round-trips its Markdown', async ({ loggedInPage: page, request, user }) => {
   const name = `Jira Server more ${db.uniqueSuffix()}`;
   const overview = 'Operations owns the gateway rollout.';
-  const source = { board: { name, description: overview }, issues: [{
+  const sharedPrefix = 'Risk review '.repeat(10);
+  const longNameValues = { customfield_52: 'Approved', customfield_53: 'Deferred' };
+  const review = { 'Acceptance notes': '**Ready**\n\nSecond line' };
+  const source = { board: { name, description: overview },
+    schema: {
+      customfield_54: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' },
+      customfield_55: { type: 'date', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:datepicker' },
+      customfield_56: { type: 'option', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:select' },
+      customfield_58: { type: 'datetime', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:datetime' },
+      customfield_57: { type: 'array', items: 'option', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:multiselect' },
+    },
+    names: { customfield_51: 'Jira original estimate (hours)',
+      customfield_52: `${sharedPrefix}for rollout`, customfield_53: `${sharedPrefix}for follow-up`, customfield_54: 'Acceptance notes', customfield_55: 'Review day', customfield_56: 'Channel', customfield_57: 'Targets', customfield_58: 'Review time' }, issues: [{
     key: 'OPS-9',
-    remotelinks: [{ object: { url: 'https://ci.invalid/build/9', title: 'Build 9' } }],
+    remotelinks: [{ object: { url: 'https://ci.invalid/build/9', title: 'Build 9', summary: 'Build receipt' }, relationship: 'builds' }],
     fields: {
       summary: 'Patch the gateway', status: { name: 'Open' },
+      customfield_51: 'Reviewed', timetracking: { originalEstimateSeconds: 7200 },
+      ...longNameValues, customfield_54: '*Ready*\n\nSecond line',
+      customfield_55: '2028-02-29', customfield_56: { value: 'Beta' },
+      customfield_57: [{ value: 'Desktop, beta' }, { value: 'Mobile' }], customfield_58: '2028-03-01T01:15:00.000+0200',
       description: 'h3. Why',
       environment: '*Staging*',
       assignee: person('source-owner'),
       reporter: person('source-reporter'),
+      creator: { displayName: 'Gateway Creator', accountId: 'creator-id', emailAddress: 'private@jira.invalid' },
       versions: [{ name: '2.0' }],
       votes: { votes: 3, hasVoted: false, voters: [person('voter')] },
       worklog: { startAt: 0, maxResults: 20, total: 2, worklogs: [
@@ -298,6 +334,27 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
       ] },
     },
   }] };
+  const typedFields = (boardId, card) => {
+    const values = {};
+    for (const [name, type] of [['Review day', 'date'], ['Review time', 'date'], ['Channel', 'dropdown'], ['Targets', 'dropdownMultiSelect']]) {
+      const field = db.findOne('customFields', { boardIds: boardId, name });
+      expect(field.type).toBe(type);
+      const value = card.customFields.find(entry => entry._id === field._id).value;
+      if (name === 'Review time') {
+        expect(field.settings.jiraDateTime).toBe(true);
+        values[name] = new Date(value).toISOString();
+      } else if (type === 'date') {
+        expect(field.settings.jiraDateOnly).toBe(true);
+        values[name] = new Date(value).toISOString().slice(0, 10);
+      }
+      else {
+        const options = new Map(field.settings.dropdownItems.map(item => [item._id, item.name]));
+        values[name] = Array.isArray(value) ? value.map(id => options.get(id)) : options.get(value);
+      }
+    }
+    return values;
+  };
+  const expectedTypes = { 'Review day': '2028-02-29', 'Review time': '2028-02-29T23:15:00.000Z', Channel: 'Beta', Targets: ['Desktop, beta', 'Mobile'] };
   const boards = [];
   const placeholders = [];
   try {
@@ -311,6 +368,15 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     const card = db.find('cards', { boardId }).find(c => c.title.includes('OPS-9'));
     expect(card.description).toBe('### Why\n\n**Links**\n\n- [Build 9](https://ci.invalid/build/9)');
     expect(card.spentTime).toBe(2);
+    expect(card.jiraRemoteLinks).toEqual([{ url: 'https://ci.invalid/build/9', title: 'Build 9',
+      summary: 'Build receipt', relationship: 'builds' }]);
+    const creator = db.findOne('customFields', { boardIds: boardId, name: 'Jira creator' });
+    expect(card.customFields).toContainEqual({ _id: creator._id, value: 'Gateway Creator' });
+    expect(typedFields(boardId, card)).toEqual(expectedTypes);
+    for (const [name, value] of [['customfield_51', 'Reviewed'], ['Jira original estimate (hours)', 2], ...Object.entries(longNameValues), ...Object.entries(review)]) {
+      const field = db.findOne('customFields', { boardIds: boardId, name });
+      expect(card.customFields).toContainEqual({ _id: field._id, value });
+    }
     const board = db.findOne('boards', { _id: boardId });
     expect(board.description).toBe(overview);
     const labels = board.labels.filter(l => card.labelIds.includes(l._id)).map(l => l.name);
@@ -344,16 +410,41 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     await expect(cp.root.locator('h3').filter({ hasText: 'Why' })).toBeVisible();
     await expect(cp.root.locator('a[href="https://ci.invalid/build/9"]')).toHaveText('Build 9');
 
+    const dateField = cp.root.locator('.card-details-item-customfield').filter({ hasText: 'Review day' });
+    await expect(dateField.locator('time')).toHaveAttribute('datetime', '2028-02-29');
+    await dateField.locator('.js-edit-date').click();
+    const dateEditor = page.locator('.custom-field-date-editor');
+    await expect(dateEditor.locator('[name="date"]')).toHaveValue('2028-02-29');
+    await expect(dateEditor.locator('[name="time"]')).toHaveCount(0);
+    await dateEditor.locator('button[type="submit"]').click();
+    await expect(dateEditor).toHaveCount(0);
+    await expect(dateField.locator('time')).toHaveAttribute('datetime', '2028-02-29');
+
     // Round trip: WeKan's Jira export is Markdown and says so; reading it
     // back keeps a heading a heading (negative: not a numbered list).
-    db.updateOne('cards', { _id: card._id }, { $set: { description: '# Heading\n- item' } });
+    const estimateId = db.uid('jira-estimate');
+    db.insertOne('customFields', { _id: estimateId, boardIds: [boardId], name: 'Story points', type: 'number',
+      settings: { jiraEstimateFieldId: 'customfield_90001', jiraEstimateUnit: 'points' } });
+    db.updateOne('cards', { _id: card._id }, {
+      $set: { description: '# Heading\n- item' },
+      $push: { customFields: { _id: estimateId, value: 5 } },
+    });
     const response = await request.get(`/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`);
     expect(response.status(), response.ok() ? undefined : await response.text()).toBe(200);
     const exported = await response.json();
     expect(exported.wekanTextFormat).toBe('markdown');
     expect(exported.board.description).toBe(overview);
+    expect(exported.wekanScrumMapping.estimateFieldId).toBe('customfield_90001');
+    expect(exported.issues[0].fields.customfield_90001).toBe(5);
+    expect(exported.names.customfield_90001).toBeUndefined();
+    for (const [key, value] of Object.entries(longNameValues)) {
+      expect(exported.names[key]).toBe(key);
+      expect(exported.issues[0].fields[key]).toBe(value);
+    }
     expect(exported.issues[0].fields.environment).toBe('**Staging**');
-    for (const [name, value] of Object.entries(references)) {
+    expect(exported.issues[0].remotelinks).toEqual(source.issues[0].remotelinks);
+    expect(exported.issues[0].fields.creator).toEqual({ displayName: 'Gateway Creator' });
+    for (const [name, value] of Object.entries({ ...references, ...review })) {
       const key = Object.keys(exported.names).find(key => exported.names[key] === name);
       expect(exported.issues[0].fields[key]).toBe(value);
     }
@@ -362,6 +453,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     const selectedExport = await withoutPeople.json();
     expect(Object.values(selectedExport.names || {})).not.toContain('Jira assignee');
     expect(selectedExport.board.description).toBeUndefined();
+    expect(selectedExport.issues[0].fields.creator).toBeUndefined();
     expect(exported.issues[0].fields.votes).toEqual({ votes: 3, voters: [{ name: expect.stringMatching(/^voter/i) }] });
     db.updateOne('cards', { _id: card._id }, { $set: { 'vote.public': false } });
     const privateExport = await request.get(`/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`);
@@ -372,10 +464,11 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
     expect(db.findOne('boards', { _id: copy }).description).toBe(overview);
     const back = db.find('cards', { boardId: copy }).find(c => c.title.includes('Patch the gateway'));
     placeholders.push(...(back.vote?.positive || []));
-    expect(back.description).toBe('# Heading\n- item');
+    expect(back.description).toBe('# Heading\n- item\n\n**Links**\n\n- [Build 9](https://ci.invalid/build/9)');
+    expect(typedFields(copy, back)).toEqual(expectedTypes);
     const copiedEnvironment = db.findOne('customFields', { boardIds: copy, name: 'Jira environment' });
     expect(back.customFields).toContainEqual({ _id: copiedEnvironment._id, value: '**Staging**' });
-    for (const [name, value] of Object.entries(references)) {
+    for (const [name, value] of Object.entries({ ...references, ...longNameValues, ...review })) {
       const field = db.findOne('customFields', { boardIds: copy, name });
       expect(back.customFields).toContainEqual({ _id: field._id, value });
     }
@@ -389,7 +482,7 @@ test('a Jira Server issue brings its affected versions, votes, web links and wor
   }
 });
 
-test('Jira Cloud and Data Center underline renders on imported cards', async ({ loggedInPage: page }) => {
+test('Jira Cloud and Data Center formatting renders on imported cards', async ({ loggedInPage: page }) => {
   const source = { issues: [
     { key: 'DC-1', self: 'https://jira.example.test/company/jira/rest/api/2/issue/DC-1', fields: { summary: 'Data Center underline', description: 'Read +the incident+. See ??Project handbook??.\\\\Continue here.\n\n{noformat:title=Run log|borderStyle=dashed|bgColor=#FFFFCE}\n  *literal log*\n{noformat}\n\nJump to [the checkpoint|#build] or [the release notes|DC-2#résumé].\n\n{anchor:build}Checkpoint.\n\n{quote}\nRun log for {{literal {quote} marker}}:\n\n{noformat:title=Example}\n{quote}\n{noformat}\n{quote}\n\n{quote}\nBefore the quote.\nbq. Inner text.\nAfter the quote.\n{quote}' } },
     { key: 'CLOUD-1', fields: { summary: 'Cloud underline', description: { type: 'doc', version: 1,
@@ -398,6 +491,10 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
         { type: 'text', text: 'the rep', marks: [{ type: 'underline' }] },
         { type: 'text', text: 'ort', marks: [{ type: 'underline' }] },
         { type: 'text', text: '.' },
+      ] }, { type: 'paragraph', content: [
+        { type: 'text', text: 'Read ' },
+        { type: 'text', text: 'run', marks: [{ type: 'strong' }] },
+        { type: 'text', text: 'book', marks: [{ type: 'strong' }, { type: 'em' }] },
       ] }, { type: 'paragraph', content: [
         { type: 'text', text: '1. Literal number' },
         { type: 'hardBreak' },
@@ -450,6 +547,10 @@ test('Jira Cloud and Data Center underline renders on imported cards', async ({ 
       await cp.waitForOpen();
       await expect(cp.root.locator('u', { hasText: text })).toBeVisible();
       if (!citation) {
+        expect(card.description).toContain('Read <strong>run</strong><strong><em>book</em></strong>');
+        const runbook = cp.root.locator('p', { hasText: 'Read runbook' });
+        await expect(runbook.locator(':scope > strong')).toHaveText(['run', 'book']);
+        await expect(runbook.locator('strong em')).toHaveText('book');
         const paragraph = cp.root.locator('p', { hasText: '1. Literal number' });
         await expect(paragraph.locator('br')).toHaveCount(2);
         await expect(paragraph).toContainText('Continued on a new line.');

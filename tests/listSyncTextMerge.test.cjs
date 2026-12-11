@@ -113,3 +113,74 @@ test('Jira start date baselines cannot be reused for a different date field', ()
   assert.equal(aligned.conflicts.length, 0);
   assert.equal(aligned.baselines.get('c').startDateMapping, 'customfield_106');
 });
+
+test('OpenProject custom fields keep local edits and accept source-only changes', () => {
+  const { openProjectCustomFieldMerge: merge } = require('../models/lib/listSyncTextMerge');
+  const baseline = (value, type) => merge(undefined, value, undefined, type).snapshot;
+  assert.match(baseline(false, 'checkbox'), /^[0-9a-f]{64}$/);
+  assert.equal(merge(true, false, baseline(false, 'checkbox'), 'checkbox'), undefined);
+  assert.equal(merge(2, 3, baseline(1, 'number'), 'number'), undefined);
+  assert.deepEqual(merge(1, null, baseline(1, 'number'), 'number'),
+    { snapshot: baseline(null, 'number'), changed: true });
+  assert.deepEqual(merge(3, 3, baseline(1, 'number'), 'number'),
+    { snapshot: baseline(3, 'number'), changed: false });
+  const choices = baseline(['a', 'b'], 'dropdownMultiSelect');
+  assert.deepEqual(merge(['b', 'a'], ['a', 'b'], choices, 'dropdownMultiSelect'),
+    { snapshot: choices, changed: false });
+  const empty = baseline([], 'dropdownMultiSelect');
+  assert.deepEqual(merge(undefined, [], empty, 'dropdownMultiSelect'), { snapshot: empty, changed: true });
+});
+
+test('OpenProject remapped fields establish a new baseline only when they agree or the field is empty', () => {
+  const { openProjectCustomFieldMerge: merge } = require('../models/lib/listSyncTextMerge');
+  assert.equal(merge(2, 3, undefined, 'number', true), undefined);
+  assert.equal(merge(3, 3, undefined, 'number', true).changed, false);
+  assert.equal(merge(undefined, 3, undefined, 'number', true).changed, true);
+});
+
+test('OpenProject custom conflict review fingerprints values and hides server-only mapping metadata', () => {
+  const { describeSyncConflict } = require('../server/lib/listSyncConflict');
+  const field = { _id: 'review', name: 'External review', type: 'text' };
+  const existing = { ...card, customFields: [{ _id: 'review', value: 'local' }] };
+  const conflict = { cardId: card._id, externalId: '1', field: 'openProjectCustom:review', customField: {
+    field, definition: { ...field, settings: { internal: 'mapping detail' } }, mapping: 'source identity',
+    incoming: 'source fingerprint', localText: 'local', incomingText: 'source',
+  } };
+  const list = { _id: 'list', boardId: 'board', syncRevision: 1 };
+  const preview = describeSyncConflict(conflict, existing, null, list, 'openproject');
+  assert.deepEqual(Object.keys(preview), ['cardId', 'externalId', 'field', 'fieldName', 'local', 'incoming', 'fingerprint']);
+  assert.equal(preview.fieldName, field.name);
+  assert.match(preview.fingerprint, /^[a-f0-9]{64}$/);
+  const updated = { ...existing, customFields: [{ _id: 'review', value: 'other' }] };
+  assert.notEqual(describeSyncConflict(conflict, updated, null, list, 'openproject').fingerprint, preview.fingerprint);
+});
+
+test('OpenProject custom conflict fingerprints are bound to the reviewed scope and settings version', () => {
+  const { describeSyncConflict } = require('../server/lib/listSyncConflict');
+  const field = { _id: 'review', name: 'External review', type: 'text' };
+  const conflict = { cardId: card._id, externalId: '1', field: 'openProjectCustom:review',
+    customField: { field, definition: field, localText: 'local', incomingText: 'source' } };
+  const list = { _id: 'list', boardId: 'board', syncRevision: 1 };
+  const describe = scope => describeSyncConflict({ ...conflict, resolutionScope: scope }, card, null, list, 'openproject');
+  const cardReview = describe(['card', card._id, 'version']);
+  assert.equal(cardReview.listId, list._id);
+  assert.equal(cardReview.resolutionScope, undefined);
+  assert.notEqual(cardReview.fingerprint, describe(['card', card._id, 'new-version']).fingerprint);
+  assert.notEqual(cardReview.fingerprint, describe(['swimlane', 'lane', 'version']).fingerprint);
+  assert.notEqual(cardReview.fingerprint, describe(undefined).fingerprint);
+});
+
+test('a standard card field conflict can only be resolved within the reviewed scope', () => {
+  const { describeSyncConflict, planSyncConflictResolution } = require('../server/lib/listSyncConflict');
+  const existing = { ...card, title: 'Local' };
+  const incoming = { ...task, title: 'Source' };
+  const conflict = { cardId: card._id, externalId: '1', field: 'title', resolutionScope: ['swimlane', 'lane', 'version'] };
+  const list = { _id: 'list', boardId: 'board', syncRevision: 1 };
+  const preview = describeSyncConflict(conflict, existing, incoming, list, 'jira');
+  assert.equal(preview.listId, list._id);
+  assert.equal(preview.resolutionScope, undefined);
+  const resolution = { cardId: card._id, field: 'title', fingerprint: preview.fingerprint, choice: 'source' };
+  assert.equal(planSyncConflictResolution([conflict], [existing], [incoming], list, 'jira', resolution).changes.title, 'Source');
+  assert.equal(planSyncConflictResolution([{ ...conflict, resolutionScope: ['swimlane', 'other', 'version'] }],
+    [existing], [incoming], list, 'jira', resolution), null);
+});

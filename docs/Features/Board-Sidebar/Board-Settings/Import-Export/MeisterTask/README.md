@@ -21,6 +21,33 @@ See also the [format coverage](../Format-Coverage.md) and
 
 ## How to use it
 
+### Import or sync through the MeisterTask API
+
+In WeKan, choose **MeisterTask (API)** from the Import menu, enter a
+MeisterTask access token, and select the project. Sections become lists
+in a whole-board import. Open and completed tasks carry their title,
+notes, due date, completion, and logged hours. Select **Description** and
+**Attachments** to keep MeisterTask-hosted download links in card notes.
+
+In a WeKan list, choose **MeisterTask** in **Sync**, enter the token, and
+select the project and fields. Sync matches cards by MeisterTask task ID.
+A task that is absent from a later response stays in the WeKan list. Select
+**Subtasks** to preserve nested task relationships. When part of the task
+hierarchy is unavailable, existing parent links are kept where the source
+relationship is unknown. Select **Comments** and **Labels** to carry discussions and
+task tags. Unavailable source data keeps existing comments and labels. When
+MeisterTask supplies project member names, imports can map assignees and
+comment authors to WeKan users. List Sync displays source comment authors.
+Select **Members** in List Sync to match task assignees to active board
+members with a verified email address. An explicit clear removes only
+assignments previously added by Sync. Enable **Write back** to send title,
+description, and completion edits to MeisterTask when the corresponding
+source values have not changed. Write-back can also set or change due dates.
+A local due date clear stays in WeKan and appears in the Sync report.
+
+See [MeisterTask API authentication](https://developers.meistertask.com/reference/authentication).
+
+
 Each task has its own steps below: importing one board, importing many
 boards at once, exporting one board, exporting all boards at once, and the
 same from a script through the REST API.

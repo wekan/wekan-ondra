@@ -1,5 +1,5 @@
 'use strict';
-const { OPENPROJECT_LABEL_COLLECTIONS } = require('./openProjectVersions');
+const { OPENPROJECT_LABEL_COLLECTIONS, OPENPROJECT_LABEL_PREFIX } = require('./openProjectVersions');
 const { assigneeEmailSnapshots } = require('./notionSyncMembers');
 
 // List sync, "Comments, labels, state and files" (syncSource.issueDetails):
@@ -68,15 +68,38 @@ function selectedIssueLabelNames(task, type, previous = []) {
     return [...new Set(labels)];
   }
   if (type === 'openproject') {
-    if (!OPENPROJECT_LABEL_COLLECTIONS.some(({ field }) => Array.isArray(task[field]))) return undefined;
+    const partial = task.partialOpenProjectLabels;
+    if (!OPENPROJECT_LABEL_COLLECTIONS.some(({ field }) => Array.isArray(task[field]) || partial?.[field]?.length)) return undefined;
     return OPENPROJECT_LABEL_COLLECTIONS.flatMap(({ field, prefix }) =>
-      task[field] || previous.filter(name => name.startsWith(prefix)));
+      task[field] || [...new Set([...(partial?.[field] || []), ...previous.filter(name => name.startsWith(prefix))])]);
   }
   if (type === 'mstodo') return task.microsoftTodoLabels;
   if (type === 'planka') return task.plankaLabels;
   if (type === 'teamworkapi') return task.teamworkLabels;
-  if (type === 'notionapi') return Array.isArray(task.tags) ? task.tags : undefined;
+  if (type === 'redmineapi') return task.redmineTrackerLabels;
+  if (['meistertaskapi', 'businessmapapi'].includes(type)) {
+    return Array.isArray(task.tags) ? task.tags.map(tag => typeof tag === 'string' ? tag : tag.name) : undefined;
+  }
+  if (['notionapi', 'quireapi', 'plannerapi', 'fizzyapi'].includes(type)) return Array.isArray(task.tags) ? task.tags : undefined;
   return jiraIssueLabelNames(task);
+}
+
+function openProjectLabelAliases(names, boardLabelsByName) {
+  const preferred = new Map();
+  for (const name of boardLabelsByName.keys()) {
+    if (name.startsWith(OPENPROJECT_LABEL_PREFIX) && !preferred.has(name.toLowerCase())) {
+      preferred.set(name.toLowerCase(), name);
+    }
+  }
+  const aliases = new Map();
+  for (const name of names) {
+    if (!name.startsWith(OPENPROJECT_LABEL_PREFIX) || boardLabelsByName.has(name)) continue;
+    const key = name.toLowerCase();
+    if (!preferred.has(key)) preferred.set(key, name);
+    const canonical = preferred.get(key);
+    if (name !== canonical) aliases.set(name, canonical);
+  }
+  return aliases;
 }
 
 function boardLabelIdsByName(labels) {
@@ -125,6 +148,10 @@ function planIssueLabels(card, names, labelIdByName, preserveLocalOwnership = fa
 }
 
 const MIRRORED_COMMENT_IDS = {
+  basecamp: /^basecamp:[1-9]\d{0,19}$/,
+  fizzyapi: /^fizzy:[a-z0-9]{1,64}$/i,
+  businessmapapi: /^businessmap:[1-9]\d{0,15}$/,
+  meistertaskapi: /^meistertask:[1-9]\d{0,15}$/,
   teams: /^teams:[A-Za-z0-9_-]{1,128}(?::[A-Za-z0-9_-]{1,128})?$/,
   planka: /^planka:[A-Za-z0-9_-]{1,64}$/,
   taiga: /^taiga:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
@@ -147,6 +174,8 @@ function planIssueComments(task, comments = [], sourceType) {
     const text = commentText(comment);
     if (!text) continue;
     const existing = byId.get(String(comment.externalId));
+    // A member directory outage must not remove the author already shown on a synced comment.
+    if (sourceType === 'meistertaskapi' && existing && comment.authorUnavailable) continue;
     const detailLengths = sourceType === 'openproject' ? openProjectActivityDetailLengths(comment.openProjectActivityDetails) : [];
     const detailsChanged = sourceType === 'openproject' &&
       JSON.stringify(existing?.openProjectActivityDetailLengths || []) !== JSON.stringify(detailLengths);
@@ -279,30 +308,35 @@ function rateLimitWait(status, headers, nowMs = Date.now()) {
   return status === 429 ? 60 * 1000 : null;
 }
 
-function planTaigaAttachments(task, files, sourceKey) {
+function planMirroredAttachments(task, files, sourceKey, provider = 'taiga') {
+  const sourceKeyField = provider + 'SyncSourceKey';
+  const revisionField = provider + 'SyncRevision';
   const attachments = Array.isArray(task?.attachments) ? task.attachments : [];
   const paths = new Set(attachments.map(file => file.path));
-  const owned = files.filter(({ meta }) => meta?.taigaSyncSourceKey === sourceKey ||
-    (!meta?.taigaSyncSourceKey && meta?.source === 'import' && paths.has(meta.syncUrl)));
+  const owned = files.filter(({ meta }) => meta?.[sourceKeyField] === sourceKey ||
+    (provider === 'taiga' && !meta?.[sourceKeyField] && meta?.source === 'import' && paths.has(meta.syncUrl)));
   const transfers = attachments.map(file => {
     const prior = owned.filter(old => old.meta.syncUrl === file.path);
-    const revision = JSON.stringify([file.name, file.sha1 || '', file.modified || '']);
-    return { file, prior, revision, current: prior.find(old => old.meta.taigaSyncRevision === revision) };
+    const revision = provider === 'openProject' || provider === 'basecamp' ? file.revision : JSON.stringify([file.name, file.sha1 || '', file.modified || '']);
+    return { file, prior, revision, current: prior.find(old => old.meta[revisionField] === revision) };
   });
   const retained = new Set(transfers.map(({ current }) => current?._id));
-  const changed = Array.isArray(task?.attachments) &&
-    (transfers.some(transfer => !transfer.current) || owned.some(old => !retained.has(old._id)));
-  return { owned, transfers, changed };
+  const removeStale = Array.isArray(task?.attachments) &&
+    (provider !== 'basecamp' || task.basecampAttachmentsComplete === true);
+  const changed = transfers.some(transfer => !transfer.current) ||
+    (removeStale && owned.some(old => !retained.has(old._id)));
+  return { owned, transfers, changed, removeStale, sourceKeyField, revisionField };
 }
 
 module.exports = {
-  planTaigaAttachments,
+  planMirroredAttachments,
   ISSUE_DETAIL_SOURCES,
   MAX_DOWNLOADS_PER_RUN,
   issueLabelNames,
   jiraIssueLabelNames,
   selectedIssueLabelNames,
   boardLabelIdsByName,
+  openProjectLabelAliases,
   labelColor,
   issueStateOf,
   commentText,

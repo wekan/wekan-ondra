@@ -8,6 +8,8 @@ const http = require('node:http');
 const { listenReachable } = require('../helpers/reachable-server.cjs');
 const { test, expect } = require('../fixtures');
 const db = require('../helpers/db');
+const BoardPage = require('../pages/BoardPage');
+const CardPage = require('../pages/CardPage');
 const { navigateInApp, loginWithToken, openBoard } = require('../helpers/auth');
 const { waitForImportedBoard } = require('../helpers/import');
 
@@ -16,6 +18,7 @@ const FIELDS = {
   mstodo: ['token'],
   kanbanflow: ['token'],
   basecamp: ['account', 'token'],
+  fizzyapi: ['url', 'token'],
   googletasks: ['token'],
   googlekeep: ['token'],
   todoistapi: ['token'],
@@ -67,10 +70,12 @@ const FETCHED = {
     { gid: '22', name: 'Open valve', parent: { gid: '21' } },
     { gid: '23', name: 'Inspect seal', parent: { gid: '22' } },
   ] },
-  redmineapi: { project: { id: 4, name: 'Pumps' }, issues: [
-    { id: 12, subject: 'Inspect pump', status: { name: 'Open' } },
-    { id: 13, subject: 'Replace valve', status: { name: 'Resolved' }, parent: { id: 12 } },
-  ] },
+  redmineapi: { project: { id: 4, name: 'Pumps' },
+    issueStatuses: [{ id: 1, is_closed: false }, { id: 2, is_closed: true }],
+    issues: [
+      { id: 12, subject: 'Inspect pump', status: { id: 1, name: 'Open' } },
+      { id: 13, subject: 'Replace valve', status: { id: 2, name: 'Resolved' }, parent: { id: 12 } },
+    ] },
   todoistapi: { project: { id: 'P1', name: 'Errands' },
     projectComments: [{ id: 'N1', content: 'Project kickoff', posted_at: '2026-11-30T10:00:00Z' }],
     sections: [{ id: 'S1', name: 'Shopping' }], tasks: [
@@ -425,6 +430,7 @@ test('Redmine imports a selected project and syncs the same source into a list',
     const documents = {
       '/projects.json': { offset: 0, total_count: 1, projects: [project] },
       '/projects/4.json': { project },
+      '/issue_statuses.json': { issue_statuses: [{ id: 1, is_closed: false }, { id: 2, is_closed: true }] },
       '/issues/12.json': { issue: { id: 12, project, journals: [
         { id: 29, notes: note, private_notes: privateNote, created_on: '2026-10-01T12:00:00Z',
           details: [{ property: 'attr', name: 'subject', old_value: 'Inspect pump', new_value: 'Check pump' }] },
@@ -432,9 +438,9 @@ test('Redmine imports a selected project and syncs the same source into a list',
       ] } },
       '/issues/13.json': { issue: { id: 13, project, journals: [] } },
       '/issues.json': { offset: 0, total_count: 2, issues: [
-        { id: 12, project: { id: 4 }, subject, start_date: start, due_date: due, ...relationFields,
+        { id: 12, project: { id: 4 }, subject, status: { id: 1, name: 'Active' }, start_date: start, due_date: due, ...relationFields,
           attachments: [{ filename: 'outside.txt', content_url: 'https://other.example/outside.txt' }] },
-        { id: 13, project: { id: 4 }, subject: 'Open valve', parent, ...relationFields },
+        { id: 13, project: { id: 4 }, subject: 'Open valve', status: { id: 2, name: 'Resolved' }, parent, ...relationFields },
       ] },
     };
     res.writeHead(documents[pathname] ? 200 : 404, { 'Content-Type': 'application/json' });
@@ -448,7 +454,7 @@ test('Redmine imports a selected project and syncs the same source into a list',
   let importedBoardId;
   try {
     expect(await call('apiImportList', 'redmineapi', { url, token })).toEqual([{ id: '4', name: project.name }]);
-    const imported = await call('apiImportProjects', 'redmineapi', { url, token }, ['4'], ['description', 'dependencies', 'comments', 'attachments'], 'me');
+    const imported = await call('apiImportProjects', 'redmineapi', { url, token }, ['4'], ['description', 'dependencies', 'comments', 'attachments', 'dates'], 'me');
     expect(imported).toEqual([{ id: '4', ok: true, boardId: expect.any(String) }]);
     importedBoardId = imported[0].boardId;
     expect(db.findOne('boards', { _id: importedBoardId })?.title).toBe(project.name);
@@ -456,6 +462,9 @@ test('Redmine imports a selected project and syncs the same source into a list',
     const valve = db.findOne('cards', { boardId: importedBoardId, title: 'Open valve' });
     expect(pump.cardDependencies.map(({ cardId, type }) => [cardId, type])).toEqual([[valve._id, 'blocks']]);
     expect(valve.cardDependencies || []).toEqual([]);
+    expect(pump.dueComplete).toBe(false);
+    expect(valve.dueComplete).toBe(true);
+    expect(valve.dueAt).toBeFalsy();
     expect(db.find('card_comments', { boardId: importedBoardId }).map(comment => comment.text)).toEqual(['Pump inspected\n\nRedmine journal\n\n    "attr" "subject": "Inspect pump" → "Check pump"']);
     const report = await call('importReportForBoard', importedBoardId);
     expect(JSON.stringify(report)).toContain('not on the configured Redmine origin');
@@ -629,6 +638,10 @@ for (const [service, title] of [
   await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title }))
     .toMatchObject({ listId: target.listId, swimlaneId: target.swimlaneId });
   const imported = db.findOne('cards', { boardId: board.boardId, title });
+  if (service === 'redmineapi') {
+    expect(imported.dueComplete).toBe(true);
+    expect(imported.dueAt).toBeFalsy();
+  }
   if (service === 'notionapi') {
     expect(imported.description).toBe('Second body');
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('wekan.notionImportProgress'))).toBeNull();
@@ -676,6 +689,9 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
   const closedStatus = { href: '/api/v3/statuses/6' };
   const commentPath = '/api/v3/work_packages/21/activities?notify=false';
   const note = '**Ready** for review';
+  const worklog = { spentOn: '2026-12-07', hours: 'PT1.25H', _links: {
+    entity: { href: '/api/v3/work_packages/21' }, activity: { href: '/api/v3/time_entries/activities/7' },
+  } };
   const watcherPath = '/api/v3/work_packages/21/watchers';
   const availableWatchersPath = '/api/v3/work_packages/21/available_watchers';
   const allowedPrincipals = '/api/v3/principals?filters=%5B%5D&pageSize=-1';
@@ -755,6 +771,18 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       calls.push({ path: request.url, method: request.method, body: JSON.parse(body) });
+      if (request.url === '/api/v3/time_entries/form') {
+        response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+          _type: 'Form', _embedded: { validationErrors: {}, payload: JSON.parse(body) },
+        }));
+        return;
+      }
+      if (request.url === '/api/v3/time_entries') {
+        response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+          _type: 'TimeEntry', id: 31, ...JSON.parse(body),
+        }));
+        return;
+      }
       if (request.url === commentPath) {
         response.writeHead(201, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
           id: 33, comment: JSON.parse(body).comment, _links: { workPackage: { href: '/api/v3/work_packages/21' } },
@@ -774,7 +802,13 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
       }
       if (request.url.endsWith('/form') && JSON.parse(body)._links?.targetVersions?.length > 1) {
         response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
-          _type: 'Form', _embedded: { validationErrors: {}, payload: { ...sourceTimes, customField46: JSON.parse(body).customField46, customField48: JSON.parse(body).customField48, _links: { targetVersions: versions, status: closedStatus, customField47: JSON.parse(body)._links.customField47, customField49: JSON.parse(body)._links.customField49, customField50: JSON.parse(body)._links.customField50, author: JSON.parse(body)._links.author } } },
+          _type: 'Form', _embedded: { validationErrors: {}, payload: { ...sourceTimes, storyPoints: JSON.parse(body).storyPoints, customField46: JSON.parse(body).customField46, customField48: JSON.parse(body).customField48, _links: { targetVersions: versions, status: closedStatus, customField45: JSON.parse(body)._links.customField45, customField47: JSON.parse(body)._links.customField47, customField49: JSON.parse(body)._links.customField49, customField50: JSON.parse(body)._links.customField50, author: JSON.parse(body)._links.author } } },
+        }));
+        return;
+      }
+      if (request.url.endsWith('/form') && JSON.parse(body).createdAt) {
+        response.writeHead(200, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify({
+          _type: 'Form', _embedded: { payload: JSON.parse(body), validationErrors: {} },
         }));
         return;
       }
@@ -785,6 +819,9 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
             budget: { writable: true, _links: { allowedValues: { href: '/api/v3/projects/7/budgets' } } },
             assignee: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/available_assignees' } } },
             responsible: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/7/available_assignees' } } },
+            customField51: { name: 'External review choice', type: 'Version', writable: true, location: '_links' },
+            customField52: { name: 'External review score', type: 'String', writable: true },
+            customField53: { name: 'Reviewer', type: '[]User', writable: true, location: '_links' },
             customField47: { name: 'External review choice', type: 'CustomOption', writable: true, location: '_links',
               _links: { allowedValues: [{ ...remoteChoice, title: 'Reviewed' }] } },
             customField49: { name: 'External review flags', type: '[]CustomOption', writable: true, required: false },
@@ -805,12 +842,14 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
             type: { writable: true, _links: { allowedValues: [{ title: typeName, href: '/api/v3/types/3' }] } },
             priority: { writable: JSON.parse(body)._links?.type?.href === '/api/v3/types/3', _links: { allowedValues: [{ title: 'High', href: '/api/v3/priorities/4' }] } },
             ...(isMilestone && JSON.parse(body)._links?.type ? { date: { type: 'Date', writable: true } } : {}),
-            estimatedTime: { writable: true }, storyPoints: { writable: true }, ignoreNonWorkingDays: { writable: true }, percentageDone: { writable: scope === 'card' } } },
+            estimatedTime: { writable: true }, storyPoints: { writable: true, required: false }, ignoreNonWorkingDays: { writable: true }, percentageDone: { writable: scope === 'card' } } },
         }));
         return;
       }
-      const result = request.url.endsWith('/relations') ? { _type: 'Relation', id: 101 } : {
-        _type: 'WorkPackage', ...sourceTimes, customField46: JSON.parse(body).customField46, customField48: JSON.parse(body).customField48, id: 20 + calls.filter(call => call.method === 'POST' && call.path === '/api/v3/projects/7/work_packages').length, _links: {
+      const relationBody = request.url.endsWith('/relations') ? JSON.parse(body) : undefined;
+      const result = relationBody ? { _type: 'Relation', id: 101, ...relationBody,
+        _links: { ...relationBody._links, from: { href: request.url.slice(0, -'/relations'.length) } } } : {
+        _type: 'WorkPackage', ...sourceTimes, storyPoints: JSON.parse(body).storyPoints, customField46: JSON.parse(body).customField46, customField48: JSON.parse(body).customField48, id: 20 + calls.filter(call => call.method === 'POST' && call.path === '/api/v3/projects/7/work_packages').length, _links: {
           project: { href: '/api/v3/projects/7' }, author: JSON.parse(body)._links?.author, status: JSON.parse(body)._links?.status, customField47: JSON.parse(body)._links?.customField47,
           budget: JSON.parse(body)._links?.budget, categories: JSON.parse(body)._links?.categories, projectPhase: JSON.parse(body)._links?.projectPhase,
           customField45: JSON.parse(body)._links?.customField45,
@@ -838,7 +877,7 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
       { _id: 'phase-label', name: 'OpenProject phase: Delivery', color: 'yellow' },
     ] } });
     const choice = db.uid('review-choice');
-    db.insertOne('customFields', { _id: choice, boardIds: [board.boardId], name: 'External review choice', type: 'dropdown',
+    db.insertOne('customFields', { _id: choice, boardIds: [board.boardId], name: 'External review choice (customField47)', type: 'dropdown',
       settings: { dropdownItems: [{ _id: '1', name: 'Reviewed', openProjectHref: '/api/v3/custom_options/103' }] } });
     const reviewLink = db.uid('review-link');
     db.insertOne('customFields', { _id: reviewLink, boardIds: [board.boardId], name: 'External review URL', type: 'text',
@@ -848,7 +887,7 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     db.insertOne('customFields', { _id: created, boardIds: [board.boardId], name: 'OpenProject source creation time', type: 'text' });
     db.insertOne('customFields', { _id: updated, boardIds: [board.boardId], name: 'OpenProject last updated', type: 'text' });
     const score = db.uid('review-score');
-    db.insertOne('customFields', { _id: score, boardIds: [board.boardId], name: 'External review score', type: 'number' });
+    db.insertOne('customFields', { _id: score, boardIds: [board.boardId], name: 'External review score (customField46)', type: 'number' });
     const estimated = db.uid('estimate');
     const progress = db.uid('progress');
     const points = db.uid('points');
@@ -858,7 +897,7 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     const responsible = db.uid('responsible');
     db.insertOne('customFields', { _id: responsible, boardIds: [board.boardId], name: 'OpenProject responsible', type: 'text' });
     const reviewer = db.uid('reviewer');
-    db.insertOne('customFields', { _id: reviewer, boardIds: [board.boardId], name: 'Reviewer', type: 'dropdown',
+    db.insertOne('customFields', { _id: reviewer, boardIds: [board.boardId], name: 'Reviewer (customField45)', type: 'dropdown',
       settings: { dropdownItems: [{ _id: '1', name: 'Review Lead', openProjectHref: '/api/v3/users/15' }] } });
     const backupReviewers = db.uid('backup-reviewers');
     db.insertOne('customFields', { _id: backupReviewers, boardIds: [board.boardId], name: 'Backup reviewers', type: 'dropdownMultiSelect',
@@ -898,19 +937,36 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
       ...(scope === 'card' ? { scrum: { releaseId: nextRelease, releaseIds: [nextRelease, laterRelease, missingRelease] } } : {}),
       dueComplete: scope === 'card',
       watchers: [assignee._id, db.uid('missing-watcher')],
-      labelIds: ['work-package-label', 'category-label', 'phase-label', ...(scope === 'list' ? ['version-label'] : [])], customFields: [{ _id: responsible, value: 'Project Lead' }, { _id: type, value: typeName }, { _id: milestone, value: isMilestone }, { _id: priority, value: 'High' }, { _id: estimated, value: 1.5 }, { _id: points, value: 0 }, { _id: progress, value: 40 }, { _id: nonWorkingDays, value: false },
+      labelIds: ['work-package-label', 'category-label', 'phase-label', ...(scope === 'list' ? ['version-label'] : [])], customFields: [{ _id: responsible, value: 'Project Lead' }, { _id: type, value: typeName }, { _id: milestone, value: isMilestone }, { _id: priority, value: 'High' }, { _id: estimated, value: 1.5 }, ...(scope === 'list' ? [{ _id: points, value: 0 }] : []), { _id: progress, value: 40 }, { _id: nonWorkingDays, value: false },
         ...(scope === 'card' ? [{ _id: score, value: 1.25 }, { _id: choice, value: '1' }, { _id: reviewLink, value: reviewUrl },
           { _id: created, value: sourceTimes.createdAt }, { _id: updated, value: sourceTimes.updatedAt },
           { _id: author, value: assigneeName }, { _id: budget, value: 'Operations' }, { _id: category, value: 'Review' }, { _id: flags, value: [] }] : []), { _id: reviewer, value: '1' }, { _id: backupReviewers, value: [] }, ...(scope === 'list' ? [{ _id: manualScheduling, value: false }] : [])], description: 'Details to omit', startAt: isMilestone ? null : new Date('2026-12-03T13:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'),
       ...(scope === 'list' ? { syncSourceType: 'openproject', syncLastSource: {
         budget: null, budgetMapping: JSON.stringify([budget, 'budget', 'text']),
         category: null, categoryMapping: JSON.stringify([category, 'category', 'text']),
-      } } : {}),
+      } } : { syncSourceType: 'openproject', syncLastSource: {
+        estimate: null, estimateMapping: JSON.stringify([points, 'openproject:storyPoints', 'points']),
+      } }),
     } });
     if (scope === 'list') {
+      db.insertOne('timeEntries', { _id: db.uid('openproject-export-time'), boardId: board.boardId,
+        cardId: card._id, date: worklog.spentOn, hours: 1.25, source: 'manual' });
+      db.updateOne('cards', { _id: card._id }, { $set: { spentTime: 1.25 } });
+      const sourceField = db.uid('op-source');
+      const relationsField = db.uid('op-relations');
+      const from = '/api/v3/work_packages/16', to = '/api/v3/work_packages/22';
+      db.insertMany('customFields', [
+        { _id: sourceField, boardIds: [board.boardId], name: 'OpenProject source work package', type: 'text' },
+        { _id: relationsField, boardIds: [board.boardId], name: 'OpenProject source relation records', type: 'text' },
+      ]);
+      db.updateOne('cards', { _id: card._id }, { $push: { customFields: { $each: [
+        { _id: sourceField, value: from },
+        { _id: relationsField, value: JSON.stringify([{ id: 33, type: 'precedes', description: 'Queue after review', lag: 2,
+          _links: { from: { href: from }, to: { href: to } } }]) },
+      ] } } });
       db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
         $set: { listId: card.listId, swimlaneId: card.swimlaneId, parentId: 'outside-selection', parentIds: ['outside-selection', card._id], sort: -1,
-          cardDependencies: [{ cardId: card._id, type: 'is-blocked-by' }] },
+          cardDependencies: [{ cardId: card._id, type: 'related-to' }], customFields: [{ _id: sourceField, value: to }] },
       });
     }
     const source = scope === 'list' ? db.findOne('lists', { _id: card.listId }) : card;
@@ -940,13 +996,14 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
     await form.locator('[value="list"]').click();
     await form.locator('[name="project"]').selectOption({ label: 'Target project' });
     await expect.poll(() => calls).toEqual([{ method: 'GET', path: '/api/v3/projects' }]);
+    if (scope === 'list') await form.locator('[name="timeEntryActivity"]').fill('7');
     await form.locator('[value="export"]').click();
     await expect(form.locator('[name="token"]')).toHaveValue('');
     await expect(form.getByText(scope === 'list' ? 'Completed 2' : 'Completed 1', { exact: true })).toBeVisible();
     if (scope === 'card') await expect(form.getByText('Watching — Skipped 1', { exact: true })).toBeVisible();
     if (scope === 'list') {
       await expect(form.getByText('Dependencies: Completed 1', { exact: true })).toBeVisible();
-      await expect(form.getByText('Custom Fields — Skipped 1')).toBeVisible();
+      await expect(form.getByText('Custom Fields — Skipped 2')).toBeVisible();
       await expect(form.getByText(/Subtasks.*Skipped 1/i)).toBeVisible();
     }
     await expect(form.locator('li')).toHaveText(scope === 'list' ? ['21', '22'] : ['21']);
@@ -966,7 +1023,7 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
       ...[...(scope === 'card' ? ['/form', '/form', '/form'] : []), ''].map(suffix => ({
         path: '/api/v3/projects/7/work_packages' + suffix, method: 'POST', body: {
           subject: 'Alpha Card', ...(isMilestone ? { date: '2026-12-09' } : dateRange),
-          estimatedTime: 'PT5400S', storyPoints: 0, ignoreNonWorkingDays: false,
+          estimatedTime: 'PT5400S', storyPoints: scope === 'card' ? null : 0, ignoreNonWorkingDays: false,
           _links: { type: { href: '/api/v3/types/3' }, targetVersions: scope === 'card' ? versions : versions.slice(0, 1),
             categories: scope === 'card' ? [{ href: '/api/v3/categories/5' }] : [], labels: [{ href: '/api/v3/labels/8' }],
             ...(scope === 'card' ? { status: closedStatus, customField47: remoteChoice, author: { href: '/api/v3/users/11' }, assignee: { href: '/api/v3/users/11' }, responsible: { href: '/api/v3/users/15' },
@@ -980,15 +1037,37 @@ for (const scope of ['card', 'list']) test(`OpenProject API export sends only th
         { method: 'GET', path: availableWatchersPath },
         { method: 'POST', path: watcherPath, body: { user: { href: '/api/v3/users/11' } } },
       ] : []),
-      ...(scope === 'list' ? [{ path: '/api/v3/projects/7/work_packages', method: 'POST',
+      ...(scope === 'list' ? [
+        { path: '/api/v3/time_entries/form', method: 'POST', body: worklog },
+        { path: '/api/v3/time_entries', method: 'POST', body: worklog },
+        { path: '/api/v3/projects/7/work_packages', method: 'POST',
         body: { subject: 'Beta Card', _links: { parent: { href: '/api/v3/work_packages/21' } } } },
       { path: '/api/v3/work_packages/21/relations', method: 'POST',
-        body: { type: 'blocks', _links: { to: { href: '/api/v3/work_packages/22' } } } },
+        body: { type: 'precedes', description: 'Queue after review', lag: 2, _links: { to: { href: '/api/v3/work_packages/22' } } } },
       { path: '/api/v3/work_packages/21', method: 'GET' },
       { path: '/api/v3/work_packages/21/form', method: 'POST', body: { lockVersion: 4, scheduleManually: false } },
       { path: '/api/v3/work_packages/21', method: 'PATCH', body: { lockVersion: 4, scheduleManually: false } }] : []),
     ]);
+    if (scope === 'card') {
+      const count = calls.length;
+      const result = await page.evaluate(({ boardId, cardId, url }) =>
+        Meteor.callAsync('apiExportOpenProject', boardId, { cardId }, { url, token: 'test-token' }, '7', ['dates']),
+      { boardId: board.boardId, cardId: card._id, url });
+      expect(result.created).toHaveLength(1);
+      expect(result.skippedWorkFields, JSON.stringify(calls.slice(count))).toBeUndefined();
+      const endpoint = '/api/v3/projects/7/work_packages';
+      const datedCard = { subject: 'Alpha Card', dueDate: dateRange.dueDate };
+      const expected = { ...datedCard, ...sourceTimes, _links: { status: closedStatus } };
+      expect(calls.slice(count)).toEqual([
+        { method: 'POST', path: `${endpoint}/form`, body: datedCard },
+        { method: 'GET', path: '/api/v3/statuses' },
+        { method: 'POST', path: `${endpoint}/form`, body: expected },
+        { method: 'POST', path: `${endpoint}/form`, body: expected },
+        { method: 'POST', path: endpoint, body: expected },
+      ]);
+    }
   } finally {
+    db.deleteMany('timeEntries', { boardId: board.boardId });
     db.deleteMany('scrumReleases', { boardId: board.boardId });
     await new Promise(resolve => server.close(resolve));
   }
@@ -1065,6 +1144,8 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
   const dueDateAvailable = exportMode === 'included';
   const includeDescription = exportMode === 'included';
   const calls = [];
+  const webLink = { object: { title: 'Build result', url: 'https://ci.invalid/build/9', summary: 'Receipt' },
+    relationship: 'builds' };
   let status = { id: '1', name: 'Open' };
   let resolution;
   const versions = [{ id: '4', name: 'Next' }, { id: '40', name: 'Next' }];
@@ -1076,6 +1157,7 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
       if (url.pathname === '/rest/api/2/project') {
         return json(200, [{ key: 'FIRST', name: 'First project' }, { key: 'PROJ', name: 'Target project' }]);
       }
+      if (url.pathname === '/rest/api/2/issue/PROJ-9/remotelink/36') return json(200, { id: 36, ...webLink });
       if (url.pathname === '/rest/api/2/project/PROJ/versions') return json(200, versions);
       if (url.pathname === '/rest/api/2/project/PROJ') return json(200, { key: 'PROJ', id: '7', projectTypeKey: 'software' });
       if (url.pathname === '/rest/api/2/issue/101' && ['status,project', 'status,project,resolution'].includes(url.searchParams.get('fields'))) {
@@ -1085,6 +1167,9 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
         return json(200, { transitions: [{ id: '21', to: { id: '2', name: 'Review' }, fields: {
           resolution: { required: true, operations: ['set'], allowedValues: [{ id: '18', name: 'Fixed' }] },
         } }] });
+      }
+      if (url.pathname === '/rest/api/2/issue/PROJ-9' && url.searchParams.get('fields') === 'project,customfield_10700,customfield_10800,customfield_10900') {
+        return json(200, { id: '101', key: 'PROJ-9', fields: { project: { key: 'PROJ' }, customfield_10700: 'PO-42', customfield_10800: [{ id: '90' }], customfield_10900: '+Ready+\n\nSecond line' } });
       }
       if (url.pathname === '/rest/api/2/issue/PROJ-9' && url.searchParams.get('fields') === 'fixVersions') {
         return json(200, { key: 'PROJ-9', fields: { fixVersions: [{ id: '4' }, { id: '41' }] } });
@@ -1104,6 +1189,12 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
           { fieldId: dueDateAvailable ? 'duedate' : 'summary' },
           ...(includeDescription ? [
             { fieldId: 'description', operations: ['set'] },
+            { fieldId: 'customfield_10700', name: 'Purchase reference', operations: ['set'],
+              schema: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textfield' } },
+            { fieldId: 'customfield_10800', name: 'Targets', operations: ['set'], allowedValues: [{ id: '90', value: 'Desktop' }],
+              schema: { type: 'array', items: 'option', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:multiselect' } },
+            { fieldId: 'customfield_10900', name: 'Acceptance notes', operations: ['set'],
+              schema: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' } },
             { fieldId: 'assignee', operations: ['set'] },
             { fieldId: 'reporter', operations: ['set'], allowedValues: [{ name: 'jira-reporter', active: true }] },
           ] : []),
@@ -1129,6 +1220,10 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       calls.push({ path: request.url, method: request.method, auth: request.headers.authorization, body: JSON.parse(body) });
+      if (url.pathname === '/rest/api/2/issue/PROJ-9/worklog') {
+        return includeDescription ? json(201, { ...JSON.parse(body), id: '39', issueId: '101' }) : json(403, {});
+      }
+      if (url.pathname === '/rest/api/2/issue/PROJ-9/remotelink') return json(201, { id: 36 });
       if (url.pathname === '/rest/api/2/issue/PROJ-9/comment') return json(201, { id: '36' });
       if (url.pathname === '/rest/api/2/issue/101/transitions') {
         status = { id: '2', name: 'Review' };
@@ -1157,6 +1252,9 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
   const url = await listenReachable(server);
   try {
     const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+    db.insertOne('timeEntries', { _id: db.uid('jira-export-worklog'), boardId: board.boardId, cardId: card._id,
+      date: '2026-12-07', hours: 1.25, note: 'Local note', source: 'manual' });
+    db.updateOne('cards', { _id: card._id }, { $set: { spentTime: 1.25 } });
     db.insertOne('card_comments', { _id: db.uid('jira-export-note'), boardId: board.boardId, cardId: card._id,
       userId: card.userId, createdAt: new Date(), text: 'Ready to <u>review</u>' });
     db.updateOne('boards', { _id: board.boardId }, { $set: {
@@ -1179,6 +1277,13 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
       _id: pointsId, boardIds: [board.boardId], name: 'Story points', type: 'number',
       settings: { jiraEstimateFieldId: 'customfield_19999', jiraEstimateUnit: 'points' },
     });
+    const purchaseReference = db.uid('purchase-reference');
+    db.insertOne('customFields', { _id: purchaseReference, boardIds: [board.boardId], name: 'Purchase reference', type: 'text' });
+    const targets = db.uid('jira-targets');
+    db.insertOne('customFields', { _id: targets, boardIds: [board.boardId], name: 'Targets', type: 'dropdownMultiSelect',
+      settings: { dropdownItems: [{ _id: 'local-desktop', name: 'Desktop' }] } });
+    const acceptanceNotes = db.uid('jira-acceptance-notes');
+    db.insertOne('customFields', { _id: acceptanceNotes, boardIds: [board.boardId], name: 'Acceptance notes', type: 'text' });
     const resolutionId = db.uid('resolution');
     const sourceStatusId = db.uid('jira-source-status');
     db.insertOne('customFields', { _id: sourceStatusId, boardIds: [board.boardId], name: 'Jira source status', type: 'text' });
@@ -1190,12 +1295,14 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
     db.insertOne('customFields', { _id: estimateId, boardIds: [board.boardId], name: 'Estimate', type: 'number',
       settings: { jiraTimeField: 'original' } });
     db.updateOne('cards', { _id: card._id }, { $set: {
+      jiraRemoteLinks: [{ ...webLink.object, relationship: webLink.relationship }],
       ...(includeDescription ? { scrum: { releaseId: scrumRelease, releaseIds: [scrumRelease, missingRelease] } } : {}),
       customFields: [{ _id: estimateId, value: 1.5 }, { _id: resolutionId, value: 'Fixed' },
         { _id: jiraAssignee, value: 'jira-assignee' }, { _id: jiraReporter, value: 'jira-reporter' },
-        ...(includeDescription ? [{ _id: pointsId, value: 0 }] : []),
+        ...(includeDescription ? [{ _id: pointsId, value: 0 }, { _id: purchaseReference, value: 'PO-42' }] : []),
+        ...(['included', 'deselected'].includes(exportMode) ? [{ _id: targets, value: ['local-desktop'] }, { _id: acceptanceNotes, value: '<u>Ready</u>\n\nSecond line' }] : []),
         ...(['included', 'deselected'].includes(exportMode) ? [{ _id: sourceStatusId, value: 'Review' }] : [])],
-      description: '<!-- jira-panel:title%3DReview -->\n\n<span style="color:red">Review <span style="background-color:#fedec8">**Warning**</span> [now](https://example.test/guide) with `--help`</span>. <u class="discard">Underline</u> H<sub>2</sub>O x<sup>2</sup> <cite>Handbook</cite>\n\n<!-- /jira-panel -->', startAt: new Date('2026-12-07T15:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'), labelIds: ['labelone', 'release', 'component'],
+      description: '<!-- jira-panel:title%3DReview -->\n\n<span style="color:red">Review <span style="background-color:#fedec8">**Warning**</span> [now](https://example.test/guide) with `--help`</span>. <u class="discard">Underline</u> H<sub>2</sub>O x<sup>2</sup> <cite>Handbook</cite>\n\n<!-- /jira-panel -->\n\n**Links**\n\n- [Build result](https://ci.invalid/build/9)', startAt: new Date('2026-12-07T15:00:00Z'), dueAt: new Date('2026-12-09T15:00:00Z'), labelIds: ['labelone', 'release', 'component'],
     } });
     if (listExport) db.updateOne('cards', { boardId: board.boardId, title: 'Beta Card' }, {
       $set: { listId: card.listId, swimlaneId: card.swimlaneId, sort: (card.sort || 0) - 1, parentId: 'outside-selection', parentIds: ['outside-selection', card._id],
@@ -1250,6 +1357,7 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
       await expect(form.getByText(/Subtasks.*Skipped 1/i)).toBeVisible();
     }
     if (exportMode === 'hidden in Jira') {
+      await expect(form.getByText('Time by day — Skipped 1')).toBeVisible();
       await expect(form.getByText('Start Date — Skipped 1', { exact: false })).toBeVisible();
       await expect(form.getByText('Estimated hours — Skipped 1', { exact: false })).toBeVisible();
       await expect(form.getByText('Due Date — Skipped 1', { exact: false })).toBeVisible();
@@ -1273,10 +1381,17 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
         .map(path => ({ path, method: 'GET', auth: 'Bearer test-token' })),
       { path: '/rest/api/2/issue', method: 'POST', auth: 'Bearer test-token',
         body: { fields: { project: { key: 'PROJ' }, issuetype: { id: '10000' }, summary: 'Alpha Card',
-          ...(includeDescription ? { assignee: { name: 'jira-assignee' }, reporter: { name: 'jira-reporter' }, description: '{panel:title=Review}\n{color:red}Review *Warning* [now|https://example.test/guide] with {{--help}}{color}. +Underline+ H~2~O x^2^ ??Handbook??\n{panel}' } : {}),
+          ...(includeDescription ? { customfield_10700: 'PO-42', customfield_10800: [{ id: '90' }], customfield_10900: '+Ready+\n\nSecond line', assignee: { name: 'jira-assignee' }, reporter: { name: 'jira-reporter' }, description: '{panel:title=Review}\n{color:red}Review *Warning* [now|https://example.test/guide] with {{--help}}{color}. +Underline+ H~2~O x^2^ ??Handbook??\n{panel}' } : {}),
           ...(dueDateAvailable ? { duedate: '2026-12-09', customfield_10400: '2026-12-07', components: [{ id: '6' }], priority: { id: '2' }, fixVersions: [{ id: '4' }, { id: '41' }], customfield_10600: 0, timetracking: { originalEstimate: '90m' } } : {}) } } },
       ...(includeDescription ? [
+        { path: '/rest/api/2/issue/PROJ-9?fields=project,customfield_10700,customfield_10800,customfield_10900', method: 'GET', auth: 'Bearer test-token' },
         { path: '/rest/api/2/issue/PROJ-9/comment', method: 'POST', auth: 'Bearer test-token', body: { body: 'Ready to +review+' } },
+        { path: '/rest/api/2/issue/PROJ-9/remotelink', method: 'POST', auth: 'Bearer test-token', body: webLink },
+        { path: '/rest/api/2/issue/PROJ-9/remotelink/36', method: 'GET', auth: 'Bearer test-token' },
+      ] : []),
+      ...(includeDates ? [{ path: '/rest/api/2/issue/PROJ-9/worklog?adjustEstimate=leave', method: 'POST', auth: 'Bearer test-token',
+        body: { started: '2026-12-07T00:00:00.000+0000', timeSpentSeconds: 4500 } }] : []),
+      ...(includeDescription ? [
         { path: '/rest/api/2/issue/101?fields=status,project,resolution', method: 'GET', auth: 'Bearer test-token' },
         { path: '/rest/api/2/issue/101/transitions?expand=transitions.fields', method: 'GET', auth: 'Bearer test-token' },
         { path: '/rest/api/2/issue/101?fields=status,project', method: 'GET', auth: 'Bearer test-token' },
@@ -1295,6 +1410,7 @@ for (const exportMode of ['included', 'hidden in Jira', 'deselected', 'relations
       ] : []),
     ]);
   } finally {
+    db.deleteMany('timeEntries', { boardId: board.boardId });
     db.deleteMany('scrumReleases', { boardId: board.boardId });
     await new Promise(resolve => server.close(resolve));
   }
@@ -1569,6 +1685,44 @@ test('Jira Cloud import shows top-level, inline and disclosure media references'
   }
 });
 
+test('Jira board and scoped imports reconnect comment attachments by filename', async ({ boardPage: page, board, request, user }) => {
+  const name = 'Kuva ää.png';
+  const picture = '![Diagram](Kuva%20%C3%A4%C3%A4.png)';
+  const example = '`' + picture + '`';
+  const documentName = 'Test results (2026).txt';
+  const reference = `[^${documentName}]`;
+  const comment = `${picture} and ${example} with ${reference}`;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXV0AAAAASUVORK5CYII=';
+  const source = { wekanTextFormat: 'markdown', issues: [{
+    key: 'PROJ-1',
+    fields: { summary: 'Check the picture', status: { name: 'To do' },
+      comment: { comments: [{ id: '1', body: comment }] } },
+    wekanAttachments: [{ name, type: 'image/png', file: png },
+      { name: documentName, type: 'text/plain', file: Buffer.from('Test results').toString('base64') }],
+  }] };
+  const headers = { Authorization: `Bearer ${user.token}` };
+  let importedBoardId;
+  try {
+    const response = await request.post('/api/boards/import/jira', { headers, data: { board: source, membersMode: 'me' } });
+    expect(response.status()).toBe(200);
+    importedBoardId = (await response.json())._id;
+    const scope = { boardId: board.boardId, listId: board.listIds[0] };
+    const scoped = await page.evaluate(({ scope, source }) =>
+      Meteor.callAsync('importScoped', scope, source, ['comments', 'attachments']), { scope, source });
+    expect(scoped).toMatchObject({ cards: 1, attachments: 2, comments: 1 });
+    for (const boardId of [importedBoardId, board.boardId]) {
+      const file = db.findOne('attachments', { 'meta.boardId': boardId, name });
+      expect(file).toBeTruthy();
+      const report = db.findOne('attachments', { 'meta.cardId': file.meta.cardId, name: documentName });
+      expect(report).toBeTruthy();
+      const saved = db.findOne('card_comments', { cardId: file.meta.cardId });
+      expect(saved.text).toBe(`![Diagram](/cdn/storage/attachments/${file._id}) and ${example} with [${documentName}](/cdn/storage/attachments/${report._id})`);
+    }
+  } finally {
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+  }
+});
+
 for (const preserveSharing of [false, true]) test(`OpenProject API export can opt in to creating an assigned locked release (preserve visibility: ${preserveSharing})`, async ({ boardPage: page, board }) => {
   const versions = [];
   const writes = [];
@@ -1664,6 +1818,635 @@ for (const preserveSharing of [false, true]) test(`OpenProject API export can op
     }
   } finally {
     db.deleteMany('scrumReleases', { _id: { $in: [releaseId, unassignedId] } });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('OpenProject API exports target and observed versions from a paginated catalog', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const labels = [
+    { _id: db.uid('op-export-target'), name: 'version:Next', color: 'blue' },
+    { _id: db.uid('op-export-observed'), name: 'observed-in:Previous', color: 'blue' },
+  ];
+  db.updateOne('boards', { _id: board.boardId }, { $push: { labels: { $each: labels } } });
+  db.updateOne('cards', { _id: card._id }, { $set: { labelIds: labels.map(label => label._id) } });
+  const catalog = '/api/v3/workspaces/7/versions';
+  const create = '/api/v3/projects/7/work_packages';
+  const offsets = [];
+  const sent = [];
+  const server = http.createServer(async (request, response) => {
+    const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === catalog && request.method === 'GET') {
+      const offset = Number(url.searchParams.get('offset')) || 0;
+      offsets.push(offset);
+      const id = offset === 2 ? 8 : 4;
+      return reply(200, { _type: 'Collection', offset: offset || 1, total: 2, count: 1, _embedded: { elements: [
+        { _type: 'Version', id, name: offset === 2 ? 'Previous' : 'Next', _links: { self: { href: '/api/v3/versions/' + id } } },
+      ] } });
+    }
+    if (url.pathname === create + '/form') {
+      const property = { writable: true, _links: { allowedValues: { href: catalog } } };
+      return reply(200, { _type: 'Form', _embedded: { schema: { targetVersions: property, observedInVersions: property } } });
+    }
+    if (url.pathname === create && request.method === 'POST') {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const body = JSON.parse(raw);
+      sent.push(body._links);
+      return reply(201, { _type: 'WorkPackage', id: 21, _links: body._links });
+    }
+    return reply(404, { _type: 'Error' });
+  });
+  const url = await listenReachable(server);
+  try {
+    const result = await page.evaluate(({ boardId, cardId, url }) => Meteor.callAsync('apiExportOpenProject',
+      boardId, { cardId }, { url, token: 'fixture-token' }, '7', ['title', 'labels']), { boardId: board.boardId, cardId: card._id, url });
+    expect(result.created).toEqual([{ cardId: card._id, id: 21 }]);
+    expect(result.skippedWorkFields).toBeUndefined();
+    expect(offsets).toEqual([0, 1, 2]);
+    expect(sent).toEqual([{ targetVersions: [{ href: '/api/v3/versions/4' }], observedInVersions: [{ href: '/api/v3/versions/8' }] }]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('OpenProject API exports the selected card sprint shared with the destination project', async ({ boardPage: page, board }) => {
+  const sprintId = db.uid('export-sprint');
+  const sprintPath = '/api/v3/sprints/31';
+  const createPath = '/api/v3/projects/7/work_packages';
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const bodies = [];
+  let rejectsSprint = false;
+  const server = http.createServer(async (request, response) => {
+    const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
+    const path = new URL(request.url, 'http://localhost').pathname;
+    if (path === '/api/v3/projects') return reply(200, {
+      _type: 'Collection', total: 1, _embedded: { elements: [{ id: 7, name: 'Target project' }] },
+    });
+    if (path === '/api/v3/projects/7/sprints') return reply(200, { total: 1, _embedded: { elements: [{
+      _type: 'Sprint', id: 31, name: 'Sprint A', _links: {
+        self: { href: sprintPath }, definingWorkspace: { href: '/api/v3/projects/9' },
+        status: { href: 'urn:openproject-org:api:v3:sprints:status:active' },
+      },
+    }] } });
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    if (![createPath, createPath + '/form'].includes(path)) return reply(404, {});
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (path.endsWith('/form')) return reply(200, {
+      _type: 'Form', _embedded: { schema: { sprint: { type: 'Sprint', writable: !rejectsSprint } }, payload: body },
+    });
+    bodies.push(body);
+    return reply(201, { _type: 'WorkPackage', id: 20 + bodies.length, _links: {
+      project: { href: '/api/v3/projects/7' }, ...body._links,
+    } });
+  });
+  const address = await listenReachable(server);
+  try {
+    db.insertOne('scrumSprints', { _id: sprintId, name: 'Sprint A', boardId: board.boardId, state: 'active' });
+    db.updateOne('cards', { _id: card._id }, { $set: { 'scrum.sprintId': sprintId } });
+    await page.evaluate(source => Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    }), card);
+    for (const toggle of await page.locator('.js-export-field-toggle').all()) {
+      const expected = await toggle.getAttribute('data-field') === 'scrum';
+      if ((await toggle.getAttribute('aria-checked') === 'true') !== expected) await toggle.click();
+    }
+    const heading = page.getByText('OpenProject API', { exact: true });
+    await heading.click();
+    const form = page.locator('details').filter({ has: heading }).locator('form');
+    await form.locator('[name="url"]').fill(address);
+    await form.locator('[name="token"]').fill('fixture-token');
+    await form.locator('[value="list"]').click();
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('li')).toHaveText('21');
+    expect(bodies[0]._links).toEqual({ sprint: { href: sprintPath } });
+
+    rejectsSprint = true;
+    await form.locator('[name="token"]').fill('fixture-token');
+    await form.locator('[value="list"]').click();
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('li')).toHaveText('22');
+    await expect(form.getByText('Sprint — Skipped 1', { exact: true })).toBeVisible();
+    expect(bodies[1]._links).toBeUndefined();
+  } finally {
+    db.deleteMany('scrumSprints', { _id: sprintId });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Jira API exports the selected card sprint using a verified sprint ID', async ({ boardPage: page, board }) => {
+  const localSprintId = db.uid('jira-export-sprint');
+  const sprintField = 'customfield_10104';
+  const sprint = { id: 31, name: 'Sprint A', state: 'future', originBoardId: 7 };
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const agilePage = values => ({ startAt: 0, isLast: true, values });
+  let issueFields;
+  let confirmed = false;
+  const server = http.createServer(async (request, response) => {
+    const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    const { pathname, searchParams } = new URL(request.url, 'http://localhost');
+    if (pathname === '/rest/api/2/project') return reply(200, [{ key: 'PROJ', name: 'Project' }]);
+    if (pathname.endsWith('/issuetypes')) return reply(200, { startAt: 0, total: 1, values: [{ id: '10000', name: 'Bug', subtask: false }] });
+    if (pathname.endsWith('/issuetypes/10000')) return reply(200, {
+      startAt: 0, total: 1, values: [{ fieldId: sprintField, operations: ['set'], schema: { custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }],
+    });
+    if (pathname === '/rest/agile/1.0/board' && searchParams.get('projectKeyOrId') === 'PROJ') return reply(200, agilePage([{ id: 7 }]));
+    if (pathname === '/rest/agile/1.0/board/7/sprint') return reply(200, agilePage([sprint]));
+    if (pathname === '/rest/api/2/issue' && request.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      issueFields = JSON.parse(Buffer.concat(chunks).toString('utf8')).fields;
+      return reply(201, { key: 'PROJ-9', id: '99' });
+    }
+    if (pathname === '/rest/api/2/issue/PROJ-9' && searchParams.get('fields') === 'project,' + sprintField) {
+      confirmed = true;
+      return reply(200, { key: 'PROJ-9', id: '99', fields: { project: { key: 'PROJ' }, [sprintField]: [sprint] } });
+    }
+    return reply(404, {});
+  });
+  const address = await listenReachable(server);
+  try {
+    db.insertOne('scrumSprints', { _id: localSprintId, name: 'Sprint A', boardId: board.boardId, state: 'planned' });
+    db.updateOne('cards', { _id: card._id }, { $set: { 'scrum.sprintId': localSprintId } });
+    await page.evaluate(source => Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    }), card);
+    for (const toggle of await page.locator('.js-export-field-toggle').all()) {
+      if ((await toggle.getAttribute('aria-checked') === 'true') !== (await toggle.getAttribute('data-field') === 'scrum')) await toggle.click();
+    }
+    const heading = page.getByText('Jira API', { exact: true });
+    await heading.click();
+    const form = page.locator('details').filter({ has: heading }).locator('form');
+    await form.locator('[name="url"]').fill(address);
+    await form.locator('[name="token"]').fill('fixture-token');
+    await form.locator('[value="list"]').click();
+    await form.locator('[name="project"]').selectOption('PROJ');
+    await expect(form.locator('[name="issueType"]')).toHaveValue('10000');
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('li')).toHaveText('PROJ-9');
+    expect(issueFields[sprintField]).toBe(31);
+    expect(confirmed).toBe(true);
+  } finally {
+    db.deleteMany('scrumSprints', { _id: localSprintId });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+for (const provider of ['OpenProject', 'Jira']) test(`${provider} API exports live attachments from the selected card and reports denied files`, async ({ boardPage: page, board, request, user }) => {
+  const jira = provider === 'Jira';
+  const issueId = jira ? 'PROJ-9' : '21';
+  const createPath = jira ? '/rest/api/2/issue' : '/api/v3/projects/7/work_packages';
+  const attachmentPath = jira ? `${createPath}/${issueId}/attachments` : `/api/v3/work_packages/${issueId}/attachments`;
+  const boardView = new BoardPage(page);
+  const cardView = new CardPage(page);
+  const alpha = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const beta = db.findOne('cards', { boardId: board.boardId, title: 'Beta Card' });
+  const contents = Buffer.from(' résumé \r\n', 'utf8');
+  const files = names => names.map(name => ({ name, mimeType: 'text/plain', buffer: contents }));
+  for (const [card, names] of [[beta, ['Sibling.txt']], [alpha, ['Résumé.txt', 'Denied.txt', 'Deleted.txt']]]) {
+    await boardView.clickCard(card.listId, card.title);
+    await cardView.waitForOpen();
+    await cardView.openAttachmentPanel();
+    await page.locator('.js-pop-over .js-attach-file').setInputFiles(files(names));
+    await expect.poll(() => db.find('attachments', { 'meta.cardId': card._id })
+      .filter(attachment => attachment.uploadedAtOstrio).map(attachment => attachment.name).sort(),
+      { timeout: 30_000 }).toEqual(names.slice().sort());
+    await cardView.close();
+  }
+  db.updateOne('attachments', { 'meta.cardId': alpha._id, name: 'Deleted.txt' }, { $set: { deletedAt: new Date() } });
+  const original = db.findOne('attachments', { 'meta.cardId': alpha._id, name: 'Résumé.txt' });
+  db.updateOne('cards', { _id: alpha._id }, { $set: {
+    description: `[Download](/cdn/storage/attachments/${original._id})`,
+  } });
+  db.insertOne('card_comments', { _id: db.uid('attachment-comment'), boardId: board.boardId,
+    cardId: alpha._id, userId: user.id, createdAt: new Date(), text: `[Comment file](/cdn/storage/attachments/${original._id})` });
+  const uploads = [];
+  const issuePath = '/api/v3/work_packages/21';
+  const workPackage = { _type: 'WorkPackage', id: 21, lockVersion: 4, _links: { project: { href: '/api/v3/projects/7' } } };
+  let createdDescription;
+  let descriptionUpdate;
+  let destinationComment;
+  const server = http.createServer(async (request, response) => {
+    const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
+    const path = new URL(request.url, 'http://localhost').pathname;
+    if (request.method === 'GET') {
+      if (!jira && path === issuePath) return reply(200, { ...workPackage, description: createdDescription });
+      if (!jira) return reply(200, {
+        _type: 'Collection', total: 1, _embedded: { elements: [{ id: 7, name: 'Target project' }] },
+      });
+      if (path === '/rest/api/2/project') return reply(200, [{ key: 'PROJ', name: 'Target project' }]);
+      if (path === '/rest/api/2/project/PROJ') return reply(200, { key: 'PROJ', projectTypeKey: 'software' });
+      if (path.endsWith('/issuetypes')) return reply(200, {
+        startAt: 0, total: 1, values: [{ id: '10000', name: 'Bug', subtask: false }],
+      });
+      if (path.endsWith('/issuetypes/10000')) return reply(200, {
+        startAt: 0, total: 1, values: [{ fieldId: 'description', operations: ['set'] }],
+      });
+      return reply(404, { _type: 'Error' });
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    if (path === createPath) {
+      const payload = JSON.parse(body);
+      createdDescription = jira ? payload.fields.description : payload.description;
+      return reply(201, jira ? { key: issueId, id: '21' } : { ...workPackage, description: createdDescription });
+    }
+    if (!jira && path === issuePath && request.method === 'PATCH') {
+      descriptionUpdate = JSON.parse(body);
+      return reply(200, { ...workPackage, description: descriptionUpdate.description });
+    }
+    if (path === (jira ? `${createPath}/${issueId}/comment` : `${issuePath}/activities`)) {
+      const payload = JSON.parse(body);
+      destinationComment = jira ? payload.body : payload.comment.raw;
+      return reply(201, jira ? { id: '23' } : {
+        id: 23, comment: payload.comment, _links: { workPackage: { href: issuePath } },
+      });
+    }
+    const boundary = /^multipart\/form-data; boundary=([a-zA-Z0-9-]+)$/.exec(request.headers['content-type'] || '')?.[1];
+    if (path !== attachmentPath || !boundary) return reply(404, { _type: 'Error' });
+    if (jira && request.headers['x-atlassian-token'] !== 'no-check') return reply(403, { _type: 'Error' });
+    const separator = Buffer.from('\r\n\r\n');
+    const start = body.indexOf(separator) + separator.length;
+    const metadataEnd = jira ? -1 : body.indexOf(Buffer.from(`\r\n--${boundary}\r\n`), start);
+    if (!jira && metadataEnd < start) return reply(400, { _type: 'Error' });
+    const fileStart = jira ? start : body.indexOf(separator, metadataEnd) + separator.length;
+    const fileEnd = body.indexOf(Buffer.from(`\r\n--${boundary}--\r\n`), fileStart);
+    if (fileEnd < fileStart) return reply(400, { _type: 'Error' });
+    const fileName = jira ? /; filename="([^"]+)"/.exec(body.toString('utf8', 0, start))?.[1]
+      : JSON.parse(body.toString('utf8', start, metadataEnd)).fileName;
+    uploads.push({ fileName, bytes: body.subarray(fileStart, fileEnd) });
+    if (fileName === 'Denied.txt') return reply(403, { _type: 'Error' });
+    if (jira) return reply(200, [{ id: 1, filename: fileName, size: fileEnd - fileStart }]);
+    return reply(200, {
+      _type: 'Attachment', id: 1, fileName, fileSize: fileEnd - fileStart, status: 'uploaded',
+      _links: { container: { href: '/api/v3/work_packages/21' } },
+    });
+  });
+  const url = await listenReachable(server);
+  let restoredBoard;
+  try {
+    await page.evaluate(source => Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    }), alpha);
+    for (const toggle of await page.locator('.js-export-field-toggle').all()) {
+      const expected = ['description', 'comments', 'attachments'].includes(await toggle.getAttribute('data-field'));
+      if ((await toggle.getAttribute('aria-checked') === 'true') !== expected) await toggle.click();
+    }
+    const heading = page.getByText(`${provider} API`, { exact: true });
+    await heading.click();
+    const form = page.locator('details').filter({ has: heading }).locator('form');
+    await form.locator('[name="url"]').fill(url);
+    await form.locator('[name="token"]').fill('fixture-token');
+    await form.locator('[value="list"]').click();
+    if (jira) {
+      await form.locator('[name="project"]').selectOption('PROJ');
+      await expect(form.locator('[name="issueType"]')).toHaveValue('10000');
+    }
+    await form.locator('[value="export"]').click();
+    await expect(form.locator('li')).toHaveText(issueId);
+    await expect(form.getByText('Attachments — Skipped 1', { exact: true })).toBeVisible();
+    expect(uploads.map(file => file.fileName).sort()).toEqual(['Denied.txt', 'Résumé.txt']);
+    for (const file of uploads) expect(file.bytes).toEqual(contents);
+
+    const sourcePath = `/cdn/storage/attachments/${original._id}`;
+    if (jira) {
+      expect(createdDescription).toContain(sourcePath);
+      expect(destinationComment).toBe(`[Comment file|${url}/secure/attachment/1/R%C3%A9sum%C3%A9.txt]`);
+    } else {
+      const download = `${url}/api/v3/attachments/1/content`;
+      expect(createdDescription.raw).toContain(sourcePath);
+      expect(descriptionUpdate).toEqual({ lockVersion: 4, description: { raw: `[Download](${download})` } });
+      expect(destinationComment).toBe(`[Comment file](${download})`);
+    }
+
+    const format = provider.toLowerCase();
+    const headers = { Authorization: `Bearer ${user.token}` };
+    const exportUrl = `/api/boards/${board.boardId}/export/${format}?cardId=${encodeURIComponent(alpha._id)}`;
+    const exported = await request.get(exportUrl + '&fields=description,comments,attachments', { headers });
+    expect(exported.status()).toBe(200);
+    const document = await exported.json();
+    const [row] = jira ? document.issues : document._embedded.elements;
+    expect(row.wekanAttachments.map(file => file.name).sort()).toEqual(['Denied.txt', 'Résumé.txt']);
+    for (const { file, id, cardId } of row.wekanAttachments) {
+      expect(Buffer.from(file, 'base64')).toEqual(contents);
+      expect(id).toBeUndefined();
+      expect(cardId).toBeUndefined();
+    }
+    const without = await request.get(exportUrl + '&fields=description', { headers });
+    expect(without.status()).toBe(200);
+    expect(await without.text()).not.toContain('wekanAttachments');
+    const imported = await request.post(`/api/boards/import/${format}`, { headers, data: { board: document, membersMode: 'me' } });
+    expect(imported.status()).toBe(200);
+    restoredBoard = (await imported.json())._id;
+    const restored = db.find('attachments', { 'meta.boardId': restoredBoard });
+    expect(restored.map(file => file.name).sort()).toEqual(['Denied.txt', 'Résumé.txt']);
+    const restoredFile = restored.find(file => file.name === 'Résumé.txt');
+    const restoredCard = db.findOne('cards', { boardId: restoredBoard });
+    expect(restoredCard.description).toBe(`[Download](/cdn/storage/attachments/${restoredFile._id})`);
+    expect(db.findOne('card_comments', { cardId: restoredCard._id }).text)
+      .toBe(`[Comment file](/cdn/storage/attachments/${restoredFile._id})`);
+    const scope = { boardId: board.boardId, listId: beta.listId };
+    const scoped = await page.evaluate(({ scope, source }) =>
+      Meteor.callAsync('importScoped', scope, source, ['description', 'comments', 'attachments']), { scope, source: document });
+    expect(scoped).toMatchObject({ cards: 1, attachments: 2 });
+    const scopedCard = db.findOne('cards', { boardId: board.boardId, title: alpha.title, _id: { $ne: alpha._id } });
+    const scopedFile = db.findOne('attachments', { 'meta.cardId': scopedCard._id, name: 'Résumé.txt' });
+    expect(scopedCard.description).toBe(`[Download](/cdn/storage/attachments/${scopedFile._id})`);
+    expect(db.findOne('card_comments', { cardId: scopedCard._id }).text)
+      .toBe(`[Comment file](/cdn/storage/attachments/${scopedFile._id})`);
+    for (const attachment of restored) {
+      const file = await request.get(`/api/attachment/download/${attachment._id}?raw=1`, { headers });
+      expect(file.status()).toBe(200);
+      expect(await file.body()).toEqual(contents);
+    }
+  } finally {
+    if (restoredBoard) db.cleanup({ boardIds: [restoredBoard] });
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Planner API export submits the selected card and destination bucket', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await page.evaluate(source => {
+    window.plannerExportCalls = [];
+    const call = Meteor.callAsync;
+    const apply = Meteor.applyAsync;
+    Meteor.callAsync = function (method, ...args) {
+      if (method !== 'apiExportListPlanner') return call.call(this, method, ...args);
+      window.plannerExportCalls.push([method, ...args]);
+      return Promise.resolve(args[3] ? [{ id: 'Bucket_1', name: 'Review' }] : [{ id: 'Plan_1', name: 'Release' }]);
+    };
+    Meteor.applyAsync = function (method, args, options) {
+      if (method !== 'apiExportPlanner') return apply.call(this, method, args, options);
+      window.plannerExportCalls.push([method, ...args, options.noRetry]);
+      return Promise.resolve({ created: [{ id: 'Task_1' }], skippedDescriptions: 0, skippedChecklistItems: 2 });
+    };
+    Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, card);
+  const summary = page.getByText('Microsoft Planner API', { exact: true });
+  await summary.click();
+  const form = page.locator('details').filter({ has: summary }).locator('form');
+  await form.locator('[name="token"]').fill('fixture');
+  await form.locator('[value="list"]').click();
+  await form.locator('[name="project"]').selectOption('Plan_1');
+  await expect(form.locator('[name="bucket"] option')).toHaveText('Review');
+  await form.locator('[name="bucket"]').selectOption('Bucket_1');
+  await form.locator('[value="export"]').click();
+  await expect(form.getByText('Completed 1')).toBeVisible();
+  await expect(page.getByText('Checklists — Skipped 2')).toBeVisible();
+  expect(await page.evaluate(() => window.plannerExportCalls)).toEqual([
+    ['apiExportListPlanner', board.boardId, { cardId: card._id, listId: card.listId }, { token: 'fixture' }],
+    ['apiExportListPlanner', board.boardId, { cardId: card._id, listId: card.listId }, { token: 'fixture' }, 'Plan_1'],
+    ['apiExportPlanner', board.boardId, { cardId: card._id, listId: card.listId }, { token: 'fixture' }, 'Plan_1', 'Bucket_1',
+      expect.arrayContaining(['title', 'checklists']), true],
+  ]);
+});
+
+test('Fizzy API imports a board and List Sync updates its cards by stable ID', async ({ boardPage: page, board, user }) => {
+  const account = '/42';
+  const sourceBoard = { id: 'boardabc', name: 'Fizzy fixture board' };
+  const anotherBoard = { id: 'boardxyz', name: 'Another Fizzy board' };
+  const columns = [{ id: 'colabc', name: 'Review' }, { id: 'colxyz', name: 'Empty column' }];
+  const token = 'fizzy-fixture-token';
+  const attachmentPath = account + '/rails/active_storage/blobs/redirect/SignedBlob/inspection.txt';
+  const diskPath = account + '/rails/active_storage/disk/DiskSigned/inspection.txt';
+  let downloads = 0;
+  const email = 'fizzy-member@example.test';
+  const assignee = { id: 'person1', name: 'Fizzy member', email_address: email, active: true };
+  const visible = { id: 'person2', name: 'Initially visible', active: true };
+  let revealAssignee = true;
+  db.updateOne('users', { _id: user.id }, { $set: { emails: [{ address: email, verified: true }] } });
+  let open = { id: 'cardabc', number: 7, title: 'Review checklist', description: 'Initial notes', closed: false,
+    description_html: `<a class="attachment__link" href="${attachmentPath}">Download</a>`,
+    tags: ['QA'], column: columns[0], board: sourceBoard, assignees: [visible], has_more_assignees: true };
+  const closed = { id: 'cardxyz', title: 'Finished', closed: true, description: '', tags: [], board: sourceBoard };
+  let hideClosed = false;
+  let steps = [{ id: 'stepone', content: 'Inspect', completed: false },
+    { id: 'steptwo', content: 'Record', completed: false }];
+  let comments = [{ id: 'remarkone', card: { id: open.id }, creator: { name: 'Fizzy author' },
+    body: { plain_text: 'Ready to review' }, created_at: '2026-10-01T10:00:00Z' }];
+  const server = http.createServer((req, res) => {
+    if (req.url === attachmentPath) {
+      if (req.headers.authorization) return res.writeHead(400).end();
+      return res.writeHead(302, { Location: diskPath }).end();
+    }
+    if (req.url === diskPath) {
+      if (req.headers.authorization) return res.writeHead(400).end();
+      downloads += 1;
+      return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('Inspection notes');
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end();
+    const url = new URL(req.url, 'http://localhost');
+    const cardPath = account + '/cards';
+    const boardPath = account + '/boards/' + sourceBoard.id;
+    const documents = {
+      [account + '/boards']: [url.searchParams.has('page') ? anotherBoard : sourceBoard],
+      [boardPath]: sourceBoard,
+      [boardPath + '/columns']: columns,
+      [boardPath + '/accesses']: { board_id: sourceBoard.id,
+        users: [{ ...assignee, has_access: true }, { ...visible, has_access: true }] },
+      [cardPath + '/7']: { ...open, steps },
+      [cardPath + '/7/comments']: comments,
+    };
+    if (url.pathname === cardPath && url.searchParams.get('board_ids[]') === sourceBoard.id) {
+      const mode = url.searchParams.get('indexed_by');
+      const assigneeId = url.searchParams.get('assignee_ids[]');
+      const visible = hideClosed ? [open] : [open, closed];
+      documents[cardPath] = mode === 'all' ? visible.filter(card => !card.closed)
+        : mode === 'closed' ? visible.filter(card => card.closed) : [];
+      if (assigneeId && url.searchParams.getAll('card_ids[]').includes(open.id)) {
+        documents[cardPath] = revealAssignee && assigneeId === assignee.id ? [open] : [];
+      }
+    }
+    if (url.pathname === account + '/boards' && !url.searchParams.has('page')) {
+      res.setHeader('Link', `<${account}/boards?page=2>; rel="next"`);
+    }
+    const result = documents[url.pathname];
+    res.writeHead(result ? 200 : 404, { 'Content-Type': 'application/json' }).end(JSON.stringify(result || {}));
+  });
+  const url = await listenReachable(server) + account;
+  const listId = board.listIds[0];
+  const call = (name, ...args) => page.evaluate(async ({ name, args }) => {
+    try { return await Meteor.callAsync(name, ...args); }
+    catch (error) { throw new Error(error.reason || error.message); }
+  }, { name, args });
+  let importedBoardId;
+  try {
+    expect(await call('apiImportList', 'fizzyapi', { url, token })).toEqual([sourceBoard, anotherBoard]);
+    const importFields = ['description', 'labels', 'dates', 'checklists', 'comments', 'people', 'attachments'];
+    const document = await call('apiImportFetch', 'fizzyapi', { url, token }, sourceBoard.id, importFields);
+    expect(document.tasks[0].assignees).toEqual([
+      { id: visible.id, name: visible.name }, { id: assignee.id, name: assignee.name },
+    ]);
+    expect(JSON.stringify(document)).not.toContain(email);
+    importedBoardId = await call('importBoard', document, {
+      importFields, membersMode: 'me', attachmentAuth: { url, token },
+    }, 'fizzyapi');
+    expect(db.findOne('boards', { _id: importedBoardId })?.title).toBe(sourceBoard.name);
+    expect(db.find('lists', { boardId: importedBoardId }).map(list => list.title))
+      .toEqual(expect.arrayContaining(['Review', 'Empty column', 'Done']));
+    expect(db.findOne('cards', { boardId: importedBoardId, title: closed.title }).dueComplete).toBe(true);
+    const imported = db.findOne('cards', { boardId: importedBoardId, title: open.title });
+    expect(imported.description).toBe('Initial notes');
+    await expect.poll(() => db.findOne('attachments', { 'meta.cardId': imported._id })?.name).toBe('inspection.txt');
+    expect(db.findOne('card_comments', { cardId: imported._id }).text).toContain('Ready to review');
+    expect(db.find('checklistItems', { cardId: imported._id }).map(item => item.title))
+      .toEqual(expect.arrayContaining(['Inspect', 'Record']));
+
+    const fields = ['title', 'description', 'dueComplete', 'labels', 'checklists', 'comments', 'fizzyPeople', 'attachments'];
+    await call('setListSyncSource', listId, { type: 'fizzyapi', url, token, projectKey: sourceBoard.id, fields });
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 2 });
+    const first = db.findOne('cards', { listId, syncExternalId: open.id });
+    expect(first).toMatchObject({ title: open.title, description: open.description, dueComplete: false });
+    expect(first.labelIds).toHaveLength(1);
+    const syncedFiles = () => db.find('attachments', { 'meta.cardId': first._id, deletedAt: null });
+    expect(syncedFiles()).toHaveLength(1);
+    expect(syncedFiles()[0]).toMatchObject({
+      name: 'inspection.txt', meta: { syncUrl: expect.stringMatching(/^fizzy:[a-f0-9]{64}$/) },
+    });
+    expect(JSON.stringify(syncedFiles())).not.toContain('SignedBlob');
+    expect(downloads).toBe(2);
+    expect(first).toMatchObject({ members: [user.id], fizzySyncedMemberIds: [user.id] });
+    revealAssignee = false;
+    open = { ...open, assignees: [], has_more_assignees: true };
+    const remark = db.findOne('card_comments', { cardId: first._id, syncCommentId: 'fizzy:remarkone' });
+    expect(remark.text).toBe('Fizzy author: Ready to review');
+    db.insertOne('card_comments', { _id: db.uid('fizzy-local'), boardId: board.boardId,
+      cardId: first._id, text: 'Local note' });
+    comments[0].body.plain_text = 'Reviewed';
+    expect(db.findOne('cards', { listId, syncExternalId: closed.id }).dueComplete).toBe(true);
+
+    const item = db.findOne('checklistItems', { cardId: first._id, title: 'Inspect' });
+    expect(item.isFinished).toBe(false);
+    db.updateOne('checklistItems', { _id: item._id }, { $set: { title: 'Local note' } });
+    steps = [{ id: 'stepone', content: 'Inspected', completed: true }];
+    open = { ...open, title: 'Reviewed checklist', description: 'Updated notes', closed: true, tags: [] };
+    hideClosed = true;
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 0 });
+    expect(db.findOne('cards', { _id: first._id })).toMatchObject({
+      title: open.title, description: open.description, dueComplete: true, labelIds: [], members: [user.id],
+    });
+    expect(db.findOne('cards', { listId, syncExternalId: closed.id }).archived).not.toBe(true);
+    expect(db.find('checklistItems', { cardId: first._id })).toMatchObject([
+      { _id: item._id, title: 'Local note', isFinished: true },
+    ]);
+    expect(db.findOne('card_comments', { _id: remark._id }).text).toBe('Fizzy author: Reviewed');
+    comments = undefined;
+    steps = undefined;
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 0 });
+    expect(db.findOne('checklistItems', { _id: item._id })).toBeTruthy();
+    expect(db.findOne('card_comments', { _id: remark._id })).toBeTruthy();
+    comments = [];
+    open = { ...open, has_more_assignees: false };
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 0 });
+    expect(db.find('card_comments', { cardId: first._id }).map(comment => comment.text)).toEqual(['Local note']);
+    expect(db.findOne('cards', { _id: first._id }).members).toEqual([]);
+    open = { ...open, description_html: '' };
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 0 });
+    expect(downloads).toBe(2);
+    expect(syncedFiles()).toHaveLength(1);
+  } finally {
+    server.close();
+    if (importedBoardId) db.cleanup({ boardIds: [importedBoardId] });
+  }
+});
+
+test('Jira Data Center API imports project role descriptions without copying actors', async ({ loggedInPage: page, request, user }) => {
+  const role = { id: 20, name: 'Release reviewers', description: 'Review releases' };
+  const path = '/rest/api/2/project/84';
+  const upstream = http.createServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer jira-role-fixture') return res.writeHead(401).end();
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    const documents = {
+      '/rest/api/2/search': { total: 0, startAt: 0, issues: [] },
+      '/rest/api/2/project/DEMO': { id: '84', key: 'DEMO', name: 'Data Center' },
+      [path + '/role']: { [role.name]: path + '/role/20' },
+      [path + '/role/20']: { ...role, self: path + '/role/20', actors: [{ name: 'private identity' }] },
+    };
+    const body = documents[pathname];
+    res.writeHead(body ? 200 : 404, { 'Content-Type': 'application/json' }).end(JSON.stringify(body || {}));
+  });
+  const url = await listenReachable(upstream);
+  let boardId;
+  try {
+    boardId = await page.evaluate(async (url) => {
+      const fields = ['description', 'people'];
+      const doc = await Meteor.callAsync('apiImportFetch', 'jira', { url, token: 'jira-role-fixture' }, 'DEMO', fields);
+      return Meteor.callAsync('importBoard', doc, { membersMode: 'me', importFields: fields }, 'jira');
+    }, url);
+    const expected = [{ ...role, id: '20' }];
+    expect(db.findOne('boards', { _id: boardId }).jiraProjectIdentity.roles).toEqual(expected);
+    const result = await request.get(`/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}&fields=description`);
+    expect(result.ok()).toBe(true);
+    expect((await result.json()).board.projectIdentity.roles).toEqual(expected);
+  } finally {
+    upstream.close();
+    if (boardId) db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('OpenProject API exports the selected hierarchy branch when leaf labels repeat', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const choice = db.uid('op-export-hierarchy');
+  const itemPath = id => '/api/v3/custom_field_items/' + id;
+  db.insertOne('customFields', { _id: choice, boardIds: [board.boardId], name: 'External area', type: 'dropdown',
+    settings: { dropdownItems: [
+      { _id: 'p', name: 'Engineering', openProjectHref: itemPath(72) },
+      { _id: 'c', name: 'Review', openProjectHref: itemPath(73), openProjectParentHref: itemPath(72) },
+      { _id: 'p2', name: 'Product', openProjectHref: itemPath(74) },
+      { _id: 'c2', name: 'Review', openProjectHref: itemPath(75), openProjectParentHref: itemPath(74) },
+    ] } });
+  db.updateOne('cards', { _id: card._id }, { $push: { customFields: { _id: choice, value: 'c2' } } });
+  await new BoardPage(page).clickCard(card.listId, card.title);
+  const cardPage = new CardPage(page);
+  await cardPage.waitForOpen();
+  const field = cardPage.root.locator('.card-details-item-customfield').filter({ hasText: 'External area' });
+  await expect(field.locator('a.js-edit-card-custom-field-value')).toHaveText('Product › Review');
+  await field.locator('a.js-edit-card-custom-field-value').click();
+  const select = field.locator('select');
+  await expect(select.locator('option[value="c"]')).toHaveText('↳ Engineering › Review');
+  await expect(select.locator('option[value="c2"]')).toHaveText('↳ Product › Review');
+  await select.selectOption('c');
+  await field.locator('button[type="submit"]').click();
+  await expect.poll(() => db.getCard(card._id).customFields.find(item => item._id === choice)?.value).toBe('c');
+  await expect(field.locator('a.js-edit-card-custom-field-value')).toHaveText('Engineering › Review');
+  const create = '/api/v3/projects/7/work_packages';
+  const catalog = '/api/v3/custom_fields/9/items?project=7';
+  const sent = [];
+  const item = (id, label, parent) => ({ label, _links: {
+    self: { href: itemPath(id) }, ...(parent ? { parent: { href: itemPath(parent) } } : {}),
+  } });
+  const elements = [item(5, 'Engineering'), item(6, 'Product'), item(7, 'Review', 5), item(8, 'Review', 6)];
+  const server = http.createServer(async (request, response) => {
+    const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
+    if (request.url === catalog) return reply(200, { _type: 'Collection', total: elements.length, _embedded: { elements } });
+    if ([create, create + '/form'].includes(request.url) && request.method === 'POST') {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const body = JSON.parse(raw);
+      if (request.url.endsWith('/form')) return reply(200, { _type: 'Form', _embedded: { schema: {
+        customField9: { name: 'External area', type: 'CustomField::Hierarchy::Item', writable: true,
+          _links: { allowedValues: { href: catalog } } },
+      }, payload: body } });
+      sent.push(body._links);
+      return reply(201, { _type: 'WorkPackage', id: 21, _links: body._links });
+    }
+    return reply(404, { _type: 'Error' });
+  });
+  const url = await listenReachable(server);
+  try {
+    const result = await page.evaluate(({ boardId, cardId, url }) => Meteor.callAsync('apiExportOpenProject',
+      boardId, { cardId }, { url, token: 'fixture-token' }, '7', ['title', 'custom-fields']),
+    { boardId: board.boardId, cardId: card._id, url });
+    expect(result.created).toEqual([{ cardId: card._id, id: 21 }]);
+    expect(result.skippedWorkFields).toBeUndefined();
+    expect(sent).toEqual([{ customField9: { href: itemPath(7) } }]);
+  } finally {
     await new Promise(resolve => server.close(resolve));
   }
 });

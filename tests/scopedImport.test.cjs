@@ -282,4 +282,38 @@ test('an uploaded attachment lands in the Admin Panel default storage', () => {
     'which is where the configured storage is applied');
 });
 
+test('scoped imports write validated card types for both native and external JSON', () => {
+  assert.match(importer, /const cardKind = cardKinds\.cleanCardKind\(card\.cardKind\);\s+if \(cardKind\) toCreate\.cardKind = cardKind;/);
+});
+
+test('OpenProject scoped import restores Done only in the resolved destination split list', () => {
+  const normalize = read('models/lib/scopedExternalImport.js');
+  assert.match(normalize, /\['jira', 'openproject'\]\.includes\(sourceKey\) && task\.splitDone === true/);
+  assert.match(importer, /boardId: board\._id, _id: \{ \$in: splitDoneListIds \}, split: true/);
+  assert.match(importer, /card\.splitDone === true && splitLists\.has\(listId\)/);
+  assert.match(importer, /flow = \{ \.\.\.toCreate\.flow, splitDoneListId: listId \}/);
+});
+
+test('scoped OpenProject imports carry only declared containers and their list settings', () => {
+  const normalize = read('models/lib/scopedExternalImport.js');
+  assert.match(normalize, /sourceKey === 'openproject' && includeLists && Array\.isArray\(document\.wekanLists\)/);
+  assert.match(normalize, /if \(!exportedListNames\.has\(column\.title\)\) continue/);
+  assert.match(normalize, /if \(!exportedLaneNames\.has\(name\)\) continue/);
+  assert.match(importer, /\['jira', 'openproject'\]\.includes\(this\._externalSource\) && list\.wipLimit \? \{ wipLimit: list\.wipLimit \}/);
+});
+
+test('scoped currency imports require a compatible destination and report skipped fields', () => {
+  assert.match(importer, /!currency \|\| fieldsCompatible\(source, field\)/);
+  assert.match(importer, /'settings\.currencyCode': source\.settings\.currencyCode/);
+  assert.match(importer, /else if \(currency && this\._externalSource\) this\._currencyFieldsSkipped\+\+/);
+});
+
+test('scoped Jira and OpenProject reactions use the destination member mapping', () => {
+  const normalize = read('models/lib/scopedExternalImport.js');
+  assert.match(normalize, /comments: previewReactions \? \(task\.comments \|\| \[\]\)\.map/);
+  assert.match(normalize, /importedReactions\(comment\?\.reactions, checklistMembers\)/);
+  assert.match(importer, /this\.hasField\('people'\) && \['jira', 'openproject'\]\.includes/);
+  assert.match(importer, /\(id === this\._userId \|\| canMapOtherMembers\) && board\.isActiveMember\(id\)/);
+});
+
 console.log(`\nscopedImport: ${passed} tests passed`);

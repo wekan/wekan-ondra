@@ -41,12 +41,174 @@ template(name='homeSidebar')
   if jiraProjectIdentity
     with jiraProjectIdentity
       p.jira-project-identity Jira · {{key}}
+        if jiraPreviousProjectKeys
+          |  ({{jiraPreviousProjectKeys}})
+      if leadDisplayName
+        p.jira-project-lead {{leadDisplayName}}
+      if jiraProjectIssueCount
+        p.jira-project-issue-count {{_ 'vcs-issues'}} · {{jiraProjectIssueCount}}
+      if jiraProjectLastIssueUpdate
+        p.jira-project-last-issue-update {{_ 'last-modified'}} · {{jiraProjectLastIssueUpdate}}
+      if priorities.length
+        details.jira-project-priorities
+          summary
+            if priorityCatalogName
+              | {{priorityCatalogName}}
+            else
+              | Jira
+          ul
+            each priorities
+              li(title="{{description}}")
+                if name
+                  | {{name}}
+                else
+                  | {{id}}
+                if isDefault
+                  |  ({{_ 'default'}})
+      if issueSecurityScheme
+        if issueSecurityScheme.levels.length
+          details.jira-project-issue-security-scheme-details
+            summary.jira-project-issue-security-scheme(title="{{issueSecurityScheme.description}}") {{issueSecurityScheme.name}}
+            ul
+              each jiraIssueSecurityLevels
+                li(title="{{description}}") {{name}}
+                  if isDefault
+                    |  ({{_ 'default'}})
+        else
+          p.jira-project-issue-security-scheme(title="{{issueSecurityScheme.description}}") {{issueSecurityScheme.name}}
+      if permissionScheme
+        if permissionScheme.grants.length
+          details.jira-project-permission-scheme-details
+            summary.jira-project-permission-scheme(title="{{permissionScheme.description}}") {{permissionScheme.name}}
+            ul
+              each permissionScheme.grants
+                li {{permission}} · {{holderType}}
+        else
+          p.jira-project-permission-scheme(title="{{permissionScheme.description}}") {{permissionScheme.name}}
+      if notificationScheme
+        if notificationScheme.events.length
+          details.jira-project-notification-scheme-details
+            summary.jira-project-notification-scheme(title="{{notificationScheme.description}}") {{notificationScheme.name}}
+            ul
+              each notificationScheme.events
+                li(title="{{description}}")
+                  | {{name}}
+                  if recipientTypes.length
+                    ul
+                      each recipientTypes
+                        li {{this}}
+        else
+          p.jira-project-notification-scheme(title="{{notificationScheme.description}}") {{notificationScheme.name}}
+      if workflowScheme
+        details.jira-project-workflow-scheme
+          summary(title="{{workflowScheme.description}}") {{workflowScheme.name}}
+          if workflowScheme.defaultWorkflow
+            p {{_ 'default'}} · {{workflowScheme.defaultWorkflow}}
+          if workflowScheme.issueTypeMappings.length
+            ul
+              each jiraWorkflowMappings
+                li {{name}} · {{workflow}}
+      if issueTypeScheme
+        if issueTypeScheme.issueTypeIds.length
+          details.jira-project-scheme-details
+            summary.jira-project-issue-type-scheme(title="{{issueTypeScheme.description}}") {{issueTypeScheme.name}}
+            ul
+              each jiraSchemeIssueTypes
+                li {{this}}
+        else
+          p.jira-project-issue-type-scheme(title="{{issueTypeScheme.description}}") {{issueTypeScheme.name}}
+      if fieldScheme
+        if fieldScheme.fields.length
+          details.jira-project-field-scheme-details
+            summary.jira-project-field-scheme(title="{{fieldScheme.description}}") {{fieldScheme.name}}
+            ul
+              each jiraSchemeFields
+                li
+                  | {{id}}
+                  if workTypes
+                    |  ({{workTypes}})
+                  +jiraFieldSchemeParameters(parameters)
+                  if overrides.length
+                    ul
+                      each overrides
+                        li
+                          | {{name}}
+                          +jiraFieldSchemeParameters(settings)
+        else
+          p.jira-project-field-scheme(title="{{fieldScheme.description}}") {{fieldScheme.name}}
+      if issueTypeScreenScheme
+        if issueTypeScreenScheme.issueTypeMappings.length
+          details.jira-project-screen-scheme
+            summary(title="{{issueTypeScreenScheme.description}}") {{issueTypeScreenScheme.name}}
+            ul
+              each jiraScreenSchemeMappings
+                if isDefault
+                  li {{_ 'default'}} · {{screenSchemeName}}
+                else
+                  li {{name}} · {{screenSchemeName}}
+        else
+          p.jira-project-screen-scheme(title="{{issueTypeScreenScheme.description}}") {{issueTypeScreenScheme.name}}
+        each jiraScreenSchemeOperations
+          details.jira-project-screen-operations
+            summary(title="{{description}}") {{name}}
+            ul
+              each operations
+                li {{_ operation}} · {{screenName}}
+        each issueTypeScreenScheme.screens
+          details.jira-project-screen
+            summary(title="{{description}}") {{name}}
+            each tabs
+              p {{name}}
+              ul
+                each fields
+                  li {{name}}
+      if features.length
+        details.jira-project-features
+          summary {{_ 'features'}}
+          ul
+            each features
+              li(title="{{description}}") {{name}} · {{state}}
+      if hierarchy.length
+        details.jira-project-hierarchy
+          summary {{_ 'scrum-issue-type'}}
+          ul
+            each hierarchy
+              li
+                | {{name}} · {{level}}
+                if issueTypes.length
+                  ul
+                    each issueTypes
+                      li {{name}}
       if issueTypes.length
         details.jira-project-issue-types
           summary {{_ 'scrum-issue-type'}}
           ul
             each issueTypes
               li(title="{{description}}") {{name}}
+                if scope.project.id
+                  small.jira-project-issue-type-scope
+                    |  ({{_ 'gcs-project-id'}} · {{scope.project.id}})
+      if roles.length
+        details.jira-project-roles
+          summary {{_ 'roles'}}
+          ul
+            each roles
+              li(title="{{description}}") {{name}}
+  if jiraProjectStatuses.length
+    details.jira-project-statuses
+      summary.js-jira-project-statuses Jira · {{_ 'status'}}
+      if showJiraStatuses
+        ul
+          each jiraProjectStatuses
+            li(title="{{description}}")
+              if name
+                | {{name}}
+              else
+                | {{id}}
+              if categoryName
+                |  · {{categoryName}}
+              if issueTypeName
+                |  ({{issueTypeName}})
   if jiraProjectCategory
     with jiraProjectCategory
       p.jira-project-category(title="{{description}}") Jira · {{name}}
@@ -1359,3 +1521,12 @@ template(name="changePermissionsPopup")
   if isLastAdmin
     hr
     p.quiet.bottom {{_ 'last-admin-desc'}}
+
+
+template(name="jiraFieldSchemeParameters")
+  if isRequired
+    |  *
+  if rendererType
+    |  · {{rendererType}}
+  if description
+    p {{description}}

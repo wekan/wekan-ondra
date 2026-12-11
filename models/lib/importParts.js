@@ -16,7 +16,7 @@
 // creators read `board.cards`, `board.checklists` and so on directly, and an
 // undefined array is a crash where an empty one is "there were none".
 
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, openProjectTextValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue } from './openProjectDurations.js';
 const OPENPROJECT_CUSTOM_PROPERTIES = [
   ...OPENPROJECT_WORK_FIELDS.map(({ remote }) => remote),
   ...Object.keys(OPENPROJECT_DERIVED_DATES),
@@ -58,14 +58,26 @@ function pruneOpenProject(doc, wanted) {
       if (wanted.has('custom-fields')) {
         const parentDisplayId = openProjectTextValue(row, 'parentDisplayId');
         if (parentDisplayId !== undefined) row.parentDisplayId = parentDisplayId;
+        const parentReference = openProjectTextValue(row, 'parentReference');
+        if (parentReference !== undefined) row.wekanSourceParent = parentReference;
       }
       delete row._links.parent;
     }
     if (!wanted.has('comments') && details) delete details.activities;
-    if (!wanted.has('attachments') && details) delete details.attachments;
-    if (!wanted.has('dependencies') && details) delete details.relations;
+    if (!wanted.has('attachments')) {
+      if (details) delete details.attachments;
+      delete row.wekanAttachments;
+    }
+    if (!wanted.has('dependencies')) {
+      if (details) delete details.relations;
+      delete row.relationRecords;
+    }
     if (!wanted.has('people')) {
       if (details) delete details.watchers;
+      if (wanted.has('custom-fields')) {
+        const path = openProjectTextValue(row, 'watchersReference');
+        if (path !== undefined) row.wekanSourceWatchers = path;
+      }
       if (row._links && typeof row._links === 'object') {
         for (const role of ['assignee', 'responsible', 'author', 'reporter', 'watchers', 'allocatedPrincipals']) delete row._links[role];
       }
@@ -78,6 +90,12 @@ function pruneOpenProject(doc, wanted) {
       if (details) {
         delete details.schema;
         delete details.revisions;
+        delete details.fileLinks;
+        delete details.fileLinksUnavailable;
+        for (const { key } of Object.values(OPENPROJECT_REPOSITORY_FIELDS)) {
+          delete details[key];
+          delete details[key + 'Unavailable'];
+        }
       }
       for (const values of [row, row._links]) {
         for (const key of Object.keys(values || {})) if (/^custom(?:Field|Comment)\d+$/.test(key)) delete values[key];
@@ -86,14 +104,34 @@ function pruneOpenProject(doc, wanted) {
       delete row.wekanSourceSchema;
       delete row.wekanSourceWorkPackage;
       delete row.wekanSourceMarkdown;
+      delete row.wekanSourceFileLinks;
+      delete row.wekanSourceRelations;
+      delete row.wekanSourceWatchers;
+      delete row.wekanSourceTimeEntries;
+      delete row.wekanSourceAttachments;
+      delete row.wekanSourceAvailableWatchers;
       delete row.wekanSourceRevisions;
+      delete row.wekanSourceWorkspace;
+      delete row.wekanSourceProjectPhase;
+      delete row.wekanSourceProjectPhaseDefinition;
+      delete row.wekanSourceParent;
       if (row._links && typeof row._links === 'object') {
+        if (row._links.project && typeof row._links.project === 'object') delete row._links.project.href;
         delete row._links.schema;
         delete row._links.budget;
         delete row._links.projectPhaseDefinition;
+        const phase = row._links.projectPhase;
+        if (phase && typeof phase === 'object' && phase.href !== null) delete phase.href;
         if (row._links.parent && typeof row._links.parent === 'object') delete row._links.parent.displayId;
         delete row._links.self;
         delete row._links.markdown;
+        delete row._links.fileLinks;
+        for (const { key } of Object.values(OPENPROJECT_REPOSITORY_FIELDS)) delete row._links[key];
+        delete row._links.relations;
+        delete row._links.watchers;
+        delete row._links.timeEntries;
+        delete row._links.attachments;
+        delete row._links.availableWatchers;
         delete row._links.revisions;
         delete row._links.ancestors;
         delete row._links.children;
@@ -110,17 +148,36 @@ function pruneImportDocument(doc, fields, source) {
   }
   const wanted = new Set(fields);
   if (source === 'openproject') pruneOpenProject(doc, wanted);
-  if (!wanted.has('description') && (source === 'jira' || Array.isArray(doc.issues)) &&
-      doc.board && typeof doc.board === 'object') {
-    delete doc.board.description;
-    delete doc.board.projectCategory;
-    delete doc.board.projectIdentity;
+  if (source === 'basecamp' && !wanted.has('attachments')) {
+    const cards = (Array.isArray(doc.cardTables) ? doc.cardTables : [])
+      .flatMap(table => Array.isArray(table?.lists) ? table.lists : [])
+      .flatMap(list => Array.isArray(list?.cards) ? list.cards : []);
+    const todos = (Array.isArray(doc.todolists) ? doc.todolists : [])
+      .flatMap(list => Array.isArray(list?.todos) ? list.todos : []);
+    for (const item of [...cards, ...todos]) {
+      for (const row of [item, ...(Array.isArray(item?.comments) ? item.comments : [])]) {
+        if (!row || typeof row !== 'object') continue;
+        delete row.content_attachments;
+        delete row.description_attachments;
+      }
+    }
+  }
+  if (!wanted.has('description') && (source === 'jira' || Array.isArray(doc.issues))) {
+    delete doc.jiraProjectDetailsUnavailable;
+    if (doc.board && typeof doc.board === 'object') {
+      delete doc.board.description;
+      delete doc.board.projectCategory;
+      delete doc.board.projectIdentity;
+    }
   }
   if (!wanted.has('scrum') || !wanted.has('custom-fields')) delete doc.wekanScrumMapping;
   if (!wanted.has('scrum')) {
     delete doc.jiraProjectVersions;
     delete doc.jiraProjectVersionsUnavailable;
     delete doc.jiraProjectSprints;
+    delete doc.jiraSprintAuditEvents;
+    delete doc.jiraDataLakeSprintHistory;
+    delete doc.jiraSprintBoardColumns;
     delete doc.jiraProjectStatuses;
     delete doc.jiraProjectSprintsUnavailable;
     delete doc.wekanLocalSprintIds;
@@ -150,7 +207,10 @@ function pruneImportDocument(doc, fields, source) {
       }
     }
     // Jira's attachments are per issue, not a top-level array.
-    if (!wanted.has('attachments')) delete values.attachment;
+    if (!wanted.has('attachments')) {
+      delete values.attachment;
+      delete issue.wekanAttachments;
+    }
     if (!wanted.has('people') && values.votes && typeof values.votes === 'object') delete values.votes.voters;
     if (!wanted.has('dates')) {
       delete values.timespent;

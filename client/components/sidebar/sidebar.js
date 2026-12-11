@@ -427,9 +427,72 @@ Template.sidebar.events({
 
 Blaze.registerHelper('Sidebar', () => Sidebar);
 
+Template.homeSidebar.onCreated(function() {
+  this.showJiraStatuses = new ReactiveVar(false);
+});
+
 Template.homeSidebar.helpers({
   jiraProjectIdentity() {
     return Utils.getCurrentBoard()?.jiraProjectIdentity;
+  },
+  jiraProjectStatuses() {
+    return Utils.getCurrentBoard()?.jiraProjectStatuses;
+  },
+  showJiraStatuses() {
+    return Template.instance().showJiraStatuses.get();
+  },
+  jiraIssueSecurityLevels() {
+    const scheme = this.issueSecurityScheme;
+    return scheme?.levels?.map(level => ({ ...level, isDefault: scheme.defaultLevelId === level.id }));
+  },
+  jiraSchemeIssueTypes() {
+    const names = new Map((this.issueTypes || []).map(type => [type.id, type.name]));
+    return this.issueTypeScheme?.issueTypeIds?.map(id => names.get(id) || id);
+  },
+  jiraSchemeFields() {
+    const names = new Map((this.issueTypes || []).map(type => [type.id, type.name]));
+    return this.fieldScheme?.fields?.map(field => ({
+      ...field,
+      workTypes: field.restrictedToWorkTypes?.map(id => names.get(id) || id).join(', '),
+      overrides: field.workTypeParameters?.map(settings => ({
+        name: names.get(settings.workTypeId) || settings.workTypeId,
+        settings,
+      })),
+    }));
+  },
+  jiraScreenSchemeMappings() {
+    const names = new Map((this.issueTypes || []).map(type => [type.id, type.name]));
+    const scheme = this.issueTypeScreenScheme;
+    const screenSchemes = new Map((scheme?.screenSchemes || []).map(item => [item.id, item.name]));
+    return scheme?.issueTypeMappings?.map(({ issueTypeId, screenSchemeId }) => ({
+      name: names.get(issueTypeId) || issueTypeId, isDefault: issueTypeId === 'default',
+      screenSchemeName: screenSchemes.get(screenSchemeId) || screenSchemeId,
+    }));
+  },
+  jiraScreenSchemeOperations() {
+    const scheme = this.issueTypeScreenScheme;
+    const screens = new Map((scheme?.screens || []).map(screen => [screen.id, screen.name]));
+    return scheme?.screenSchemes?.map(item => ({
+      ...item, operations: Object.entries(item.screens).map(([operation, id]) => ({
+        operation, screenName: screens.get(id) || id,
+      })),
+    }));
+  },
+  jiraWorkflowMappings() {
+    const names = new Map((this.issueTypes || []).map(type => [type.id, type.name]));
+    return this.workflowScheme?.issueTypeMappings?.map(({ issueTypeId, workflow }) => ({
+      name: names.get(issueTypeId) || issueTypeId, workflow,
+    }));
+  },
+  jiraPreviousProjectKeys() {
+    return this.previousKeys?.join(', ');
+  },
+  jiraProjectIssueCount() {
+    return this.insight?.totalIssueCount?.toLocaleString();
+  },
+  jiraProjectLastIssueUpdate() {
+    const timestamp = this.insight?.lastIssueUpdateTime;
+    return timestamp && new Date(timestamp).toLocaleString();
   },
   jiraProjectCategory() {
     return Utils.getCurrentBoard()?.jiraProjectCategory;
@@ -451,6 +514,9 @@ Template.homeSidebar.helpers({
 });
 
 Template.homeSidebar.events({
+  'click .js-jira-project-statuses'(event, template) {
+    template.showJiraStatuses.set(!event.currentTarget.parentElement.open);
+  },
   async 'click .js-toggle-show-activities'(event) {
     event.preventDefault();
     await Utils.getCurrentBoard().toggleShowActivities();

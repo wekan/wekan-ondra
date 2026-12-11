@@ -11,6 +11,39 @@ const cards = [
 ];
 const packageResponse = id => ({ _type: 'WorkPackage', id, _links: { project: { href: '/api/v3/workspaces/5' } } });
 
+test('exports OpenProject time entries only after the form confirms date, duration, package and activity', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const activity = { href: '/api/v3/time_entries/activities/7' };
+  const timeEntries = [1, 2, 3, 4].map(day => ({ date: '2026-03-0' + day, hours: 1.25, note: 'Local note' }));
+  for (const timeEntryActivity of ['', '7']) {
+    const posted = [];
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'one', title: 'Card', spentTime: 5, timeEntries },
+    ], async (url, { method, body }) => {
+      assert.equal(method, 'POST');
+      if (url.endsWith('/work_packages')) return packageResponse(1);
+      assert.deepEqual(body._links.entity, { href: '/api/v3/work_packages/1' });
+      assert.equal(body.hours, 'PT1.25H');
+      assert.equal(body.comment, undefined);
+      if (url.endsWith('/time_entries/form')) {
+        assert.deepEqual(body._links.activity, timeEntryActivity ? activity : undefined);
+        const payload = { ...body, hours: 'PT1H15M', _links: { ...body._links, activity } };
+        if (body.spentOn.endsWith('02')) payload._links.entity = { href: '/api/v3/work_packages/999' };
+        return { _type: 'Form', _embedded: { payload, validationErrors: {} } };
+      }
+      assert.equal(url, credentials.url + '/api/v3/time_entries');
+      assert.deepEqual(body._links.activity, activity);
+      posted.push(body.spentOn);
+      if (body.spentOn.endsWith('03')) throw Object.assign(new Error(), { status: 422 });
+      if (body.spentOn.endsWith('04')) throw Object.assign(new Error(), { status: 503 });
+      return { _type: 'TimeEntry', id: 11, ...body };
+    }, { timeEntryActivity });
+    assert.deepEqual(posted, ['2026-03-01', '2026-03-03', '2026-03-04']);
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }], remaining: 0,
+      skippedWorklogs: 2, unknownWorklogs: 1 });
+  }
+});
+
 test('exports comments after work package creation and reports unconfirmed writes separately', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
   const sent = [];
@@ -32,6 +65,113 @@ test('exports comments after work package creation and reports unconfirmed write
   assert.deepEqual(sent, notes);
   assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }, { cardId: 'two', id: 2 }],
     remaining: 0, skippedComments: 1, unknownComments: 2 });
+});
+
+test('OpenProject descriptions and comments keep WeKan attachment links when files are omitted', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const text = '![Preview](/cdn/storage/attachments/id/thumbnail)';
+  const source = 'https://wekan.example.test';
+  const requests = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5',
+    [{ ...cards[0], description: text, comments: [{ text }] }], async (url, { method, body }) => {
+      requests.push({ method, body });
+      if (url.endsWith('/activities?notify=false')) {
+        return { id: 21, comment: body.comment, _links: { workPackage: { href: '/api/v3/work_packages/1' } } };
+      }
+      return packageResponse(1);
+    }, { attachmentSourceUrl: source });
+  assert.deepEqual(requests.map(({ body, method }) => [method, (body.description || body.comment).raw]), [
+    ['POST', `![Preview](${source}/cdn/storage/attachments/id/thumbnail)`],
+    ['POST', `![Preview](${source}/cdn/storage/attachments/id/thumbnail)`],
+  ]);
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }], remaining: 0 });
+});
+
+test('uploads selected local attachments as multipart and reports rejected or unconfirmed files', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const bytes = Buffer.from([0x00, 0x80, 0xff, 0x0d, 0x0a]);
+  const files = ['Résumé.png', 'Denied.bin', 'Uncertain.bin', 'Wrong parent.bin', 'Missing.bin'];
+  const received = [];
+  const comments = [];
+  const reads = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [
+    { ...cards[0], comments: [{ text: '[Saved](/cdn/storage/attachments/0) [Unconfirmed](/cdn/storage/attachments/3)' }],
+      attachments: files.map((name, id) => ({ id: String(id), name, type: 'image/png' })) },
+    cards[1],
+  ], async (url, { method, body, multipartBoundary }) => {
+    if (url.endsWith('/activities?notify=false')) {
+      assert.equal(received.length, 4);
+      comments.push(body.comment.raw);
+      return { id: 21, comment: body.comment, _links: { workPackage: { href: '/api/v3/work_packages/1' } } };
+    }
+    if (!multipartBoundary) return packageResponse(received.length ? 2 : 1);
+    assert.equal(url, credentials.url + '/api/v3/work_packages/1/attachments');
+    assert.equal(method, 'POST');
+    const header = Buffer.from('Content-Type: image/png\r\n\r\n');
+    const offset = body.indexOf(header) + header.length;
+    assert.ok(offset >= header.length);
+    assert.deepEqual(body.subarray(offset, offset + bytes.length), bytes);
+    assert.deepEqual(body.subarray(offset + bytes.length), Buffer.from(`\r\n--${multipartBoundary}--\r\n`));
+    const metadata = /^--[^\r]+\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application\/json\r\n\r\n([^\r]+)/.exec(body.toString('utf8'));
+    const { fileName } = JSON.parse(metadata[1]);
+    received.push(fileName);
+    if (fileName === 'Denied.bin') throw Object.assign(new Error(), { status: 403 });
+    if (fileName === 'Uncertain.bin') throw new Error();
+    const href = fileName === 'Wrong parent.bin' ? '/api/v3/work_packages/99' : '/api/v3/work_packages/1';
+    return { _type: 'Attachment', id: 8, fileSize: bytes.length, _links: { container: { href } } };
+  }, { attachmentSourceUrl: 'https://wekan.example.test', readAttachment: async (cardId, id) => {
+    reads.push([cardId, id]);
+    return id === '4' ? null : bytes;
+  } });
+  assert.deepEqual(comments, [
+    `[Saved](${credentials.url}/api/v3/attachments/8/content) [Unconfirmed](https://wekan.example.test/cdn/storage/attachments/3)`,
+  ]);
+  assert.deepEqual(reads, files.map((name, id) => ['one', String(id)]));
+  assert.deepEqual(received, files.slice(0, -1));
+  assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }, { cardId: 'two', id: 2 }],
+    remaining: 0, skippedAttachments: 2, unknownAttachments: 2 });
+});
+
+test('updates exported description links only for confirmed uploads and preserves concurrent edits', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const source = 'https://wekan.example.test';
+  const original = `![Saved](${source}/cdn/storage/attachments/saved/thumbnail) [Missing](${source}/cdn/storage/attachments/missing)`;
+  const rewritten = `![Saved](${credentials.url}/api/v3/attachments/8/content) [Missing](${source}/cdn/storage/attachments/missing)`;
+  const card = { ...cards[0],
+    description: '![Saved](/cdn/storage/attachments/saved/thumbnail) [Missing](/cdn/storage/attachments/missing)',
+    attachments: [{ id: 'saved', name: 'saved.png' }, { id: 'missing', name: 'missing.png' }],
+  };
+  const path = '/api/v3/work_packages/1';
+  for (const scenario of ['confirmed', 'changed', 'conflict', 'unconfirmed']) {
+    const calls = [];
+    const result = await createOpenProjectWorkPackages(credentials, '5', [card],
+      async (url, { method, body, multipartBoundary }) => {
+        const endpoint = url.slice(credentials.url.length);
+        calls.push({ endpoint, method, body: multipartBoundary ? undefined : body });
+        if (multipartBoundary) {
+          if (scenario === 'unconfirmed') return {};
+          return { _type: 'Attachment', id: 8, fileSize: 1, _links: { container: { href: path } } };
+        }
+        if (method === 'POST') return packageResponse(1);
+        if (method === 'GET') return {
+          ...packageResponse(1), lockVersion: 4, description: { raw: scenario === 'changed' ? 'Remote edit' : original },
+        };
+        if (scenario === 'conflict') throw Object.assign(new Error(), { status: 409 });
+        return { ...packageResponse(1), description: body.description };
+      }, { attachmentSourceUrl: source, readAttachment: async (cardId, id) => id === 'saved' ? Buffer.from('x') : null });
+    assert.equal(calls[0].body.description.raw, original);
+    assert.deepEqual(calls.slice(1), [
+      { endpoint: path + '/attachments', method: 'POST', body: undefined },
+      ...(scenario === 'unconfirmed' ? [] : [{ endpoint: path, method: 'GET', body: undefined }]),
+      ...(['confirmed', 'conflict'].includes(scenario) ? [{
+        endpoint: path + '?notify=false', method: 'PATCH', body: { lockVersion: 4, description: { raw: rewritten } },
+      }] : []),
+    ]);
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }], remaining: 0, skippedAttachments: 1,
+      ...(['changed', 'conflict'].includes(scenario) ? { skippedWorkFields: 1 } : {}),
+      ...(scenario === 'unconfirmed' ? { unknownAttachments: 1 } : {}),
+    });
+  }
 });
 
 test('creates work packages in the chosen project in card order', async () => {
@@ -167,7 +307,7 @@ test('exports imported user-valued fields using writable destination schemas and
     { _id: 'reviewer', name: 'Reviewer', type: 'dropdown', settings: { dropdownItems: [
       option('4', 'Casey Patel - casey', '/api/v3/users/100'),
     ] } },
-    { _id: 'reviewers', name: 'Review team', type: 'dropdownMultiSelect', settings: { dropdownItems: [
+    { _id: 'reviewers', name: 'Reviewer', type: 'dropdownMultiSelect', settings: { dropdownItems: [
       option('7', 'Casey Patel - casey', '/api/v3/users/100'), option('8', 'QA', '/api/v3/groups/300'),
     ] } },
     { _id: 'hidden', name: 'Internal', type: 'dropdown', adminOnly: true, settings: { dropdownItems: [
@@ -176,20 +316,25 @@ test('exports imported user-valued fields using writable destination schemas and
   ];
   const values = [{ _id: 'reviewer', value: '4' }, { _id: 'reviewers', value: ['7', '8'] }, { _id: 'hidden', value: '1' }];
   const principalFields = openProjectExportPrincipalFields({ customFields: values }, fields);
-  assert.deepEqual(principalFields.map(field => field.name), ['Reviewer', 'Review team']);
+  assert.deepEqual(principalFields.map(field => [field.name, field.multi]), [['Reviewer', false], ['Reviewer', true]]);
   const principals = '/api/v3/principals?filters=%5B%5D&pageSize=-1';
   const schema = {
+    customField38: { name: 'Reviewer', type: 'String', writable: true },
+    customField39: { name: 'Review team', type: 'User', writable: true },
     customField40: { name: 'Reviewer', type: 'User', writable: true, _links: { allowedValues: { href: principals } } },
-    customField41: { name: 'Review team', type: '[]User', writable: true, _links: { allowedValues: { href: principals } } },
+    customField41: { name: 'Reviewer', type: '[]User', writable: true, _links: { allowedValues: { href: principals } } },
   };
   const sent = [];
   let created = 0;
-  const result = await createOpenProjectWorkPackages(credentials, '5', cards.slice(0, 2).map(card => ({
+  const result = await createOpenProjectWorkPackages(credentials, '5', [...cards.slice(0, 2), { ...cards[0], cardId: 'three' }].map(card => ({
     ...card, principalFields,
   })), async (url, options) => {
     const path = url.slice(credentials.url.length);
     sent.push({ path, ...options });
-    if (path.endsWith('/form')) return { _type: 'Form', _embedded: { schema } };
+    if (path.endsWith('/form')) {
+      const validationErrors = created === 2 ? { customField41: {} } : {};
+      return { _type: 'Form', _embedded: { schema, payload: options.body, validationErrors } };
+    }
     if (path === principals) return { _type: 'Collection', total: 3, _embedded: { elements: [
       { _links: { self: { href: '/api/v3/users/16', title: 'Casey Patel - casey' } } },
       { _links: { self: { href: '/api/v3/groups/24', title: 'QA' } } },
@@ -197,12 +342,15 @@ test('exports imported user-valued fields using writable destination schemas and
     ] } };
     const result = packageResponse(++created);
     return { ...result, _links: { ...result._links, customField40: options.body._links.customField40,
-      customField41: created === 1 ? [...options.body._links.customField41].reverse() : options.body._links.customField41.slice(0, 1) } };
+      customField41: created === 1 ? [...options.body._links.customField41].reverse()
+        : options.body._links.customField41?.slice(0, 1) } };
   });
-  assert.equal(result.created.length, 2);
-  assert.equal(result.skippedWorkFields, 1, 'a partial assignment counts as one unconfirmed field');
+  assert.equal(result.created.length, 3);
+  assert.equal(result.skippedWorkFields, 2, 'a partial assignment and a form rejection each count as one field');
   assert.equal(sent.filter(row => row.path === principals).length, 1);
-  for (const { body } of sent.filter(row => row.path === '/api/v3/projects/5/work_packages')) {
+  const writes = sent.filter(row => row.path === '/api/v3/projects/5/work_packages');
+  assert.deepEqual(writes.at(-1).body._links, { customField40: { href: '/api/v3/users/16' } });
+  for (const { body } of writes.slice(0, 2)) {
     assert.deepEqual(body._links, {
       customField40: { href: '/api/v3/users/16' },
       customField41: [{ href: '/api/v3/users/16' }, { href: '/api/v3/groups/24' }],
@@ -216,10 +364,13 @@ test('leaves unsafe, read-only, mismatched and ambiguous principal fields unset'
   const principalFields = names.map(name => ({
     name, multi: false, complete: name !== 'Partial', choices: [{ title: 'Alex', kind: 'users' }],
   }));
+  const duplicate = { name: 'Duplicate source', multi: false, complete: true, choices: [{ title: 'Alex', kind: 'users' }] };
+  principalFields.push(duplicate, { ...duplicate, choices: [{ title: 'Sam', kind: 'users' }] });
   const links = [{ href: '/api/v3/users/1', title: 'Alex' }, { href: '/api/v3/users/2', title: 'Alex' }];
-  const schema = Object.fromEntries([...names, 'Duplicate schema'].map((name, index) => [`customField${index + 1}`, {
+  const schema = Object.fromEntries([...names, 'Duplicate schema', duplicate.name].map((name, index) => [`customField${index + 1}`, {
     name, type: name === 'Wrong cardinality' ? '[]User' : 'User', writable: name !== 'Read only',
-    _links: { allowedValues: name === 'Foreign' ? { href: 'https://other.invalid/api/v3/principals' } : links },
+    _links: { allowedValues: name === 'Foreign' ? { href: 'https://other.invalid/api/v3/principals' }
+      : name === duplicate.name ? [links[0], { href: '/api/v3/users/3', title: 'Sam' }] : links },
   }]));
   const sent = [];
   const result = await createOpenProjectWorkPackages(credentials, '5', [{ ...cards[0], principalFields }], async (url, options) => {
@@ -227,7 +378,7 @@ test('leaves unsafe, read-only, mismatched and ambiguous principal fields unset'
     if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema } };
     return packageResponse(9);
   });
-  assert.equal(result.skippedWorkFields, names.length);
+  assert.equal(result.skippedWorkFields, principalFields.length);
   assert.deepEqual(sent.map(row => row.method), ['POST', 'POST']);
   assert.equal(sent[1].body._links, undefined);
 });
@@ -357,45 +508,60 @@ test('uses the work package create schema for mapped estimates and progress', as
   assert.deepEqual(result, { created: [{ cardId: 'one', id: 41 }], remaining: 0, skippedWorkFields: 2 });
 });
 
-test('exports explicit effort clears only when the create schema reports optional writable fields', async () => {
-  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
+test('exports synced effort clears only when the create form confirms optional writable fields', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportClearableSourceFields } =
     await import('../models/lib/openProjectApiExport.js');
   const mappings = openProjectExportWorkFields([
     { _id: 'estimate', type: 'number', name: 'Estimated time (hours)' },
     { _id: 'remaining', type: 'number', name: 'Remaining time (hours)' },
     { _id: 'progress', type: 'number', name: 'Progress (%)' },
+    { _id: 'points', type: 'number', name: 'Story points' },
   ]);
   assert.deepEqual(openProjectExportWorkValues({ customFields: [] }, mappings), {});
-  const workFields = openProjectExportWorkValues({ customFields: [
-    { _id: 'estimate', value: null }, { _id: 'remaining', value: null }, { _id: 'progress', value: null },
-  ] }, mappings);
-  assert.deepEqual(workFields, { estimatedTime: null, remainingTime: null, percentageDone: null });
+  assert.deepEqual(openProjectExportClearableSourceFields(mappings), ['originalEstimate', 'remainingEstimate', 'progress', 'estimate']);
+  const workFields = openProjectExportWorkValues({ syncSourceType: 'openproject', syncLastSource: {
+    originalEstimate: null, originalEstimateMapping: JSON.stringify(['estimate', 'estimatedTime', 'hours']),
+    remainingEstimate: null, remainingEstimateMapping: JSON.stringify(['remaining', 'remainingTime', 'hours']),
+    progress: null, progressMapping: JSON.stringify(['progress', 'percentageDone', 'percent']),
+    estimate: null, estimateMapping: JSON.stringify(['points', 'openproject:storyPoints', 'points']),
+  } }, mappings);
+  assert.deepEqual(workFields, { estimatedTime: null, remainingTime: null, percentageDone: null, storyPoints: null });
   const created = [];
   const result = await createOpenProjectWorkPackages(credentials, '5',
     [{ cardId: 'one', title: 'First', workFields }], async (url, { body }) => {
+      if (url.endsWith('/form') && Object.hasOwn(body, 'estimatedTime')) return { _type: 'Form', _embedded: { payload: body } };
       if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
         estimatedTime: { writable: true, required: false },
         remainingTime: { writable: true, required: true },
         percentageDone: { writable: false, required: false },
+        storyPoints: { writable: true, required: false },
       } } };
       created.push(body);
-      return { _type: 'WorkPackage', id: 41 };
+      return { _type: 'WorkPackage', id: 41, estimatedTime: null, storyPoints: null };
     });
-  assert.deepEqual(created, [{ subject: 'First', estimatedTime: null }]);
+  assert.deepEqual(created, [{ subject: 'First', estimatedTime: null, storyPoints: null }]);
   assert.deepEqual(result, { created: [{ cardId: 'one', id: 41 }], remaining: 0, skippedWorkFields: 2 });
 });
 
 test('exports mapped scheduling fields only when consistent and writable', async () => {
-  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
+  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportScalarFields } =
     await import('../models/lib/openProjectApiExport.js');
-  const mappings = openProjectExportWorkFields([
+  const definitions = [
     { _id: 'duration', type: 'text', name: 'OpenProject scheduled duration' },
     { _id: 'days', type: 'checkbox', name: 'OpenProject allow non-working days' },
-  ]);
-  const workFields = openProjectExportWorkValues({ customFields: [
+    { _id: 'custom-days', type: 'checkbox', name: 'OpenProject allow non-working days', settings: { openProjectScalarType: 'Boolean' } },
+    { _id: 'read-only', type: 'checkbox', name: 'OpenProject read-only status' },
+  ];
+  const mappings = openProjectExportWorkFields(definitions);
+  const card = { customFields: [
     { _id: 'duration', value: 'P4D' }, { _id: 'days', value: false },
-  ] }, mappings);
+    { _id: 'custom-days', value: true }, { _id: 'read-only', value: false },
+  ] };
+  const workFields = openProjectExportWorkValues(card, mappings);
   assert.deepEqual(workFields, { duration: 'P4D', ignoreNonWorkingDays: false });
+  assert.deepEqual(openProjectExportScalarFields(card, definitions), [
+    { name: 'OpenProject allow non-working days', type: 'checkbox', value: true },
+  ]);
   const created = [];
   const cards = [
     { cardId: 'one', title: 'First', startAt: new Date('2026-12-03'), workFields },
@@ -413,6 +579,36 @@ test('exports mapped scheduling fields only when consistent and writable', async
     { subject: 'Second', startDate: '2026-12-03', dueDate: '2026-12-09' },
   ]);
   assert.equal(result.skippedWorkFields, 2);
+});
+
+test('exports a cleared scheduled duration only when the create form confirms it', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
+    await import('../models/lib/openProjectApiExport.js');
+  const mappings = openProjectExportWorkFields([{ _id: 'schedule', type: 'text', name: 'OpenProject scheduled duration' }]);
+  const workFields = openProjectExportWorkValues({ syncSourceType: 'openproject', syncLastSource: {
+    duration: null, durationMapping: JSON.stringify(['schedule', 'duration', 'duration']),
+  } }, mappings);
+  assert.deepEqual(workFields, { duration: null });
+  const cases = ['Accepted', 'Required', 'Adjusted', 'Unconfirmed', 'Both dates', 'Milestone'];
+  const created = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', cases.map(title => ({
+    cardId: title, title, workFields: { ...workFields, ...(title === 'Milestone' ? { milestone: true } : {}) },
+    ...(title === 'Both dates' ? { startAt: '2028-02-28', dueAt: '2028-02-29' } : {}),
+  })), async (url, { body }) => {
+    if (url.endsWith('/form')) {
+      if (Object.hasOwn(body, 'duration')) return { _type: 'Form', _embedded: { payload: {
+        ...body, duration: body.subject === 'Adjusted' ? 'P1D' : null,
+      } } };
+      return { _type: 'Form', _embedded: { schema: {
+        duration: { writable: true, required: body.subject === 'Required' }, date: { type: 'Date', writable: true },
+      } } };
+    }
+    created.push(body);
+    return { ...packageResponse(created.length), ...(body.subject === 'Unconfirmed' ? {} : body) };
+  });
+  assert.deepEqual(created.filter(body => Object.hasOwn(body, 'duration')).map(body => body.subject), ['Accepted', 'Unconfirmed']);
+  assert.equal(result.created.length, cases.length);
+  assert.equal(result.skippedWorkFields, 5);
 });
 
 test('restores automatic scheduling after relationships and retains rejected packages', async () => {
@@ -600,7 +796,7 @@ test('exports mapped target and observed versions with the destination link shap
       const next = { href: '/api/v3/versions/4' };
       assert.deepEqual(body._links, { [target]: target === 'version' ? next : [next],
         observedInVersions: [{ href: '/api/v3/versions/8' }] });
-      return { _type: 'WorkPackage', id: 1 };
+      return { _type: 'WorkPackage', id: 1, _links: body._links };
     });
     assert.equal(result.skippedWorkFields, undefined);
   }
@@ -630,10 +826,50 @@ test('exports version labels using the collection advertised by the destination 
         ...(duplicate ? {} : { targetVersions: [{ href: '/api/v3/versions/4' }] }),
         observedInVersions: [{ href: '/api/v3/versions/8' }],
       });
-      return { _type: 'WorkPackage', id: 1 };
+      return { _type: 'WorkPackage', id: 1, _links: body._links };
     });
     assert.equal(calls.filter(path => path === advertised).length, 1);
     assert.equal(result.skippedWorkFields, duplicate ? 1 : undefined);
+  }
+});
+
+test('exports target and observed versions from a complete paginated destination catalog', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const catalog = '/api/v3/workspaces/5/versions';
+  const version = (id, name) => ({ _type: 'Version', id, name, _links: { self: { href: '/api/v3/versions/' + id } } });
+  for (const mode of ['complete', 'ambiguous', 'denied', 'unstable', 'wrong-type']) {
+    const offsets = [];
+    const sent = [];
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'one', title: 'First', workFields: { targetVersions: ['Next'], observedInVersions: ['Previous'] } },
+      { cardId: 'two', title: 'Second', workFields: { targetVersions: ['Next'], observedInVersions: ['Previous'] } },
+    ], async (url, { method, body }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/form')) {
+        const property = { writable: true, _links: { allowedValues: { href: catalog } } };
+        return { _type: 'Form', _embedded: { schema: { targetVersions: property, observedInVersions: property } } };
+      }
+      if (method === 'GET') {
+        assert.equal(parsed.pathname, new URL(credentials.url).pathname + catalog);
+        const offset = Number(parsed.searchParams.get('offset')) || 0;
+        offsets.push(offset);
+        if (offset === 2 && mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+        const rows = offset !== 2 ? [version(4, 'Next')] : [
+          { ...version(8, 'Previous'), ...(mode === 'wrong-type' ? { _type: 'Category' } : {}) }, ...(mode === 'ambiguous' ? [version(9, 'Next')] : []),
+        ];
+        return { _type: 'Collection', offset: offset || 1, total: mode === 'ambiguous' || (mode === 'unstable' && offset === 2) ? 3 : 2,
+          count: rows.length, _embedded: { elements: rows } };
+      }
+      sent.push(body._links);
+      return { _type: 'WorkPackage', id: sent.length, _links: body._links };
+    });
+    const expected = mode === 'complete' || mode === 'ambiguous' ? {
+      ...(mode === 'complete' ? { targetVersions: [{ href: '/api/v3/versions/4' }] } : {}),
+      observedInVersions: [{ href: '/api/v3/versions/8' }],
+    } : undefined;
+    assert.deepEqual(offsets, [0, 1, 2]);
+    assert.deepEqual(sent, [expected, expected]);
+    assert.equal(result.skippedWorkFields, mode === 'complete' ? undefined : mode === 'ambiguous' ? 2 : 4);
   }
 });
 
@@ -732,6 +968,10 @@ test('resolves labels from the destination workspace collection', async () => {
   ], async (url, { method, body }) => {
     const { pathname, searchParams } = new URL(url);
     calls.push(pathname);
+    if (pathname.endsWith('/form') && body?._links) {
+      assert.deepEqual(body._links, { labels: [{ href: '/api/v3/labels/8' }] });
+      return { _type: 'Form', _embedded: { payload: { _links: body._links } } };
+    }
     if (pathname.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
       labels: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/5/labels' } } },
     } } };
@@ -743,10 +983,76 @@ test('resolves labels from the destination workspace collection', async () => {
       ] } };
     }
     assert.deepEqual(body._links, { labels: [{ href: '/api/v3/labels/8' }] });
-    return { _type: 'WorkPackage', id: 1 };
+    return { _type: 'WorkPackage', id: 1, _links: body._links };
   });
   assert.equal(calls.filter(path => path.endsWith('/workspaces/5/labels')).length, 2);
   assert.equal(result.skippedWorkFields, undefined);
+});
+
+test('OpenProject API export reports labels rejected by the form or omitted from the saved package', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const label = { href: '/api/v3/labels/8' };
+  for (const confirmForm of [false, true]) {
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'one', title: 'First', workFields: { labels: ['Urgent'] } },
+    ], async (url, { method, body }) => {
+      assert.equal(method, 'POST');
+      if (url.endsWith('/form')) {
+        if (!body._links) return { _type: 'Form', _embedded: { schema: {
+          labels: { writable: true, _links: { allowedValues: [{ ...label, title: 'Urgent' }] } },
+        } } };
+        return { _type: 'Form', _embedded: { payload: { _links: { labels: confirmForm ? [label] : [] } } } };
+      }
+      assert.deepEqual(body._links, confirmForm ? { labels: [label] } : undefined);
+      return { _type: 'WorkPackage', id: 1 };
+    });
+    assert.deepEqual(result.created, [{ cardId: 'one', id: 1 }]);
+    assert.equal(result.skippedWorkFields, 1);
+  }
+});
+
+test('OpenProject API export can create a missing workspace label with the work package', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const existing = { href: '/api/v3/labels/8' };
+  const pending = { href: null, title: 'Release' };
+  for (const mode of ['confirmed', 'renamed-in-form', 'omitted-on-create', 'duplicate-id', 'creation-denied', 'denied-and-omitted']) {
+    const creationDenied = ['creation-denied', 'denied-and-omitted'].includes(mode);
+    let fallbackChecks = 0;
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'one', title: 'First', workFields: { labels: ['urgent', 'Release'] } },
+    ], async (url, { method, body }) => {
+      const { pathname } = new URL(url);
+      if (method === 'GET') {
+        assert.equal(pathname, new URL(credentials.url).pathname + '/api/v3/workspaces/5/labels');
+        return { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+          { _type: 'Label', id: 8, name: 'Urgent', _links: { self: existing } },
+        ] } };
+      }
+      if (pathname.endsWith('/form')) {
+        if (!body._links) return { _type: 'Form', _embedded: { schema: {
+          labels: { writable: true, _links: { allowedValues: { href: '/api/v3/workspaces/5/labels' } } },
+        } } };
+        if (body._links.labels.length === 1) {
+          fallbackChecks += 1;
+          assert.deepEqual(body._links.labels, [existing]);
+          return { _type: 'Form', _embedded: { payload: { _links: { labels: creationDenied ? [existing] : [] } } } };
+        }
+        assert.deepEqual(body._links.labels, [existing, pending]);
+        if (creationDenied) return { _type: 'Form', _embedded: { validationErrors: { labels: { message: 'Cannot create label' } } } };
+        return { _type: 'Form', _embedded: { payload: { _links: { labels: [
+          mode === 'renamed-in-form' ? { ...pending, title: 'Other' } : pending, existing,
+        ] } } } };
+      }
+      assert.equal(pathname, new URL(credentials.url).pathname + '/api/v3/projects/5/work_packages');
+      assert.deepEqual(body._links?.labels, mode === 'renamed-in-form' ? undefined : creationDenied ? [existing] : [existing, pending]);
+      const labels = mode === 'confirmed' || mode === 'duplicate-id'
+        ? [existing, { href: mode === 'confirmed' ? '/api/v3/labels/9' : existing.href, title: 'release' }] : mode === 'denied-and-omitted' ? [] : [existing];
+      return { _type: 'WorkPackage', id: 1, _links: { labels } };
+    });
+    assert.deepEqual(result.created, [{ cardId: 'one', id: 1 }]);
+    assert.equal(result.skippedWorkFields, mode === 'confirmed' ? undefined : 1);
+    assert.equal(fallbackChecks, creationDenied || mode === 'renamed-in-form' ? 1 : 0);
+  }
 });
 
 test('ignores a label collection belonging to a different workspace', async () => {
@@ -764,36 +1070,41 @@ test('ignores a label collection belonging to a different workspace', async () =
   assert.equal(result.skippedWorkFields, 1);
 });
 
-test('exports multiple target versions only when the create form confirms them', async () => {
-  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
-  const links = [{ href: '/api/v3/versions/4' }, { href: '/api/v3/versions/8' }];
-  for (const mode of ['accepted', 'rejected', 'truncated', 'unstable', 'substituted']) {
-    let checked = 0;
-    const result = await createOpenProjectWorkPackages(credentials, '5', [
-      { cardId: 'one', title: 'First', workFields: { targetVersions: ['Next', 'Later'] } },
-    ], async (url, { body }) => {
-      if (!url.endsWith('/form')) {
-        const expected = mode === 'accepted' ? links : mode === 'truncated' ? links.slice(0, 1) : null;
-        assert.deepEqual(body._links, expected ? { targetVersions: expected } : undefined);
-        return { _type: 'WorkPackage', id: 1 };
-      }
-      if (!body._links) return { _type: 'Form', _embedded: { schema: {
-        targetVersions: { writable: true, _links: { allowedValues: links.map((link, index) =>
-          ({ ...link, title: index ? 'Later' : 'Next' })) } },
-      } } };
-      checked += 1;
-      const submitted = body._links.targetVersions;
-      const confirmed = mode === 'truncated' || (mode === 'unstable' && checked === 1)
-        ? submitted.slice(0, 1) : mode === 'substituted' ? [{ href: '/api/v3/versions/99' }] : submitted;
-      return { _type: 'Form', _embedded: {
-        validationErrors: mode === 'rejected' || (mode === 'unstable' && checked === 2) ? { targetVersions: {} } : {},
-        payload: { _links: { targetVersions: confirmed } },
-      } };
-    });
-    assert.equal(checked, ['truncated', 'unstable'].includes(mode) ? 2 : 1);
-    assert.equal(result.skippedWorkFields, mode === 'accepted' ? undefined : 1);
-  }
-});
+for (const field of ['targetVersions', 'observedInVersions']) {
+  test(`exports multiple ${field} only when the create form confirms them`, async () => {
+    const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+    const links = [{ href: '/api/v3/versions/4' }, { href: '/api/v3/versions/8' }];
+    for (const mode of ['accepted', 'rejected', 'truncated', 'unstable', 'substituted', 'reordered', 'missing-on-create', 'truncated-on-create']) {
+      let checked = 0;
+      const result = await createOpenProjectWorkPackages(credentials, '5', [
+        { cardId: 'one', title: 'First', workFields: { [field]: ['Next', 'Later'] } },
+      ], async (url, { body }) => {
+        if (!url.endsWith('/form')) {
+          const expected = ['accepted', 'reordered', 'missing-on-create', 'truncated-on-create'].includes(mode) ? links : mode === 'truncated' ? links.slice(0, 1) : null;
+          assert.deepEqual(body._links, expected ? { [field]: expected } : undefined);
+          const saved = mode === 'missing-on-create' ? undefined
+            : mode === 'truncated-on-create' ? links.slice(0, 1)
+              : expected && [...expected].reverse();
+          return { _type: 'WorkPackage', id: 1, _links: saved ? { [field]: saved } : undefined };
+        }
+        if (!body._links) return { _type: 'Form', _embedded: { schema: {
+          [field]: { writable: true, _links: { allowedValues: links.map((link, index) =>
+            ({ ...link, title: index ? 'Later' : 'Next' })) } },
+        } } };
+        checked += 1;
+        const submitted = body._links[field];
+        const confirmed = mode === 'truncated' || (mode === 'unstable' && checked === 1)
+          ? submitted.slice(0, 1) : mode === 'substituted' ? [{ href: '/api/v3/versions/99' }] : mode === 'reordered' ? [...submitted].reverse() : submitted;
+        return { _type: 'Form', _embedded: {
+          validationErrors: mode === 'rejected' || (mode === 'unstable' && checked === 2) ? { [field]: {} } : {},
+          payload: { _links: { [field]: confirmed } },
+        } };
+      });
+      assert.equal(checked, ['truncated', 'unstable'].includes(mode) ? 2 : 1);
+      assert.equal(result.skippedWorkFields, ['accepted', 'reordered'].includes(mode) ? undefined : 1);
+    }
+  });
+}
 
 test('OpenProject assignment matches one destination user and rejects ambiguous or missing matches', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
@@ -989,6 +1300,24 @@ test('exports mapped budget and category clears only for writable optional desti
   }
 });
 
+test('clears a writable categories collection only when the create form permits an empty list', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const workFields = { category: null };
+  for (const required of [true, false]) {
+    const result = await createOpenProjectWorkPackages(credentials, '5', [{ ...cards[0], workFields }],
+      async (url, { method, body }) => {
+        assert.equal(method, 'POST');
+        if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
+          categories: { writable: true, required },
+        } } };
+        assert.deepEqual(body._links, required ? undefined : { categories: [] });
+        return { ...packageResponse(1), _links: body._links };
+      });
+    assert.equal(result.created.length, 1);
+    assert.equal(result.skippedWorkFields, required ? 1 : undefined);
+  }
+});
+
 test('exports completed cards only to a unique closed status confirmed by the create form', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
   const status = (id, isClosed) => ({
@@ -1033,42 +1362,77 @@ test('exports completed cards only to a unique closed status confirmed by the cr
 
 test('exports compatible scalar custom fields using the destination schema and form confirmation', async () => {
   const { createOpenProjectWorkPackages, openProjectExportScalarFields } = await import('../models/lib/openProjectApiExport.js');
+  const longName = 'R'.repeat(100);
+  const ambiguousPrefix = 'F'.repeat(100);
   const definitions = [
     { _id: 'count', name: 'Count', type: 'number' },
     { _id: 'flag', name: 'Approved', type: 'checkbox' },
     { _id: 'date', name: 'Review day', type: 'date', settings: { openProjectDateOnly: true } },
     { _id: 'notes', name: 'Notes', type: 'text', settings: { openProjectFormattable: true } },
+    { _id: 'plain-notes', name: 'Notes', type: 'text' },
+    { _id: 'duplicate-count', name: 'Count', type: 'number' },
     { _id: 'ambiguous', name: 'Ambiguous', type: 'text' },
     { _id: 'blocked', name: 'Rejected', type: 'text' },
     { _id: 'secret', name: 'Secret', type: 'text', adminOnly: true },
+    { _id: 'long', name: longName, type: 'text' },
+    { _id: 'long-ambiguous', name: ambiguousPrefix, type: 'text' },
   ];
   const scalarFields = openProjectExportScalarFields({ customFields: [
     { _id: 'count', value: 0 }, { _id: 'flag', value: false }, { _id: 'date', value: new Date('2028-02-29T00:00:00Z') },
     { _id: 'notes', value: '**Reviewed**' }, { _id: 'ambiguous', value: 'Two matches' },
+    { _id: 'plain-notes', value: 'Plain review' }, { _id: 'duplicate-count', value: 42 },
     { _id: 'blocked', value: 'Rejected by form' }, { _id: 'secret', value: 'Board admin only' },
+    { _id: 'long', value: 'Mapped' }, { _id: 'long-ambiguous', value: 'Ambiguous' },
   ] }, definitions);
   const schema = Object.fromEntries([
     ['Count', 'Integer'], ['Approved', 'Boolean'], ['Review day', 'Date'], ['Notes', 'Formattable'],
-    ['Ambiguous', 'String'], ['Ambiguous', 'String'], ['Rejected', 'String'], ['Secret', 'String'],
+    ['Ambiguous', 'String'], ['Ambiguous', 'String'], ['Rejected', 'String'], ['Secret', 'String'], ['Notes', 'String'],
+    [` ${longName} details `, 'String'], [`${ambiguousPrefix} one`, 'String'], [`${ambiguousPrefix} two`, 'String'],
   ].map(([name, type], index) => ['customField' + (index + 7), { name, type, writable: true }]));
   const sent = [];
   const result = await createOpenProjectWorkPackages(credentials, '5', [
     { cardId: 'item', title: 'Review', scalarFields },
   ], async (url, { body }) => {
     sent.push(structuredClone(body));
-    if (url.endsWith('/form')) return body.customField7 === undefined
+    if (url.endsWith('/form')) return body.customField8 === undefined
       ? { _type: 'Form', _embedded: { schema } }
       : { _type: 'Form', _embedded: { payload: body, validationErrors: { customField13: {} } } };
     return { ...packageResponse(9), ...body };
   });
   assert.deepEqual(sent, [
     { subject: 'Review' },
-    { subject: 'Review', customField7: 0, customField8: false, customField9: '2028-02-29',
-      customField10: { raw: '**Reviewed**' }, customField13: 'Rejected by form' },
-    { subject: 'Review', customField7: 0, customField8: false, customField9: '2028-02-29',
-      customField10: { raw: '**Reviewed**' } },
+    { subject: 'Review', customField8: false, customField9: '2028-02-29',
+      customField10: { raw: '**Reviewed**' }, customField13: 'Rejected by form', customField15: 'Plain review', customField16: 'Mapped' },
+    { subject: 'Review', customField8: false, customField9: '2028-02-29',
+      customField10: { raw: '**Reviewed**' }, customField15: 'Plain review', customField16: 'Mapped' },
   ]);
-  assert.equal(result.skippedWorkFields, 2);
+  assert.equal(result.skippedWorkFields, 5);
+});
+
+test('exports disambiguated imported OpenProject names when destination types distinguish them', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportScalarFields } = await import('../models/lib/openProjectApiExport.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const schema = {
+    customField7: { name: 'Review', type: 'Integer', writable: true },
+    customField8: { name: 'Review', type: 'String', writable: true },
+    customField9: { name: 'Detail', type: 'String', writable: true },
+    customField10: { name: 'Detail', type: 'String', writable: true },
+  };
+  const [task] = parseOpenProject({ _embedded: { schemas: [schema], elements: [{ id: 1, subject: 'Review',
+    customField7: 3, customField8: 'Approved', customField9: 'Ambiguous',
+  }] } }).tasks;
+  const definitions = Object.entries(task.custom_fields).map(([name, value]) => ({ _id: name, name,
+    type: typeof value === 'number' ? 'number' : 'text' }));
+  const scalarFields = openProjectExportScalarFields({ customFields: Object.entries(task.custom_fields).map(([name, value]) =>
+    ({ _id: name, value })) }, definitions);
+  const saved = [];
+  const result = await createOpenProjectWorkPackages(credentials, '5', [{ cardId: 'review', title: 'Review', scalarFields }], async (url, { body }) => {
+    if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema, payload: body } };
+    saved.push(body);
+    return { ...packageResponse(9), ...body };
+  });
+  assert.deepEqual(saved, [{ subject: 'Review', customField7: 3, customField8: 'Approved' }]);
+  assert.equal(result.skippedWorkFields, 1);
 });
 
 test('exports explicit scalar custom field clears only when the create form confirms them', async () => {
@@ -1126,6 +1490,7 @@ test('exports uniquely matched OpenProject custom choices and skips incomplete s
   const choice = (_id, name, openProjectHref) => ({ _id, name, openProjectHref });
   const definitions = [
     definition('list', 'Phase', 'dropdown', [choice('1', 'Review', '/api/v3/custom_options/900')]),
+    definition('phase-version', 'Phase', 'dropdown', [choice('1', 'First', '/api/v3/versions/900')]),
     definition('versions', 'Releases', 'dropdownMultiSelect', [choice('1', 'First'), choice('2', 'Second')]),
     definition('hierarchy', 'Area', 'dropdown', [choice('1', 'Cooling', '/api/v3/custom_field_items/90')]),
     definition('incomplete', 'Flags', 'dropdownMultiSelect', [choice('1', 'Ready')]),
@@ -1133,6 +1498,7 @@ test('exports uniquely matched OpenProject custom choices and skips incomplete s
   ];
   const choiceFields = openProjectExportChoiceFields({ customFields: [
     { _id: 'list', value: '1' }, { _id: 'versions', value: ['1', '2'] }, { _id: 'hierarchy', value: '1' },
+    { _id: 'phase-version', value: '1' },
     { _id: 'incomplete', value: ['1', '2'] }, { _id: 'people', value: '1' },
   ] }, definitions);
   const versionsPath = '/api/v3/workspaces/5/versions';
@@ -1144,6 +1510,8 @@ test('exports uniquely matched OpenProject custom choices and skips incomplete s
     customField8: { name: 'Releases', type: '[]Version', writable: true, _links: { allowedValues: link(versionsPath) } },
     customField9: { name: 'Area', type: 'CustomField::Hierarchy::Item', writable: true,
       _links: { allowedValues: link(itemsPath) } },
+    customField11: { name: 'Phase', type: 'Version', writable: true, _links: { allowedValues: link(versionsPath) } },
+    customField12: { name: 'Releases', type: 'Version', writable: true },
     customField10: { name: 'Flags', type: '[]CustomOption', writable: true,
       _links: { allowedValues: [link('/api/v3/custom_options/10', 'Ready')] } },
   };
@@ -1151,6 +1519,7 @@ test('exports uniquely matched OpenProject custom choices and skips incomplete s
     customField7: { href: '/api/v3/custom_options/1' },
     customField8: [{ href: '/api/v3/versions/5' }, { href: '/api/v3/versions/6' }],
     customField9: { href: '/api/v3/custom_field_items/7' },
+    customField11: { href: '/api/v3/versions/5' },
   };
   const rows = elements => ({ _type: 'Collection', total: elements.length, _embedded: { elements } });
   const saved = [];
@@ -1174,7 +1543,9 @@ test('exports uniquely matched OpenProject custom choices and skips incomplete s
     saved.push(structuredClone(body));
     return { ...packageResponse(9), _links: { ...packageResponse(9)._links, ...body._links } };
   });
-  assert.deepEqual(saved, [{ subject: 'Review', _links: { customField7: expected.customField7, customField8: expected.customField8 } }]);
+  assert.deepEqual(saved, [{ subject: 'Review', _links: {
+    customField7: expected.customField7, customField8: expected.customField8, customField11: expected.customField11,
+  } }]);
   assert.equal(result.skippedWorkFields, 2);
 });
 
@@ -1249,10 +1620,15 @@ test('exports source timestamps only when the OpenProject form and created work 
   const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } = await import('../models/lib/openProjectApiExport.js');
   const createdAt = '2028-02-29T04:05:06.789Z';
   const updatedAt = '2028-03-01T04:05:06.789+01:00';
-  const fields = openProjectExportWorkFields([
+  const definitions = [
     { _id: 'created', name: 'OpenProject source creation time', type: 'text' },
     { _id: 'updated', name: 'OpenProject last updated', type: 'text' },
-  ]);
+    { _id: 'customUpdated', name: 'OpenProject last updated', type: 'text', settings: { openProjectScalarType: 'String' } },
+    { _id: 'work', name: 'Estimated time (hours)', type: 'number' },
+  ];
+  const fields = openProjectExportWorkFields(definitions, { dates: true, customFields: false });
+  assert.deepEqual([...fields], [['createdAt', 'created'], ['updatedAt', 'updated']]);
+  assert.deepEqual([...openProjectExportWorkFields(definitions, { dates: false, customFields: true })], [['estimatedTime', 'work']]);
   const workFields = openProjectExportWorkValues({ customFields: [
     { _id: 'created', value: createdAt }, { _id: 'updated', value: updatedAt },
   ] }, fields);
@@ -1336,7 +1712,7 @@ test('OpenProject API export uses an exact version reference only when the form 
         targetVersions: { writable: true, _links: { allowedValues: choices } },
       } } };
       assert.deepEqual(body._links?.targetVersions, expected ? [{ href: expected }] : undefined);
-      return { _type: 'WorkPackage', id: 1 };
+      return { _type: 'WorkPackage', id: 1, _links: body._links };
     });
     assert.equal(result.skippedWorkFields, expected ? undefined : 1);
   }
@@ -1346,21 +1722,25 @@ test('OpenProject API export keeps allowed versions when other assignments canno
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
   const first = { href: '/api/v3/versions/4' };
   const second = { href: '/api/v3/versions/8' };
-  const allowedValues = [{ ...first, title: 'Next' }, { ...second, title: 'Later' }];
+  const allowedValues = [{ ...first, title: 'Next' }, { ...second, title: 'Later' },
+    { href: '/api/v3/versions/9', title: 'Ambiguous' }, { href: '/api/v3/versions/10', title: 'Ambiguous' }];
   for (const [field, values, expected] of [
     ['targetVersions', ['Next', 'Missing', second], [first, second]],
+    ['observedInVersions', ['Next', 'Missing', 'Later'], [first, second]],
+    ['observedInVersions', ['Ambiguous', 'Later'], [second]],
+    ['observedInVersions', ['Ambiguous', 'Missing'], undefined],
     ['version', ['Next', 'Missing'], first],
     ['version', ['Next', 'Later', 'Missing'], undefined],
   ]) {
     const result = await createOpenProjectWorkPackages(credentials, '5', [
-      { cardId: 'one', title: 'First', workFields: { targetVersions: values } },
+      { cardId: 'one', title: 'First', workFields: { [field === 'version' ? 'targetVersions' : field]: values } },
     ], async (url, { body }) => {
       if (url.endsWith('/form')) return { _type: 'Form', _embedded: {
         schema: { [field]: { writable: true, _links: { allowedValues } } },
         payload: { _links: body._links },
       } };
       assert.deepEqual(body._links?.[field], expected);
-      return { _type: 'WorkPackage', id: 1 };
+      return { _type: 'WorkPackage', id: 1, _links: body._links };
     });
     assert.equal(result.skippedWorkFields, 1);
   }
@@ -1489,45 +1869,227 @@ test('OpenProject export creates opted-in sharing only when the version form con
 
 test('OpenProject API export resolves bare destination option links before confirming selections', async () => {
   const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
-  const first = '/api/v3/custom_options/1';
-  const second = '/api/v3/custom_options/2';
-  const schema = {
-    customField7: { name: 'Material', type: 'CustomOption', writable: true, location: '_links',
-      _links: { allowedValues: [{ href: first }, { href: second }] } },
-  };
-  const makeCard = cardId => ({ cardId, title: 'Review', choiceFields: [
-    { name: 'Material', multi: false, choices: [{ title: 'Copper', path: '/api/v3/custom_options/900' }] },
+  for (const [type, resource, nameField] of [
+    ['CustomOption', 'custom_options', 'value'],
+    ['Version', 'versions', 'name'],
+  ]) {
+    const first = `/api/v3/${resource}/1`;
+    const second = `/api/v3/${resource}/2`;
+    const schema = {
+      customField7: { name: 'Material', type, writable: true, location: '_links',
+        _links: { allowedValues: [{ href: first }, { href: second }] } },
+    };
+    const makeCard = cardId => ({ cardId, title: 'Review', choiceFields: [
+      { name: 'Material', multi: false, choices: [{ title: 'Copper', path: `/api/v3/${resource}/900` }] },
+    ] });
+    for (const mode of ['unique', 'duplicate', 'unavailable', 'wrong-id']) {
+      const reads = [];
+      const saves = [];
+      const forms = [];
+      const result = await createOpenProjectWorkPackages(credentials, '5', [makeCard('a'), makeCard('b')],
+        async (address, { method, body }) => {
+          const { pathname: requestedPath } = new URL(address);
+          assert.ok(requestedPath.startsWith('/subpath/'));
+          const pathname = requestedPath.slice('/subpath'.length);
+          if (method === 'GET') {
+            assert.ok([first, second].includes(pathname));
+            reads.push(pathname);
+            if (pathname === second && mode === 'unavailable') throw Object.assign(new Error('Unavailable'), { status: 404 });
+            return { _type: type, id: pathname === first || mode === 'wrong-id' ? 1 : 2,
+              [nameField]: pathname === first || mode === 'duplicate' ? 'Copper' : 'Steel',
+              _links: { self: { href: pathname } },
+            };
+          }
+          if (pathname.endsWith('/form')) {
+            forms.push(structuredClone(body));
+            return { _type: 'Form', _embedded: { schema, payload: body } };
+          }
+          saves.push(structuredClone(body));
+          const created = packageResponse(saves.length);
+          return { ...created, _links: { ...created._links, ...body._links } };
+        });
+      assert.deepEqual(reads, [first, second], mode);
+      const expected = { subject: 'Review', ...(mode === 'unique' ? { _links: { customField7: { href: first } } } : {}) };
+      assert.deepEqual(saves, [expected, expected], mode);
+      if (mode === 'unique') assert.deepEqual(forms.filter(body => body._links), [expected, expected]);
+      assert.equal(result.skippedWorkFields, mode === 'unique' ? undefined : 2, mode);
+    }
+  }
+});
+
+test('OpenProject API export restores an unambiguous source relation on a selected dependency', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportRelationSource } = await import('../models/lib/openProjectApiExport.js');
+  const definitions = [
+    { _id: 'source', name: 'OpenProject source work package', type: 'text' },
+    { _id: 'records', name: 'OpenProject source relation records', type: 'text' },
+  ];
+  const from = '/api/v3/work_packages/16', to = '/api/v3/work_packages/22';
+  const record = { id: 33, type: 'precedes', description: 'Queue after review', lag: -2,
+    _links: { from: { href: from }, to: { href: to } } };
+  const sourceCard = (server, syncExternalId, customFields) => ({
+    customFields, syncExternalId, syncSourceType: 'openproject', syncSourceKey: JSON.stringify(['openproject', server, '7']),
+  });
+  const primary = 'https://tracker.example';
+  const makeCards = (duplicate, sameServer) => [
+    { ...cards[0], cardDependencies: [{ cardId: 'two', type: 'related-to' }],
+      relationSource: openProjectExportRelationSource(sourceCard(primary, '16', [
+        { _id: 'source', value: '/api/v3/work_packages/9' },
+        { _id: 'records', value: JSON.stringify(duplicate ? [record, { ...record, id: 34 }] : [record]) },
+      ]), definitions) },
+    { ...cards[1], relationSource: openProjectExportRelationSource(sourceCard(sameServer ? primary : 'https://other.example', '22', []), definitions) },
+  ];
+  for (const [duplicate, sameServer] of [[false, true], [true, true], [false, false]]) {
+    const useSource = !duplicate && sameServer;
+    let count = 0;
+    const writes = [];
+    const result = await createOpenProjectWorkPackages(credentials, '5', makeCards(duplicate, sameServer), async (url, { body }) => {
+      if (!url.endsWith('/relations')) return packageResponse(++count);
+      writes.push(body);
+      return !useSource ? { _type: 'Relation', id: 1 } : { _type: 'Relation', id: 1,
+        type: 'follows', description: body.description, lag: body.lag,
+        _links: { from: body._links.to, to: { href: '/api/v3/work_packages/1' } } };
+    });
+    assert.equal(result.createdDependencies, 1);
+    assert.equal(result.skippedWorkFields, duplicate ? 1 : undefined);
+    assert.deepEqual(writes, [{
+      ...(!useSource ? { type: 'relates' } : { type: 'precedes', description: 'Queue after review', lag: -2 }),
+      _links: { to: { href: '/api/v3/work_packages/2' } },
+    }]);
+  }
+});
+
+test('OpenProject export assigns only an unambiguous project sprint confirmed by the create form', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const sprint = (id, name, project = 5, status = 'active') => ({
+    _type: 'Sprint', id, name, _links: {
+      self: { href: `/api/v3/sprints/${id}` },
+      definingWorkspace: { href: `/api/v3/projects/${project}` },
+      status: { href: 'urn:openproject-org:api:v3:sprints:status:' + status },
+    },
+  });
+  const href = '/api/v3/sprints/31';
+  for (const mode of ['named', 'renamed', 'shared', 'ambiguous', 'denied', 'forbidden-catalog', 'unconfirmed']) {
+    const reference = mode === 'renamed' ? { id: '31' } : { name: 'Sprint A' };
+    const catalog = [
+      sprint(31, mode === 'renamed' ? 'Renamed' : 'Sprint A'),
+      sprint(32, 'Sprint A', 9),
+      sprint(33, 'Sprint A', 5, 'completed'),
+      ...(mode === 'ambiguous' ? [sprint(34, 'Sprint A')] : []),
+    ];
+    let createdBody;
+    let formCalls = 0;
+    let legacyReads = 0;
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'one', title: 'First', sprint: reference },
+    ], async (target, { method, body }) => {
+      if (method === 'GET') {
+        const url = new URL(target);
+        if (url.pathname === '/subpath/api/v3/projects/5/sprints') {
+          if (mode === 'shared') return { total: 1, _embedded: { elements: [sprint(31, 'Sprint A', 9)] } };
+          throw Object.assign(new Error(), { status: mode === 'forbidden-catalog' ? 403 : 404 });
+        }
+        assert.equal(url.pathname, '/subpath/api/v3/sprints');
+        legacyReads++;
+        assert.deepEqual(JSON.parse(url.searchParams.get('filters')), [
+          { definingWorkspace: { operator: '=', values: ['5'] } },
+        ]);
+        return { total: catalog.length, _embedded: { elements: catalog } };
+      }
+      if (target.endsWith('/form')) {
+        formCalls++;
+        assert.deepEqual(body._links, { sprint: { href } });
+        return { _type: 'Form', _embedded: {
+          schema: { sprint: { type: 'Sprint', writable: mode !== 'denied' } }, payload: body,
+        } };
+      }
+      assert.equal(target, credentials.url + '/api/v3/projects/5/work_packages');
+      createdBody = body;
+      const response = packageResponse(1);
+      if (mode !== 'unconfirmed' && body._links?.sprint) response._links.sprint = body._links.sprint;
+      return response;
+    });
+    assert.equal(legacyReads, ['shared', 'forbidden-catalog'].includes(mode) ? 0 : 1);
+    assert.equal(formCalls, ['ambiguous', 'forbidden-catalog'].includes(mode) ? 0 : 1);
+    const assigned = !['ambiguous', 'denied', 'forbidden-catalog'].includes(mode);
+    assert.deepEqual(createdBody, { subject: 'First', ...(assigned ? { _links: { sprint: { href } } } : {}) });
+    assert.deepEqual(result, { created: [{ cardId: 'one', id: 1 }], remaining: 0,
+      ...(['named', 'renamed', 'shared'].includes(mode) ? {} : { skippedSprints: 1 }),
+    });
+  }
+});
+
+test('OpenProject API export confirms an untitled principal choice only when the name is unique', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const user = '/api/v3/users/16';
+  const other = '/api/v3/users/98';
+  const group = '/api/v3/groups/24';
+  const field = { name: 'Reviewer', type: 'User', writable: true };
+  const makeCard = cardId => ({ cardId, title: 'Review', principalFields: [
+    { name: 'Reviewer', multi: false, complete: true, choices: [{ title: 'Sam', kind: 'users' }] },
   ] });
-  for (const mode of ['unique', 'duplicate', 'unavailable', 'wrong-id']) {
+  for (const [mode, collection] of [['unique', false], ['unique', true], ['duplicate', false], ['denied', false]]) {
     const reads = [];
     const saves = [];
-    const forms = [];
+    const principals = '/api/v3/principals?pageSize=-1';
+    const allowed = [user, other, group].map(href => ({ href }));
     const result = await createOpenProjectWorkPackages(credentials, '5', [makeCard('a'), makeCard('b')],
       async (address, { method, body }) => {
-        const { pathname: requestedPath } = new URL(address);
-        assert.ok(requestedPath.startsWith('/subpath/'));
-        const pathname = requestedPath.slice('/subpath'.length);
+        const path = address.slice(credentials.url.length);
+        if (path === principals) return { _type: 'Collection', total: allowed.length,
+          _embedded: { elements: allowed.map(self => ({ _links: { self } })) } };
         if (method === 'GET') {
-          assert.ok([first, second].includes(pathname));
-          reads.push(pathname);
-          if (pathname === second && mode === 'unavailable') throw Object.assign(new Error('Unavailable'), { status: 404 });
-          return { _type: 'CustomOption', id: pathname === first || mode === 'wrong-id' ? 1 : 2,
-            value: pathname === first || mode === 'duplicate' ? 'Copper' : 'Steel',
-            _links: { self: { href: pathname } },
-          };
+          reads.push(path);
+          assert.ok([user, other].includes(path));
+          if (path === other && mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+          return { _type: 'User', id: Number(path.split('/').pop()),
+            name: path === user || mode === 'duplicate' ? 'Sam' : 'Lee', _links: { self: { href: path } } };
         }
-        if (pathname.endsWith('/form')) {
-          forms.push(structuredClone(body));
-          return { _type: 'Form', _embedded: { schema, payload: body } };
-        }
-        saves.push(structuredClone(body));
+        if (path.endsWith('/form')) return { _type: 'Form', _embedded: { payload: body,
+          schema: { customField7: { ...field, _links: { allowedValues: collection ? { href: principals } : allowed } } },
+        } };
+        saves.push(body._links?.customField7);
         const created = packageResponse(saves.length);
         return { ...created, _links: { ...created._links, ...body._links } };
       });
-    assert.deepEqual(reads, [first, second], mode);
-    const expected = { subject: 'Review', ...(mode === 'unique' ? { _links: { customField7: { href: first } } } : {}) };
-    assert.deepEqual(saves, [expected, expected], mode);
-    if (mode === 'unique') assert.deepEqual(forms.filter(body => body._links), [expected, expected]);
-    assert.equal(result.skippedWorkFields, mode === 'unique' ? undefined : 2, mode);
+    assert.deepEqual(reads, [user, other]);
+    const expected = mode === 'unique' ? { href: user } : undefined;
+    assert.deepEqual(saves, [expected, expected]);
+    assert.equal(result.skippedWorkFields, mode === 'unique' ? undefined : 2);
+  }
+});
+
+test('OpenProject export resolves duplicate hierarchy labels by the source branch', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportChoiceFields } = await import('../models/lib/openProjectApiExport.js');
+  const path = id => '/api/v3/custom_field_items/' + id;
+  const source = [{ _id: 'p', name: 'Engineering', openProjectHref: path(80) },
+    { _id: 'c', name: 'Review', openProjectHref: path(81), openProjectParentHref: path(80) }];
+  const fields = openProjectExportChoiceFields({ customFields: [{ _id: 'area', value: 'c' }] },
+    [{ _id: 'area', name: 'Area', type: 'dropdown', settings: { dropdownItems: source } }]);
+  assert.deepEqual(fields[0].choices[0].trail, ['Engineering', 'Review']);
+  const collection = '/api/v3/custom_fields/9/items?project=5';
+  const schema = { customField9: { name: 'Area', type: 'CustomField::Hierarchy::Item', writable: true,
+    _links: { allowedValues: { href: collection } } } };
+  const entry = (id, label, parent) => ({ label, _links: {
+    self: { href: path(id) }, ...(parent ? { parent: { href: path(parent) } } : {}),
+  } });
+  for (const mode of ['matched', 'ambiguous', 'missing-parent', 'cycle']) {
+    const linked = { customField9: { href: path(7) } };
+    const catalog = [entry(5, 'Engineering', mode === 'cycle' ? 7 : undefined),
+      entry(6, mode === 'ambiguous' ? 'Engineering' : 'Product'),
+      entry(7, 'Review', 5), entry(8, 'Review', mode === 'missing-parent' ? 99 : 6)];
+    let created;
+    const result = await createOpenProjectWorkPackages(credentials, '5', [
+      { cardId: 'item', title: 'Review', choiceFields: fields },
+    ], async (url, { method, body }) => {
+      if (method === 'GET') {
+        assert.ok(url.endsWith(collection));
+        return { _type: 'Collection', total: catalog.length, _embedded: { elements: catalog } };
+      }
+      if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema, payload: { _links: body._links } } };
+      created = body;
+      return { ...packageResponse(1), _links: body._links };
+    });
+    assert.deepEqual(created?._links, mode === 'matched' ? linked : undefined, mode);
+    assert.equal(result.skippedWorkFields, mode === 'matched' ? undefined : 1, mode);
   }
 });

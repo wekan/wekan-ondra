@@ -1,4 +1,5 @@
-import { syncPlankaChecklists } from '/server/lib/plankaSyncChecklists';
+import { createHash } from 'node:crypto';
+import { sourceChecklistSync } from '/server/lib/listSyncChecklists';
 // List sync, "Comments, labels, state and files" (syncSource.issueDetails):
 // applied after a GitHub / GitLab / Gitea / Forgejo sync of a list has
 // finished, to the cards that sync manages. What changes and what is never
@@ -16,27 +17,31 @@ import Cards from '/models/cards';
 import Attachments from '/models/attachments';
 import { downloadImportAttachment, fetchImportedAttachment } from '/models/lib/importAttachmentDownload';
 import { softDeleteAttachment } from '/server/attachmentSoftDelete';
+import { operatorAllowedHost } from '/server/lib/listSyncFetch';
 
+const { planFizzyAttachments } = require('/server/lib/fizzySyncAttachments');
 const { jiraLabelBaseline, jiraLabelsReflectWriteBack } = require('/models/lib/jiraLabelWriteBack');
 const {
-  planTaigaAttachments, ISSUE_DETAIL_SOURCES, MAX_DOWNLOADS_PER_RUN, issueLabelNames, selectedIssueLabelNames, boardLabelIdsByName, labelColor, planIssueDetails, planIssueLabels, planIssueComments, MIRRORED_COMMENT_IDS,
+  planMirroredAttachments, ISSUE_DETAIL_SOURCES, MAX_DOWNLOADS_PER_RUN, issueLabelNames, selectedIssueLabelNames, boardLabelIdsByName, openProjectLabelAliases, labelColor, planIssueDetails, planIssueLabels, planIssueComments, MIRRORED_COMMENT_IDS,
 } = require('/models/lib/listSyncIssueDetails');
 
 // The board's label ids by name, making the labels the issues use and the
 // board lacks.
-async function ensureLabels(boardId, names, components, assertCurrent) {
+async function ensureLabels(boardId, names, components, assertCurrent, sourceColors, sourceType) {
   let board = await Boards.findOneAsync(boardId);
   const byName = boardLabelIdsByName(board?.labels);
-  const missing = [...new Set(names)].filter(name => !byName.has(name));
+  const aliases = sourceType === 'openproject' ? openProjectLabelAliases(names, byName) : new Map();
+  const missing = [...new Set(names.map(name => aliases.get(name) || name))].filter(name => !byName.has(name));
   if (missing.length && board) {
     for (const name of missing) {
       // eslint-disable-next-line no-await-in-loop
       if (assertCurrent) await assertCurrent();
-      await board.addLabel(name, labelColor(name), undefined, { jiraComponent: components.get(name) });
+      await board.addLabel(name, sourceColors?.get(name) || labelColor(name), undefined, { jiraComponent: components.get(name) });
     }
     board = await Boards.findOneAsync(boardId);
     for (const l of (board.labels || [])) if (l && l.name && !byName.has(l.name)) byName.set(l.name, l._id);
   }
+  for (const [name, canonical] of aliases) if (byName.has(canonical)) byName.set(name, byName.get(canonical));
   return byName;
 }
 
@@ -45,7 +50,7 @@ async function ensureLabels(boardId, names, components, assertCurrent) {
  *   list, source, sourceKey   the list and its saved source
  *   tasks                     the parsed issues of this run
  *   actorId                   who the run writes as (the sync actor)
- * Returns { labels, states, comments, files, failedFiles }.
+ * Returns { labels, states, comments, files, failedFiles, deferredFiles? }.
  */
 export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId, assertCurrent, credential, jiraLabelSnapshots, msTodoLabelSnapshots, plankaLabelSnapshots, jiraProjectComponents: sourceComponents, cardScope, markChanged, dryRun = false }) {
   const counts = { labels: 0, states: 0, comments: 0, files: 0, failedFiles: 0 };
@@ -53,8 +58,15 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
   const commentsOnly = COMMENT_SYNC_SOURCES.includes(source?.type) && source.fields?.includes('comments');
   const selectedLabels = LABEL_SYNC_SOURCES.includes(source?.type) && source.fields?.includes('labels');
   const taigaAttachments = source?.type === 'taiga' && source.fields?.includes('attachments');
-  const plankaChecklists = source?.type === 'planka' && source.fields?.includes('checklists');
-  if (!commentsOnly && !fullDetails && !selectedLabels && !taigaAttachments && !plankaChecklists) return counts;
+  const fizzyAttachments = source?.type === 'fizzyapi' && source.fields?.includes('attachments');
+  const openProjectAttachments = source?.type === 'openproject' && source.fields?.includes('attachments');
+  const basecampAttachments = source?.type === 'basecamp' && source.fields?.includes('attachments');
+  const mirroredAttachmentProvider = openProjectAttachments ? 'openProject'
+    : taigaAttachments ? 'taiga' : basecampAttachments ? 'basecamp' : undefined;
+  const selectedAttachments = mirroredAttachmentProvider || fizzyAttachments;
+  const syncChecklists = source?.fields?.includes('checklists') &&
+    sourceChecklistSync[source.type];
+  if (!commentsOnly && !fullDetails && !selectedLabels && !selectedAttachments && !syncChecklists) return counts;
   const mirrorsComments = commentsOnly && Object.hasOwn(MIRRORED_COMMENT_IDS, source.type);
   const byExternalId = new Map((tasks || []).map(t => [String(t.externalId), t]));
   const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, ...cardScope };
@@ -62,16 +74,16 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
   }, { fields: { _id: 1, syncExternalId: 1, labelIds: 1, syncLabelIds: 1, jiraLabelBaseline: 1, msTodoLabelBaseline: 1, plankaLabelBaseline: 1, syncIssueState: 1 } }).fetchAsync();
   const assertCardCurrent = async card => {
     await assertCurrent();
-    if (cardScope && !await Cards.findOneAsync({ ...scope, _id: card._id,
+    if ((cardScope || openProjectAttachments || basecampAttachments) && !await Cards.findOneAsync({ ...scope, _id: card._id,
       syncExternalId: card.syncExternalId }, { fields: { _id: 1 } })) {
       throw new Error('The synced card moved.');
     }
   };
   const components = source.type === 'jira' && selectedLabels ? sourceComponents || new Map() : new Map();
   if (!cards.length && !components.size) return counts;
-  if (plankaChecklists) {
+  if (syncChecklists) {
     for (const card of cards) {
-      if (await syncPlankaChecklists({ card, scope, task: byExternalId.get(card.syncExternalId), assertCurrent })) {
+      if (await syncChecklists({ card, scope, task: byExternalId.get(card.syncExternalId), assertCurrent })) {
         markChanged?.(card._id);
       }
     }
@@ -88,8 +100,12 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
     labelIdByName = boardLabelIdsByName((await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }))?.labels);
     for (const name of cardLabelNames) if (!labelIdByName.has(name)) labelIdByName.set(name, Symbol());
   } else if (fullDetails || selectedLabels) {
+    const sourceColors = ['meistertaskapi', 'businessmapapi'].includes(source.type) && selectedLabels ? new Map(
+      cards.flatMap(card => (byExternalId.get(String(card.syncExternalId))?.tags || []).flatMap(tag =>
+        typeof tag?.color === 'string' && /^#[0-9a-f]{6}$/.test(tag.color) ? [[tag.name, tag.color]] : [])),
+    ) : undefined;
     labelIdByName = await ensureLabels(list.boardId, cardScope ? cardLabelNames : [...components.keys(), ...cardLabelNames],
-      components, cardScope ? assertCurrent : undefined);
+      components, cardScope ? assertCurrent : undefined, sourceColors, source.type);
   }
   if (!cards.length) return counts;
   const labelNameById = new Map([...labelIdByName].map(([name, id]) => [id, name]));
@@ -104,9 +120,9 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
     boardId: list.boardId, cardId: { $in: cardIds }, syncCommentId: { $exists: false },
     [pendingField]: { $exists: true },
   }, { fields: { cardId: 1 } }).fetchAsync()).map(comment => comment.cardId)) : new Set();
-  const files = !fullDetails && !taigaAttachments ? [] : await Attachments.collection.find({ 'meta.cardId': { $in: cardIds }, 'meta.syncUrl': { $exists: true },
-    ...(taigaAttachments ? { 'meta.boardId': list.boardId, deletedAt: null } : {}),
-  }, taigaAttachments ? {} : { fields: { 'meta.cardId': 1, 'meta.syncUrl': 1 } }).fetchAsync();
+  const files = !fullDetails && !selectedAttachments ? [] : await Attachments.collection.find({ 'meta.cardId': { $in: cardIds }, 'meta.syncUrl': { $exists: true },
+    ...(selectedAttachments ? { 'meta.boardId': list.boardId, deletedAt: null } : {}),
+  }, mirroredAttachmentProvider ? {} : { fields: { 'meta.cardId': 1, 'meta.syncUrl': 1 } }).fetchAsync();
 
   let downloads = 0;
   for (const card of cards) {
@@ -173,6 +189,34 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
         plankaSnapshot.operations.some(operation => attachedIds.has(operation.labelId) !== (operation.action === 'add')));
     if (sourceNames !== undefined && !pendingJiraEdit && !pendingMsTodoEdit && !pendingPlankaEdit) {
       const changes = planIssueLabels(card, sourceNames, labelIdByName, true);
+      if (source.type === 'openproject' && source.writeBack && !source.statusId && !source.filterId) {
+        const { OPENPROJECT_LABEL_PREFIX, OPENPROJECT_OBSERVED_VERSION_PREFIX, OPENPROJECT_CATEGORY_PREFIX, OPENPROJECT_PRIORITY_PREFIX, OPENPROJECT_PHASE_PREFIX } = require('/models/lib/openProjectVersions');
+        const managedCollections = [
+          [OPENPROJECT_LABEL_PREFIX, task.openProjectLabels, name => name.toLowerCase()],
+          [OPENPROJECT_OBSERVED_VERSION_PREFIX, task.observedVersionLabels, name => name],
+          [OPENPROJECT_CATEGORY_PREFIX, task.openProjectCategoryLabels, name => name],
+          [OPENPROJECT_PRIORITY_PREFIX, task.openProjectPriorityLabels, name => name],
+          [OPENPROJECT_PHASE_PREFIX, task.openProjectPhaseLabels, name => name],
+        ];
+        const confirmed = managedCollections.flatMap(([, names]) =>
+          (names || []).map(name => labelIdByName.get(name)).filter(Boolean));
+        const owned = changes.syncLabelIds || card.syncLabelIds || [];
+        if (confirmed.some(id => !owned.includes(id))) changes.syncLabelIds = [...new Set([...owned, ...confirmed])];
+        if (source.writeBackSince && changes.labelIds) {
+          const current = new Set(card.labelIds || []);
+          for (const [prefix, upstream, nameKey] of managedCollections) {
+            if (prefix === OPENPROJECT_PRIORITY_PREFIX && ![...current].some(id => labelNameById.get(id)?.startsWith(prefix))) continue;
+            const priorIds = (card.syncLabelIds || []).filter(id => labelNameById.get(id)?.startsWith(prefix));
+            const prior = new Set(priorIds.map(id => nameKey(labelNameById.get(id))));
+            if (!upstream || same(prior, new Set(upstream.map(nameKey)))) {
+              // Keep the removal pending while upstream still has the old assignments.
+              const removed = new Set(priorIds.filter(id => !current.has(id)));
+              changes.labelIds = changes.labelIds.filter(id => !removed.has(id));
+            }
+          }
+          if (same(current, new Set(changes.labelIds))) delete changes.labelIds;
+        }
+      }
       if (source.type === 'jira' && source.writeBack && source.jiraLabelWriteBackSince instanceof Date) {
         const baseline = jiraLabelBaseline(changes.labelIds || card.labelIds || [], task.tags, labelIdByName, source.jiraLabelWriteBackSince);
         const priorityId = jiraPriorityId(task.jiraPriority);
@@ -284,16 +328,20 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
       counts.comments += removed;
       if (removed) markChanged?.(card._id);
     }
-    const taiga = taigaAttachments
-      ? planTaigaAttachments(task, files.filter(file => file.meta?.cardId === card._id), sourceKey) : undefined;
-    const pendingFiles = taiga?.transfers || (fullDetails ? plan.files.map(file => ({ file, prior: [] })) : []);
+    const mirrored = mirroredAttachmentProvider
+      ? planMirroredAttachments(task, files.filter(file => file.meta?.cardId === card._id), sourceKey, mirroredAttachmentProvider)
+      : undefined;
+    const pendingFiles = fizzyAttachments
+      ? planFizzyAttachments(task, files.filter(file => file.meta?.cardId === card._id), sourceKey, source.url)
+      : mirrored?.transfers || (fullDetails ? plan.files.map(file => ({ file, prior: [] })) : []);
     const retainedFiles = new Set();
-    for (const { file, prior, revision, current } of pendingFiles) {
+    for (const { file, prior, revision, current, syncUrl } of pendingFiles) {
       if (current) {
         retainedFiles.add(current._id);
         continue;
       }
       if (downloads >= MAX_DOWNLOADS_PER_RUN) {
+        counts.deferredFiles = (counts.deferredFiles || 0) + 1;
         prior.forEach(old => retainedFiles.add(old._id));
         continue;
       }
@@ -301,10 +349,13 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
       try {
         // FollowBleed: every redirect hop is validated and DNS-pinned.
         // eslint-disable-next-line no-await-in-loop
-        const downloaded = taigaAttachments
-          ? await downloadImportAttachment('taiga', file, { url: source.url, token: credential.token })
+        const downloaded = selectedAttachments
+          ? await downloadImportAttachment(source.type, file, { url: source.url, token: credential.token },
+            openProjectAttachments ? { allowPrivateHost: operatorAllowedHost, useServiceBase: true } : undefined)
           : await fetchImportedAttachment(file.url);
-        if (downloaded.blocked || downloaded.lost || !downloaded.buffer?.length) {
+        if (downloaded.blocked || downloaded.lost || !downloaded.buffer?.length ||
+            (openProjectAttachments && downloaded.buffer.length !== file.size) ||
+            (openProjectAttachments && file.checksum && createHash(file.checksum.algorithm).update(downloaded.buffer).digest('hex') !== file.checksum.hash)) {
           throw new Error('Attachment download failed');
         }
         // writeAsync's after-upload hook checks the type and size and moves
@@ -315,11 +366,12 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
           fileName: file.name || 'attachment',
           type: downloaded.type || 'application/octet-stream',
           userId: actorId,
-          meta: { boardId: list.boardId, cardId: card._id, source: 'import', syncUrl: taigaAttachments ? file.path : file.url,
-            ...(taigaAttachments ? { taigaSyncSourceKey: sourceKey, taigaSyncRevision: revision } : {}) },
+          meta: { boardId: list.boardId, cardId: card._id, source: 'import', syncUrl: syncUrl || (mirrored ? file.path : file.url),
+            ...(mirrored ? { [mirrored.sourceKeyField]: sourceKey, [mirrored.revisionField]: revision } : {}) },
         }, true);
-        if (taigaAttachments && !await Attachments.collection.findOneAsync({
-          _id: written?._id, 'meta.taigaSyncSourceKey': sourceKey, deletedAt: null,
+        if (selectedAttachments && !await Attachments.collection.findOneAsync({
+          _id: written?._id, deletedAt: null,
+          ...(mirrored ? { ['meta.' + mirrored.sourceKeyField]: sourceKey } : { 'meta.syncUrl': syncUrl }),
         })) throw new Error('Attachment upload failed');
         counts.files += 1;
         markChanged?.(card._id);
@@ -328,8 +380,8 @@ export async function syncIssueDetails({ list, source, sourceKey, tasks, actorId
         counts.failedFiles += 1;
       }
     }
-    if (taigaAttachments && Array.isArray(task.attachments)) {
-      for (const file of taiga.owned) {
+    if (mirrored?.removeStale) {
+      for (const file of mirrored.owned) {
         if (retainedFiles.has(file._id)) continue;
         await assertCardCurrent(card);
         if (await softDeleteAttachment({ userId: actorId, attachment: file })) markChanged?.(card._id);

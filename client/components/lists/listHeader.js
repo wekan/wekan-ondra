@@ -937,7 +937,7 @@ function clearProjectLookup(tpl) {
   tpl.syncFinding.set(false);
 }
 
-const syncFieldLabel = field => ({ notionPeople: 'members', teamworkPeople: 'members', asanaPeople: 'members', clickupPeople: 'members', linearPeople: 'members', plankaPeople: 'members', wrikePeople: 'members', mondayPeople: 'members', repositoryPeople: 'members', taigaPeople: 'members', kanboardPeople: 'members', redminePeople: 'members', basecampPeople: 'members', planePeople: 'members', deckPeople: 'members', todoistPeople: 'members', kanbanflowPeople: 'members', trelloPeople: 'members', jiraPeople: 'members', openProjectPeople: 'members', openProjectWatchers: 'watching', taskOrder: 'sort', timeEntries: 'time-entries', issueDetails: 'sync-issue-details', openProjectHierarchy: 'custom-fields', dueDate: 'due-date', dueComplete: 'due-complete', startDate: 'card-start', comments: 'comments', subtasks: 'subtasks', dependencies: 'card-dependencies', spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
+const syncFieldLabel = field => ({ notionPeople: 'members', teamworkPeople: 'members', asanaPeople: 'members', clickupPeople: 'members', linearPeople: 'members', plankaPeople: 'members', wrikePeople: 'members', mondayPeople: 'members', repositoryPeople: 'members', taigaPeople: 'members', kanboardPeople: 'members', redminePeople: 'members', meistertaskPeople: 'members', businessmapPeople: 'members', plannerPeople: 'members', fizzyPeople: 'members', basecampPeople: 'members', planePeople: 'members', deckPeople: 'members', todoistPeople: 'members', kanbanflowPeople: 'members', trelloPeople: 'members', jiraPeople: 'members', openProjectPeople: 'members', openProjectWatchers: 'watching', taskOrder: 'sort', timeEntries: 'time-entries', issueDetails: 'sync-issue-details', openProjectHierarchy: 'custom-fields', dueDate: 'due-date', dueComplete: 'due-complete', startDate: 'card-start', comments: 'comments', subtasks: 'subtasks', dependencies: 'card-dependencies', spentTime: 'spent-time-hours', estimate: 'scrum-estimate',
   originalEstimate: 'sync-original-time', remainingEstimate: 'sync-remaining-time',
   // Scrum planning (models/lib/listSyncPlanning.js); `scrum` is how a preview
   // names a card whose planning changes.
@@ -948,6 +948,7 @@ function syncFieldText(field) {
   if (field === 'reminderDate') return 'Microsoft To Do · Reminder';
   if (Object.hasOwn(JIRA_SYNC_TEXT_FIELDS, field)) return JIRA_SYNC_TEXT_FIELDS[field].name;
   if (Object.hasOwn(JIRA_COUNT_FIELDS, field)) return JIRA_COUNT_FIELDS[field].name;
+  if (field === 'jiraWebLinks') return `Jira · ${TAPi18n.__('link')}`;
   if (field === 'jiraHistory') return `Jira · ${TAPi18n.__('history')}`;
   if (field === 'jiraVoterIdentities') return `Jira · ${TAPi18n.__('vote-public')}`;
   return openProjectDerivedNames[field] || TAPi18n.__(syncFieldLabel(field));
@@ -1182,7 +1183,7 @@ Template.listSyncPopup.helpers({
     }));
   },
   syncConflicts() { return Template.instance().syncConflicts.get().filter(row => row.fingerprint).map(row => ({
-    ...row, label: row.creation ? TAPi18n.__('sync-conflict-creation') : row.archive ? TAPi18n.__('sync-conflict-archive') : row.duplicate ? TAPi18n.__('sync-conflict-duplicate') : syncFieldText(row.field),
+    ...row, label: row.creation ? TAPi18n.__('sync-conflict-creation') : row.archive ? TAPi18n.__('sync-conflict-archive') : row.duplicate ? TAPi18n.__('sync-conflict-duplicate') : row.fieldName || syncFieldText(row.field),
   })); },
   syncBusy() { return Template.instance().syncBusy.get(); },
   syncOperations() {

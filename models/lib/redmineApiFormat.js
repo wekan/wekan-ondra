@@ -35,12 +35,16 @@ function importRelations(issues, tasks) {
   return unsupported;
 }
 
-export function parseRedmineApi({ project, issues }, fields) {
+export function parseRedmineApi({ project, issues, issueStatuses }, fields) {
   const selected = new Set(fields);
   const include = part => selected.size === 0 || selected.has(part);
   const columns = new Set();
+  const completionByStatus = new Map((Array.isArray(issueStatuses) ? issueStatuses : [])
+    .map(status => [String(status?.id), status?.is_closed]));
   const tasks = issues.map(issue => {
     const status = issue.status?.name || 'Issues';
+    const complete = completionByStatus.get(String(issue.status?.id));
+    const tracker = typeof issue.tracker?.name === 'string' ? issue.tracker.name.trim() : '';
     columns.add(status);
     const customFields = include('custom-fields') ? Object.fromEntries([
       ['Priority', issue.priority?.name],
@@ -60,7 +64,9 @@ export function parseRedmineApi({ project, issues }, fields) {
       title: issue.subject,
       description: (include('description') && issue.description) || '',
       column_name: status,
-      tags: include('labels') && issue.tracker?.name ? [issue.tracker.name] : [],
+      ...((include('dates') || selected.has('dueComplete')) && typeof complete === 'boolean' ? { dueComplete: complete, due_complete: complete } : {}),
+      tags: include('labels') && tracker ? [tracker] : [],
+      ...(include('labels') && tracker ? { redmineTrackerLabels: [tracker] } : {}),
       ...(include('subtasks') && parentRef !== undefined ? { parent_ref: parentRef } : {}),
       ...(include('people') && issue.assigned_to?.name ? { owner_username: issue.assigned_to.name } : {}),
       ...(include('people') && issue.author?.name ? { requested_by: issue.author.name } : {}),

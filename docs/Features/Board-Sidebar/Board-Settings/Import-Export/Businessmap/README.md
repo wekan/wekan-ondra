@@ -306,3 +306,61 @@ Card ID and Parent only for cards that came from Businessmap.
  - [Read every import source through one path and one file chooser, from one description of the sources](https://github.com/wekan/wekan/commit/c80a656901103bfd29b41843c7e255b4ed3bfa17)
  - [Import and export many boards at once for every format, and document each format in its own directory](https://github.com/wekan/wekan/commit/7858d84e127c2c6cd92134166352b9a4245d4ec2)
  - [Import and export boards as Businessmap (Kanbanize) Excel workbooks](https://github.com/wekan/wekan/commit/edb808e266ee214f91a1330535a8749a79001063)
+
+
+## API import and List Sync
+
+Choose **Businessmap (API)** in the Import menu. In the List Sync settings,
+choose **Businessmap**. Enter the HTTPS address of your Businessmap account
+on kanbanize.com and an API key, then choose a board accessible to the key.
+
+Import reads active and archived cards and uses the board structure to
+place them in lists and swimlanes. Archived cards stay archived and use
+their last lane and column when those are still available. If the API key
+cannot read archived cards, the import reports that and continues with
+active cards. It carries titles, plain-text descriptions, deadlines,
+creation times, tag names and colors, and completion from the Done and Ready to Archive sections.
+List Sync mirrors the selected title, description, deadline and completion
+fields by stable card ID. Select **Labels** to mirror tags. If a tag detail
+is unavailable, Sync keeps the card's previous labels. Missing source cards
+stay in WeKan.
+
+Import keeps the source card order within each column and swimlane, along
+with card colors and blocked status. Select **Custom Fields** to bring over
+the Businessmap card ID, custom card ID, workflow, size and priority.
+Businessmap workbook export writes those values to its matching columns.
+A new board also keeps the
+source description when **Description** is selected.
+
+Select **People** in API import to map card owners through the member
+picker. In List Sync, select **Members** to match owners to existing
+board members with a verified WeKan email. A missing owner or unavailable
+email leaves the previous assignment in place. An explicit unassignment
+removes the previously synced member and preserves manual members.
+
+Select **Checklists** to import Businessmap subtasks into a card's
+**Subtasks** checklist. WeKan keeps their order, titles, completion and
+due dates. Select **People** as well to map subtask owners. In a scoped
+import, assignees must be active members of the destination board.
+Select **Attachments** and **Description** to append links to Businessmap-hosted
+subtask files. Open the links with a Businessmap account that can access
+the files. Copying file contents still needs support.
+
+Select **Checklists** in List Sync to mirror subtask titles, order,
+completion and due dates by Businessmap subtask ID. Sync keeps local
+edits and leaves the checklist as it was if the subtask response is
+incomplete. It removes unchanged synced items when they disappear from
+a complete source response.
+
+Select **Subtasks** to import or sync parent card links within the selected
+board. Select **Dependencies** for predecessor, successor and relative
+links. Sync matches linked cards by Businessmap card ID and preserves local
+links when the source response is missing or incomplete.
+
+Select **Comments** to import or mirror plain comments. Sync keeps local
+comments and uses Businessmap comment IDs to apply source edits and
+removals. An inaccessible or incomplete comment response leaves existing
+comments in place. Each run reads at most 900 card comment lists and
+20,000 comments. The coverage report flags unread lists.
+
+See the [Businessmap v2 API specification](https://demo.kanbanize.com/openapi/json).

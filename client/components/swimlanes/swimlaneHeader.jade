@@ -239,13 +239,25 @@ template(name="swimlaneSyncPreviewPopup")
               each conflicts
                 li
                   strong= title
-                  |  ({{field}})
+                  if fieldName
+                    |  ({{fieldName}})
+                  else
+                    |  ({{field}})
+                  if fingerprint
+                    p {{_ 'sync-conflict-local'}}
+                    pre= local
+                    p {{_ 'event-source'}}
+                    pre= incoming
+                    button.js-resolve-swimlane-sync-conflict(type="button" data-choice="local" disabled=busy) {{_ 'sync-conflict-keep-local'}}
+                    button.js-resolve-swimlane-sync-conflict(type="button" data-choice="source" disabled=busy) {{_ 'sync-conflict-use-source'}}
           else
             ul
               each preview.items
                 li
                   strong= title
                   |  ({{_ actionLabel}})
+                  if openProjectLabelWriteBack
+                    p.quiet {{_ 'labels'}} WeKan → OpenProject
               else
                 li {{_ 'no-results'}}
       else

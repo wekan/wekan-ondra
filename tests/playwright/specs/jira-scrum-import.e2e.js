@@ -149,10 +149,10 @@ test('Jira selective import separates checklists, parent cards and dependencies'
   const input = {
     board: { name: 'Jira selective relationships' },
     issues: [
-      { key: 'LINK-1', fields: { summary: 'Parent card' } },
-      { key: 'LINK-2', fields: { summary: 'Child card', parent: { key: 'LINK-1' },
+      { id: '91', key: 'LINK-1', fields: { summary: 'Parent card' } },
+      { key: 'LINK-2', fields: { summary: 'Child card', parent: { id: '91', key: 'OLDER-1' },
         subtasks: [{ key: 'LINK-3', fields: { summary: 'Unimported child' } }],
-        issuelinks: [{ type: { name: 'Blocks' }, outwardIssue: { key: 'LINK-1' } }] } },
+        issuelinks: [{ type: { name: 'Blocks' }, outwardIssue: { id: '91', key: 'OLDER-1' } }] } },
     ],
   };
   const boardIds = [];
@@ -176,13 +176,49 @@ test('Jira selective import separates checklists, parent cards and dependencies'
 test('Jira project identity and category survive empty project import and whole-board export', async ({ loggedInPage: page, request, user }) => {
   const category = { id: '36', name: 'Research', description: 'Internal programs' };
   const projectIdentity = { key: 'DEMO', id: '10010', projectTypeKey: 'software',
-    name: 'Original Jira project', style: 'CLASSIC', simplified: false,
-    assigneeType: 'PROJECT_LEAD', url: 'https://projects.example.test/demo',
-    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2 },
+    name: 'Original Jira project', previousKeys: ['OLDTEAM', 'PROJECT_1'], style: 'CLASSIC', simplified: false,
+    assigneeType: 'PROJECT_LEAD', leadDisplayName: 'Casey Patel', url: 'https://projects.example.test/demo',
+    insight: { totalIssueCount: 0, lastIssueUpdateTime: '2021-04-22T05:37:05.000+0000' },
+    priorityCatalogName: 'Engineering priorities', prioritySchemeId: '51',
+    priorities: [{ id: '1', name: 'Urgent', description: 'Requires immediate action', statusColor: '#ff0000' },
+      { id: '2', name: 'Normal', isDefault: true }],
+    workflowScheme: { id: '42', name: 'Engineering workflow scheme', description: 'Project workflow',
+      defaultWorkflow: 'Default workflow', issueTypeMappings: [{ issueTypeId: '7', workflow: 'Delivery workflow' }] },
+    issueTypeScheme: { id: '99', name: 'Engineering issue types', description: 'Project scheme',
+      defaultIssueTypeId: '7', isDefault: false, issueTypeIds: ['7', '9', '16'] },
+    fieldScheme: { id: '77', name: 'Engineering fields', description: 'Project fields', fieldsCount: 2, isDefault: false,
+      fields: [{ id: 'customfield_51', restrictedToWorkTypes: ['7'],
+        parameters: { description: 'Project risk', isRequired: false, rendererType: 'jira-text-renderer' },
+        workTypeParameters: [{ workTypeId: '7', isRequired: true }] }, { id: 'summary' }] },
+    issueTypeScreenScheme: { id: '98', name: 'Engineering screens', description: 'Project screens',
+      issueTypeMappings: [{ issueTypeId: 'default', screenSchemeId: '10' }, { issueTypeId: '7', screenSchemeId: '11' }],
+      screenSchemes: [{ id: '10', name: 'Default scheme', screens: { default: '101' } },
+        { id: '11', name: 'Review scheme', screens: { default: '101', edit: '102' } }],
+      screens: [{ id: '101', name: 'General', tabs: [{ id: '9', name: 'Overview',
+        fields: [{ id: 'summary', name: 'Summary' }, { id: 'customfield_51', name: 'Risk' }] }] },
+        { id: '102', name: 'Review' }] },
+    issueSecurityScheme: { id: '55', name: 'Engineering issue security', defaultLevelId: '21',
+      levels: [{ id: '21', name: 'Reporter Only', description: 'Limited visibility' }] },
+    permissionScheme: { id: '54', name: 'Engineering permissions', description: 'Project permissions',
+      grants: [{ id: '2', permission: 'BROWSE_PROJECTS', holderType: 'projectRole' }] },
+    notificationScheme: { id: '45', name: 'Engineering notifications', description: 'Project notifications',
+      events: [{ id: '1', name: 'Issue created', recipientTypes: ['CurrentAssignee', 'ProjectRole'] }] },
+    roles: [{ id: '20', name: 'Reviewers', description: 'Reviews changes',
+      type: 'DEFAULT', admin: false, default: true, roleConfigurable: true }],
+    features: [{ id: 'jsw.classic.backlog', name: 'Backlog', state: 'ENABLED',
+      description: 'Plan and prioritize work', toggleLocked: true, prerequisites: [] }],
+    hierarchy: [{ level: 1, name: 'Epic', issueTypes: [{ id: '12', name: 'Delivery epic' }] },
+      { level: 0, name: 'Base', issueTypes: [{ id: '16', name: 'Story' }] }],
+    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2,
+      entityId: '9d7dd6f7-e8b6-4247-954b-7b2c9b2a5ba2', scope: { type: 'PROJECT', project: { id: '10010' } } },
       { id: '9', name: 'Subtask', subtask: true, hierarchyLevel: -1 }] };
+  const { leadDisplayName, ...sourceIdentity } = projectIdentity;
+  const statuses = [{ id: '18', name: 'Released', category: 'done', categoryName: 'Done',
+    issueTypeId: '7', issueTypeName: 'Initiative', description: 'Release shipped' }];
   const input = { board: { name: 'Jira project category', projectCategory: { ...category, self: 'https://example.test/category' },
-    projectIdentity: { ...projectIdentity, self: 'https://example.test/project' } }, issues: [] };
-  const importBoard = data => page.evaluate(doc => Meteor.callAsync('importBoard', doc, { importFields: ['description'] }, 'jira'), data);
+    projectIdentity: { ...sourceIdentity, self: 'https://example.test/project',
+      lead: { displayName: leadDisplayName, emailAddress: 'private@example.test' } } }, jiraProjectStatuses: statuses, issues: [] };
+  const importBoard = data => page.evaluate(doc => Meteor.callAsync('importBoard', doc, { importFields: ['description', 'scrum'] }, 'jira'), data);
   const boardId = await importBoard(input);
   let restored;
   let nativeRestored;
@@ -195,27 +231,98 @@ test('Jira project identity and category survive empty project import and whole-
       const BoardPage = require('../pages/BoardPage');
       await new BoardPage(page).openSidebar();
     }
-    await expect(sidebar.locator('.jira-project-identity')).toHaveText('Jira · DEMO');
+    await expect(sidebar.locator('.jira-project-identity')).toHaveText('Jira · DEMO (OLDTEAM, PROJECT_1)');
+    await expect(sidebar.locator('.jira-project-lead')).toHaveText('Casey Patel');
+    await expect(sidebar.locator('.jira-project-issue-count')).toHaveText('Issues · 0');
+    const remoteUpdate = await page.evaluate(date => new Date(date).toLocaleString(), projectIdentity.insight.lastIssueUpdateTime);
+    await expect(sidebar.locator('.jira-project-last-issue-update')).toHaveText(`Last Modified · ${remoteUpdate}`);
+    const roles = sidebar.locator('.jira-project-roles');
+    await roles.locator('summary').click();
+    await expect(roles.locator('li')).toHaveText(['Reviewers']);
+    await expect(roles.locator('li')).toHaveAttribute('title', 'Reviews changes');
+    const priorities = sidebar.locator('.jira-project-priorities');
+    await expect(priorities.locator('summary')).toHaveText('Engineering priorities');
+    await priorities.locator('summary').click();
+    await expect(priorities.locator('li')).toHaveText(['Urgent', 'Normal (Default)']);
+    const security = sidebar.locator('.jira-project-issue-security-scheme');
+    await expect(security).toHaveText('Engineering issue security');
+    await security.click();
+    await expect(sidebar.locator('.jira-project-issue-security-scheme-details li')).toHaveText('Reporter Only (Default)');
+    const permissions = sidebar.locator('.jira-project-permission-scheme');
+    await expect(permissions).toHaveText('Engineering permissions');
+    await permissions.click();
+    await expect(sidebar.locator('.jira-project-permission-scheme-details li')).toHaveText('BROWSE_PROJECTS · projectRole');
+    const notifications = sidebar.locator('.jira-project-notification-scheme');
+    await expect(notifications).toHaveText('Engineering notifications');
+    await notifications.click();
+    const notificationDetails = sidebar.locator('.jira-project-notification-scheme-details');
+    await expect(notificationDetails.getByText('Issue created')).toBeVisible();
+    await expect(notificationDetails.getByText('CurrentAssignee')).toBeVisible();
+    const workflow = sidebar.locator('.jira-project-workflow-scheme');
+    await expect(workflow.locator('summary')).toHaveText('Engineering workflow scheme');
+    await workflow.locator('summary').click();
+    await expect(workflow.locator('p')).toHaveText('Default · Default workflow');
+    await expect(workflow.locator('li')).toHaveText('Initiative · Delivery workflow');
+    const scheme = sidebar.locator('.jira-project-issue-type-scheme');
+    await expect(scheme).toHaveText('Engineering issue types');
+    await expect(scheme).toHaveAttribute('title', 'Project scheme');
+    await scheme.click();
+    await expect(sidebar.locator('.jira-project-scheme-details li')).toHaveText(['Initiative', 'Subtask', '16']);
+    const fields = sidebar.locator('.jira-project-field-scheme');
+    await expect(fields).toHaveText('Engineering fields');
+    await expect(fields).toHaveAttribute('title', 'Project fields');
+    await fields.click();
+    const fieldDetails = sidebar.locator('.jira-project-field-scheme-details');
+    await expect(fieldDetails.getByText('Project risk')).toBeVisible();
+    await expect(fieldDetails.getByText('customfield_51 (Initiative)', { exact: false })).toBeVisible();
+    await expect(fieldDetails.getByText('Initiative *', { exact: true })).toBeVisible();
+    const screens = sidebar.locator('.jira-project-screen-scheme');
+    await expect(screens.locator('summary')).toHaveText('Engineering screens');
+    await screens.locator('summary').click();
+    await expect(screens.locator('li')).toHaveText(['Default · Default scheme', 'Initiative · Review scheme']);
+    const operations = sidebar.locator('.jira-project-screen-operations').filter({ hasText: 'Review scheme' });
+    await operations.locator('summary').click();
+    await expect(operations.locator('li')).toHaveText(['Default · General', 'Edit · Review']);
+    const general = sidebar.locator('.jira-project-screen').filter({ hasText: 'General' });
+    await general.locator('summary').click();
+    await expect(general.getByText('Overview')).toBeVisible();
+    await expect(general.locator('li')).toHaveText(['Summary', 'Risk']);
+    const featureList = sidebar.locator('.jira-project-features');
+    await featureList.locator('summary').click();
+    await expect(featureList.locator('li')).toHaveText('Backlog · ENABLED');
+    const hierarchy = sidebar.locator('.jira-project-hierarchy');
+    await hierarchy.locator('summary').click();
+    await expect(hierarchy.getByText('Epic · 1')).toBeVisible();
+    await expect(hierarchy.getByText('Delivery epic', { exact: true })).toBeVisible();
     const issueTypes = sidebar.locator('.jira-project-issue-types');
     await issueTypes.locator('summary').click();
-    await expect(issueTypes.locator('li')).toHaveText(['Initiative', 'Subtask']);
+    await expect(issueTypes.locator('li')).toHaveText(['Initiative (Project ID · 10010)', 'Subtask']);
+    await expect(issueTypes.locator('.jira-project-issue-type-scope')).toHaveText('(Project ID · 10010)');
     await expect(issueTypes.locator('li').first()).toHaveAttribute('title', 'Portfolio objectives');
     await expect(sidebar.locator('.jira-project-category')).toHaveText('Jira · Research');
     await expect(sidebar.locator('.jira-project-category')).toHaveAttribute('title', 'Internal programs');
+    const statusList = sidebar.locator('.jira-project-statuses');
+    await expect(statusList.locator('li')).toHaveCount(0);
+    await statusList.locator('summary').click();
+    await expect(statusList.locator('li')).toHaveText('Released · Done (Initiative)');
+    await expect(statusList.locator('li')).toHaveAttribute('title', 'Release shipped');
     const url = `/api/boards/${boardId}/export/jira?authToken=${encodeURIComponent(user.token)}`;
-    const response = await request.get(`${url}&fields=description`);
+    const response = await request.get(`${url}&fields=description,scrum`);
     expect(response.status()).toBe(200);
     const exported = await response.json();
     expect(exported.board.projectCategory).toEqual(category);
     expect(exported.board.projectIdentity).toEqual(projectIdentity);
+    expect(exported.jiraProjectStatuses).toEqual(statuses);
     restored = await importBoard(exported);
     expect(db.findOne('boards', { _id: restored }).jiraProjectCategory).toEqual(category);
+    expect(db.findOne('boards', { _id: restored }).jiraProjectIdentity).toEqual(projectIdentity);
     const nativeResponse = await request.get(`/api/boards/${boardId}/export?authToken=${encodeURIComponent(user.token)}`);
     expect(nativeResponse.status()).toBe(200);
     const native = await nativeResponse.json();
     nativeRestored = await page.evaluate(doc => Meteor.callAsync('importBoard', doc, {}, 'wekan'), native);
     expect(db.findOne('boards', { _id: nativeRestored }).jiraProjectCategory).toEqual(category);
     expect(db.findOne('boards', { _id: nativeRestored }).jiraProjectIdentity).toEqual(projectIdentity);
+    expect(db.findOne('boards', { _id: nativeRestored }).jiraProjectStatuses).toEqual(statuses);
     const withoutDescription = await request.get(`${url}&fields=dates`);
     expect(withoutDescription.status()).toBe(200);
     const datesBoard = (await withoutDescription.json()).board;
@@ -745,25 +852,39 @@ test('Jira imports historical sprint status IDs into archived lists when needed'
 
 test('Jira active sprint commitment survives board JSON export and import', async ({ loggedInPage: page, request, user }) => {
   const sprint = { id: 97, name: 'Active Jira sprint', state: 'active',
-    startDate: '2028-04-04T00:00:00Z', activatedDate: '2028-04-05T00:00:00Z' };
+    startDate: '2028-04-04T00:00:00Z' };
+  const activatedAt = '2028-04-05T00:00:00.000Z';
   const makeIssue = (key, joined, sprintReference) => ({ key, fields: {
-    summary: key, security: null, customfield_1: [sprintReference], status: { name: 'Doing' },
+    summary: key, security: null, status: { name: 'Doing' },
+    ...(sprintReference ? { customfield_1: [sprintReference] } : { closedSprints: [] }),
   }, changelog: { histories: [{ created: joined, items: [{ field: 'sprint', from: '', to: '97' }] }] } });
   const source = { board: { name: 'Jira active sprint board' }, names: { customfield_1: 'Sprint' },
     jiraProjectSprints: [{ id: '1', name: 'Jira planned sprint', state: 'future' }],
-    issues: [makeIssue('ACT-1', '2028-04-04T12:00:00Z', { id: 97, name: sprint.name, state: 'active' }),
-      makeIssue('ACT-2', '2028-04-06T00:00:00Z', sprint)] };
+    jiraSprintBoardColumns: [{ sprintId: 97, at: activatedAt, columns: [[61], [62], []] }],
+    jiraDataLakeSprintHistory: {
+      sprints: [{ sprintId: 97, activatedAt }],
+      membership: [{ issueKey: 'ACT-3', sprintId: 97, action: 'added', at: '2028-04-04T10:00:00Z' }],
+      statuses: [{ issueKey: 'ACT-3', start: '2028-04-04T09:00:00Z', end: null, name: 'Review', category: 'In progress', statusId: 62 }],
+    },
+    issues: [makeIssue('ACT-1', '2028-04-04T12:00:00Z'),
+      makeIssue('ACT-2', '2028-04-06T00:00:00Z', sprint),
+      { key: 'ACT-3', jiraHistoryUnavailable: true, fields: { summary: 'ACT-3', security: null, status: { name: 'Doing' } } }] };
   const importBoard = input => page.evaluate(document => Meteor.callAsync('importBoard', document,
     { importFields: ['scrum'] }, 'jira'), input);
   const boardId = await importBoard(source);
   let restored;
   try {
-    expect(db.findOne('scrumSprints', { boardId, name: sprint.name })).toMatchObject({
-      state: 'active', startSnapshot: { partial: true, rowCount: 1 },
-    });
+    const active = db.findOne('scrumSprints', { boardId, name: sprint.name });
+    expect(active).toMatchObject({ state: 'active', startedAt: activatedAt, startSnapshot: { partial: true, rowCount: 2 } });
+    const earlier = db.findOne('cards', { boardId, title: '[ACT-1] ACT-1' });
+    const fromDataLake = db.findOne('cards', { boardId, title: '[ACT-3] ACT-3' });
+    expect(db.findOne('scrumSnapshotRows', { sprintId: active._id, kind: 'start' }).rows)
+      .toMatchObject([{ cardId: earlier._id }, { cardId: fromDataLake._id, done: true }]);
     const response = await request.get(`/api/boards/${boardId}/export/jira?fields=scrum&authToken=${encodeURIComponent(user.token)}`);
     expect(response.status()).toBe(200);
     const exported = await response.json();
+    expect(exported).not.toHaveProperty('jiraDataLakeSprintHistory');
+    expect(exported).not.toHaveProperty('jiraSprintBoardColumns');
     expect(exported.wekanSprintSnapshots).toMatchObject([{ id: '97', startSnapshot: { partial: true } }]);
     const card = db.findOne('cards', { boardId });
     const nativeSprintId = db.uniqueSuffix();
@@ -792,7 +913,55 @@ test('Jira active sprint commitment survives board JSON export and import', asyn
       startSnapshot: { totalEstimate: 5 }, closeSnapshot: { totalEstimate: 5 },
       provenance: { system: 'wekan', recordId: nativeSprintId } });
     expect(db.findOne('scrumSprints', { boardId: restored, name: sprint.name })).toMatchObject({
-      state: 'active', startSnapshot: { partial: true, rowCount: 1 },
+      state: 'active', startSnapshot: { partial: true, rowCount: 2 },
+    });
+  } finally {
+    db.cleanup({ boardIds: [boardId, restored].filter(Boolean) });
+  }
+});
+
+test('Jira Data Lake historical estimates survive board JSON export and import', async ({ loggedInPage: page, request, user }) => {
+  const started = '2028-04-04T00:00:00.000Z';
+  const completed = '2028-04-09T00:00:00.000Z';
+  const earlier = '2028-04-03T00:00:00.000Z';
+  const changed = '2028-04-05T00:00:00.000Z';
+  const sprint = { id: 21, name: 'Historical estimates', state: 'closed', activatedDate: started, completeDate: completed };
+  const doc = { board: { name: 'Jira Data Lake estimates' }, names: { customfield_10: 'Story Points' },
+    schema: { customfield_10: { type: 'number', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:float' } },
+    jiraProjectSprints: [sprint], issues: [{
+      key: 'EST-1', jiraHistoryUnavailable: true, fields: {
+        summary: 'Estimated issue', security: null, status: { name: 'Doing' }, customfield_10: 7,
+      },
+    }, {
+      key: 'EST-2', jiraHistoryUnavailable: true, fields: {
+        summary: 'Updated after sprint start', security: null, created: earlier, updated: changed,
+        status: { id: '18', name: 'Released', statusCategory: { key: 'done' } }, customfield_10: 7,
+      },
+    }], jiraDataLakeSprintHistory: {
+      membership: ['EST-1', 'EST-2'].map(issueKey => ({ issueKey, sprintId: 21, action: 'added', at: earlier })),
+      estimates: [
+        { issueKey: 'EST-1', fieldId: 'customfield_10', start: earlier, end: changed, value: 0 },
+        { issueKey: 'EST-1', fieldId: 'customfield_10', start: changed, end: null, value: 3.5 },
+      ],
+    } };
+  const importBoard = data => page.evaluate(input => Meteor.callAsync('importBoard', input,
+    { importFields: ['scrum', 'custom-fields'] }, 'jira'), data);
+  const boardId = await importBoard(doc);
+  let restored;
+  try {
+    const response = await request.get(`/api/boards/${boardId}/export/jira?fields=scrum,custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.status()).toBe(200);
+    const exported = await response.json();
+    expect(exported).not.toHaveProperty('jiraDataLakeSprintHistory');
+    expect(exported.wekanSprintSnapshots).toMatchObject([{ id: '21',
+      startSnapshot: { partial: true, totalEstimate: 0, missingEstimates: 1,
+        cards: [{ estimate: 0 }, { estimate: null, done: false }] },
+      closeSnapshot: { partial: true, totalEstimate: 10.5, cards: [{ estimate: 3.5 }, { estimate: 7, done: true }] },
+    }]);
+    restored = await importBoard(exported);
+    expect(db.findOne('scrumSprints', { boardId: restored, name: sprint.name })).toMatchObject({
+      startSnapshot: { partial: true, totalEstimate: 0, rowCount: 2 },
+      closeSnapshot: { partial: true, totalEstimate: 10.5, rowCount: 2 },
     });
   } finally {
     db.cleanup({ boardIds: [boardId, restored].filter(Boolean) });

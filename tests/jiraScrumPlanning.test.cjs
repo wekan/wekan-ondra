@@ -176,6 +176,26 @@ test('Jira board JSON preserves assigned and unassigned sprint definitions', asy
   assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
 });
 
+test('Jira JSON keeps estimates and custom values with overlapping field IDs', async () => {
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+  const estimateFieldId = 'customfield_90001';
+  const output = formatters.jira({ board: { title: 'Board' },
+    jiraEstimateMapping: { estimateFieldId, estimateUnit: 'points' },
+    items: [{ cardId: '1', title: 'Story', jiraEstimate: { [estimateFieldId]: 5 },
+      jiraSprint: { id: '41', name: 'Planned', state: 'future' },
+      customFields: { Risk: 'High', Reviewed: false, customfield_90000: 'Existing', customfield_90002: 'Original ID' } }],
+  });
+  const [issue] = output.issues;
+  assert.equal(issue.fields[estimateFieldId], 5);
+  assert.equal(issue.fields.customfield_90000, 'Existing');
+  assert.equal(issue.fields.customfield_90002, 'Original ID');
+  assert.equal(output.names.customfield_89999, 'Sprint');
+  assert.equal(P.jiraScrumPlanning(output).transfer.cards[0].scrum.sprintId, 'jira-sprint-41');
+  assert.deepEqual(jiraIssueExtras(issue, { names: output.names, skipFields: [estimateFieldId, 'customfield_89999'] }).custom_fields,
+    { Risk: 'High', Reviewed: false, customfield_90000: 'Existing', customfield_90002: 'Original ID' });
+});
+
 test('Jira project sprint definitions enrich assigned sprints and retain issue-only dates', () => {
   const { transfer } = P.jiraScrumPlanning({
     names: { customfield_1: 'Sprint' },
@@ -309,6 +329,18 @@ test('scoped Jira planning keeps numeric snapshot field references when custom f
   assert.equal(estimateField.settings.jiraEstimateFieldId, 'customfield_12');
   const excluded = scopedExternalDocument(doc, { includeCustomFields: false });
   assert.equal(excluded.scrumTransfer.sprints[0].closeSnapshot.estimateCustomFieldId, null);
+});
+
+test('scoped Jira import retains custom fields named like native time estimates', async () => {
+  const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+  const board = scopedExternalDocument({
+    names: { customfield_51: 'Jira original estimate (hours)' },
+    issues: [{ key: 'TEST-1', fields: { summary: 'Story', customfield_51: 'Reviewed',
+      timetracking: { originalEstimateSeconds: 7200 } } }],
+  });
+  const values = Object.fromEntries(board.cards[0].customFields.map(({ _id, value }) =>
+    [board.customFields.find(field => field._id === _id).name, value]));
+  assert.deepEqual(values, { customfield_51: 'Reviewed', 'Jira original estimate (hours)': 2 });
 });
 
 test('Jira Cloud undoes same-timestamp sprint additions and estimate changes in reverse source order', () => {
@@ -605,6 +637,44 @@ test('Jira category change dates establish sprint completion when status history
   assert.deepEqual(done(closeSnapshot), ['DATE-1']);
 });
 
+test('Jira sprint history uses category dates when the historical status has no catalog entry', () => {
+  const sprint = { id: 94, name: 'Sprint 94', state: 'closed',
+    startDate: '2028-04-04T00:00:00Z', completeDate: '2028-04-12T00:00:00Z' };
+  const makeIssue = (key, categoryChanged, security = null) => ({ key, fields: {
+    created: '2028-04-01T00:00:00Z', statuscategorychangedate: categoryChanged, security,
+    customfield_1: [sprint], status: { id: '5', name: 'Released', statusCategory: { key: 'done' } },
+  }, changelog: { histories: [{ created: '2028-04-13T00:00:00Z',
+    items: [{ field: 'status', from: '4', fromString: 'Former status', to: '5' }],
+  }] } });
+  const result = P.jiraScrumPlanning({ names: { customfield_1: 'Sprint' }, issues: [
+    makeIssue('DATE-1', '2028-04-08T00:00:00Z'),
+    makeIssue('DATE-2', '2028-04-13T00:00:00Z'),
+    makeIssue('DATE-3', '2028-04-08T00:00:00Z', { id: '9' }),
+  ] });
+  const { startSnapshot, closeSnapshot } = result.transfer.sprints[0];
+  const done = snapshot => snapshot.cards.filter(card => card.done).map(card => card.cardId);
+  assert.deepEqual(done(startSnapshot), []);
+  assert.deepEqual(done(closeSnapshot), ['DATE-1']);
+});
+
+test('Jira sprint history prefers timestamped issue categories to current project status mappings', () => {
+  const sprint = { id: 94, name: 'Sprint 94', state: 'closed',
+    startDate: '2028-04-04T00:00:00Z', completeDate: '2028-04-12T00:00:00Z' };
+  const makeIssue = (key, changed) => ({ key, fields: {
+    security: null, created: '2028-04-01T00:00:00Z', statuscategorychangedate: changed,
+    customfield_1: [sprint], status: { id: '5', name: 'Today', statusCategory: { key: 'indeterminate' } },
+  }, changelog: { histories: [{ created: '2028-04-13T00:00:00Z',
+    items: [{ field: 'status', from: '4', fromString: 'Former status', to: '5' }],
+  }] } });
+  const result = P.jiraScrumPlanning({ names: { customfield_1: 'Sprint' },
+    jiraProjectStatuses: [{ id: '4', name: 'Former status', category: 'done' }],
+    issues: [makeIssue('DEMO-1', '2028-04-08T00:00:00Z'), makeIssue('DEMO-2', '2028-04-13T00:00:00Z')],
+  });
+  const { closeSnapshot } = result.transfer.sprints[0];
+  assert.deepEqual(closeSnapshot.cards.map(({ cardId, done }) => [cardId, done]),
+    [['DEMO-1', false], ['DEMO-2', true]]);
+});
+
 test('Jira project status catalog maps historical IDs to existing lists', () => {
   const sprint = { id: 95, name: 'Sprint 95', state: 'closed',
     startDate: '2028-04-04T00:00:00Z', completeDate: '2028-04-12T00:00:00Z' };
@@ -777,4 +847,225 @@ test('Jira combines sprint references and converts stale open references to past
     for (const card of transfer.cards) assert.deepEqual(card.scrum, { pastSprintIds: [sprint._id] });
     assert.doesNotThrow(() => normalizeScrumTransfer(transfer));
   }
+});
+
+test('Jira past sprint lists do not mask historical membership when current Sprint is omitted', () => {
+  const active = { id: 97, name: 'Active sprint', state: 'active', startDate: '2028-04-05T00:00:00Z' };
+  const closed = { id: 96, name: 'Previous sprint', state: 'closed',
+    startDate: '2028-03-01T10:00:00Z', completeDate: '2028-03-10T10:00:00Z' };
+  const issue = (key, joined, left) => ({
+    key, fields: { security: null, closedSprints: [closed], status: { name: 'Doing' } },
+    changelog: { histories: [
+      { created: joined, items: [{ field: 'Sprint', from: '96', to: '96,97' }] },
+      ...(left ? [{ created: left, items: [{ field: 'Sprint', from: '96,97', to: '96' }] }] : []),
+    ] },
+  });
+  const result = P.jiraScrumPlanning({
+    jiraProjectSprints: [active, closed],
+    issues: [
+      issue('SPLIT-1', '2028-04-04T00:00:00Z'),
+      issue('SPLIT-2', '2028-04-06T00:00:00Z'),
+      issue('SPLIT-3', '2028-04-03T00:00:00Z', '2028-04-04T00:00:00Z'),
+      { key: 'SPLIT-4', fields: { security: null, closedSprints: [closed] }, changelog: { histories: [] } },
+    ],
+  });
+  const started = result.transfer.sprints.find(sprint => sprint.state === 'active');
+  assert.equal(started.startSnapshot.partial, true);
+  assert.deepEqual(started.startSnapshot.cards.map(card => card.cardId), ['SPLIT-1']);
+  const previous = result.transfer.sprints.find(sprint => sprint.state === 'closed');
+  assert.deepEqual(previous.closeSnapshot.cards.map(card => card.cardId), ['SPLIT-1', 'SPLIT-2', 'SPLIT-3', 'SPLIT-4']);
+});
+
+test('Jira Data Center audit events recover missing sprint boundaries without overriding source dates', () => {
+  const start = Date.parse('2028-04-04T00:00:00Z');
+  const end = Date.parse('2028-04-08T00:00:00Z');
+  const makeSprint = (id, fields) => ({ id, name: 'Sprint ' + id, state: 'closed', ...fields });
+  const doc = {
+    jiraProjectSprints: [
+      makeSprint(1), makeSprint(2, { activatedDate: new Date(start + 1).toISOString() }),
+      makeSprint(3), makeSprint(4), makeSprint(5, { completeDate: new Date(start - 1).toISOString() }),
+      makeSprint(6, { state: 'future' }), makeSprint(7),
+    ],
+    jiraSprintAuditEvents: [
+      { sprintId: 1, operation: 'OPEN', time: start },
+      { sprintId: '1', operation: 'OPEN', time: start },
+      { sprintId: 1, operation: 'CLOSE', time: end },
+      { sprintId: 2, operation: 'OPEN', time: start },
+      { sprintId: 2, operation: 'CLOSE', time: end },
+      { sprintId: 3, operation: 'OPEN', time: start },
+      { sprintId: 3, operation: 'OPEN', time: start + 1 },
+      { sprintId: 3, operation: 'CLOSE', time: end },
+      { sprintId: 4, operation: 'OPEN', time: end },
+      { sprintId: 4, operation: 'CLOSE', time: start },
+      { sprintId: 5, operation: 'OPEN', time: start },
+      { sprintId: 6, operation: 'OPEN', time: start },
+      { sprintId: 7, operation: 'OPEN', time: 'invalid' },
+      { sprintId: 99, operation: 'OPEN', time: start },
+    ],
+    issues: [{ key: 'AUDIT-1', fields: { security: null, customfield_1: ['1'], status: { name: 'Doing' } },
+      changelog: { histories: [{ created: new Date(start + 1000).toISOString(), items: [{ field: 'Sprint', from: '', to: '1' }] }] } }],
+    names: { customfield_1: 'Sprint' },
+  };
+  const { transfer } = P.jiraScrumPlanning(doc);
+  const rows = new Map(transfer.sprints.map(row => [row.provenance.recordId, row]));
+  assert.equal(+rows.get('1').startedAt, start);
+  assert.equal(+rows.get('1').completedAt, end);
+  assert.deepEqual(rows.get('1').startSnapshot.cards, []);
+  assert.equal(rows.get('1').closeSnapshot.cards[0].cardId, 'AUDIT-1');
+  assert.equal(rows.get('1').closeSnapshot.partial, true);
+  assert.equal(+rows.get('2').startedAt, start + 1);
+  assert.equal(+rows.get('2').completedAt, end);
+  for (const id of ['3', '4', '5', '6', '7']) assert.equal(rows.get(id).startedAt, undefined, id);
+  assert.equal(+rows.get('5').completedAt, start - 1);
+  assert.equal(rows.get('6').state, 'planned');
+  assert.equal(rows.has('99'), false);
+  assert.equal(P.jiraScrumPlanning(doc, { includeProjectPlanning: false }).transfer, null);
+});
+
+test('Jira Data Lake history fills sprint membership and status gaps for unrestricted imported issues', () => {
+  const sprint = { id: 98, name: 'Cloud sprint', state: 'closed',
+    activatedDate: '2028-04-04T00:00:00Z', completeDate: '2028-04-09T00:00:00Z' };
+  const membership = (issueKey, action, day) => ({ issueKey, sprintId: 98, action, at: '2028-04-0' + day + 'T00:00:00Z' });
+  const issue = (key, security = null) => ({ key, jiraHistoryUnavailable: true, fields: {
+    security, status: { name: 'Current' },
+  } });
+  const doc = { jiraProjectSprints: [sprint], issues: [
+    issue('DATA-1'), issue('DATA-2'), issue('DATA-3'), issue('DATA-4', { id: 'secret' }),
+    { key: 'DATA-5', fields: { security: null, status: { id: '1', name: 'Doing', statusCategory: { key: 'indeterminate' } } } },
+  ], jiraDataLakeSprintHistory: {
+    membership: [
+      membership('DATA-1', 'added', 3), membership('DATA-1', 'removed', 7),
+      membership('DATA-2', 'added', 5), membership('DATA-3', 'added', 3), membership('DATA-3', 'removed', 3),
+      membership('DATA-4', 'added', 3), membership('DATA-5', 'added', 3), membership('FOREIGN-1', 'added', 3),
+    ],
+    statuses: [
+      { issueKey: 'DATA-1', start: '2028-04-02T00:00:00Z', end: '2028-04-05T00:00:00Z', name: 'Review', category: 'In progress' },
+      { issueKey: 'DATA-2', start: '2028-04-05T00:00:00Z', end: null, name: 'Released', category: 'Done' },
+      { issueKey: 'DATA-5', start: '2028-04-01T00:00:00Z', end: null, name: 'Released', category: 'Done' },
+      { issueKey: 'DATA-5', start: '2028-04-02T00:00:00Z', end: null, name: 'Review', category: 'In progress' },
+    ],
+  } };
+  const { startSnapshot, closeSnapshot } = P.jiraScrumPlanning(doc).transfer.sprints[0];
+  const rows = snapshot => snapshot.cards.map(({ cardId, listId, done }) => [cardId, listId, done]);
+  assert.deepEqual(rows(startSnapshot), [['DATA-1', 'Review', false], ['DATA-5', 'Doing', false]]);
+  assert.deepEqual(rows(closeSnapshot), [['DATA-2', 'Released', true], ['DATA-5', 'Doing', false]]);
+  assert.equal(startSnapshot.partial, true);
+  assert.equal(closeSnapshot.partial, true);
+  assert.equal(P.jiraScrumPlanning(doc, { includeProjectPlanning: false }).transfer, null);
+});
+
+test('Jira uses a supplied rightmost populated board column at the matching sprint boundary', () => {
+  const started = '2028-04-04T00:00:00Z';
+  const completed = '2028-04-09T00:00:00Z';
+  const statusStart = '2028-04-03T00:00:00Z';
+  const sprint = { id: 21, name: 'Board columns', state: 'closed', activatedDate: started, completeDate: completed };
+  const doc = { jiraProjectSprints: [sprint], issues: [
+    { key: 'COLUMN-1', jiraHistoryUnavailable: true, fields: { security: null, status: { name: 'Current' } } },
+    { key: 'COLUMN-2', fields: { security: null, sprint, status: { id: '18', name: 'Done', statusCategory: { key: 'done' } } },
+      changelog: { histories: [] } },
+    { key: 'COLUMN-3', fields: { security: null, sprint, status: { id: '42', name: 'Other done', statusCategory: { key: 'done' } } },
+      changelog: { histories: [] } },
+  ], jiraDataLakeSprintHistory: {
+    membership: [{ issueKey: 'COLUMN-1', sprintId: 21, action: 'added', at: statusStart }],
+    statuses: [{ issueKey: 'COLUMN-1', start: statusStart, end: null, name: 'Review', category: 'In progress', statusId: 19 }],
+  }, jiraSprintBoardColumns: [
+    { sprintId: 21, at: started, columns: [['18'], [19], []] },
+    { sprintId: 21, at: '2028-04-08T00:00:00Z', columns: [['18'], ['19']] },
+  ] };
+  const checks = () => {
+    const { startSnapshot, closeSnapshot } = P.jiraScrumPlanning(doc).transfer.sprints[0];
+    const done = snapshot => Object.fromEntries(snapshot.cards.map(row => [row.cardId, row.done]));
+    return [done(startSnapshot), done(closeSnapshot)];
+  };
+  const categories = { 'COLUMN-1': false, 'COLUMN-2': true, 'COLUMN-3': true };
+  assert.deepEqual(checks(), [{ 'COLUMN-1': true, 'COLUMN-2': false, 'COLUMN-3': true }, categories]);
+  doc.jiraSprintBoardColumns.push({ sprintId: 21, at: started, columns: [['19'], ['18']] });
+  assert.deepEqual(checks(), [categories, categories]);
+  doc.jiraSprintBoardColumns = [{ sprintId: 21, at: started, columns: [[19], [19, '18']] }];
+  assert.deepEqual(checks(), [categories, categories]);
+});
+
+test('Jira Cloud Data Lake dates supply actual boundaries without overriding Jira sprint dates', () => {
+  const opened = '2028-04-04T00:00:00.000Z';
+  const closed = '2028-04-09T00:00:00.000Z';
+  const equivalent = '2028-04-04T02:00:00.000+02:00';
+  const makeSprint = (id, fields) => ({ id, name: 'Cloud sprint ' + id, state: 'closed', ...fields });
+  const doc = { jiraProjectSprints: [
+    makeSprint(1), makeSprint(2, { activatedDate: equivalent }), makeSprint(3), makeSprint(4), makeSprint(5),
+  ], issues: [], jiraDataLakeSprintHistory: { sprints: [
+    { sprintId: 1, activatedAt: opened, completedAt: closed },
+    { sprintId: '1', activatedAt: equivalent },
+    { sprintId: 2, activatedAt: '2028-04-05T00:00:00.000Z', completedAt: closed },
+    { sprintId: 3, activatedAt: opened, completedAt: closed },
+    { sprintId: 4, activatedAt: '2028-04-04T00:00:00', completedAt: closed },
+    { sprintId: 5, activatedAt: closed, completedAt: opened },
+    { sprintId: 99, activatedAt: opened, completedAt: closed },
+  ] }, jiraSprintAuditEvents: [{ sprintId: 3, operation: 'OPEN', time: Date.parse(opened) + 1 }] };
+  const rows = new Map(P.jiraScrumPlanning(doc).transfer.sprints.map(row => [row.provenance.recordId, row]));
+  for (const id of ['1', '2']) {
+    assert.equal(rows.get(id).startedAt.toISOString(), opened);
+    assert.equal(rows.get(id).completedAt.toISOString(), closed);
+    assert.equal(rows.get(id).startSnapshot.partial, true);
+    assert.equal(rows.get(id).closeSnapshot.partial, true);
+  }
+  for (const id of ['3', '4', '5']) assert.equal(rows.get(id).startedAt, undefined, id);
+  assert.equal(rows.get('3').completedAt, undefined);
+  assert.equal(rows.get('4').completedAt.toISOString(), closed);
+  assert.equal(rows.get('5').completedAt, undefined);
+  assert.equal(rows.has('99'), false);
+  assert.equal(P.jiraScrumPlanning(doc, { includeProjectPlanning: false }).transfer, null);
+});
+
+test('Jira Data Lake estimate intervals use the mapped field and preserve zero and explicit clears', () => {
+  const started = '2028-04-04T00:00:00Z';
+  const completed = '2028-04-09T00:00:00Z';
+  const earlier = '2028-04-03T00:00:00Z';
+  const changed = '2028-04-06T00:00:00Z';
+  const fieldId = 'customfield_10';
+  const sprint = { id: 21, name: 'Estimates', state: 'closed', activatedDate: started, completeDate: completed };
+  const makeIssue = (key, security = null) => ({ key, fields: {
+    security, sprint, [fieldId]: 7, status: { name: 'Doing' },
+  }, changelog: { histories: [] } });
+  const interval = (issueKey, value, start = earlier, end = null) => ({ issueKey, fieldId, value, start, end });
+  const doc = { jiraProjectSprints: [sprint], issues: [
+    makeIssue('EST-1'), makeIssue('EST-2'), makeIssue('EST-3'), makeIssue('EST-4', { id: 'secret' }),
+    { key: 'EST-5', jiraHistoryUnavailable: true, fields: { security: null, [fieldId]: 17 } },
+  ], jiraDataLakeSprintHistory: {
+    membership: [{ issueKey: 'EST-5', sprintId: 21, action: 'added', at: earlier }],
+    estimates: [interval('EST-1', 0, earlier, changed), interval('EST-1', 3.5, changed),
+      interval('EST-2', null), { ...interval('EST-2', 12), fieldId: 'customfield_11' },
+      interval('EST-3', 1), interval('EST-3', 2), interval('EST-4', 9), interval('EST-5', 2, earlier, changed),
+      interval('EST-5', -3, changed)],
+  } };
+  const estimate = { sourceId: 'jira-estimate', unit: 'points', mapping: { estimateFieldId: fieldId } };
+  const { startSnapshot, closeSnapshot } = P.jiraScrumPlanning(doc, { estimate }).transfer.sprints[0];
+  const values = snapshot => Object.fromEntries(snapshot.cards.map(row => [row.cardId, row.estimate]));
+  assert.deepEqual(values(startSnapshot), { 'EST-1': 0, 'EST-2': null, 'EST-3': 7, 'EST-4': 7, 'EST-5': 2 });
+  assert.deepEqual(values(closeSnapshot), { 'EST-1': 3.5, 'EST-2': null, 'EST-3': 7, 'EST-4': 7, 'EST-5': null });
+  assert.equal(startSnapshot.totalEstimate, 16);
+  assert.equal(closeSnapshot.totalEstimate, 17.5);
+  assert.equal(closeSnapshot.missingEstimates, 2);
+});
+
+test('Jira Data Lake membership does not backdate current fields after an issue update', () => {
+  const started = '2028-04-04T00:00:00Z';
+  const completed = '2028-04-09T00:00:00Z';
+  const earlier = '2028-04-03T00:00:00Z';
+  const fieldId = 'customfield_10';
+  const sprint = { id: 21, name: 'Historical fields', state: 'closed', activatedDate: started, completeDate: completed };
+  const makeIssue = (key, categoryChangedAt) => ({ key, jiraHistoryUnavailable: true, fields: {
+    security: null, created: earlier, updated: '2028-04-06T00:00:00Z', [fieldId]: 7,
+    ...(categoryChangedAt ? { statuscategorychangedate: categoryChangedAt } : {}),
+    status: { id: '18', name: 'Released', statusCategory: { key: 'done' } },
+  } });
+  const doc = { jiraProjectSprints: [sprint], issues: [
+    makeIssue('LATE-1'), makeIssue('LATE-2', earlier),
+  ], jiraDataLakeSprintHistory: {
+    membership: ['LATE-1', 'LATE-2'].map(issueKey => ({ issueKey, sprintId: 21, action: 'added', at: earlier })),
+  }, jiraSprintBoardColumns: [{ sprintId: 21, at: started, columns: [['18']] }] };
+  const estimate = { sourceId: 'jira-estimate', unit: 'points', mapping: { estimateFieldId: fieldId } };
+  const { startSnapshot, closeSnapshot } = P.jiraScrumPlanning(doc, { estimate }).transfer.sprints[0];
+  const rows = snapshot => snapshot.cards.map(({ cardId, listId, estimate, done }) => [cardId, listId, estimate, done]);
+  assert.deepEqual(rows(startSnapshot), [['LATE-1', 'Imported', null, false], ['LATE-2', 'Imported', null, true]]);
+  assert.deepEqual(rows(closeSnapshot), [['LATE-1', 'Released', 7, true], ['LATE-2', 'Released', 7, true]]);
 });

@@ -48,6 +48,8 @@ CustomFields.attachSchema(
        */
       type: Object,
     },
+    'settings.jiraDateOnly': { type: Boolean, optional: true },
+    'settings.jiraDateTime': { type: Boolean, optional: true },
     'settings.jiraTimeField': {
       type: String, optional: true, allowedValues: ['original', 'remaining'],
     },
@@ -59,7 +61,8 @@ CustomFields.attachSchema(
     },
     'settings.openProjectCommentKey': { type: String, optional: true, regEx: /^custom(?:Field|Comment)[1-9]\d{0,15}$/ },
     'settings.openProjectDateOnly': { type: Boolean, optional: true },
-    'settings.openProjectScalarType': { type: String, optional: true, allowedValues: ['Integer', 'Float', 'Boolean', 'String'] },
+    'settings.openProjectDerivedDate': { type: Boolean, optional: true },
+    'settings.openProjectScalarType': { type: String, optional: true, allowedValues: ['Integer', 'Float', 'Boolean', 'String', 'DateTime'] },
     'settings.openProjectLink': { type: Boolean, optional: true },
     'settings.openProjectFormattable': { type: Boolean, optional: true },
     'settings.currencyCode': {

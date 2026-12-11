@@ -1,7 +1,17 @@
+import { importedPortableAttachments } from './portableAttachments.js';
+import cardKinds from './cardKinds.js';
+import { jiraIssueReferenceKey } from './jiraIssueDependencies.js';
 'use strict';
 
 import { adfPlainText } from './externalParsers.js';
-import { jiraWikiBaseUrl, jiraTextToMarkdown } from './jiraWikiMarkup.js';
+import { importedColor, importedCustomFieldName, isPortableStringTemplateValue, planImportedCustomFields } from './importedTaskPlan.js';
+import { ALLOWED_COLORS } from '../../config/const.js';
+import { RECURRENCES } from './recurrenceMap.js';
+import { isCalendarDate } from './listSyncIssueDueDates.js';
+import { jiraWikiBaseUrl, jiraTextIsMarkdown, jiraTextToMarkdown } from './jiraWikiMarkup.js';
+
+import { jiraRemoteLinkRecord } from './jiraRemoteLinks.js';
+export { jiraDescriptionWithLinks, jiraDescriptionWithoutLinks, jiraRemoteLinkRecords } from './jiraRemoteLinks.js';
 
 // What a Jira Cloud REST v3 issue carries beyond the fields JiraCreator has
 // always mapped (summary, ADF description, status, labels, assignee, reporter,
@@ -26,19 +36,19 @@ import { jiraWikiBaseUrl, jiraTextToMarkdown } from './jiraWikiMarkup.js';
 //   unsupported   an attachment with no address, a parent outside the import,
 //                 and worklog entries the export left out
 
-function jiraName(value) {
+function jiraName(value, formatDocument = adfPlainText) {
   if (value === null || value === undefined) return undefined;
   if (typeof value === 'string') return value || undefined;
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (Array.isArray(value)) {
-    const parts = value.map(jiraName).filter(v => v !== undefined && v !== '');
+    const parts = value.map(item => jiraName(item, formatDocument)).filter(v => v !== undefined && v !== '');
     return parts.length ? parts : undefined;
   }
   if (typeof value === 'object') {
-    if (value.type === 'doc') return adfPlainText(value) || undefined;
+    if (value.type === 'doc') return formatDocument(value) || undefined;
     const named = value.value ?? value.name ?? value.displayName ?? value.key;
     if (named !== undefined && named !== null && typeof named !== 'object') return named;
-    if (value.child) return jiraName(value.child);
+    if (value.child) return jiraName(value.child, formatDocument);
   }
   return undefined;
 }
@@ -46,15 +56,62 @@ function jiraName(value) {
 import { JIRA_VOTES_FIELD, JIRA_WATCH_COUNT_FIELD, JIRA_COUNT_FIELDS, validJiraCount } from './jiraVotes.js';
 export { JIRA_VOTES_FIELD };
 import { JIRA_ENVIRONMENT_FIELD } from './jiraEnvironment.js';
+import { JIRA_ESTIMATE_FIELDS } from './jiraTimeTracking.js';
 export { JIRA_ENVIRONMENT_FIELD };
 import { validJiraStatusCategory } from './jiraScrumMetadata.js';
-import { JIRA_SYNC_PEOPLE_FIELDS, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
+import { JIRA_CREATOR_FIELD, JIRA_SYNC_PEOPLE_FIELDS, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 export const JIRA_AFFECTED_VERSION_PREFIX = 'affects:';
+export const reservedJiraCustomFieldNames = new Set([
+  ...JIRA_ESTIMATE_FIELDS.map(field => field.name),
+  ...Object.values(JIRA_SYNC_TIMESTAMPS).map(field => field.name),
+  JIRA_ENVIRONMENT_FIELD, JIRA_WATCH_COUNT_FIELD, JIRA_VOTES_FIELD,
+  JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, JIRA_RESOLUTION_FIELD, JIRA_CREATOR_FIELD,
+]);
 
-export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), skipFields = [], markdown = false, includePeopleReferences = false } = {}) {
+const jiraFieldPlugin = 'com.atlassian.jira.plugin.system.customfieldtypes:';
+export const JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS = {
+  date: { type: 'date', custom: jiraFieldPlugin + 'datepicker' },
+  jiraDateTime: { type: 'datetime', custom: jiraFieldPlugin + 'datetime' },
+  dropdown: { type: 'option', custom: jiraFieldPlugin + 'select' },
+  dropdownMultiSelect: { type: 'array', items: 'option', custom: jiraFieldPlugin + 'multiselect' },
+  stringtemplate: { type: 'array', items: 'string', custom: 'wekan:stringtemplate' },
+};
+
+export function planJiraCustomFields(tasks, data) {
+  if (!jiraTextIsMarkdown(data)) return planImportedCustomFields(tasks);
+  return planImportedCustomFields(tasks, data.wekanDropdownCatalogs, { fieldDefinitions: data.wekanCustomFieldDefinitions });
+}
+
+export function jiraPortableLabelColors(data) {
+  const colors = new Map();
+  if (!jiraTextIsMarkdown(data) || !Array.isArray(data.wekanLabelColors)) return colors;
+  for (const label of data.wekanLabelColors) {
+    const name = typeof label?.name === 'string' ? label.name.trim() : '';
+    const color = importedColor(label?.color, ALLOWED_COLORS);
+    if (name && color && !colors.has(name)) colors.set(name, color);
+  }
+  return colors;
+}
+
+export function jiraImportTitle(issue, portable) {
+  const key = portable && /^WEKAN-[1-9]\d*$/.test(issue.key) ? null : issue.key;
+  return [key ? `[${key}]` : null, issue.fields?.summary].filter(Boolean).join(' ') || 'Imported issue';
+}
+
+export function jiraPortableSwimlane(title) {
+  return typeof title === 'string' && title.trim() ? title : undefined;
+}
+
+export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys = new Set(), skipFields = [], markdown = false, includePeopleReferences = false, includeDates = true, resolveReference = jiraIssueReferenceKey } = {}) {
   const textOptions = { markdown, baseUrl: jiraWikiBaseUrl(issue) };
   const text = value => jiraTextToMarkdown(value, adfPlainText, textOptions);
   const fields = (issue && issue.fields) || {};
+  const color = markdown ? importedColor(issue?.wekanCardColor, ALLOWED_COLORS) : undefined;
+  const portableDates = markdown && includeDates ? issue?.wekanCardDates : undefined;
+  const cardDates = Object.fromEntries(['startAt', 'receivedAt', 'endAt', 'reminderAt']
+    .filter(field => validJiraResolutionTimestamp(portableDates?.[field]))
+    .map(field => [field, portableDates[field]]));
+  const recurrence = RECURRENCES.includes(portableDates?.recurrence) ? portableDates.recurrence : undefined;
   const at = `/issues/${issue && issue.key ? issue.key : '?'}`;
   const tags = [];
   const priority = fields.priority && jiraName(fields.priority);
@@ -74,6 +131,9 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
       author: c.author && (c.author.accountId || c.author.name || c.author.emailAddress),
       authorName: c.author && (c.author.displayName || c.author.name),
       date: c.created,
+      ...(markdown && typeof (c.wekanCommentId ?? c.id) === 'string' ? { ref: c.wekanCommentId ?? c.id } : {}),
+      ...(markdown && typeof c.wekanParentId === 'string' ? { reply_to: c.wekanParentId } : {}),
+      ...(markdown && includePeopleReferences && Array.isArray(c.wekanReactions) ? { reactions: c.wekanReactions } : {}),
     }));
 
   const unsupported = [];
@@ -106,17 +166,19 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
 
   const linkList = Array.isArray(issue && issue.remotelinks) ? issue.remotelinks
     : (Array.isArray(issue && issue.remoteLinks) ? issue.remoteLinks : []);
-  const remoteLinks = linkList
-    .map(link => link && link.object)
-    .filter(o => o && typeof o.url === 'string' && /^https?:\/\//i.test(o.url))
-    .map(o => ({ title: String(o.title || o.url).replace(/[\[\]\n]/g, ' ').trim() || o.url, url: o.url }));
+  const remoteLinks = linkList.flatMap((link, index) => {
+    const record = jiraRemoteLinkRecord(link?.object, link?.relationship);
+    if (record) return [record];
+    unsupported.push({ path: `${at}/remotelinks/${index}`, reason: 'Invalid Jira web link.' });
+    return [];
+  });
 
-  const parentKey = fields.parent && fields.parent.key;
+  const parentKey = resolveReference(fields.parent);
   if (parentKey && !importedKeys.has(parentKey)) {
     unsupported.push({ path: `${at}/parent`, reason: `parent ${parentKey} is not part of this import` });
   }
   const subtasks = (Array.isArray(fields.subtasks) ? fields.subtasks : [])
-    .filter(sub => sub && !(sub.key && importedKeys.has(sub.key)))
+    .filter(sub => sub && !importedKeys.has(resolveReference(sub)))
     .map(sub => {
       const f = sub.fields || {};
       const title = [sub.key ? `[${sub.key}]` : null, f.summary].filter(Boolean).join(' ');
@@ -125,8 +187,26 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
     })
     .filter(sub => sub.title);
 
+  // WeKan JSON also includes Jira-shaped subtasks for readers that do not
+  // understand its checklist structure.
+  const portableChecklists = markdown && Array.isArray(issue?.wekanChecklists)
+    ? issue.wekanChecklists.filter(checklist => typeof checklist?.title === 'string' && Array.isArray(checklist.items))
+      .map(checklist => ({
+        title: checklist.title,
+        items: checklist.items.filter(item => typeof item?.title === 'string' && item.title.trim())
+          .map(({ title, done, due, assignee }) => ({
+            title, done: done === true,
+            ...(includeDates && typeof due === 'string' ? { due } : {}),
+            ...(includePeopleReferences && typeof assignee === 'string' && assignee.trim() ? { assignee } : {}),
+          })),
+      })).filter(checklist => checklist.items.length)
+    : [];
+  const checklists = portableChecklists.length ? portableChecklists
+    : subtasks.length ? [{ title: 'Sub-tasks', items: subtasks }] : [];
+
   const custom = {};
-  const peopleNames = new Set(Object.values(JIRA_SYNC_PEOPLE_FIELDS).map(field => field.name));
+  const customTypes = {};
+  const peopleNames = new Set([JIRA_CREATOR_FIELD, ...Object.values(JIRA_SYNC_PEOPLE_FIELDS).map(field => field.name)]);
   // The source count remains useful when Jira hides voter identities.
   if (fields.votes && Number.isSafeInteger(fields.votes.votes) && fields.votes.votes > 0) custom[JIRA_VOTES_FIELD] = fields.votes.votes;
   const watchCount = JIRA_COUNT_FIELDS.jiraWatchCount.read(fields);
@@ -140,17 +220,50 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
   const timestamps = Object.fromEntries(Object.values(JIRA_SYNC_TIMESTAMPS)
     .filter(({ sourceField }) => validJiraResolutionTimestamp(fields[sourceField]))
     .map(({ name, sourceField }) => [name, fields[sourceField]]));
-  Object.keys(fields).filter(key => /^customfield_\d+$/.test(key) && !skip.has(key)).forEach(key => {
-    const value = jiraName(fields[key]);
-    if (value === undefined || value === '') return;
-    const name = typeof names[key] === 'string' && names[key] ? names[key] : key;
+  const customFieldKeys = new Set([...Object.keys(names), ...Object.keys(fields)]
+    .filter(key => /^customfield_\d+$/.test(key) && !skip.has(key)));
+  const displayName = key => typeof names[key] === 'string' && names[key].trim() ? names[key].trim() : key;
+  const nameCounts = new Map();
+  for (const key of customFieldKeys) {
+    const name = importedCustomFieldName(displayName(key));
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  }
+  Object.keys(fields).filter(key => customFieldKeys.has(key)).forEach(key => {
+    const sourceValue = fields[key];
+    const metadata = schema?.[key];
+    const multiline = metadata?.type === 'string' &&
+      metadata.custom === 'com.atlassian.jira.plugin.system.customfieldtypes:textarea';
+    const typed = Object.entries(JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS).find(([, spec]) =>
+      metadata?.type === spec.type && metadata.custom === spec.custom && (!spec.items || metadata.items === spec.items))?.[0];
+    let value = multiline && typeof sourceValue === 'string'
+      ? text(sourceValue) : jiraName(sourceValue, text);
+    if (typed === 'stringtemplate' && markdown && isPortableStringTemplateValue(sourceValue)) value = sourceValue;
+    if (sourceValue?.value != null && sourceValue.child) {
+      const child = jiraName(sourceValue.child, text);
+      if (typeof value === 'string' && typeof child === 'string') value = [value, child];
+    }
+    if (typed === 'dropdownMultiSelect' && Array.isArray(sourceValue) && !sourceValue.length) value = [];
+    if (typed === 'dropdown' && sourceValue === '') value = '';
+    if (typed && sourceValue != null) {
+      const valid = typed === 'stringtemplate' ? markdown && isPortableStringTemplateValue(sourceValue)
+        : typed === 'date' ? isCalendarDate(sourceValue)
+        : typed === 'jiraDateTime' ? validJiraResolutionTimestamp(sourceValue)
+        : typed === 'dropdown' ? typeof value === 'string'
+        : Array.isArray(sourceValue) && Array.isArray(value) && value.length === sourceValue.length &&
+          value.every(option => typeof option === 'string' && option.trim());
+      if (!valid) {
+        unsupported.push({ path: `${at}/fields/${key}`, reason: 'Value does not match the Jira custom field schema.' });
+        return;
+      }
+    }
+    if (value === undefined || (value === '' && typed !== 'dropdown')) return;
+    const name = displayName(key);
     if (!includePeopleReferences && peopleNames.has(name)) return;
-    custom[(environment.trim() && name === JIRA_ENVIRONMENT_FIELD) ||
-      (validJiraCount(watchCount) && name === JIRA_WATCH_COUNT_FIELD) ||
-      (validJiraResolution(status) && name === JIRA_STATUS_FIELD) ||
-      (hasStatusCategory && name === JIRA_STATUS_CATEGORY_FIELD) ||
-      (validJiraResolution(resolution) && name === JIRA_RESOLUTION_FIELD) ||
-      Object.hasOwn(timestamps, name) ? key : name] = value;
+    const useSourceId = nameCounts.get(importedCustomFieldName(name)) > 1 || (name !== key && customFieldKeys.has(name)) ||
+      reservedJiraCustomFieldNames.has(name);
+    const localName = useSourceId ? key : name;
+    custom[localName] = value;
+    if (typed) customTypes[localName] = typed === 'date' ? 'jiraDateOnly' : typed;
   });
 
   if (environment.trim()) custom[JIRA_ENVIRONMENT_FIELD] = environment;
@@ -159,6 +272,8 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
   if (validJiraResolution(resolution)) custom[JIRA_RESOLUTION_FIELD] = resolution;
   Object.assign(custom, timestamps);
   if (includePeopleReferences) {
+    const creator = fields.creator?.displayName;
+    if (validJiraResolution(creator)) custom[JIRA_CREATOR_FIELD] = creator;
     for (const { remote, name, valid } of Object.values(JIRA_SYNC_PEOPLE_FIELDS)) {
       const person = fields[remote];
       // Jira JSON produced by WeKan uses local usernames in these links.
@@ -185,7 +300,7 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
     }
   });
   return {
-    attachments,
+    attachments: markdown ? [...attachments, ...importedPortableAttachments(issue.wekanAttachments, at + '/wekanAttachments', unsupported)] : attachments,
     watchers,
     voters,
     worklogs,
@@ -193,30 +308,38 @@ export function jiraIssueExtras(issue, { names = {}, importedKeys = new Set(), s
     tags,
     comments,
     parentKey: parentKey && importedKeys.has(parentKey) ? parentKey : undefined,
-    checklists: subtasks.length ? [{ title: 'Sub-tasks', items: subtasks }] : [],
+    checklists,
+    ...(color ? { color } : {}),
+    ...(markdown && cardKinds.cleanCardKind(issue?.wekanCardKind) ? { cardKind: issue.wekanCardKind } : {}),
+    ...(markdown && issue?.wekanSplitDone === true ? { splitDone: true } : {}),
+    ...(Object.keys(cardDates).length ? { cardDates } : {}),
+    ...(markdown && includeDates && typeof issue?.wekanDueComplete === 'boolean'
+      ? { dueComplete: issue.wekanDueComplete } : {}),
+    ...(recurrence ? { recurrence } : {}),
+    ...(markdown && issue?.wekanBlocked === true ? {
+      blocked: true,
+      ...(typeof issue.wekanBlockedReason === 'string' ? { blocked_reason: issue.wekanBlockedReason } : {}),
+    } : {}),
     custom_fields: custom,
+    ...(Object.keys(customTypes).length ? { custom_field_types: customTypes } : {}),
     unsupported,
   };
-}
-
-export function jiraDescriptionWithLinks(description, remoteLinks) {
-  if (!remoteLinks.length) return description;
-  const links = remoteLinks.map(link => `- [${link.title}](${link.url})`).join('\n');
-  return [description, `**Links**\n\n${links}`].filter(Boolean).join('\n\n');
 }
 
 // A search response is one page. Enhanced search (/search/jql) ends with
 // isLast; the classic one reports startAt/total. Say when pages are missing.
 export function jiraPageWarnings(data) {
   if (!data || Array.isArray(data)) return [];
+  const warnings = data.jiraProjectDetailsUnavailable === true
+    ? [{ path: '/board', reason: 'Jira project details were temporarily unavailable.' }] : [];
   const issues = Array.isArray(data.issues) ? data.issues.length : 0;
   if (data.isLast === false || (typeof data.nextPageToken === 'string' && data.nextPageToken && data.isLast !== true)) {
-    return [{ path: '/nextPageToken', reason: 'more result pages exist; only the pages in this file were imported' }];
+    return [...warnings, { path: '/nextPageToken', reason: 'more result pages exist; only the pages in this file were imported' }];
   }
   const total = Number(data.total);
   const startAt = Number(data.startAt) || 0;
   if (Number.isFinite(total) && total > startAt + issues) {
-    return [{ path: '/total', reason: `${total - startAt - issues} issue(s) are on other result pages; only this file was imported` }];
+    return [...warnings, { path: '/total', reason: `${total - startAt - issues} issue(s) are on other result pages; only this file was imported` }];
   }
-  return [];
+  return warnings;
 }

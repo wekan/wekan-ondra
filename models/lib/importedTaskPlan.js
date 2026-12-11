@@ -1,4 +1,9 @@
-import { openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
+import cardKinds from './cardKinds.js';
+import { ALLOWED_BOARD_COLORS } from '../../config/const.js';
+import { MAX_BOARD_ANNOUNCEMENT } from './boardAnnouncement.js';
+import { isValidCustomColors } from './themeCategories.js';
+import { normalizePolicy } from './boardFlowPolicies.js';
+import { isOpenProjectPrincipalPath, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 'use strict';
 
 // What KanboardCreator writes for one normalized task, decided without a
@@ -26,7 +31,7 @@ import { openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent
 //            Google Takeout Mail): the card is then mail in Board View / Email
 // Every one of them is optional; a task without them imports as before.
 
-import { openProjectActivityDetailLengths } from './openProjectDurations.js';
+import { openProjectActivityDetailLengths, OPENPROJECT_TEXT_FIELDS } from './openProjectDurations.js';
 import { RECURRENCES } from './recurrenceMap.js';
 import { importedReactions } from './importedReactions.js';
 
@@ -59,6 +64,60 @@ export function importedColor(value, allowedColors = []) {
   if (allowedColors.includes(name)) return name;
   const hex = HEX6.exec(value);
   return hex ? `#${hex[1].toLowerCase()}` : undefined;
+}
+
+export function importedBoardAppearance(data, includeDescription) {
+  const theme = ALLOWED_BOARD_COLORS.includes(data?.wekanBoardTheme?.color) ? data.wekanBoardTheme : undefined;
+  const announcement = includeDescription ? data?.wekanAnnouncement : undefined;
+  const body = typeof announcement?.body === 'string' ? announcement.body.trim() : undefined;
+  return {
+    ...(theme ? { color: theme.color,
+      ...(isValidCustomColors(theme.color, theme.customColors) ? { customThemeColors: theme.customColors } : {}),
+    } : {}),
+    ...(body !== undefined && body.length <= MAX_BOARD_ANNOUNCEMENT
+      ? { announcement: { body, enabled: announcement.enabled === true && body !== '',
+        ...(OPENPROJECT_TEXT_FIELDS.updatedAt.valid(announcement.updatedAt) ? { updatedAt: announcement.updatedAt } : {}),
+      } } : {}),
+  };
+}
+
+export function importedListFlow(entries) {
+  const flow = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry?.title !== 'string' || !entry.title.trim()) continue;
+    const settings = { ...(typeof entry.split === 'boolean' ? { split: entry.split } : {}) };
+    try {
+      const policy = normalizePolicy(entry.policy);
+      if (policy) settings.policy = policy;
+    } catch {
+      // Ignore an invalid policy and retain the other settings.
+    }
+    flow.set(entry.title, settings);
+  }
+  return flow;
+}
+
+export function importedListLimits(entries) {
+  const limits = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry?.title !== 'string' || !entry.title.trim() ||
+        !Number.isSafeInteger(entry.value) || entry.value < 1 ||
+        typeof entry.enabled !== 'boolean' || typeof entry.soft !== 'boolean') continue;
+    limits.set(entry.title, { wipLimit: { value: entry.value, enabled: entry.enabled, soft: entry.soft } });
+  }
+  return limits;
+}
+
+export function importedContainerColors(entries, allowedColors, includeInheritance = false) {
+  const settings = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry?.title !== 'string' || !entry.title.trim()) continue;
+    const color = importedColor(entry.color, allowedColors);
+    const inherit = includeInheritance && typeof entry.cardsUseListColor === 'boolean';
+    if (color || inherit) settings.set(entry.title, { ...(color ? { color } : {}),
+      ...(inherit ? { cardsUseListColor: entry.cardsUseListColor } : {}) });
+  }
+  return settings;
 }
 
 function text(value) {
@@ -213,7 +272,7 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
   if (color) card.color = color;
   const email = importedEmail(task.email);
   if (email) card.email = email;
-  if (source === 'openproject' && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
+  if (['openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(source) && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
   else if (task.due_complete === true && card.dueAt) card.dueComplete = true;
   // Blocked, with its reason: the card's Blocked flow field.
   const blockedFlow = importedBlockedFlow(task.blocked, task.blocked_reason);
@@ -284,6 +343,10 @@ export function planImportedLabels(tasks, allowedColors = []) {
 
 export const MAX_IMPORTED_CUSTOM_FIELDS = 50;
 export const MAX_CUSTOM_FIELD_NAME = 100;
+
+export function importedCustomFieldName(name) {
+  return String(name).trim().slice(0, MAX_CUSTOM_FIELD_NAME);
+}
 export const MAX_CUSTOM_FIELD_TEXT = 10000;
 const DEPENDENCY_TYPES = ['related-to', 'blocks', 'is-blocked-by', 'fixes', 'is-fixed-by', 'duplicates', 'is-duplicated-by'];
 
@@ -296,11 +359,12 @@ const openProjectScalarTypes = new Map([
 
 function explicitOpenProjectScalarType(hint, value) {
   if (value === null) {
-    if (['date', 'openProjectDate'].includes(hint)) return 'date';
+    if (hint === 'openProjectDuration') return 'text';
+    if (['date', 'openProjectDate', 'openProjectDerivedDate', 'DateTime'].includes(hint)) return 'date';
     if (['openProjectLink', 'openProjectFormattable'].includes(hint)) return 'text';
     return openProjectScalarTypes.get(hint)?.fieldType || (hint === 'number' ? 'number' : undefined);
   }
-  if (value === '' && hint === 'String') return 'text';
+  if (value === '' && ['String', 'openProjectFormattable'].includes(hint)) return 'text';
   return undefined;
 }
 
@@ -326,7 +390,35 @@ function isEmptyDropdownValue(type, value) {
 
 // One WeKan custom field per distinct source field name, typed from the values
 // actually present: all numbers -> number, all booleans -> checkbox, else text.
-export function planImportedCustomFields(tasks) {
+export const PORTABLE_CUSTOM_FIELD_TYPES = ['text', 'number', 'date', 'checkbox', 'dropdown', 'dropdownMultiSelect', 'currency', 'stringtemplate'];
+export const SCOPED_PORTABLE_CUSTOM_FIELD_TYPES = ['currency', 'stringtemplate'];
+const PORTABLE_FIELD_DISPLAY_FLAGS = [
+  'showOnCard', 'automaticallyOnCard', 'alwaysOnCard', 'showLabelOnMiniCard', 'showSumAtTopOfList',
+];
+
+export function portableCurrencyCode(value) {
+  return typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : undefined;
+}
+
+export function portableStringTemplateSettings(settings) {
+  return Object.fromEntries(['stringtemplateFormat', 'stringtemplateSeparator'].map(key =>
+    [key, typeof settings?.[key] === 'string' ? settings[key].slice(0, MAX_CUSTOM_FIELD_TEXT) : '']));
+}
+
+export function isPortableStringTemplateValue(value) {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+export function portableCustomFieldDisplay(field) {
+  const display = Object.fromEntries(PORTABLE_FIELD_DISPLAY_FLAGS.filter(key => typeof field[key] === 'boolean')
+    .map(key => [key, field[key]]));
+  if (Number.isFinite(field.sort)) display.sort = field.sort;
+  const kinds = cardKinds.cleanCardKinds(field.cardKinds);
+  if (kinds.length) display.cardKinds = kinds;
+  return display;
+}
+
+export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedCatalogs = false, fieldDefinitions } = {}) {
   const values = new Map();
   const fieldHints = new Map();
   const unsupported = [];
@@ -339,11 +431,12 @@ export function planImportedCustomFields(tasks) {
       const rawValue = fields[rawName];
       const catalog = catalogs[rawName];
       const hasCatalog = Array.isArray(catalog?.choices) && catalog.choices.length > 0;
-      const name = String(rawName).trim().slice(0, MAX_CUSTOM_FIELD_NAME);
+      const name = importedCustomFieldName(rawName);
       const value = customFieldValue(rawValue);
       const hint = task.custom_field_types?.[rawName] || (hasCatalog ? catalog.type : undefined);
       const emptyChoice = isEmptyDropdownValue(hint, rawValue);
-      if (!name || (value === undefined && !hasCatalog && !emptyChoice && !explicitOpenProjectScalarType(hint, rawValue))) continue;
+      const stringTemplate = hint === 'stringtemplate' && isPortableStringTemplateValue(rawValue);
+      if (!name || (value === undefined && !hasCatalog && !emptyChoice && !stringTemplate && !explicitOpenProjectScalarType(hint, rawValue))) continue;
       if (!values.has(name)) {
         if (values.size >= MAX_IMPORTED_CUSTOM_FIELDS) {
           if (!unsupported.some(u => u.path === '/custom_fields')) {
@@ -364,12 +457,26 @@ export function planImportedCustomFields(tasks) {
     if (hints.every(({ hint, rawValue }) => hint === 'openProjectDate' && (rawValue === null || importedDate(rawValue)))) {
       return { name, type: 'date', settings: { openProjectDateOnly: true } };
     }
+    if (hints.every(({ hint, rawValue }) => hint === 'openProjectDerivedDate' && (rawValue === null || importedDate(rawValue)))) {
+      return { name, type: 'date', settings: { openProjectDerivedDate: true } };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'jiraDateOnly' && importedDate(rawValue))) {
+      return { name, type: 'date', settings: { jiraDateOnly: true } };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'jiraDateTime' && importedDate(rawValue))) {
+      return { name, type: 'date', settings: { jiraDateTime: true } };
+    }
     if (hints.every(({ hint, rawValue }) => hint === 'date' && (rawValue === null || importedDate(rawValue)))) {
       return { name, type: 'date' };
+    }
+    if (hints.every(({ hint, rawValue }) => hint === 'DateTime' && (rawValue === null || importedDate(rawValue)))) {
+      return { name, type: 'date', settings: { openProjectScalarType: 'DateTime' } };
     }
     if (hints.every(({ hint, rawValue }) => hint === 'openProjectFormattable' && (rawValue === null || typeof rawValue === 'string'))) {
       return { name, type: 'text', settings: { openProjectFormattable: true } };
     }
+    if (hints.some(({ hint }) => hint === 'openProjectDuration') &&
+        hints.every(({ rawValue }) => rawValue === null || typeof rawValue === 'string')) return { name, type: 'text' };
     if (hints.every(({ hint, rawValue }) => hint === 'openProjectLink' && (rawValue === null || typeof rawValue === 'string'))) {
       return { name, type: 'text', settings: { openProjectLink: true } };
     }
@@ -413,6 +520,7 @@ export function planImportedCustomFields(tasks) {
         ...(label ? { openProjectLabel: label } : {}), ...(short ? { openProjectShort: short } : {}),
       })) } };
     }
+    if (type === 'stringtemplate') return { name, type: 'text' };
     return { name, type: list.every(v => typeof v === 'number') ? 'number'
       : list.every(v => typeof v === 'boolean') ? 'checkbox' : 'text' };
   });
@@ -423,7 +531,72 @@ export function planImportedCustomFields(tasks) {
       field.settings = { ...field.settings, openProjectCommentKey: key };
     }
   }
-  return { fields, unsupported };
+  const plan = applyDropdownCatalogs({ fields, unsupported }, dropdownCatalogs, allowLinkedCatalogs);
+  const definitions = new Map(plan.fields.map(field => [field.name, field]));
+  for (const entry of Array.isArray(fieldDefinitions) ? fieldDefinitions : []) {
+    const name = importedCustomFieldName(entry?.name);
+    if (!name || !PORTABLE_CUSTOM_FIELD_TYPES.includes(entry.type)) continue;
+    const currencyCode = entry.type === 'currency' ? portableCurrencyCode(entry.currencyCode) : undefined;
+    if (entry.type === 'currency' && !currencyCode) continue;
+    let field = definitions.get(name);
+    if (!field && plan.fields.length < MAX_IMPORTED_CUSTOM_FIELDS) {
+      field = { name, type: entry.type,
+        ...(['dropdown', 'dropdownMultiSelect'].includes(entry.type) ? { settings: { dropdownItems: [] } } : {}) };
+      plan.fields.push(field);
+      definitions.set(name, field);
+    }
+    if (currencyCode && field && ['number', 'currency'].includes(field.type)) {
+      field.type = 'currency';
+      field.settings = { currencyCode };
+    }
+    if (entry.type === 'stringtemplate' && field &&
+        (field.type === 'stringtemplate' || field.type === 'text' && fieldHints.get(name)?.every(({ hint, rawValue }) =>
+          hint === 'stringtemplate' && isPortableStringTemplateValue(rawValue)))) {
+      field.type = 'stringtemplate';
+      field.settings = portableStringTemplateSettings(entry);
+    }
+    if (!field || field.type !== entry.type) continue;
+    const display = portableCustomFieldDisplay(entry);
+    if (Object.keys(display).length) field.display = display;
+  }
+  return plan;
+}
+
+function applyDropdownCatalogs(plan, catalogs, allowLinkedCatalogs) {
+  if (!Array.isArray(catalogs)) return plan;
+  const fields = new Map(plan.fields.map(field => [field.name, field]));
+  for (const entry of catalogs) {
+    if (!['dropdown', 'dropdownMultiSelect'].includes(entry?.type) || !Array.isArray(entry.options)) continue;
+    const name = importedCustomFieldName(entry.name);
+    const field = fields.get(name);
+    if (!name || (field && field.type !== entry.type) || (!field && fields.size >= MAX_IMPORTED_CUSTOM_FIELDS)) continue;
+    const items = new Map();
+    for (const option of entry.options) {
+      if (typeof option === 'string') {
+        if (option.trim()) items.set(dropdownChoiceKey({ title: option }), { name: option });
+        continue;
+      }
+      if (!allowLinkedCatalogs) continue;
+      const [choice] = importedDropdownChoices(option?.title, [option]);
+      if (!choice?.href || isOpenProjectPrincipalPath(choice.href)) continue;
+      const { title, href, weight, parent, label, short } = choice;
+      items.set(dropdownChoiceKey(choice), { name: title, openProjectHref: href,
+        ...(weight === null ? { openProjectUnweighted: true } : weight !== undefined ? { openProjectWeight: weight } : {}),
+        ...(parent ? { openProjectParentHref: parent } : {}),
+        ...(label ? { openProjectLabel: label } : {}), ...(short ? { openProjectShort: short } : {}),
+      });
+    }
+    if (!items.size) continue;
+    for (const item of field?.settings?.dropdownItems || []) {
+      const key = dropdownChoiceKey({ title: item.name, href: item.openProjectHref });
+      items.set(key, { ...items.get(key), ...item });
+    }
+    fields.set(name, { name, type: entry.type, settings: {
+      ...field?.settings,
+      dropdownItems: [...items.values()].map((item, index) => ({ ...item, _id: String(index + 1) })),
+    } });
+  }
+  return { ...plan, fields: [...fields.values()] };
 }
 
 function importedDropdownChoices(rawValue, links) {
@@ -448,7 +621,7 @@ export function importedCustomFieldValues(task, fields) {
   const byName = new Map(fields.map(field => [field.name, field]));
   const out = [];
   for (const [rawName, rawValue] of Object.entries(source)) {
-    const field = byName.get(String(rawName).trim().slice(0, MAX_CUSTOM_FIELD_NAME));
+    const field = byName.get(importedCustomFieldName(rawName));
     let value = customFieldValue(rawValue);
     if (!field) continue;
     const hint = task.custom_field_types?.[rawName];
@@ -456,7 +629,13 @@ export function importedCustomFieldValues(task, fields) {
       out.push({ name: field.name, value: rawValue });
       continue;
     }
-    if (value === undefined) continue;
+    if (field.type === 'stringtemplate') {
+      if (hint === 'stringtemplate' && isPortableStringTemplateValue(rawValue)) {
+        out.push({ name: field.name, value: rawValue });
+      }
+      continue;
+    }
+    if (value === undefined || (field.type === 'currency' && !Number.isFinite(value))) continue;
     if (field.type === 'text') value = String(value);
     if (field.type === 'date') value = importedDate(rawValue);
     if (field.type === 'dropdown' || field.type === 'dropdownMultiSelect') {

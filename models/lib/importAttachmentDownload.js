@@ -1,3 +1,4 @@
+import { MAX_PORTABLE_ATTACHMENT_BYTES, portableAttachmentType } from './portableAttachments.js';
 /**
  * models/lib/importAttachmentDownload.js — downloading an attachment that an
  * IMPORTED BOARD FILE named, safely.
@@ -42,7 +43,7 @@ const MAX_IMPORT_REDIRECTS = 5;
  *   download failure (HTTP error, network), which callers already treat as
  *   "skip this attachment".
  */
-export async function fetchImportedAttachment(url, { headers, maxRedirects = MAX_IMPORT_REDIRECTS } = {}) {
+export async function fetchImportedAttachment(url, { headers, maxRedirects = MAX_IMPORT_REDIRECTS, stripRedirectCredentials = false } = {}) {
   const validation = await validateAttachmentUrl(url);
   if (!validation.valid) {
     return { blocked: true, reason: validation.reason };
@@ -54,7 +55,8 @@ export async function fetchImportedAttachment(url, { headers, maxRedirects = MAX
 
   let res;
   try {
-    res = await fetchSafe(url, { maxRedirects, ...(headers ? { headers } : {}) });
+    res = await fetchSafe(url, { maxRedirects, ...(headers ? { headers } : {}),
+      ...(stripRedirectCredentials ? { stripRedirectCredentials: true } : {}) });
   } catch (error) {
     const message = (error && error.message) || 'download failed';
     if (/^SSRF_GUARD:/.test(message)) {
@@ -79,9 +81,19 @@ export async function fetchImportedAttachment(url, { headers, maxRedirects = MAX
  *
  * @returns {Promise<{buffer: Buffer, type: string|null} | {lost: string}>}
  */
-export async function downloadImportAttachment(source, attachment, auth) {
+export async function downloadImportAttachment(source, attachment, auth, { allowPrivateHost, useServiceBase = false } = {}) {
   // Embedded in the export as base64: nothing to fetch.
   if (attachment && typeof attachment.file === 'string' && attachment.file) {
+    if (source === 'jira' || source === 'openproject') {
+      if (attachment.file.length > Math.ceil(MAX_PORTABLE_ATTACHMENT_BYTES / 3) * 4) {
+        return { lost: 'embedded attachment exceeds the export size limit' };
+      }
+      const buffer = Buffer.from(attachment.file, 'base64');
+      if (!buffer.length || buffer.length > MAX_PORTABLE_ATTACHMENT_BYTES || buffer.toString('base64') !== attachment.file) {
+        return { lost: 'invalid embedded attachment bytes' };
+      }
+      return { buffer, type: portableAttachmentType(attachment.type) || null };
+    }
     if (source === 'taiga') {
       const { importAttachmentLimit } = require('/server/lib/importAttachmentStream');
       const limit = await importAttachmentLimit();
@@ -94,8 +106,48 @@ export async function downloadImportAttachment(source, attachment, auth) {
     return buffer.length ? { buffer, type: null } : { lost: 'empty file in the export' };
   }
   const { attachmentRequest } = require('./importAttachmentAuth');
-  const request = attachmentRequest(source, attachment, auth);
+  const openProjectContentPath = source === 'openproject' &&
+    /^\/api\/v3\/attachments\/[1-9]\d{0,15}\/content$/.test(attachment?.path || '');
+  const downloadTarget = openProjectContentPath && useServiceBase && auth?.url
+    ? { url: auth.url.trim().replace(/\/+$/, '') + attachment.path } : attachment;
+  const request = attachmentRequest(source, downloadTarget, auth);
   if (request.lost) return { lost: request.lost };
+  if (request.then === 'basecamp') {
+    try {
+      const file = await fetchImportedAttachment(request.url, { headers: request.headers, stripRedirectCredentials: true });
+      return !file.blocked && file.buffer?.length && file.buffer.length === attachment.size
+        ? file : { lost: 'not downloaded: Basecamp file failed validation' };
+    } catch {
+      return { lost: 'not downloaded: Basecamp attachment request failed' };
+    }
+  }
+  if (request.then === 'fizzy') {
+    try {
+      const { apiImportRequest, operatorAllowedImportHost } = require('/server/lib/apiImportRequest');
+      let file;
+      if (operatorAllowedImportHost(request.url)) {
+        file = await apiImportRequest(request.url, { binary: true, inspectBinaryRedirect: true });
+        if (Object.hasOwn(file || {}, 'location')) {
+          const { fizzyDiskRedirect } = require('./fizzyAttachmentPath');
+          if (!file.location) return { lost: 'not downloaded: missing Fizzy download address' };
+          const target = new URL(file.location, request.url);
+          if (target.origin === new URL(request.url).origin) {
+            const disk = fizzyDiskRedirect(file.location, auth.url);
+            if (!disk) return { lost: 'not downloaded: invalid Fizzy disk redirect' };
+            file = await apiImportRequest(disk, { binary: true });
+          } else {
+            file = await fetchImportedAttachment(target.href);
+          }
+        }
+      } else {
+        file = await fetchImportedAttachment(request.url);
+      }
+      if (!file?.buffer?.length || file.type === 'text/html') return { lost: 'not downloaded: invalid Fizzy file response' };
+      return file;
+    } catch {
+      return { lost: 'not downloaded: Fizzy attachment request failed' };
+    }
+  }
   if (request.then === 'taiga') {
     try {
       const { apiImportRequest, operatorAllowedImportHost } = require('/server/lib/apiImportRequest');
@@ -121,6 +173,20 @@ export async function downloadImportAttachment(source, attachment, auth) {
   }
   let answer;
   try {
+    if (openProjectContentPath) {
+      const { apiImportRequest, operatorAllowedImportHost } = require('/server/lib/apiImportRequest');
+      const isPrivateHostAllowed = allowPrivateHost || operatorAllowedImportHost;
+      if (isPrivateHostAllowed(request.url)) {
+        const file = await apiImportRequest(request.url, {
+          binary: true, headers: request.headers, inspectBinaryRedirect: true, allowPrivateHost: isPrivateHostAllowed,
+        });
+        if (!Object.hasOwn(file, 'location')) return file;
+        if (!file.location) return { lost: 'not downloaded: missing OpenProject download address' };
+        const target = new URL(file.location, request.url);
+        const redirected = await fetchImportedAttachment(target.href);
+        return redirected.blocked ? { lost: 'not downloaded: OpenProject redirect is not allowed' } : redirected;
+      }
+    }
     answer = await fetchImportedAttachment(request.url, { headers: request.headers, maxRedirects: request.maxRedirects });
   } catch (error) {
     // The status only: an error never carries the address or the sign-in.

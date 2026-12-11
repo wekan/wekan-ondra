@@ -235,6 +235,328 @@ async function main() {
     assert.equal(planned.items[0].dueAt.toISOString(), '2026-12-01T00:00:00.000Z');
   }
 
+  {
+    const { planIssueComments } = require('../models/lib/listSyncIssueDetails');
+    const cardPath = `${ROOT}/buckets/77/recordings/501/comments.json`;
+    const todoPath = `${ROOT}/recordings/601/comments.json`;
+    const cardPage = `${ROOT}/card_tables/lists/31/cards.json?page=1`;
+    const todoPage = `${ROOT}/todolists/41/todos.json?page=1`;
+    const saved = [{ _id: 'edited', syncCommentId: 'basecamp:1', text: 'Old' },
+      { _id: 'removed', syncCommentId: 'basecamp:42', text: 'Removed upstream' },
+      { _id: 'local', text: 'Local note' }];
+    const table = routes();
+    table[todoPage] = [{ ...table[todoPage][0], comments_count: 1, comments_url: todoPath }];
+    table[todoPath + '?page=1'] = [{ id: 8, content: '<p>To-do note</p>', creator: { email_address: 'private@example.test' } }];
+    table[todoPath + '?page=2'] = [];
+    const fixture = fakeRequest(table);
+    const parsed = parseBasecampApi(await client.fetchForSync(credentials, '77', fixture.request, ['comments']));
+    const [card, empty, todo, unconfirmed] = parsed.tasks;
+    assert.deepEqual(card.comments.map(row => row.externalId), ['basecamp:1', 'basecamp:2']);
+    assert.deepEqual(empty.comments, []);
+    assert.deepEqual(todo.comments, [{ externalId: 'basecamp:8', text: 'To-do note', author: '', date: undefined }]);
+    assert.equal(unconfirmed.comments, undefined);
+    assert.ok(fixture.calls.every(({ url }) => url.startsWith(ROOT + '/')));
+    assert.deepEqual(planIssueComments(card, saved, 'basecamp'), {
+      insertComments: [{ syncCommentId: 'basecamp:2', text: 'Ana Smith: Thanks', date: '2026-10-02T11:00:00.000Z' }],
+      updateComments: [{ _id: 'edited', text: 'Ben Jones: Looks good' }],
+      removeComments: [saved[1]],
+    });
+    assert.deepEqual(planIssueComments(empty, saved, 'basecamp').removeComments, saved.slice(0, 2));
+    for (const mode of ['unavailable', 'partial', 'duplicate', 'mismatched recording', 'missing text']) {
+      const bad = { ...table };
+      if (mode === 'unavailable') delete bad[cardPath + '?page=1'];
+      if (mode === 'partial') bad[cardPath + '?page=2'] = [];
+      if (mode === 'duplicate') bad[cardPath + '?page=2'] = bad[cardPath + '?page=1'];
+      if (mode === 'mismatched recording') {
+        bad[cardPage] = [{ ...bad[cardPage][0], comments_url: cardPath.replace('/501/', '/502/') }];
+      }
+      if (mode === 'missing text') bad[cardPath + '?page=2'] = [{ id: 2, content: '<div></div>' }];
+      const invalid = fakeRequest(bad);
+      const result = parseBasecampApi(await client.fetchForSync(credentials, '77', invalid.request, ['comments']));
+      assert.equal(result.tasks[0].comments, undefined, mode);
+      assert.deepEqual(planIssueComments(result.tasks[0], saved, 'basecamp').removeComments, [], mode);
+      assert.ok(result.unsupported.some(row => row.path === '/cardTables/0/lists/0/cards/0/comments'), mode);
+      assert.ok(!invalid.calls.some(({ url }) => url.includes('/502/comments.json')), mode);
+    }
+  }
+
+  {
+    const table = routes();
+    const cardPage = `${ROOT}/card_tables/lists/31/cards.json?page=1`;
+    table[cardPage] = [{ ...table[cardPage][0], steps: [
+      { id: 9, title: 'Review', position: 2, completed: true, parent: { id: 501 }, due_on: '2028-02-29' },
+      { id: 10, title: 'Sketch', position: 1, completed: false, due_on: null },
+    ] }];
+    const donePage = `${ROOT}/card_tables/lists/32/cards.json?page=1`;
+    table[donePage] = [{ ...table[donePage][0], steps: [] }];
+    const { request } = fakeRequest(table);
+    const parsed = parseBasecampApi(await client.fetchForSync(credentials, '77', request, ['checklists']));
+    assert.deepEqual(parsed.tasks[0].basecampSteps, [
+      { externalId: '9', title: 'Review', sort: 2, isFinished: true, dueAt: '2028-02-29T00:00:00.000Z' },
+      { externalId: '10', title: 'Sketch', sort: 1, isFinished: false, dueAt: null },
+    ]);
+    assert.deepEqual(parsed.tasks[1].basecampSteps, []);
+    assert.equal(parsed.tasks[2].basecampSteps, undefined, 'to-dos are cards and do not have steps');
+    assert.equal(parseBasecampApi(await client.fetchForSync(credentials, '77', request, ['title'])).tasks[0].basecampSteps, undefined);
+    for (const steps of [undefined, [{ id: 9, title: 'Incomplete' }],
+      [{ ...table[cardPage][0].steps[0], parent: { id: 502 } }],
+      [table[cardPage][0].steps[0], table[cardPage][0].steps[0]]]) {
+      const bad = { ...table, [cardPage]: [{ ...table[cardPage][0], steps }] };
+      const result = parseBasecampApi(await client.fetchForSync(credentials, '77', fakeRequest(bad).request, ['checklists']));
+      assert.equal(result.tasks[0].basecampSteps, undefined);
+      assert.ok(result.unsupported.some(row => row.path === '/cardTables/0/lists/0/cards/0/steps'));
+    }
+  }
+
+  {
+    const { readFileSync } = require('node:fs');
+    const { createHash } = require('node:crypto');
+    const { isDeepStrictEqual } = require('node:util');
+    const { runInNewContext } = require('node:vm');
+    const { exactFieldSelector } = require('../models/lib/exactFieldSelector');
+    const checklistItems = new Map(), checklists = new Map();
+    const matches = (row, selector) => Object.entries(selector).every(([key, value]) => {
+      if (value?.$nin) return !value.$nin.includes(row[key]);
+      if (value?.$exists === false) return !Object.hasOwn(row, key);
+      if (value?.$eq !== undefined) return isDeepStrictEqual(row[key], value.$eq);
+      return row[key] === value;
+    });
+    const mutation = (row, key, value, unset = false) => {
+      const [first, child] = key.split('.');
+      const target = child ? row[first] : row;
+      if (unset) delete target[child || first];
+      else target[child || first] = value;
+    };
+    const storage = rows => ({
+      findOneAsync: async selector => [...rows.values()].find(row => matches(row, selector)),
+      find: selector => ({ fetchAsync: async () => [...rows.values()].filter(row => matches(row, selector)) }),
+      direct: {
+        upsertAsync: async (selector, { $setOnInsert }) => {
+          assert.ok(!rows.has(selector._id));
+          rows.set(selector._id, structuredClone($setOnInsert));
+          return { insertedId: selector._id };
+        },
+        updateAsync: async (selector, { $set = {}, $unset = {} }) => {
+          const row = rows.get(selector._id);
+          if (!matches(row, selector)) return 0;
+          for (const [key, value] of Object.entries($set)) mutation(row, key, value);
+          for (const key of Object.keys($unset)) mutation(row, key, undefined, true);
+          return 1;
+        },
+        removeAsync: async selector => {
+          const row = rows.get(selector._id);
+          return matches(row, selector) && rows.delete(selector._id) ? 1 : 0;
+        },
+      },
+    });
+    const source = readFileSync(require('node:path').join(__dirname, '../server/lib/listSyncChecklists.js'), 'utf8');
+    const sync = runInNewContext(source.replace(/^import .*$/gm, '').replace(/export /g, '') +
+      '\nsourceChecklistSync.basecamp', { createHash, isDeepStrictEqual, Date,
+      Cards: { findOneAsync: async () => ({ _id: 'card' }) }, Checklists: storage(checklists),
+      ChecklistItems: storage(checklistItems), syncPlankaChecklists: () => {}, require: () => ({ exactFieldSelector }),
+    });
+    const run = (basecampSteps, dryRun = false) => sync({ card: { _id: 'card', syncExternalId: '501' },
+      scope: { boardId: 'board', listId: 'list', syncSourceKey: 'basecamp:account' },
+      task: { basecampSteps }, assertCurrent: async () => {}, dryRun });
+    const first = { externalId: '1', sort: 1, title: 'Review', isFinished: false, dueAt: '2028-02-29T00:00:00Z' };
+    const second = { externalId: '2', sort: 2, title: 'Publish', isFinished: false };
+    assert.equal(await run([first, second], true), true);
+    assert.equal(checklistItems.size, 0);
+    assert.equal(await run([first, second]), true);
+    assert.equal(await run([first, second]), false);
+    const [review, publish] = [...checklistItems.values()];
+    assert.equal(review.dueAt.toISOString(), '2028-02-29T00:00:00.000Z');
+    review.title = 'Local review label';
+    assert.equal(await run([{ ...first, title: 'New source label', isFinished: true, dueAt: null }]), true);
+    assert.equal(review.title, 'Local review label');
+    assert.equal(review.isFinished, true);
+    assert.equal(review.dueAt, undefined);
+    assert.equal(checklistItems.has(publish._id), false);
+    assert.equal(await run(undefined), false);
+    assert.equal(await run([]), false);
+    assert.equal(checklistItems.has(review._id), true);
+  }
+
+  {
+    const { planTaskTextWriteBack } = require('../models/lib/listSyncWriteBack');
+    const table = routes();
+    const cardPage = `${ROOT}/card_tables/lists/32/cards.json?page=1`;
+    const todoPage = `${ROOT}/todolists/41/todos.json?completed=true&page=1`;
+    table[cardPage] = [{ ...table[cardPage][0], due_on: null }];
+    table[todoPage] = [{ ...table[todoPage][0], due_on: null }];
+    const { request } = fakeRequest(table);
+    const parsed = parseBasecampApi(await client.fetchForSync(credentials, '77', request, ['dueComplete']));
+    const [, card, open, completed] = parsed.tasks;
+    assert.equal(card.dueComplete, true);
+    assert.equal(card.date_due, undefined);
+    assert.equal(open.dueComplete, false);
+    assert.equal(completed.dueComplete, true);
+    assert.equal(completed.date_due, undefined);
+    assert.equal(card.basecampTodo, undefined);
+    assert.equal(completed.basecampTodo, true);
+    const selected = [card, open].map(task => ({ _id: task.externalId, syncExternalId: task.externalId,
+      dueComplete: !task.dueComplete, syncLastSource: { dueComplete: task.dueComplete } }));
+    const plan = planTaskTextWriteBack({ tasks: parsed.tasks.filter(task => task.basecampTodo),
+      cards: selected, fields: ['dueComplete'] });
+    assert.deepEqual(plan.map(({ card, body }) => [card.syncExternalId, body]), [['601', { dueComplete: true }]]);
+    assert.equal(parseBasecampApi(await client.fetch(credentials, '77', request)).tasks[1].dueComplete, undefined);
+  }
+
+  {
+    const url = `${ROOT}/todos/601`;
+    for (const [mode, before, desired] of [
+      ['complete', false, true], ['reopen', true, false], ['concurrent', false, true],
+      ['wrong-project', false, true], ['wrong-type', false, true], ['stale-card', false, true],
+      ['unconfirmed', false, true],
+    ]) {
+      let isComplete = mode === 'concurrent' ? desired : before;
+      const calls = [];
+      const request = async (target, options) => {
+        calls.push([target, options.method]);
+        assert.equal(options.headers.Authorization, 'Bearer secret-token');
+        if (target === url + '.json') {
+          return { id: 601, type: mode === 'wrong-type' ? 'Kanban::Card' : 'Todo', status: 'active',
+            bucket: { id: mode === 'wrong-project' ? 78 : 77 }, completed: isComplete };
+        }
+        assert.equal(target, url + '/completion.json');
+        assert.equal(options.method, desired ? 'POST' : 'DELETE');
+        if (mode !== 'unconfirmed') isComplete = desired;
+        return null;
+      };
+      const change = client.writeTodoCompletion(credentials, '77', '601', before, desired, request, async () => mode !== 'stale-card');
+      if (mode.startsWith('wrong')) await assert.rejects(change, /configured project/);
+      else if (mode === 'unconfirmed') await assert.rejects(change, /confirm the requested/);
+      else assert.equal(await change, ['complete', 'reopen'].includes(mode), mode);
+      assert.deepEqual(calls, [[url + '.json', 'GET'],
+        ...(['complete', 'reopen', 'unconfirmed'].includes(mode)
+          ? [[url + '/completion.json', desired ? 'POST' : 'DELETE'], [url + '.json', 'GET']] : []),
+      ], mode);
+    }
+  }
+
+  {
+    const url = `${ROOT}/card_tables/cards/501.json`;
+    const before = { title: 'Review', dueDate: '2028-02-29' };
+    const changes = { title: 'Reviewed', dueDate: '' };
+    for (const [mode, expected] of [
+      ['both', { title: 'Reviewed', due_on: null }],
+      ['title conflict', { due_on: null }],
+      ['date conflict', { title: 'Reviewed' }],
+      ['invalid local date', { title: 'Reviewed' }],
+      ['unconfirmed', { title: 'Reviewed', due_on: null }],
+      ['stale local', undefined],
+      ['wrong project', undefined],
+      ['wrong type', undefined],
+    ]) {
+      const current = { id: 501, type: mode === 'wrong type' ? 'Todo' : 'Kanban::Card', status: 'active',
+        bucket: { id: mode === 'wrong project' ? 78 : 77 },
+        title: mode === 'title conflict' ? 'Other title' : before.title,
+        due_on: mode === 'date conflict' ? '2028-03-01' : before.dueDate,
+        content: '<div><em>Original description</em></div>', assignees: [ana],
+      };
+      const requests = [];
+      const request = async (target, options) => {
+        assert.equal(target, url);
+        requests.push(options);
+        if (options.method === 'GET') return current;
+        assert.equal(options.method, 'PUT');
+        assert.deepEqual(options.body, expected, mode);
+        return mode === 'unconfirmed' ? current : { ...current, ...options.body };
+      };
+      const desired = mode === 'invalid local date' ? { ...changes, dueDate: '2028-02-30' } : changes;
+      const update = client.writeCardFields(credentials, '77', '501', before, desired, request, async () => mode !== 'stale local');
+      if (mode.startsWith('wrong')) await assert.rejects(update, /active card in the configured project/);
+      else if (mode === 'unconfirmed') await assert.rejects(update, /confirm the requested card update/);
+      else assert.equal(await update, Boolean(expected), mode);
+      assert.deepEqual(requests.map(call => call.method), expected ? ['GET', 'PUT'] : ['GET'], mode);
+    }
+  }
+
+  {
+    const { pruneImportDocument } = require('../models/lib/importParts');
+    const cardPath = `${ROOT}/card_tables/lists/31/cards.json?page=1`;
+    const todoPath = `${ROOT}/todolists/41/todos.json?page=1`;
+    const commentPath = `${ROOT}/buckets/77/recordings/501/comments.json?page=1`;
+    const file = (id, name) => ({ id, filename: name, byte_size: 12,
+      download_url: `https://storage.3.basecamp.com/999999999/blobs/opaque-${id}/download/${encodeURIComponent(name)}` });
+    const mainFile = file(55, 'Main file.txt');
+    const commentFile = file(56, 'Comment file.txt');
+    const todoFile = file(57, 'To-do file.txt');
+    const table = routes();
+    table[cardPath] = [{ ...table[cardPath][0], content_attachments: [mainFile, {
+      ...file(58, 'Invalid.txt'), download_url: 'https://other.example/file.txt',
+    }] }];
+    table[todoPath] = [{ ...table[todoPath][0], description_attachments: [todoFile] }];
+    table[commentPath] = [{ ...table[commentPath][0], content_attachments: [mainFile, commentFile] }];
+    const raw = await client.fetch(credentials, '77', fakeRequest(table).request);
+    const parsed = parseBasecampApi(raw);
+    assert.deepEqual(parsed.tasks[0].attachments.map(({ externalId, name }) => [externalId, name]),
+      [['55', mainFile.filename], ['56', commentFile.filename]]);
+    assert.equal(parsed.tasks[2].attachments[0].name, todoFile.filename);
+    assert.ok(parsed.unsupported.some(row => row.path.endsWith('/content_attachments')));
+    const pruned = parseBasecampApi(pruneImportDocument(structuredClone(raw), ['description'], 'basecamp'));
+    assert.equal(pruned.tasks[0].attachments, undefined);
+    assert.equal(pruned.tasks[2].attachments, undefined);
+  }
+
+  {
+    const { planMirroredAttachments } = require('../models/lib/listSyncIssueDetails');
+    const cardPage = `${ROOT}/card_tables/lists/31/cards.json?page=1`;
+    const commentPage = `${ROOT}/buckets/77/recordings/501/comments.json?page=`;
+    const file = (id, name) => ({ id, filename: name, byte_size: 12,
+      download_url: `https://storage.3.basecamp.com/999999999/blobs/opaque-${id}/download/${name}` });
+    const mainFile = file(55, 'Main.txt');
+    const commentFile = file(56, 'Comment.txt');
+    const table = routes();
+    table[cardPage] = [{ ...table[cardPage][0], content_attachments: [mainFile] }];
+    table[commentPage + '1'] = [{ ...table[commentPage + '1'][0], content_attachments: [mainFile, commentFile] }];
+    table[commentPage + '2'] = [{ ...table[commentPage + '2'][0], content_attachments: [] }];
+    const fixture = fakeRequest(table);
+    const [card] = parseBasecampApi(await client.fetchForSync(credentials, '77', fixture.request, ['attachments'])).tasks;
+    assert.equal(card.comments, undefined, 'fetching comment attachments does not opt in to comment Sync');
+    assert.equal(card.basecampAttachmentsComplete, true);
+    assert.deepEqual(card.attachments.map(({ path }) => path), ['basecamp:55', 'basecamp:56']);
+    const [main] = card.attachments;
+    const sourceKey = 'basecamp:77';
+    const files = [
+      { _id: 'main', meta: { basecampSyncSourceKey: sourceKey, syncUrl: main.path, basecampSyncRevision: main.revision } },
+      { _id: 'stale', meta: { basecampSyncSourceKey: sourceKey, syncUrl: 'basecamp:99' } },
+      { _id: 'unrelated', meta: { syncUrl: 'basecamp:99' } },
+    ];
+    const complete = planMirroredAttachments(card, files, sourceKey, 'basecamp');
+    assert.equal(complete.removeStale, true);
+    assert.deepEqual(complete.owned.map(file => file._id), ['main', 'stale']);
+    assert.equal(complete.transfers[0].current._id, 'main');
+    assert.equal(complete.transfers[1].current, undefined);
+    for (const mode of ['unreadable comments', 'missing comment metadata', 'malformed file', 'wrong account', 'conflicting duplicate', 'empty']) {
+      const altered = { ...table };
+      if (mode === 'unreadable comments') delete altered[commentPage + '1'];
+      if (mode === 'missing comment metadata') altered[commentPage + '2'] = [{ id: 2, content: 'No attachment inventory' }];
+      if (mode === 'malformed file') altered[commentPage + '2'] = [{ id: 2, content_attachments: [{ ...commentFile, byte_size: null }] }];
+      if (mode === 'wrong account') altered[commentPage + '2'] = [{ id: 2, content_attachments: [
+        { ...commentFile, download_url: commentFile.download_url.replace('/999999999/', '/222/') },
+      ] }];
+      if (mode === 'conflicting duplicate') altered[commentPage + '2'] = [{ id: 2, content_attachments: [
+        { ...commentFile, byte_size: 13 }, commentFile,
+      ] }];
+      if (mode === 'empty') {
+        altered[cardPage] = [{ ...altered[cardPage][0], content_attachments: [], comments_count: 0 }];
+      }
+      const [row] = parseBasecampApi(await client.fetchForSync(credentials, '77', fakeRequest(altered).request, ['attachments'])).tasks;
+      const plan = planMirroredAttachments(row, files, sourceKey, 'basecamp');
+      assert.equal(plan.removeStale, mode === 'empty', mode);
+      assert.equal(row.attachments.some(attachment => attachment.url.includes('/222/')), false, mode);
+      if (mode === 'empty') assert.deepEqual(row.attachments, []);
+      else assert.equal(plan.transfers[0].current._id, 'main');
+      if (['malformed file', 'wrong account', 'conflicting duplicate'].includes(mode)) {
+        assert.deepEqual(row.attachments.map(({ path }) => path), ['basecamp:55'], mode);
+        assert.equal(plan.changed, false, mode);
+      }
+    }
+    const incomplete = planMirroredAttachments({ attachments: [main], basecampAttachmentsComplete: false }, files, sourceKey, 'basecamp');
+    assert.equal(incomplete.changed, false);
+  }
+
   console.log('basecampApiImport.test.cjs: all tests passed');
 }
 

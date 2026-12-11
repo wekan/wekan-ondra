@@ -15,6 +15,30 @@ class Recovery(unittest.TestCase):
             self.assertEqual(run.call_args_list[0].args[0],['gh','run','rerun','1','--failed','--repo','wekan/wekan'])
             self.assertEqual(len(run.call_args_list),1)
             self.assertEqual(wait.call_args.args,(1,1,'wekan/wekan'))
+    def test_cancelled_full_release_is_not_restarted(self):
+        rows = [{'id': 1, 'display_title': 'Release v11.92', 'status': 'completed', 'conclusion': 'cancelled'}]
+        from io import StringIO
+        summary = StringIO()
+        with patch.object(r, 'gh', return_value=json.dumps({'workflow_runs': rows})), \
+             patch.object(r.subprocess, 'run') as run, \
+             patch.dict(r.os.environ, {'GITHUB_STEP_SUMMARY': 'summary.md'}), \
+             patch.object(r, 'open', create=True) as open_summary:
+            open_summary.return_value.__enter__.return_value = summary
+            r.recover('11.92', 'wekan/wekan')
+            run.assert_not_called()
+            self.assertIn('inspect the original build jobs: https://github.com/wekan/wekan/actions/runs/1',
+                          summary.getvalue())
+
+    def test_active_full_release_can_end_cancelled_without_failing_recovery(self):
+        rows = [{'id': 5, 'display_title': 'Release v13.51', 'status': 'in_progress', 'run_attempt': 2}]
+        cancelled = {'attempt': 2, 'status': 'completed', 'conclusion': 'cancelled'}
+        with patch.object(r, 'gh', side_effect=[json.dumps({'workflow_runs': rows}), json.dumps(cancelled)]) as gh, \
+             patch.object(r, 'warn_cancelled_release') as warn, patch.object(r.subprocess, 'run') as run:
+            r.recover('13.51', 'wekan/wekan')
+            warn.assert_called_once_with(5, 'wekan/wekan')
+            run.assert_not_called()
+            self.assertEqual(gh.call_count, 2)
+
     def test_rerun_survives_github_api_errors(self):
         # A release recovery died on one HTTP 502 inside `gh run watch`.
         err=r.subprocess.CalledProcessError(1,['gh'],'HTTP 502: Server Error')
@@ -82,12 +106,23 @@ class Recovery(unittest.TestCase):
         for rows in [[],[{'id':1,'display_title':'Release v11.92','status':'completed','conclusion':'success'}]]:
             with patch.object(r,'gh',return_value=json.dumps({'workflow_runs':rows})),patch.object(r.subprocess,'run') as run:
                 r.recover('11.92','wekan/wekan');run.assert_not_called()
-    def test_running_or_invalid_version_stops(self):
-        rows=[{'id':1,'display_title':'Release v11.92','status':'in_progress','conclusion':None}]
-        with patch.object(r,'gh',return_value=json.dumps({'workflow_runs':rows})),patch.object(r.subprocess,'run') as run:
-            for version in ['11.92','invalid;exit 0']:
-                with self.assertRaises(ValueError):r.recover(version,'wekan/wekan')
+    def test_running_release_is_reused_and_invalid_version_is_rejected(self):
+        rows = [{'id': 1, 'display_title': 'Release v11.92', 'status': 'in_progress',
+                 'run_attempt': 2, 'conclusion': None}]
+        with patch.object(r, 'gh', return_value=json.dumps({'workflow_runs': rows})), \
+             patch.object(r.subprocess, 'run') as run, patch.object(r, 'wait_for_rerun') as wait:
+            r.recover('11.92', 'wekan/wekan')
+            wait.assert_called_once_with(1, 1, 'wekan/wekan')
+            with self.assertRaises(ValueError):
+                r.recover('invalid;exit 0', 'wekan/wekan')
             run.assert_not_called()
+
+    def test_new_recovery_cancels_only_its_concurrency_group(self):
+        workflow = (Path(__file__).resolve().parent.parent /
+                    '.github/workflows/release-all-missing.yml').read_text()
+        self.assertIn('concurrency:\n  group: wekan-release-${{ inputs.version || github.ref }}\n'
+                      '  cancel-in-progress: true', workflow)
+
     def test_legacy_run_found_from_release_commit(self):
         rows=[{'id':9,'display_title':'Release All','head_commit':{'message':'Prepare v11.92 release'},'status':'completed','conclusion':'failure'}]
         with patch.object(r,'gh',return_value=json.dumps({'workflow_runs':rows})),patch.object(r.subprocess,'run') as run,patch.object(r,'wait_for_rerun'):

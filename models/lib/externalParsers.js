@@ -1,12 +1,21 @@
-import { MAX_CUSTOM_FIELD_NAME, MAX_CUSTOM_FIELD_TEXT } from './importedTaskPlan.js';
+import { importedPortableAttachments } from './portableAttachments.js';
+import cardKinds from './cardKinds.js';
+import { isPersonWipLimit } from './boardFlowPolicies.js';
+import { jiraImportListName } from './jiraScrumMetadata.js';
+import { jiraImportTitle, jiraPortableSwimlane } from './jiraIssueExtras.js';
+import { jiraIssueReferenceResolver } from './jiraIssueDependencies.js';
+import { importedBoardAppearance, importedColor, importedContainerColors, importedListFlow, importedListLimits, isPortableStringTemplateValue, MAX_CUSTOM_FIELD_TEXT } from './importedTaskPlan.js';
+import { ALLOWED_COLORS } from '../../config/const.js';
+import { RECURRENCES } from './recurrenceMap.js';
+import { openProjectDistinctFieldNames, openProjectSchemaFieldName } from './openProjectFieldNames.js';
 import { parseTeamworkApi } from './teamworkApiFormat.js';
-import { openProjectSchemaPath, validOpenProjectCustomLink } from './apiImport/openproject.js';
+import { openProjectSchemaPath, openProjectSyncAttachmentSnapshot, validOpenProjectCustomLink } from './apiImport/openproject.js';
 import { isCalendarDate } from './listSyncIssueDueDates.js';
 import { jiraSyncFieldLabels } from './jiraLabelWriteBack.js';
 import { jiraIssueHistory } from './jiraIssueHistory.js';
 import { jiraDeliveryId } from './jiraCommentDelivery.js';
-import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectPlanningLinkId, openProjectChoicePath, isOpenProjectPrincipalPath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectEmbeddedObservedVersions, openProjectPlanningLinkId, openProjectChoicePath, isOpenProjectPrincipalPath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, openProjectBacklogPosition, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
 import timeEntryLimits from './timeEntries.js';
 import { jiraTimeTracking } from './jiraTimeTracking.js';
 import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
@@ -20,6 +29,7 @@ import { parsePlannerRows } from './plannerFormat.js';
 import { parseMeisterTaskCsv } from './meistertaskCsvFormat.js';
 import { parseObsidianKanban } from './obsidianKanbanFormat.js';
 import { parseLinearCsv } from './linearCsvFormat.js';
+import { parseMeisterTaskApi } from './meisterTaskApiFormat.js';
 import { parseTickTickCsv } from './ticktickCsvFormat.js';
 import { parseClickUpCsv } from './clickupCsvFormat.js';
 import { parseNullboard } from './nullboardFormat.js';
@@ -32,11 +42,14 @@ import { parseRedmineCsv } from './redmineCsvFormat.js';
 import { parseTasksOrgBackup } from './tasksorgFormat.js';
 import { parseMondayApi } from './mondayApiFormat.js';
 import { parseMondaySheets } from './mondayFormat.js';
+import { parsePlannerApi } from './plannerApiFormat.js';
+import { parseBusinessmapApi } from './businessmapApiFormat.js';
 import { parseBusinessmapSheets } from './businessmapFormat.js';
 import { parseSuperProductivity } from './superProductivityFormat.js';
 import { parseNotionApi } from './notionApiFormat.js';
 import { parseTaiga } from './taigaFormat.js';
 import { parseVikunjaExport, parseVikunjaApi } from './vikunjaFormat.js';
+import { parseFizzyApi } from './fizzyApiFormat.js';
 import { parseFizzyExport } from './fizzyFormat.js';
 import { parseWrikeApi } from './wrikeApiFormat.js';
 import { parseWrikeRows } from './wrikeFormat.js';
@@ -58,6 +71,7 @@ import { parseBasecampApi } from './basecampApiFormat.js';
 import { parseTodoistApi } from './todoistApiFormat.js';
 import { parseGoogleTasksApi } from './googletasksApiFormat.js';
 import { parseTrelloListApi } from './trelloListApiFormat.js';
+import { parseQuireApi } from './quireApiFormat.js';
 import { parseGoogleKeepApi } from './googlekeepApiFormat.js';
 import { issueAttachments } from './issueAttachments.js';
 import { parseICalendar } from './icalendarFormat.js';
@@ -478,7 +492,7 @@ function embeddedElements(owner, key) {
   return (value && Array.isArray(value.elements) && value.elements) || [];
 }
 
-function openProjectJournal(workPackage) {
+function openProjectJournal(workPackage, forSync, includePeople) {
   return embeddedElements(workPackage, 'activities').flatMap(activity => {
     if (!activity || (activity.internal !== undefined && activity.internal !== false)) return [];
     const comment = typeof activity.comment?.raw === 'string' && activity.comment.raw.trim() ? activity.comment.raw : '';
@@ -487,15 +501,21 @@ function openProjectJournal(workPackage) {
     if (!comment && !details.length) return [];
     return [{
       comment, details, author: halTitle(activity._links?.user), date: activity.createdAt,
+      ...(!forSync && typeof activity.wekanCommentId === 'string' ? { ref: activity.wekanCommentId } : {}),
+      ...(!forSync && typeof activity.wekanParentId === 'string' ? { reply_to: activity.wekanParentId } : {}),
+      ...(!forSync && includePeople && Array.isArray(activity.wekanReactions) ? { reactions: activity.wekanReactions } : {}),
       ...(Number.isSafeInteger(activity.id) && activity.id > 0 ? { externalId: activity.id } : {}),
     }];
   });
 }
 
 function openProjectActivityNotes(journal) {
-  return journal.map(({ comment, details, author, date, externalId }) => ({
+  return journal.map(({ comment, details, author, date, externalId, ref, reply_to, reactions }) => ({
     text: [comment, details.length ? [OPENPROJECT_ACTIVITY_HEADING, ...details].join('\n\n') : ''].filter(Boolean).join('\n\n'),
     author, date,
+    ...(ref ? { ref } : {}),
+    ...(reply_to ? { reply_to } : {}),
+    ...(reactions ? { reactions } : {}),
     ...(details.length ? { openProjectActivityDetails: details,
       openProjectJournal: { ...(comment ? { comment } : {}), details, ...(externalId ? { id: String(externalId) } : {}), ...(author ? { author } : {}) } } : {}),
     ...(externalId ? { externalId } : {}),
@@ -554,12 +574,13 @@ export function openProjectTimeEntriesByPackage(rows, tasks, limit = 500) {
   return packages;
 }
 
+const openProjectScalarLocalTypes = {
+  String: 'text', Formattable: 'text', Link: 'text', Integer: 'number', Float: 'number',
+  Boolean: 'checkbox', Date: 'date', DateTime: 'date',
+};
+
 function openProjectScalarSelection(type, value) {
-  const localTypes = {
-    String: 'text', Formattable: 'text', Link: 'text', Integer: 'number', Float: 'number',
-    Boolean: 'checkbox', Date: 'date', DateTime: 'date',
-  };
-  if (!Object.hasOwn(localTypes, type)) return undefined;
+  const localType = openProjectScalarLocalTypes[type];
   if (value !== null) {
     if (type === 'Formattable') value = value?.raw;
     if (type === 'Link' && !validOpenProjectCustomLink(value)) return undefined;
@@ -570,17 +591,19 @@ function openProjectScalarSelection(type, value) {
     if (type === 'DateTime' && (typeof value !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
         !isCalendarDate(value.slice(0, 10)) || !Number.isFinite(Date.parse(value)))) return undefined;
-    if (localTypes[type] === 'text') {
+    if (localType === 'text') {
       if (typeof value !== 'string') return undefined;
       value = value.slice(0, MAX_CUSTOM_FIELD_TEXT);
     }
   }
-  return { type, localType: localTypes[type], value };
+  return { type, localType, value };
 }
 
-export function parseOpenProject(data, importFields) {
+export function parseOpenProject(data, importFields, { forSync = false } = {}) {
+  const validContainerName = name => typeof name === 'string' && name.trim().length > 0;
+  const includesField = field => !importFields?.length || importFields.includes(field);
   const includeLabels = !importFields?.length || importFields.includes('labels');
-  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase']);
+  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase', 'parentReference', ...Object.keys(OPENPROJECT_REPOSITORY_FIELDS)]);
   const includeLabelMetadata = !importFields?.length || importFields.includes('custom-fields');
   const elements =
     (data._embedded && data._embedded.elements) ||
@@ -596,7 +619,7 @@ export function parseOpenProject(data, importFields) {
     if (path) schemas.set(path, schema);
     else Object.assign(fallbackSchema, schema);
   }
-  const fieldTypes = new Map([['Date', 'openProjectDate'], ['DateTime', 'date'], ['Formattable', 'openProjectFormattable'], ['Link', 'openProjectLink'],
+  const fieldTypes = new Map([['Date', 'openProjectDate'], ['DateTime', 'DateTime'], ['Formattable', 'openProjectFormattable'], ['Link', 'openProjectLink'],
     ['CustomOption', 'dropdown'], ['User', 'dropdown'], ['Version', 'dropdown'],
     ['[]User', 'dropdownMultiSelect'], ['[]Version', 'dropdownMultiSelect'],
     ['CustomField::Hierarchy::Item', 'dropdown'], ['[]CustomField::Hierarchy::Item', 'dropdownMultiSelect'],
@@ -608,9 +631,10 @@ export function parseOpenProject(data, importFields) {
   const catalogs = data._embedded?.customFieldCatalogs || {};
   const hierarchyItems = new Map([...Object.values(catalogs).flat(), ...embeddedElements(data, 'customFieldItems')].map(item =>
     [openProjectChoicePath(item?._links?.self?.href), item]));
-  const listOptionNames = new Map(embeddedElements(data, 'customFieldOptions').flatMap(item => {
+  const customChoiceNames = new Map(embeddedElements(data, 'customFieldOptions').flatMap(item => {
     const href = openProjectChoicePath(item?._links?.self?.href);
-    return href?.startsWith('/api/v3/custom_options/') && typeof item.value === 'string' && item.value.trim()
+    return (href?.startsWith('/api/v3/custom_options/') || href?.startsWith('/api/v3/versions/') || isOpenProjectPrincipalPath(href)) &&
+      typeof item.value === 'string' && item.value.trim()
       ? [[href, item.value]] : [];
   }));
   const choiceReference = link => {
@@ -621,7 +645,7 @@ export function parseOpenProject(data, importFields) {
     const label = openProjectChoiceText(href, item?.label);
     const short = openProjectChoiceText(href, item?.short);
     const suffix = short ?? openProjectChoiceText(href, item?.formattedWeight) ?? weight;
-    const title = halTitle(link) || listOptionNames.get(href) || halTitle(item?._links?.self) ||
+    const title = halTitle(link) || customChoiceNames.get(href) || halTitle(item?._links?.self) ||
       (label && suffix ? `${label} (${suffix})` : label) ||
       (href?.startsWith('/api/v3/custom_field_items/') ? `#${href.split('/').pop()}` : undefined);
     return { title, href, ...(label ? { label } : {}), ...(short ? { short } : {}),
@@ -638,8 +662,6 @@ export function parseOpenProject(data, importFields) {
   const customKeys = object => Object.keys(object || {}).filter(key => /^customField\d+$/.test(key));
   const commentKeys = object => Object.keys(object || {}).filter(key => /^customComment[1-9]\d{0,15}$/.test(key));
   const associatedFields = new Set(elements.flatMap(wp => commentKeys(wp).map(key => key.replace('Comment', 'Field'))));
-  const fieldName = (schema, key) => typeof schema?.[key]?.name === 'string' && schema[key].name.trim()
-    ? schema[key].name.trim().slice(0, MAX_CUSTOM_FIELD_NAME) : key;
   const fieldIdentity = (schema, key) => JSON.stringify([key, schema?.[key]?.type || '']);
   const definitions = new Map();
   const choiceResources = new Map([
@@ -651,32 +673,13 @@ export function parseOpenProject(data, importFields) {
   const schemaOwners = elements.length ? elements : [{}];
   for (const wp of schemaOwners) {
     const schema = schemaFor(wp);
-    for (const key of [...customKeys(wp), ...customKeys(wp._links), ...commentKeys(wp), ...customKeys(schema).filter(key => choiceResource(schema[key]?.type))]) {
-      const name = fieldName(schema, key);
+    for (const key of [...customKeys(wp), ...customKeys(wp._links), ...commentKeys(wp), ...customKeys(schema)]) {
+      const name = openProjectSchemaFieldName(schema, key);
       if (!definitions.has(name)) definitions.set(name, new Map());
       definitions.get(name).set(fieldIdentity(schema, key), key);
     }
   }
-  const reservedNames = new Set([
-    ...OPENPROJECT_WORK_FIELDS.map(field => field.name), ...Object.values(OPENPROJECT_DERIVED_DATES),
-    ...Object.values(OPENPROJECT_BOOLEAN_FIELDS), ...Object.values(OPENPROJECT_TEXT_FIELDS).map(field => field.name),
-    OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_BACKLOG_POSITION_FIELD, STORY_POINTS_FIELD,
-  ]);
-  const usedNames = new Set([...definitions.keys(), ...reservedNames]);
-  const distinctNames = new Map();
-  for (const [name, sources] of definitions) {
-    if (sources.size < 2 && !reservedNames.has(name)) continue;
-    const names = new Map();
-    for (const [identity, key] of [...sources].sort(([a], [b]) => a.localeCompare(b))) {
-      const withSuffix = suffix => `${name.slice(0, MAX_CUSTOM_FIELD_NAME - suffix.length)}${suffix}`;
-      const suffix = ` (${key})`;
-      let unique = withSuffix(suffix);
-      for (let index = 2; usedNames.has(unique); index += 1) unique = withSuffix(`${suffix} ${index}`);
-      usedNames.add(unique);
-      names.set(identity, unique);
-    }
-    distinctNames.set(name, names);
-  }
+  const distinctNames = openProjectDistinctFieldNames(definitions);
   const unsupported = [];
   const warnings = data.timeEntriesUnavailable === true ? [{
     path: '/_embedded/timeEntries', reason: 'OpenProject did not allow reading the project time entries.',
@@ -700,7 +703,7 @@ export function parseOpenProject(data, importFields) {
     projectTime.get(id).push(row);
   }
   const resolvedOpenProjectFieldName = (schema, key) => {
-    const title = fieldName(schema, key);
+    const title = openProjectSchemaFieldName(schema, key);
     return distinctNames.get(title)?.get(fieldIdentity(schema, key)) || title;
   };
   const catalogChoicesFor = schema => Object.fromEntries(customKeys(schema).flatMap(key => {
@@ -738,8 +741,8 @@ export function parseOpenProject(data, importFields) {
     const resolvedFieldName = key => resolvedOpenProjectFieldName(schema, key);
     const catalogChoices = catalogChoicesFor(schema);
     const addField = (key, value, type = fieldType(key), references) => {
-      if (value === undefined || (value === null && !['Integer', 'Float', 'Boolean', 'String', 'openProjectDate', 'date', 'openProjectLink', 'openProjectFormattable'].includes(type)) ||
-          (value === '' && type !== 'dropdown' && type !== 'String')) return;
+      if (value === undefined || (value === null && !['Integer', 'Float', 'Boolean', 'String', 'openProjectDate', 'DateTime', 'openProjectLink', 'openProjectFormattable'].includes(type)) ||
+          (value === '' && !['dropdown', 'String', 'openProjectFormattable'].includes(type))) return;
       const name = resolvedFieldName(key);
       custom[name] = value;
       if (type) customTypes[name] = type;
@@ -749,12 +752,22 @@ export function parseOpenProject(data, importFields) {
     customKeys(wp).forEach(key => {
       const value = wp[key];
       const property = schema?.[key];
-      const selection = property?.location == null ? openProjectScalarSelection(property?.type, value) : undefined;
-      if (selection) {
-        scalarSelections[resolvedFieldName(key)] = selection;
+      if (property?.type === 'WeKan::StringTemplate') {
+        if (!forSync && isPortableStringTemplateValue(value)) addField(key, value, 'stringtemplate');
+        return;
+      }
+      if (property?.location == null && Object.hasOwn(openProjectScalarLocalTypes, property?.type)) {
+        const selection = openProjectScalarSelection(property.type, value);
+        if (!selection) {
+          unsupported.push({ path: `${at}/${key}`, reason: 'Value does not match the OpenProject scalar field type.' });
+          return;
+        }
+        scalarSelections[resolvedFieldName(key)] = { ...selection, key };
         const keys = openProjectScalarFieldKeys.get(index) || new Set();
         keys.add(key);
         openProjectScalarFieldKeys.set(index, keys);
+        addField(key, selection.value);
+        return;
       }
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
@@ -786,6 +799,19 @@ export function parseOpenProject(data, importFields) {
         (kind && paths.every(path => path?.startsWith('/api/v3/' + kind + '/'))));
       const clearsSelection = (resource || principal) && validShape &&
         (multi ? link.length === 0 : link === null || link?.href === null);
+      // WeKan JSON can have display-only choices. Preserve those and any
+      // valid entries in a partially readable list without syncing a partial selection.
+      const displayChoices = resource || principal ? references.filter((choice, index) => {
+        if (!validShape) return false;
+        const href = selectedLinks[index]?.href;
+        if (href === undefined) return Boolean(choice.title);
+        return principal ? isOpenProjectPrincipalPath(choice.href) && href === choice.href
+          : choice.href?.startsWith('/api/v3/' + resource + '/');
+      }) : references;
+      if (!clearsSelection && (!validShape || displayChoices.length !== references.length) && (resource || principal)) {
+        unsupported.push({ path: `${at}/_links/${key}`, reason: 'Selection does not match the OpenProject choice field type.' });
+        if (!displayChoices.length) return;
+      }
       if (hasSelection || clearsSelection) {
         const name = resolvedFieldName(key);
         hierarchySelections[name] = hasSelection ? paths : [];
@@ -797,10 +823,10 @@ export function parseOpenProject(data, importFields) {
         openProjectHierarchyLinkKeys.set(index, keys);
       }
       if (Array.isArray(link)) {
-        const selected = references.filter(choice => choice.title);
+        const selected = displayChoices.filter(choice => choice.title);
         if (selected.length || clearsSelection) addField(key, selected.map(choice => choice.title), 'dropdownMultiSelect', selected);
       } else {
-        const [reference] = references;
+        const [reference] = displayChoices;
         if (clearsSelection) addField(key, '', 'dropdown');
         else addField(key, reference.title, reference.href ? 'dropdown' : fieldType(key), reference.href ? [reference] : undefined);
       }
@@ -818,9 +844,9 @@ export function parseOpenProject(data, importFields) {
       }
     }
     for (const [remote, name] of Object.entries(OPENPROJECT_DERIVED_DATES)) {
-      if (isCalendarDate(wp[remote])) {
+      if (wp[remote] === null || isCalendarDate(wp[remote])) {
         custom[name] = wp[remote];
-        customTypes[name] = 'date';
+        customTypes[name] = 'openProjectDerivedDate';
       }
     }
     for (const [remote, name] of Object.entries(OPENPROJECT_BOOLEAN_FIELDS)) {
@@ -835,6 +861,24 @@ export function parseOpenProject(data, importFields) {
       if (valid(value)) {
         custom[name] = value;
         delete customTypes[name];
+      } else if (remote === 'duration' && value === null) {
+        custom[name] = null;
+        customTypes[name] = 'openProjectDuration';
+      } else if (remote === 'fileLinkRecords' && includeLabelMetadata) {
+        const path = `${at}/_embedded/fileLinks`;
+        if (wp._embedded?.fileLinksUnavailable === true) {
+          warnings.push({ path, reason: 'OpenProject did not provide the file link collection.' });
+        } else if (Object.hasOwn(wp._embedded || {}, 'fileLinks')) {
+          unsupported.push({ path, reason: 'The OpenProject file link collection is incomplete, invalid, or too large to store.' });
+        }
+      } else if (Object.hasOwn(OPENPROJECT_REPOSITORY_FIELDS, remote) && includeLabelMetadata) {
+        const { key } = OPENPROJECT_REPOSITORY_FIELDS[remote];
+        const path = `${at}/_embedded/${key}`;
+        if (wp._embedded?.[key + 'Unavailable'] === true) {
+          warnings.push({ path, reason: 'OpenProject did not provide the repository collection.' });
+        } else if (Object.hasOwn(wp._embedded || {}, key)) {
+          unsupported.push({ path, reason: 'The OpenProject repository collection is incomplete, invalid, or too large to store.' });
+        }
       }
     }
     const milestone = Object.hasOwn(wp, 'date');
@@ -842,15 +886,15 @@ export function parseOpenProject(data, importFields) {
       custom[OPENPROJECT_MILESTONE_FIELD] = true;
       delete customTypes[OPENPROJECT_MILESTONE_FIELD];
     }
-    const sourcePosition = validOpenProjectBacklogPosition(wp.wekanSourceBacklogPosition)
-      ? wp.wekanSourceBacklogPosition : wp.position;
-    if (validOpenProjectBacklogPosition(sourcePosition)) {
+    const sourcePosition = openProjectBacklogPosition(wp);
+    if (sourcePosition === null || validOpenProjectBacklogPosition(sourcePosition)) {
       custom[OPENPROJECT_BACKLOG_POSITION_FIELD] = sourcePosition;
-      delete customTypes[OPENPROJECT_BACKLOG_POSITION_FIELD];
+      if (sourcePosition === null) customTypes[OPENPROJECT_BACKLOG_POSITION_FIELD] = 'number';
     }
     // Backlogs story points: the board's Scrum estimate (externalScrumPlanning.js).
-    if (typeof wp.storyPoints === 'number' && Number.isFinite(wp.storyPoints) && wp.storyPoints >= 0) {
+    if (wp.storyPoints === null || (typeof wp.storyPoints === 'number' && Number.isFinite(wp.storyPoints) && wp.storyPoints >= 0)) {
       custom[STORY_POINTS_FIELD] = wp.storyPoints;
+      if (wp.storyPoints === null) customTypes[STORY_POINTS_FIELD] = 'number';
     }
 
     const id = wp.id !== undefined && wp.id !== null ? String(wp.id) : undefined;
@@ -858,7 +902,8 @@ export function parseOpenProject(data, importFields) {
       `${at}/timeEntries`, unsupported, warnings);
     const logHours = worklogs.reduce((sum, entry) => sum + Math.round(entry.seconds / 3600 * 10000), 0) / 10000;
     const sourceHours = isoDurationHours(wp.spentTime, 10000);
-    const spentHours = worklogs.length ? Math.max(sourceHours || 0, logHours) : sourceHours;
+    // Sync mirrors the reported total. Visible time entries can be incomplete.
+    const spentHours = !forSync && worklogs.length ? Math.max(sourceHours || 0, logHours) : sourceHours;
     const dependencies = [];
     embeddedElements(wp, 'relations').forEach(rel => {
       const relLinks = (rel && rel._links) || {};
@@ -874,6 +919,8 @@ export function parseOpenProject(data, importFields) {
     // The files are downloaded from each one's documented downloadLocation,
     // relative to the instance, with the API key the import page asks for
     // (models/lib/importAttachmentAuth.js); without it, they are reported.
+    const syncAttachments = forSync && includesField('attachments')
+      ? openProjectSyncAttachmentSnapshot(wp._embedded?.attachments, wp.id) : undefined;
     const files = embeddedElements(wp, 'attachments').map(file => {
       const fileLinks = (file && file._links) || {};
       const href = (fileLinks.downloadLocation && fileLinks.downloadLocation.href)
@@ -882,10 +929,16 @@ export function parseOpenProject(data, importFields) {
       const name = (file.fileName || file.title || 'attachment').toString();
       return /^https?:\/\//i.test(href) ? { name, url: href } : { name, path: href };
     }).filter(Boolean);
+    if (!forSync && includesField('attachments')) {
+      files.push(...importedPortableAttachments(wp.wekanAttachments, at + '/wekanAttachments', unsupported));
+    }
 
     const labelCollections = {};
+    const partialOpenProjectLabels = {};
     const sourceLabels = [];
     const versions = new Map(openProjectEmbeddedVersions(wp).map(version => [String(version?.id), version?.name]));
+    const observedVersions = new Map(openProjectEmbeddedObservedVersions(wp)
+      .map(version => [String(version?.id), version?.name]));
     for (const { remote, legacy, single, field, prefix } of OPENPROJECT_LABEL_COLLECTIONS) {
       const singleKey = single ? remote : legacy && !Object.hasOwn(links, remote) ? legacy : undefined;
       if (singleKey && Object.hasOwn(links, singleKey)) {
@@ -900,22 +953,50 @@ export function parseOpenProject(data, importFields) {
       }
       const source = remote === 'targetVersions' ? openProjectVersionLinks(wp) : links[remote];
       if (!Array.isArray(source)) continue;
+      const versionCollection = remote === 'targetVersions' || remote === 'observedInVersions';
       const titles = source.map(link => {
         const title = typeof link?.title === 'string' ? link.title.trim() : '';
-        if (title || remote !== 'targetVersions') return title;
+        if (title || !versionCollection) return title;
         const id = openProjectPlanningLinkId(link?.href, 'version');
-        const name = id && (versions.get(id) || projectVersions.get(id));
-        return typeof name === 'string' ? name.trim() : '';
+        const sources = remote === 'observedInVersions' ? [observedVersions, versions] : [versions, observedVersions];
+        for (const names of [...sources, projectVersions]) {
+          const name = names.get(id);
+          if (typeof name === 'string' && name.trim()) return name.trim();
+        }
+        return '';
       });
       const names = [...new Set(titles.filter(Boolean))].map(title => prefix + title);
       sourceLabels.push(...names);
       if (titles.every(Boolean)) labelCollections[field] = names;
+      else if (names.length) partialOpenProjectLabels[field] = names;
     }
-    const tags = includeLabels ? [openProjectTextValue(wp, 'type'), ...sourceLabels].filter(Boolean) : [];
-    const journal = openProjectJournal(wp);
-    const closed = typeof wp.wekanDueComplete === 'boolean' ? wp.wekanDueComplete : wp.openProjectStatusClosed;
+    // Complete links replace portable tags for OpenProject metadata. Keep
+    // version tags alongside planning records and use saved tags for partial links.
+    const authoritativeLabelPrefixes = OPENPROJECT_LABEL_COLLECTIONS
+      .filter(({ remote, field }) => !['targetVersions', 'observedInVersions'].includes(remote) && Object.hasOwn(labelCollections, field))
+      .map(({ prefix }) => prefix);
+    const portableLabels = !forSync && Array.isArray(wp.wekanLabels)
+      ? wp.wekanLabels.filter(name => typeof name === 'string' && name.trim() &&
+        !authoritativeLabelPrefixes.some(prefix => name.startsWith(prefix))) : [];
+    const labelColors = new Map();
+    if (includeLabels && !forSync && Array.isArray(wp.wekanLabelColors)) {
+      for (const label of wp.wekanLabelColors) {
+        const color = importedColor(label?.color, ALLOWED_COLORS);
+        if (typeof label?.name === 'string' && color && !labelColors.has(label.name)) labelColors.set(label.name, color);
+      }
+    }
+    const tags = includeLabels
+      ? [...new Set([openProjectTextValue(wp, 'type'), ...sourceLabels, ...portableLabels].filter(Boolean))]
+        .map(name => labelColors.has(name) ? { name, color: labelColors.get(name) } : name) : [];
+    const journal = openProjectJournal(wp, forSync, includesField('people'));
+    const color = forSync ? undefined : importedColor(wp.wekanCardColor, ALLOWED_COLORS);
+    const portableDate = value => !forSync && includesField('dates') && OPENPROJECT_TEXT_FIELDS.updatedAt.valid(value)
+      ? value : undefined;
+    const cardKind = !forSync && cardKinds.cleanCardKind(wp.wekanCardKind);
+    const closed = !forSync && typeof wp.wekanDueComplete === 'boolean' ? wp.wekanDueComplete : wp.openProjectStatusClosed;
     return {
-      ...(files.length ? { attachments: files } : {}),
+      ...(forSync ? (syncAttachments ? { attachments: syncAttachments } : {})
+        : files.length ? { attachments: files } : {}),
       // The work package's id: what List Sync matches a card by.
       ...(id !== undefined ? { externalId: id } : {}),
       ref: id,
@@ -923,11 +1004,23 @@ export function parseOpenProject(data, importFields) {
       dependencies,
       title: wp.subject || wp.name || 'Imported work package',
       description: wp.description?.raw ?? wp.description?.html ?? '',
-      column_name: (typeof wp.wekanListName === 'string' && wp.wekanListName.trim() && wp.wekanListName) ||
+      column_name: (!forSync && validContainerName(wp.wekanListName) && wp.wekanListName) ||
         openProjectTextValue(wp, 'status') || 'Imported',
-      swimlane_name: 'Default',
+      swimlane_name: !forSync && validContainerName(wp.wekanSwimlane) ? wp.wekanSwimlane : 'Default',
       date_due: milestone ? wp.date : wp.dueDate || wp.due_date,
+      date_received: portableDate(wp.wekanReceivedAt),
+      date_end: portableDate(wp.wekanEndAt),
+      date_reminder: portableDate(wp.wekanReminderAt),
       ...(typeof closed === 'boolean' ? { dueComplete: closed, due_complete: closed } : {}),
+      ...(color ? { color } : {}),
+      ...(!forSync && includesField('dates') && RECURRENCES.includes(wp.wekanRecurrence)
+        ? { recurrence: wp.wekanRecurrence } : {}),
+      ...(cardKind ? { cardKind } : {}),
+      ...(!forSync && wp.wekanSplitDone === true ? { splitDone: true } : {}),
+      ...(!forSync && wp.wekanBlocked === true ? {
+        blocked: true,
+        ...(typeof wp.wekanBlockedReason === 'string' ? { blocked_reason: wp.wekanBlockedReason } : {}),
+      } : {}),
       date_started: wp.startDate,
       date_creation: wp.createdAt,
       date_modified: OPENPROJECT_TEXT_FIELDS.updatedAt.valid(wp.updatedAt) ? wp.updatedAt : undefined,
@@ -939,6 +1032,7 @@ export function parseOpenProject(data, importFields) {
       requested_by: halTitle(links.author),
       tags,
       ...labelCollections,
+      ...(Object.keys(partialOpenProjectLabels).length ? { partialOpenProjectLabels } : {}),
       custom_fields: { ...custom },
       ...(Object.keys(hierarchySelections).length ? { openProjectHierarchySelections: hierarchySelections } : {}),
       ...(Object.keys(choiceFieldTypes).length ? { openProjectChoiceFieldTypes: choiceFieldTypes } : {}),
@@ -948,9 +1042,38 @@ export function parseOpenProject(data, importFields) {
       ...(Object.keys(commentKeysByName).length ? { openProjectCommentKeys: commentKeysByName } : {}),
       ...(Object.keys(choiceLinks).length ? { custom_field_choice_links: choiceLinks } : {}),
       ...(watchers.length ? { watchers } : {}),
+      ...(!forSync && (!importFields?.length || importFields.includes('checklists')) &&
+        Array.isArray(wp.wekanChecklists) ? { checklists: wp.wekanChecklists.filter(Boolean).map(checklist => ({
+          title: checklist.title,
+          items: (Array.isArray(checklist.items) ? checklist.items : []).filter(Boolean).map(item => ({
+            title: item.title,
+            done: item.done,
+            ...(includesField('dates') && item.due ? { due: item.due } : {}),
+            ...(includesField('people') && item.assignee ? { assignee: item.assignee } : {}),
+          })),
+        })) } : {}),
       comments: openProjectActivityNotes(journal),
     };
   });
+  const listNames = uniq([
+    ...(!forSync && Array.isArray(data.wekanLists) ? data.wekanLists.filter(validContainerName) : []),
+    ...tasks.map(task => task.column_name),
+  ]);
+  const listLimits = importedListLimits(!forSync && data.wekanListLimits);
+  const listColors = importedContainerColors(!forSync && data.wekanListColors, ALLOWED_COLORS, true);
+  const listFlow = importedListFlow(!forSync && data.wekanListFlow);
+  const laneNames = uniq([
+    ...(!forSync && Array.isArray(data.wekanSwimlanes) ? data.wekanSwimlanes.filter(validContainerName) : []),
+    ...tasks.map(task => task.swimlane_name),
+  ]);
+  const laneColors = importedContainerColors(!forSync && data.wekanSwimlaneColors, ALLOWED_COLORS);
+  const boardLabels = new Map();
+  if (includeLabels && !forSync && Array.isArray(data.wekanBoardLabels)) {
+    for (const label of data.wekanBoardLabels) {
+      if (!validContainerName(label?.name) || boardLabels.has(label.name)) continue;
+      boardLabels.set(label.name, importedColor(label.color, ALLOWED_COLORS) || 'black');
+    }
+  }
   const emptyBoardCatalogs = tasks.length ? {} : catalogChoicesFor(fallbackSchema);
   const project = elements[0] && elements[0]._links && halTitle(elements[0]._links.project);
   // Versions as releases, sprints, backlog position and story points.
@@ -960,13 +1083,29 @@ export function parseOpenProject(data, importFields) {
     .map(kind => ({ path: `/_embedded/${kind}`, reason: `OpenProject did not allow reading the project's ${kind} catalog.` }))];
   return {
     board: { name: (data._links && data._links.self && data._links.self.title) || project || 'Imported OpenProject',
-      ...(typeof data.description?.raw === 'string' ? { description: data.description.raw } : {}) },
-    columns: uniq(tasks.map(t => t.column_name)).map(title => ({ title })),
-    swimlanes: [{ name: 'Default' }],
+      ...(typeof data.description?.raw === 'string' ? { description: data.description.raw } : {}),
+      ...(!forSync && typeof data.wekanAllowsListPolicies === 'boolean' ? { allowsListPolicies: data.wekanAllowsListPolicies } : {}),
+      ...(!forSync && isPersonWipLimit(data.wekanPersonWipLimit)
+        ? { personWipLimit: data.wekanPersonWipLimit } : {}),
+      ...(!forSync && listNames.includes(data.wekanCommitmentList) ? { commitmentList: data.wekanCommitmentList } : {}),
+      ...(!forSync ? importedBoardAppearance(data, includesField('description')) : {}),
+      ...(!forSync && typeof data.wekanAllowsSplitLists === 'boolean' ? { allowsSplitLists: data.wekanAllowsSplitLists } : {}),
+    },
+    columns: listNames.map(title => ({
+      title, ...listColors.get(title), ...listFlow.get(title), ...listLimits.get(title),
+    })),
+    swimlanes: (laneNames.length ? laneNames : ['Default']).map(name => ({
+      name, ...laneColors.get(name),
+    })),
+    ...(boardLabels.size ? { boardLabels: [...boardLabels].map(([name, color]) => ({ name, color })) } : {}),
     tasks,
     ...(openProjectHierarchyLinkKeys.size ? { openProjectHierarchyLinkKeys } : {}),
     ...(openProjectScalarFieldKeys.size ? { openProjectScalarFieldKeys } : {}),
     ...(Object.keys(emptyBoardCatalogs).length ? { openProjectChoiceCatalogs: emptyBoardCatalogs } : {}),
+    ...(!forSync && includeLabelMetadata && Array.isArray(data.wekanDropdownCatalogs)
+      ? { portableDropdownCatalogs: data.wekanDropdownCatalogs } : {}),
+    ...(!forSync && includeLabelMetadata && Array.isArray(data.wekanCustomFieldDefinitions)
+      ? { portableFieldDefinitions: data.wekanCustomFieldDefinitions } : {}),
     warnings,
     unsupported,
     // Applied by the creator only when Scrum is part of the import selection.
@@ -1681,19 +1820,21 @@ export function parseMarkdownKanban(text) {
 // (server/listSync.js), which is why `externalId` (the issue key, e.g.
 // "PROJ-1") is included here - JiraCreator does not need it, sync does, to
 // match a re-fetched issue back to the card it already created.
-export function parseJira(data) {
+export function parseJira(data, { forSync = false, resolveReference } = {}) {
   const issues = Array.isArray(data) ? data : data.issues || [];
+  const referenceKey = resolveReference || jiraIssueReferenceResolver(issues);
   // Server and Data Center (REST v2) give wiki markup; Cloud v3 gives ADF.
   const markdown = jiraTextIsMarkdown(data);
   const tasks = issues.map(issue => {
     const fields = issue.fields || {};
     const textOptions = { markdown, baseUrl: jiraWikiBaseUrl(issue) };
     const reporter = fields.reporter;
-    const parentKey = fields.parent?.key;
+    const parentKey = referenceKey(fields.parent);
     const time = jiraTimeTracking(fields);
-    const history = jiraIssueHistory(issue);
+    const history = jiraIssueHistory(issue, { forSync });
     return {
       ...(history !== undefined ? { jiraHistory: history } : {}),
+      ...(forSync && Array.isArray(issue.jiraRemoteLinks) ? { jiraRemoteLinks: issue.jiraRemoteLinks } : {}),
       ...(time.spent !== undefined ? { spentTime: time.spent } : {}),
       externalId: issue.key,
       ...(Array.isArray(issue.syncComments) ? { comments: issue.syncComments.map(comment => {
@@ -1706,12 +1847,11 @@ export function parseJira(data) {
           date: comment.created,
         };
       }) } : {}),
-      title: [issue.key ? `[${issue.key}]` : null, fields.summary]
-        .filter(Boolean).join(' ') || 'Imported issue',
+      title: jiraImportTitle(issue, markdown && !forSync),
       ...(markdown && issue.wekanArchived === true ? { archived: true } : {}),
       description: jiraTextToMarkdown(fields.description, adfPlainText, textOptions),
-      column_name: (fields.status && fields.status.name) || 'Imported',
-      swimlane_name: 'Default',
+      column_name: jiraImportListName(issue, markdown && !forSync),
+      swimlane_name: (!forSync && markdown && jiraPortableSwimlane(issue.wekanSwimlane)) || 'Default',
       date_due: fields.duedate,
       parent_ref: fields.parent === null ? null : typeof parentKey === 'string' && parentKey ? parentKey : undefined,
       owner_username:
@@ -1779,6 +1919,8 @@ export const EXTERNAL_PARSERS = {
   mondayapi: parseMondayApi,
   // A Businessmap (Kanbanize) Excel workbook, as sheets of rows (server/lib/businessmapWorkbook.js).
   businessmap: parseBusinessmapSheets,
+  businessmapapi: parseBusinessmapApi,
+  plannerapi: parsePlannerApi,
   // A Super Productivity backup, as JSON text (superProductivityFormat.js).
   superproductivity: parseSuperProductivity,
   // A Taiga project dump (JSON), see taigaFormat.js.
@@ -1789,6 +1931,7 @@ export const EXTERNAL_PARSERS = {
   planeapi: parsePlaneApi,
   vikunjaapi: parseVikunjaApi,
   fizzy: parseFizzyExport,
+  fizzyapi: parseFizzyApi,
   // Wrike's Excel import template, as rows of its Tasks sheet (server/lib/wrikeWorkbook.js).
   wrike: parseWrikeRows,
   // Teamwork.com's Excel task import template, as a sheet of rows (server/lib/teamworkWorkbook.js).
@@ -1819,6 +1962,8 @@ export const EXTERNAL_PARSERS = {
   todoistapi: parseTodoistApi,
   trellolist: parseTrelloListApi,
   googlekeep: parseGoogleKeepApi,
+  quireapi: parseQuireApi,
+  meistertaskapi: parseMeisterTaskApi,
   // Calendars and chats. Mail, Slack, Google Takeout and Evernote are read on
   // the server (models/import.js): their decoders are server-only.
   ical: parseICalendar,

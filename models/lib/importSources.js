@@ -98,6 +98,8 @@ export const IMPORT_SOURCES = [
   { key: 'vikunja', name: 'Vikunja', ...TEXT, files: ['.zip', '.json'], zipSend: 'zip' },
   { key: 'wrike', name: 'Wrike', ...EXCEL },
   { key: 'teamwork', name: 'Teamwork.com', ...EXCEL },
+  { key: 'plannerapi', name: 'Microsoft Planner (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
+  { key: 'businessmapapi', name: 'Businessmap (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'businessmap', name: 'Businessmap (Kanbanize)', ...EXCEL },
   { key: 'quire', name: 'Quire', ...TEXT, files: ['.csv'] },
   { key: 'notionapi', name: 'Notion (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
@@ -158,6 +160,9 @@ export const IMPORT_SOURCES = [
   { key: 'teams', name: 'Microsoft Teams', ...JSON_SOURCE, files: ['.json', '.tar', '.zip'], zipSend: 'zip', binaryFiles: ['.tar'] },
   { key: 'kanbanflow', name: 'KanbanFlow', ...JSON_SOURCE },
   { key: 'basecamp', name: 'Basecamp', ...JSON_SOURCE },
+  { key: 'meistertaskapi', name: 'MeisterTask (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
+  { key: 'fizzyapi', name: 'Fizzy (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
+  { key: 'quireapi', name: 'Quire (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'googletasks', name: 'Google Tasks', ...JSON_SOURCE },
   { key: 'googlekeep', name: 'Google Keep', ...JSON_SOURCE },
 ];

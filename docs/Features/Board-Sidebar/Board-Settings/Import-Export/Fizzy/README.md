@@ -49,6 +49,45 @@ From a script:
 python3 api.py importboardsfrom fizzy FILE_OR_DIR ...
 ```
 
+### How to import or sync through the Fizzy API
+
+In **Import from API** or a list's **Sync** settings, choose **Fizzy**.
+Enter the account URL, including its numeric account path, and a Fizzy
+access token. Choose the board you want to import or sync.
+
+API import creates lists from the board's columns and imports the
+published cards the token can read, including closed and postponed cards.
+Cards carry their titles, plain-text descriptions, tags, creation times,
+last activity times, and completion state. List Sync uses stable Fizzy card
+IDs to mirror selected titles, descriptions, labels, and completion into
+one WeKan list. Omitted Fizzy cards stay in WeKan.
+
+Select **Checklists** to import or mirror Fizzy card steps, including their
+order and completion. Sync uses the source step IDs and preserves local
+edits when Fizzy changes or removes a step. An unavailable step snapshot
+leaves the existing checklist in place.
+
+Select **Comments** to import plain-text comments with their author names
+and creation times. List Sync uses Fizzy comment IDs to apply updates and
+removals from a complete response. WeKan comments and comments from an
+unavailable source response stay in place.
+
+Select **Members** to map Fizzy assignees on import. List Sync uses
+verified email addresses to match visible assignees to active WeKan board
+members. When Fizzy caps the card's assignee list, WeKan queries the
+board access directory and checks visible users with filtered card
+requests. Large boards may reach the lookup limit. Sync adds the
+verified matches it finds and keeps existing assignments when the
+source list is incomplete or an address is unavailable.
+
+Select **Attachments** in import or List Sync to copy header images
+and files embedded in the card description or comments. WeKan downloads
+the signed blobs without the API token. Sync copies each blob once per
+card and keeps previously copied files when Fizzy omits them.
+Self-hosted Fizzy instances on an administrator-allowlisted private host can
+serve these files through a signed Active Storage disk redirect.
+[Fizzy API documentation](https://github.com/basecamp/fizzy/blob/main/docs/api/README.md)
+
 ### How to export
 
 1. Open the board, then **Board Settings → Export**, and choose **Fizzy**. The
