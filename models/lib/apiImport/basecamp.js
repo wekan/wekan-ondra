@@ -15,6 +15,7 @@
 // answers ?page=N, so pages are read N = 1, 2, ... until an empty one, at most
 // MAX_PAGES of them.
 
+import { distinctTaskListTitles } from '../taskListTitles.js';
 import { assigneeEmailSnapshots } from '../notionSyncMembers.js';
 import { isCalendarDate } from '../listSyncIssueDueDates.js';
 
@@ -78,10 +79,18 @@ export async function list(credentials, request) {
     .map(project => ({ id: idOf(project.id), name: typeof project.name === 'string' && project.name.trim() ? project.name.trim() : idOf(project.id) }));
 }
 
-async function fetchProject(credentials, id, request, forSync, fields) {
-  const root = base(credentials);
-  const projectId = idOf(id);
-  if (!projectId) throw new Error('Choose a Basecamp project to import');
+function basecampSyncTarget(id) {
+  const [project, part, list, extra] = String(id).split('/');
+  const projectId = idOf(project);
+  const columnId = part !== undefined && list === undefined ? idOf(part) : '';
+  const todoListId = part === 'todos' ? idOf(list) : '';
+  if (!projectId || extra !== undefined || (part !== undefined && !columnId && !todoListId)) {
+    throw new Error('Choose a Basecamp project, project/column, or project/todos/list.');
+  }
+  return { projectId, columnId, todoListId };
+}
+
+async function readProjectTools(root, projectId, credentials, request, forSync) {
   const project = await get(`${root}/projects/${projectId}.json`, credentials, request);
   if (!project || typeof project !== 'object' || Array.isArray(project)) throw new Error('Basecamp returned an unexpected project');
   if (forSync && (idOf(project.id) !== projectId || !Array.isArray(project.dock))) {
@@ -97,6 +106,49 @@ async function fetchProject(credentials, id, request, forSync, fields) {
     if (forSync && matches.length > MAX_CARD_TABLES) throw new Error('Basecamp project has too many tools to Sync.');
     return matches.slice(0, MAX_CARD_TABLES);
   };
+  return { project, tools };
+}
+
+async function readCardTable(root, tool, credentials, request, forSync) {
+  const table = await get(`${root}/card_tables/${idOf(tool.id)}.json`, credentials, request);
+  if (forSync && (idOf(table?.id) !== idOf(tool.id) || !Array.isArray(table.lists) || table.lists.length > MAX_LISTS ||
+      table.lists.some(column => !idOf(column?.id)))) {
+    throw new Error('Basecamp did not return a complete card table.');
+  }
+  return table;
+}
+
+export async function listSyncProjectTargets(credentials, projectId, request) {
+  if (!idOf(projectId)) throw new Error('Choose a Basecamp project.');
+  const root = base(credentials);
+  const { tools } = await readProjectTools(root, projectId, credentials, request, true);
+  const choices = new Map();
+  const add = (id, name) => {
+    if (choices.has(id)) throw new Error('Basecamp returned a repeated column or to-do list.');
+    choices.set(id, name);
+  };
+  for (const tool of tools('kanban_board')) {
+    const table = await readCardTable(root, tool, credentials, request, true);
+    for (const column of table.lists) {
+      add(projectId + '/' + idOf(column.id), (table.title || tool.title || 'Card table') + ' / ' + (column.title || column.id));
+    }
+  }
+  for (const tool of tools('todoset')) {
+    const lists = await paged(`${root}/todosets/${idOf(tool.id)}/todolists.json`, credentials, request, MAX_LISTS, 'to-do lists');
+    for (const list of lists) {
+      const id = idOf(list?.id);
+      if (!id) throw new Error('Basecamp returned a to-do list without an ID.');
+      add(projectId + '/todos/' + id, (tool.title || 'To-dos') + ' / ' + (list.title || list.name || id));
+    }
+  }
+  return [...distinctTaskListTitles(choices)].map(([id, name]) => ({ id, name }));
+}
+
+async function fetchProject(credentials, id, request, forSync, fields, { columnId, todoListId } = {}) {
+  const root = base(credentials);
+  const projectId = idOf(id);
+  if (!projectId) throw new Error('Choose a Basecamp project to import');
+  const { project, tools } = await readProjectTools(root, projectId, credentials, request, forSync);
   const budget = { items: 0, comments: 0 };
 
   // Comments of a recording, only when it says it has some.
@@ -155,35 +207,47 @@ async function fetchProject(credentials, id, request, forSync, fields) {
   };
 
   const cardTables = [];
-  for (const tool of tools('kanban_board')) {
-    const table = await get(`${root}/card_tables/${idOf(tool.id)}.json`, credentials, request);
+  let columnFound = false;
+  for (const tool of todoListId ? [] : tools('kanban_board')) {
+    const table = await readCardTable(root, tool, credentials, request, forSync);
     const lists = [];
-    if (forSync && (idOf(table?.id) !== idOf(tool.id) || !Array.isArray(table.lists) || table.lists.length > MAX_LISTS ||
-        table.lists.some(column => !idOf(column?.id)))) {
-      throw new Error('Basecamp did not return a complete card table.');
-    }
     for (const column of (table && Array.isArray(table.lists) ? table.lists : []).slice(0, MAX_LISTS)) {
       const listId = column && idOf(column.id);
-      if (!listId) continue;
+      if (!listId || (columnId && listId !== columnId)) continue;
+      if (columnId) {
+        if (columnFound) throw new Error('Basecamp returned a repeated card-table column.');
+        columnFound = true;
+      }
       const cards = await paged(`${root}/card_tables/lists/${listId}/cards.json`, credentials, request, MAX_ITEMS - budget.items, 'cards');
+      if (columnId && cards.some(card => idOf(card?.parent?.id) !== columnId || idOf(card?.bucket?.id) !== projectId)) {
+        throw new Error('Basecamp returned a card outside the selected column.');
+      }
       lists.push({ id: listId, title: column.title, type: column.type, color: column.color, cards: await withComments(cards) });
     }
-    cardTables.push({ id: idOf(tool.id), title: (table && table.title) || tool.title, lists });
+    if (!columnId || lists.length) cardTables.push({ id: idOf(tool.id), title: (table && table.title) || tool.title, lists });
   }
 
+  if (columnId && !columnFound) throw new Error('Basecamp did not return the selected card-table column.');
   const todolists = [];
-  for (const tool of tools('todoset')) {
+  for (const tool of columnId ? [] : tools('todoset')) {
     const lists = await paged(`${root}/todosets/${idOf(tool.id)}/todolists.json`, credentials, request, MAX_LISTS, 'to-do lists');
     for (const todolist of lists) {
       const listId = todolist && idOf(todolist.id);
       if (forSync && !listId) throw new Error('Basecamp returned a to-do list without an ID.');
-      if (!listId) continue;
+      if (!listId || (todoListId && listId !== todoListId)) continue;
+      if (todoListId && todolists.length) throw new Error('Basecamp returned a repeated to-do list.');
       const pending = await paged(`${root}/todolists/${listId}/todos.json`, credentials, request, MAX_ITEMS - budget.items, 'to-dos');
       const done = await paged(`${root}/todolists/${listId}/todos.json?completed=true`, credentials, request, MAX_ITEMS - budget.items - pending.length, 'to-dos');
+      const todos = [...pending, ...done];
+      if (todoListId && todos.some(todo => idOf(todo?.parent?.id) !== todoListId || idOf(todo?.bucket?.id) !== projectId)) {
+        throw new Error('Basecamp returned a to-do outside the selected list.');
+      }
       todolists.push({ id: listId, title: todolist.title || todolist.name, description: todolist.description,
-        todos: await withComments([...pending, ...done]) });
+        todos: await withComments(todos) });
     }
   }
+
+  if (todoListId && !todolists.length) throw new Error('Basecamp did not return the selected to-do list.');
 
   return {
     basecamp: true,
@@ -202,7 +266,8 @@ export function fetch(credentials, id, request) {
 }
 
 export async function fetchForSync(credentials, id, request, fields) {
-  const data = await fetchProject(credentials, id, request, true, fields);
+  const target = basecampSyncTarget(id);
+  const data = await fetchProject(credentials, target.projectId, request, true, fields, target);
   if (fields?.includes('basecampPeople')) {
     const items = [
       ...data.cardTables.flatMap(table => table.lists.flatMap(list => list.cards)),
@@ -227,14 +292,15 @@ function confirmsRecording(row, id, projectId, type) {
 }
 
 export async function writeCardFields(credentials, project, card, before, changes, request, stillCurrent) {
-  const projectId = idOf(project);
+  const { projectId, columnId, todoListId } = basecampSyncTarget(project);
   const cardId = idOf(card);
-  if (!projectId || !cardId) throw new Error('Invalid Basecamp card identity.');
+  if (todoListId || !projectId || !cardId) throw new Error('Invalid Basecamp card identity.');
   const url = `${base(credentials)}/card_tables/cards/${cardId}.json`;
   const current = await get(url, credentials, request);
   if (!confirmsRecording(current, cardId, projectId, 'Kanban::Card')) {
     throw new Error('Basecamp did not confirm an active card in the configured project.');
   }
+  if (columnId && idOf(current.parent?.id) !== columnId) return false;
   const body = {};
   if (typeof changes.title === 'string' && changes.title.trim() && typeof current.title === 'string' &&
       current.title.trim() === before.title) body.title = changes.title.trim();
@@ -245,6 +311,7 @@ export async function writeCardFields(credentials, project, card, before, change
   if (!Object.keys(body).length || (stillCurrent && !await stillCurrent())) return false;
   const saved = await request(url, { method: 'PUT', headers: headers(credentials), body });
   if (!confirmsRecording(saved, cardId, projectId, 'Kanban::Card') ||
+      (columnId && idOf(saved.parent?.id) !== columnId) ||
       Object.entries(body).some(([field, value]) => saved[field] !== value)) {
     throw new Error('Basecamp did not confirm the requested card update.');
   }
@@ -252,9 +319,9 @@ export async function writeCardFields(credentials, project, card, before, change
 }
 
 export async function writeTodoCompletion(credentials, project, todo, before, completed, request, stillCurrent) {
-  const projectId = idOf(project);
+  const { projectId, columnId, todoListId } = basecampSyncTarget(project);
   const todoId = idOf(todo);
-  if (!projectId || !todoId || typeof before !== 'boolean' || typeof completed !== 'boolean' || before === completed) {
+  if (columnId || !projectId || !todoId || typeof before !== 'boolean' || typeof completed !== 'boolean' || before === completed) {
     throw new Error('Invalid Basecamp to-do completion change.');
   }
   const url = `${base(credentials)}/todos/${todoId}`;
@@ -263,7 +330,7 @@ export async function writeTodoCompletion(credentials, project, todo, before, co
     if (!confirmsRecording(row, todoId, projectId, 'Todo') || typeof row.completed !== 'boolean') {
       throw new Error('Basecamp did not confirm an active to-do in the configured project.');
     }
-    return row.completed;
+    return todoListId && idOf(row.parent?.id) !== todoListId ? undefined : row.completed;
   };
   if (await read() !== before || (stillCurrent && !await stillCurrent())) return false;
   await request(url + '/completion.json', { method: completed ? 'POST' : 'DELETE', headers: headers(credentials) });

@@ -599,6 +599,8 @@ Meteor.methods({
       case 'redmineapi':
       case 'wrikeapi':
       case 'mondayapi':
+      case 'azuredevopsapi':
+      case 'ticktickapi':
       case 'googlekeep':
         // What server/apiImport.js fetched from the service's API (or that JSON
         // pasted) - see models/lib/<key>ApiFormat.js.
@@ -802,7 +804,9 @@ Meteor.methods({
       }
     }
     if (Meteor.isServer) {
-      if (['jira', 'openproject'].includes(importSource) && data.attachmentAuth?.url && data.apiImportProject) {
+      if ((['jira', 'openproject'].includes(importSource) && data.attachmentAuth?.url && data.apiImportProject) ||
+          (importSource === 'ticktickapi' && data.attachmentAuth?.token && data.apiImportProject === board.project?.id) ||
+          (importSource === 'azuredevopsapi' && data.attachmentAuth?.url && data.apiImportProject === board.project?.id)) {
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
         creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth.url, data.apiImportProject);
       }

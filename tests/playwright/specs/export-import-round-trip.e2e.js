@@ -314,6 +314,183 @@ test('Jira WeKan fields survive board JSON export and reimport', async ({ reques
   }
 });
 
+test('Jira board JSON restores typed custom fields and cascading choices', async ({ request, user }) => {
+  const wekanCustomFieldDefinitions = [
+    { name: 'Targets', type: 'dropdownMultiSelect', jiraFieldType: 'jiraLabels' },
+    { name: 'Reference', type: 'text', jiraFieldType: 'jiraUrl' },
+    { name: 'Review time', type: 'date', jiraFieldType: 'jiraDateTime' },
+  ];
+  const wekanDropdownCatalogs = [{ name: 'Targets', type: 'dropdownMultiSelect', options: ['desktop'] }];
+  const title = 'Typed custom fields';
+  const avatars = {
+    system: [{ id: '101', isSelected: false, isDeletable: false }],
+    custom: [{ id: '102', isSelected: true, isDeletable: true }],
+  };
+  const fieldConfigurationScheme = { id: '98', name: 'Legacy scheme',
+    issueTypeMappings: [{ issueTypeId: 'default', fieldConfigurationId: '51' }],
+    configurations: [{ id: '51', fields: [{ id: 'description', isHidden: false, isRequired: true, renderer: 'wiki-renderer' }] }],
+  };
+  const schema = { type: 'option-with-child', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect' };
+  const selection = { value: 'Web', child: { value: 'Shared' } };
+  const multiline = { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' };
+  const notes = '**Ready**\n\nSecond paragraph';
+  const singleLine = { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textfield' };
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/jira', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    expect(_id).toBeTruthy();
+    boardIds.push(_id);
+    return _id;
+  };
+  try {
+    const boardId = await importBoard({
+      board: { name: title, projectIdentity: { key: 'DEMO', avatars, fieldConfigurationScheme } }, wekanTextFormat: 'markdown', wekanCustomFieldDefinitions,
+      wekanDropdownCatalogs, names: { customfield_10: 'Platform', customfield_11: 'Notes', customfield_12: 'Notes' },
+      schema: { customfield_10: schema, customfield_11: multiline, customfield_12: singleLine },
+      issues: [{ key: 'WEKAN-1', fields: { summary: title, customfield_10: selection, customfield_11: notes,
+        customfield_12: 'Short note' } }],
+    });
+    const url = '/api/boards/' + boardId + '/export/jira?authToken=' + encodeURIComponent(user.token);
+    const response = await request.get(url);
+    expect(response.status()).toBe(200);
+    const document = await response.json();
+    expect(document.board.projectIdentity.avatars).toEqual(avatars);
+    expect(document.board.projectIdentity.fieldConfigurationScheme).toEqual(fieldConfigurationScheme);
+    expect(document.wekanDropdownCatalogs).toEqual(expect.arrayContaining(wekanDropdownCatalogs));
+    expect(document.wekanCustomFieldDefinitions).toHaveLength(wekanCustomFieldDefinitions.length + 3);
+    const platformKey = Object.keys(document.names).find(key => document.names[key] === 'Platform');
+    expect(document.schema[platformKey]).toEqual(schema);
+    expect(document.issues[0].fields[platformKey]).toEqual(selection);
+    expect(document.schema.customfield_11).toEqual(multiline);
+    expect(document.issues[0].fields.customfield_11).toBe(notes);
+    expect(document.schema.customfield_12).toEqual(singleLine);
+    expect(document.issues[0].fields.customfield_12).toBe('Short note');
+    const [sourceCard] = db.find('cards', { boardId, title });
+    const scoped = await request.get(url + '&listId=' + encodeURIComponent(sourceCard.listId));
+    expect(scoped.status()).toBe(200);
+    expect((await scoped.json()).wekanCustomFieldDefinitions).toEqual(expect.arrayContaining([
+      { name: 'customfield_11', type: 'text', jiraSourceFieldName: 'Notes' },
+      { name: 'customfield_12', type: 'text', jiraSourceFieldName: 'Notes' },
+    ]));
+    expect(document.wekanCustomFieldDefinitions).toEqual(expect.arrayContaining(
+      wekanCustomFieldDefinitions.map(field => expect.objectContaining(field)),
+    ));
+    const restored = await importBoard(document);
+    expect(db.findOne('boards', { _id: restored }).jiraProjectIdentity).toMatchObject({
+      avatars, fieldConfigurationScheme,
+    });
+    const targets = db.findOne('customFields', { boardIds: restored, name: 'Targets' });
+    expect(targets.settings).toMatchObject({ jiraLabels: true, dropdownItems: [{ name: 'desktop' }] });
+    const reference = db.findOne('customFields', { boardIds: restored, name: 'Reference' });
+    const reviewTime = db.findOne('customFields', { boardIds: restored, name: 'Review time' });
+    expect(reference.settings).toMatchObject({ jiraUrl: true });
+    expect(reviewTime.settings).toMatchObject({ jiraDateTime: true });
+    const card = db.findOne('cards', { boardId: restored, title });
+    const platform = db.findOne('customFields', { boardIds: restored, name: 'Platform' });
+    expect(platform.settings).toMatchObject({ jiraCascade: true, dropdownItems: [{ name: 'Web › Shared' }] });
+    expect(card.customFields).toContainEqual({ _id: platform._id, value: platform.settings.dropdownItems[0]._id });
+    const notesField = db.findOne('customFields', { boardIds: restored, name: 'customfield_11' });
+    expect(notesField.settings).toMatchObject({ jiraRichText: true, jiraSourceFieldName: 'Notes' });
+    expect(card.customFields).toContainEqual({ _id: notesField._id, value: notes });
+    const shortNotesField = db.findOne('customFields', { boardIds: restored, name: 'customfield_12' });
+    expect(shortNotesField.settings).toMatchObject({ jiraSingleLine: true, jiraSourceFieldName: 'Notes' });
+    expect(card.customFields).toContainEqual({ _id: shortNotesField._id, value: 'Short note' });
+    const unusedIds = [targets._id, reference._id, reviewTime._id];
+    expect(card.customFields.some(field => unusedIds.includes(field._id))).toBe(false);
+  } finally {
+    db.cleanup({ boardIds });
+  }
+});
+
+test('Azure DevOps API snapshot imports cards, workflow states, and parents', async ({ request, user }) => {
+  const title = 'API work items';
+  const project = { id: '00000000-0000-4000-8000-000000000001', name: title };
+  const makeItem = (id, name, state, fields) => ({ id, fields: {
+    'System.TeamProject': title, 'System.Title': name, 'System.State': state, 'System.WorkItemType': 'Task', ...fields,
+  } });
+  const response = await request.post('/api/boards/import/azuredevopsapi', {
+    headers: headers(user.token),
+    data: { membersMode: 'me', board: { project, workItems: [
+      makeItem(1, 'Parent item', 'Closed', { 'System.Description': '<p>Review issue</p>', 'System.Tags': 'Release; Build' }),
+      makeItem(2, 'Child item', 'Active', { 'System.Parent': 1 }),
+    ], workItemTypes: [{ name: 'Task', states: [
+      { name: 'Closed', category: 'Completed' }, { name: 'Active', category: 'InProgress' },
+    ] }] } },
+  });
+  expect(response.status()).toBe(200);
+  const { _id: boardId } = await response.json();
+  expect(boardId).toBeTruthy();
+  try {
+    const parent = db.findOne('cards', { boardId, title: 'Parent item' });
+    const child = db.findOne('cards', { boardId, title: 'Child item' });
+    expect(parent).toMatchObject({ description: 'Review issue', dueComplete: true });
+    expect(child).toMatchObject({ parentId: parent._id, dueComplete: false });
+    expect(db.findOne('lists', { _id: parent.listId }).title).toBe('Closed');
+    expect(db.findOne('lists', { _id: child.listId }).title).toBe('Active');
+  } finally {
+    db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('OpenProject board JSON restores source version references independently of labels', async ({ request, user }) => {
+  const title = 'Versions with the same title';
+  const target = { href: '/api/v3/versions/15', title: 'Release' };
+  const observed = [8, 9].map(id => ({ href: '/api/v3/versions/' + id, title: 'Release' }));
+  const boardIds = [];
+  const importBoard = async board => {
+    const response = await request.post('/api/boards/import/openproject', {
+      headers: headers(user.token), data: { board, membersMode: 'me' },
+    });
+    expect(response.status()).toBe(200);
+    const { _id } = await response.json();
+    expect(_id).toBeTruthy();
+    boardIds.push(_id);
+    return _id;
+  };
+  try {
+    const boardId = await importBoard({ _embedded: { elements: [{
+      id: 21, subject: title, _links: { version: { href: target.href }, observedInVersions: observed.slice().reverse() },
+    }], versions: [{ id: 15, name: target.title }] } });
+    const url = '/api/boards/' + boardId + '/export/openproject?authToken=' + encodeURIComponent(user.token);
+    const response = await request.get(url);
+    expect(response.status()).toBe(200);
+    const document = await response.json();
+    const [exported] = document._embedded.elements;
+    expect(JSON.parse(exported.targetVersionReferences)).toEqual([target]);
+    expect(JSON.parse(exported.observedVersionReferences)).toEqual(observed);
+    const labelsOnly = await request.get(url + '&fields=labels');
+    expect(labelsOnly.status()).toBe(200);
+    const [withoutCustomFields] = (await labelsOnly.json())._embedded.elements;
+    expect(withoutCustomFields).not.toHaveProperty('targetVersionReferences');
+    expect(withoutCustomFields).not.toHaveProperty('observedVersionReferences');
+    const restored = await importBoard(document);
+    const card = db.findOne('cards', { boardId: restored, title });
+    for (const [name, expected] of [['OpenProject source target versions', [target]],
+      ['OpenProject source observed versions', observed]]) {
+      const field = db.findOne('customFields', { boardIds: restored, name });
+      expect(field.type).toBe('text');
+      const value = card.customFields.find(value => value._id === field._id);
+      expect(JSON.parse(value.value)).toEqual(expected);
+    }
+    const cleared = await importBoard({ _embedded: { elements: [{
+      id: 22, subject: 'Explicitly cleared versions',
+      _links: { version: target, targetVersions: [], observedInVersions: [] },
+    }] } });
+    const clearedResponse = await request.get('/api/boards/' + cleared + '/export/openproject?authToken=' +
+      encodeURIComponent(user.token));
+    expect(clearedResponse.status()).toBe(200);
+    const [clearedCard] = (await clearedResponse.json())._embedded.elements;
+    expect(JSON.parse(clearedCard.targetVersionReferences)).toEqual([]);
+    expect(JSON.parse(clearedCard.observedVersionReferences)).toEqual([]);
+  } finally {
+    db.cleanup({ boardIds });
+  }
+});
+
 test('OpenProject WeKan fields survive board JSON export and reimport', async ({ request, user, loggedInPage: page }) => {
   const title = 'Portable work package';
   const date = '2028-03-01T12:00:00.000Z';

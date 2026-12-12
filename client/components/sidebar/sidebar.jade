@@ -49,6 +49,8 @@ template(name='homeSidebar')
         p.jira-project-issue-count {{_ 'vcs-issues'}} · {{jiraProjectIssueCount}}
       if jiraProjectLastIssueUpdate
         p.jira-project-last-issue-update {{_ 'last-modified'}} · {{jiraProjectLastIssueUpdate}}
+      if jiraProjectSelectedAvatar
+        p.jira-project-selected-avatar Jira · {{_ 'avatars'}} · {{jiraProjectSelectedAvatar}}
       if priorities.length
         details.jira-project-priorities
           summary
@@ -65,6 +67,26 @@ template(name='homeSidebar')
                   | {{id}}
                 if isDefault
                   |  ({{_ 'default'}})
+      if classification
+        with classification
+          details.jira-project-classification
+            summary Jira · {{_ 'labels'}}
+            if defaultClassificationLevel
+              p.jira-project-classification-default(title="{{defaultClassificationLevel.description}}") {{_ 'default'}} · {{defaultClassificationLevel.name}}
+              if jiraStandaloneClassificationGuideline defaultClassificationLevel
+                p {{jiraStandaloneClassificationGuideline defaultClassificationLevel}}
+            if organizationClassificationLevel
+              p.jira-project-classification-organization(title="{{organizationClassificationLevel.description}}") {{_ 'operator-org'}} ({{_ 'default'}}) · {{organizationClassificationLevel.name}}
+              if jiraStandaloneClassificationGuideline organizationClassificationLevel
+                p {{jiraStandaloneClassificationGuideline organizationClassificationLevel}}
+            if classificationLevels.length
+              ul
+                each classificationLevels
+                  li(title="{{description}}") {{name}}
+                    if status
+                      |  · {{status}}
+                    if jiraClassificationGuideline
+                      p {{jiraClassificationGuideline}}
       if issueSecurityScheme
         if issueSecurityScheme.levels.length
           details.jira-project-issue-security-scheme-details
@@ -127,6 +149,8 @@ template(name='homeSidebar')
                   | {{id}}
                   if workTypes
                     |  ({{workTypes}})
+                  if operations
+                    p.jira-project-field-operations {{operations}}
                   +jiraFieldSchemeParameters(parameters)
                   if overrides.length
                     ul
@@ -136,6 +160,34 @@ template(name='homeSidebar')
                           +jiraFieldSchemeParameters(settings)
         else
           p.jira-project-field-scheme(title="{{fieldScheme.description}}") {{fieldScheme.name}}
+      if fieldConfigurationScheme
+        details.jira-project-field-configuration-scheme
+          summary(title="{{fieldConfigurationScheme.description}}")
+            if fieldConfigurationScheme.isDefault
+              | Jira · {{_ 'custom-fields'}} · {{_ 'default'}}
+            else
+              | {{fieldConfigurationScheme.name}}
+          if fieldConfigurationScheme.issueTypeMappings.length
+            ul
+              each jiraLegacyFieldConfigurationMappings
+                li
+                  if isDefault
+                    | {{_ 'default'}} · {{fieldConfigurationId}}
+                  else
+                    | {{name}} · {{fieldConfigurationId}}
+          each fieldConfigurationScheme.configurations
+            details
+              summary {{id}}
+              ul
+                each fields
+                  li(title="{{description}}")
+                    if isHidden
+                      i.fa.fa-eye-slash(aria-label="{{_ 'visibility'}}")
+                    | {{id}}
+                    if isRequired
+                      |  *
+                    if renderer
+                      |  · {{renderer}}
       if issueTypeScreenScheme
         if issueTypeScreenScheme.issueTypeMappings.length
           details.jira-project-screen-scheme
@@ -1049,6 +1101,11 @@ template(name="boardMenuPopup")
             a.js-import-into-board
               i.fa.fa-download
               | {{_ 'import'}}
+    if canOpenBoardSync
+      li
+        a.js-open-board-sync
+          i.fa.fa-refresh
+          | {{_ 'list-sync-menu'}}
     if currentUser.isBoardAdmin
       li
         a.js-open-notification-settings
@@ -1131,6 +1188,181 @@ template(name="boardMenuPopup")
   two public columns are not rendered when Admin Panel / Settings /
   Visibility hides public boards (tableVisibilityMode-allowPrivateOnly).
   docs/Features/Board-Sidebar/Board-Settings/Board-View.md, client/components/sidebar/sidebar.js
+template(name="boardSyncPopup")
+  ul.pop-over-list
+    each boardSyncLists
+      li
+        a.js-open-board-list-sync(href="#")
+          | {{title}}
+          if listSyncSwimlane
+            span.quiet  ({{listSyncSwimlane}})
+        if listSyncStatus
+          span.quiet {{listSyncStatus}}
+  if importedBoardSyncLists.length
+    form.js-configure-imported-board-sync
+      fieldset(disabled=boardSyncBusy)
+        legend {{_ 'listSyncPopup-title'}} · {{importedBoardSyncProject}}
+        ul.pop-over-list
+          each importedBoardSyncLists
+            li {{title}}
+        label
+          | {{_ 'list-sync-credential'}}
+          input(type="password" name="token" autocomplete="new-password" placeholder="{{_ 'list-sync-credential-placeholder'}}")
+        if importedBoardSyncIsJira
+          label
+            | {{_ 'list-sync-username-placeholder'}}
+            input(type="text" name="username" autocomplete="off")
+        button.primary(type="submit") {{_ 'save'}}
+  if manualBoardSyncLists.length
+    details
+      summary {{_ 'list-sync-source-type'}}
+      form.js-configure-board-sync
+        fieldset(disabled=boardSyncBusy)
+          label
+            | {{_ 'list-sync-source-type'}}
+            select(name="type")
+              option(value="jira") Jira
+              option(value="openproject") OpenProject
+              option(value="github") GitHub
+              option(value="gitlab") GitLab
+              option(value="gitea") Gitea
+              option(value="forgejo") Forgejo
+              option(value="trellolist") Trello
+              option(value="googletasks") Google Tasks
+              option(value="mstodo") Microsoft To Do
+              option(value="clickupapi") ClickUp
+              option(value="asana") Asana
+              option(value="deck") Nextcloud Deck
+              option(value="planka") Planka
+              option(value="kanbanflow") KanbanFlow
+              option(value="todoistapi") Todoist
+              option(value="linearapi") Linear
+              option(value="teamworkapi") Teamwork
+              option(value="plannerapi") Microsoft Planner
+              option(value="basecamp") Basecamp
+              option(value="quireapi") Quire
+              option(value="meistertaskapi") MeisterTask
+              option(value="fizzyapi") Fizzy
+              option(value="businessmapapi") Businessmap
+              option(value="taiga") Taiga
+              option(value="redmineapi") Redmine
+              option(value="planeapi") Plane
+              option(value="vikunjaapi") Vikunja
+              option(value="kanboard") Kanboard
+              option(value="notionapi") Notion
+              option(value="wrikeapi") Wrike
+              option(value="mondayapi") monday.com
+              option(value="onenote") Microsoft OneNote
+              option(value="teams") Microsoft Teams
+              option(value="azuredevopsapi") Azure DevOps Boards
+              option(value="ticktickapi") TickTick
+              option(value="googlekeep") Google Keep
+          if manualBoardSyncLookupNeedsUrl
+            label
+              | {{_ 'list-sync-url'}}
+              input.js-board-sync-lookup-credential(type="url" name="url" required)
+          if manualBoardSyncNeedsServerLogin
+            label
+              | {{_ 'list-sync-url'}}
+              input.js-board-sync-lookup-credential(type="url" name="url" required)
+            label
+              | {{_ 'username'}}
+              input.js-board-sync-lookup-credential(type="text" name="username" autocomplete="off" required)
+          if manualBoardSyncIsSelfHostedForge
+            label
+              | {{_ 'list-sync-url'}}
+              input.js-board-sync-lookup-credential(type="url" name="url" required)
+          if manualBoardSyncIsGitLab
+            label
+              | {{_ 'list-sync-url'}}
+              input.js-board-sync-lookup-credential(type="url" name="url" placeholder="gitlab.com")
+          if manualBoardSyncUsesStatus
+            label
+              | {{_ 'list-sync-url'}}
+              input.js-board-sync-lookup-credential(type="url" name="url" required)
+            label
+              | {{_ 'list-sync-project-key'}}
+              input.js-board-sync-project-choice(type="text" name="projectKey" list="board-sync-lookup-projects" required)
+            label
+              | {{_ 'list-sync-username-placeholder'}}
+              input.js-board-sync-lookup-credential(type="text" name="username" autocomplete="off")
+            label
+              | {{_ 'filter'}}
+              select(name="syncMappingType")
+                option(value="statusId") {{_ 'status'}}
+                option(value="filterId") {{_ 'filter'}}
+          if manualBoardSyncIsTrello
+            label
+              | {{_ 'trello-api-key'}}
+              input.js-board-sync-lookup-credential(type="password" name="username" autocomplete="new-password" required)
+            label
+              | {{_ 'trello-api-token'}}
+              input.js-board-sync-lookup-credential(type="password" name="token" autocomplete="new-password" required)
+          else
+            label
+              | {{_ 'list-sync-credential'}}
+              if manualBoardSyncIsGitHub
+                input.js-board-sync-lookup-credential(type="password" name="token" autocomplete="new-password")
+              else
+                input.js-board-sync-lookup-credential(type="password" name="token" autocomplete="new-password" required)
+          if manualBoardSyncCanFindProjectTargets
+            label
+              | {{_ 'list-sync-project-key'}}
+              input.js-board-sync-project-choice(type="text" name="lookupProject" list="board-sync-lookup-projects" maxlength="256")
+          if manualBoardSyncUsesProjectChoices
+            datalist#board-sync-lookup-projects
+              each boardSyncLookupProjects
+                option(value=id label=name)
+          if manualBoardSyncCanFindLists
+            button.js-board-sync-find-lists(type="button") {{_ 'api-import-list'}}
+            datalist#board-sync-source-lists
+              each boardSyncTargetChoices
+                option(value=id label=name)
+          each manualBoardSyncLists
+            label
+              | {{title}}
+              if listSyncSwimlane
+                span.quiet  ({{listSyncSwimlane}})
+              if manualBoardSyncUsesStatus
+                if manualBoardSyncUsesFilter
+                  input(type="text" list="board-sync-source-lists" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" data-list-id=_id placeholder="{{_ 'filter'}} #")
+                else
+                  input(type="text" list="board-sync-source-lists" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" data-list-id=_id placeholder="{{_ 'status'}} #")
+              else
+                if manualBoardSyncIsGitLab
+                  input(type="text" list="board-sync-source-lists" maxlength="255" data-list-id=_id placeholder="{{_ 'list-sync-project-key-placeholder'}}")
+                else
+                  if manualBoardSyncIsTrello
+                    input(type="text" list="board-sync-source-lists" pattern="[0-9a-fA-F]{24}" maxlength="24" data-list-id=_id placeholder="{{_ 'list'}}")
+                  else
+                    if manualBoardSyncIsGitLab
+                      input(type="text" list="board-sync-source-lists" maxlength="256" data-list-id=_id placeholder="group/project · group/project@7")
+                    else if manualBoardSyncIsGitHub
+                      input(type="text" list="board-sync-source-lists" maxlength="201" data-list-id=_id placeholder="owner/repo · owner/repo/7")
+                    else if manualBoardSyncUsesRepositoryLookup
+                      input(type="text" list="board-sync-source-lists" maxlength="218" data-list-id=_id placeholder="owner/repo · owner/repo@7")
+                    else if manualBoardSyncIsPlanner
+                      input(type="text" list="board-sync-source-lists" maxlength="257" data-list-id=_id placeholder="plan/bucket")
+                    else if manualBoardSyncIsTickTick
+                      input(type="text" list="board-sync-source-lists" maxlength="257" data-list-id=_id placeholder="project · project/column")
+                    else if manualBoardSyncIsBasecamp
+                      input(type="text" list="board-sync-source-lists" maxlength="47" data-list-id=_id placeholder="project/column · project/todos/list")
+                    else if manualBoardSyncIsDeck
+                      input(type="text" list="board-sync-source-lists" pattern="[1-9][0-9]{0,15}/[1-9][0-9]{0,15}" maxlength="33" data-list-id=_id placeholder="7/12")
+                    else if manualBoardSyncIsPlanka
+                      input(type="text" list="board-sync-source-lists" maxlength="129" data-list-id=_id placeholder="board/list")
+                    else if manualBoardSyncIsKanbanFlow
+                      input(type="text" list="board-sync-source-lists" maxlength="129" data-list-id=_id placeholder="board/column")
+                    else
+                      input(type="text" list="board-sync-source-lists" maxlength="1024" data-list-id=_id placeholder="{{_ 'list'}}")
+          button.primary(type="submit") {{_ 'save'}}
+  if canRunBoardSync
+    button.primary.js-run-board-sync(type="button" disabled=boardSyncBusy) {{_ 'list-sync-now'}}
+  if boardSyncBusy
+    p.quiet(role="status") {{boardSyncPending}}
+  if boardSyncError
+    p.warning(role="alert") {{boardSyncError}}
+
 template(name="boardViewSettingsPopup")
   form.board-view-settings(class="{{#if publicBoardsHidden}}hide-public-columns{{/if}}")
     .board-view-settings-row

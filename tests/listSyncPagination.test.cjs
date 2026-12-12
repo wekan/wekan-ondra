@@ -2,6 +2,7 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');
 function harness(responses){
  const calls=[];const context={URL,Buffer,AbortController,setTimeout,clearTimeout,process:{env:{}},...require('../models/lib/listSyncIssueDetails.js'),
+    ...require('../models/lib/jiraVotes.js'),
  // SyncBleed: every request goes through the SSRF guard; stub it in its place.
  fetchSafe:async(url,options)=>{calls.push({url,options});const response=responses.shift();if(!response)throw new Error('Unexpected request');if(response.error)throw new Error(response.error);return {ok:(response.status || 200) < 400,status:response.status || 200,headers:new Headers(response.headers),json:async()=>response.body};}};
  vm.createContext(context);vm.runInContext(fs.readFileSync('server/lib/listSyncFetch.js','utf8').replace(/^import .*$/gm,'').replace(/export /g,''),context);
@@ -29,6 +30,12 @@ test('GitHub, Gitea and GitLab follow Link pagination even with short pages',asy
   assert.deepEqual(calls[0].options.headers,calls[1].options.headers);
   assert.equal(calls[1].options.maxRedirects,0);
  }
+});
+test('public GitHub Sync sends the required User-Agent without an authorization header', async () => {
+  const { context, calls } = harness([{ body: [{ id: 1 }] }]);
+  assert.equal((await context.fetchGithubIssues(config, {})).length, 1);
+  assert.equal(calls[0].options.headers['User-Agent'], 'WeKan');
+  assert.equal(Object.hasOwn(calls[0].options.headers, 'Authorization'), false);
 });
 test('GitLab supports X-Next-Page and later fetch failures return no partial result',async()=>{
  const {context,calls}=harness([{body:[{id:1}],headers:{'x-next-page':'2'}},{body:[{id:2}]}]);
@@ -97,6 +104,30 @@ test('Jira Cloud and Data Center Sync reject a repeated issue ID under a differe
   }
 });
 
+test('Jira search requests the selected aggregate time fields in Cloud and Data Center', async () => {
+  for (const [url, body] of [
+    ['https://team.atlassian.net', { issues: [], isLast: true }],
+    ['https://tracker.example', { issues: [], startAt: 0, total: 0 }],
+  ]) {
+    const { context, calls } = harness([{ body }]);
+    await context.fetchJiraIssues({ ...config, url, fields: ['jiraAggregateTimeSpent', 'jiraAggregateProgressElapsed', 'jiraAggregateProgressTotal'] }, credential);
+    const requested = new URL(calls[0].url).searchParams.get('fields').split(',');
+    assert.ok(requested.includes('aggregatetimespent'));
+    assert.ok(!requested.includes('aggregatetimeoriginalestimate'));
+    assert.equal(requested.filter(field => field === 'aggregateprogress').length, 1);
+    assert.ok(!requested.includes('progress'));
+  }
+});
+
+test('Jira Cloud requests status category change time only when selected', async () => {
+  for (const fields of [[], ['jiraStatusCategoryChangedTimestamp']]) {
+    const { context, calls } = harness([{ body: { issues: [], isLast: true } }]);
+    await context.fetchJiraIssues({ ...config, url: 'https://team.atlassian.net', fields }, credential);
+    const requested = new URL(calls[0].url).searchParams.get('fields').split(',');
+    assert.equal(requested.includes('statuscategorychangedate'), fields.length > 0);
+  }
+});
+
 test('Jira Cloud requests the mapped estimate field and refuses invalid field IDs before fetching',async()=>{
  const {context,calls}=harness([{body:{issues:[],isLast:true}}]);
  await context.fetchJiraIssues({...config,url:'https://team.atlassian.net',estimateFieldId:'customfield_100'},credential);
@@ -156,4 +187,99 @@ test('repository member Sync skips pull requests and clears confidential GitLab 
     ...config, type: 'github', fields: ['repositoryPeople'],
   }, credential)).memberSnapshots], [['2', { emails: [], complete: true }]]);
   assert.equal(github.calls.length, 1);
+});
+
+test('GitHub milestone Sync keeps the repository identity and checks the fetched scope', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity');
+  const repo = { type: 'github', projectKey: 'team/project' };
+  const milestone = normalizeSyncSource({ ...repo, projectKey: 'team/project/7' });
+  assert.equal(milestone.projectKey, repo.projectKey);
+  assert.equal(milestone.filterId, '7');
+  assert.equal(syncSourceKey(milestone), syncSourceKey(repo));
+  assert.deepEqual(normalizeSyncSource(milestone), milestone);
+  const match = harness([{ body: { number: 7 } }, { body: [{ number: 19, milestone: { number: 7 } }] }]);
+  assert.equal((await match.context.fetchGithubIssues(milestone, {})).length, 1);
+  assert.equal(new URL(match.calls[0].url).pathname, '/repos/team/project/milestones/7');
+  const endpoint = new URL(match.calls[1].url);
+  assert.equal(endpoint.pathname, '/repos/team/project/issues');
+  assert.equal(endpoint.searchParams.get('milestone'), '7');
+  assert.equal(endpoint.searchParams.get('state'), 'all');
+  const missing = harness([{ status: 404, body: {} }]);
+  await assert.rejects(missing.context.fetchGithubIssues(milestone, {}), /404/);
+  assert.equal(missing.calls.length, 1);
+  const mismatch = harness([{ body: { number: 7 } }, { body: [{ number: 20, milestone: { number: 8 } }] }]);
+  await assert.rejects(mismatch.context.fetchGithubIssues(milestone, {}), /outside the configured milestone/);
+});
+
+test('GitLab milestone Sync uses the project milestone endpoint and validates each issue', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity');
+  const repo = { type: 'gitlab', url: 'https://tracker.example/git', projectKey: 'group/sub/project' };
+  const milestone = normalizeSyncSource({ ...repo, projectKey: 'group/sub/project@42' });
+  assert.equal(milestone.projectKey, repo.projectKey);
+  assert.equal(milestone.filterId, '42');
+  assert.equal(syncSourceKey(milestone), syncSourceKey(repo));
+  assert.equal(normalizeSyncSource({ ...repo, projectKey: '123@42' }).projectKey, '123');
+  assert.throws(() => normalizeSyncSource({ ...repo, projectKey: 'group/sub/project@02' }), /milestone ID/);
+
+  const match = harness([
+    { body: [{ iid: 10, milestone: { id: 42, iid: 7 } }], headers: { 'x-next-page': '2' } },
+    { body: [{ iid: 11, milestone: { id: 42, iid: 7 } }] },
+  ]);
+  assert.equal((await match.context.fetchGitlabIssues(milestone, credential)).length, 2);
+  assert.ok(match.calls.every(call =>
+    new URL(call.url).pathname === '/git/api/v4/projects/group%2Fsub%2Fproject/milestones/42/issues'));
+  assert.equal(match.calls[1].options.headers['PRIVATE-TOKEN'], credential.token);
+  const mismatch = harness([{ body: [{ iid: 10, milestone: { id: 43, iid: 42 } }] }]);
+  await assert.rejects(mismatch.context.fetchGitlabIssues(milestone, credential), /outside the configured milestone/);
+});
+
+test('repository milestone lookup returns persistent mapping IDs and only display names', async () => {
+  const github = harness([
+    { body: [{ id: 101, number: 7, title: 'Release one' }],
+      headers: { link: '<https://api.github.com/repos/team/project/milestones?state=all&page=2>; rel="next"' } },
+    { body: [{ id: 102, number: 8, title: 'Release two' }] },
+  ]);
+  const repo = { type: 'github', projectKey: 'team/project' };
+  const names = await github.context.fetchSyncMilestoneChoices(repo, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(names)), [
+    { id: 'team/project/7', name: 'Release one' }, { id: 'team/project/8', name: 'Release two' },
+  ]);
+  assert.equal(new URL(github.calls[0].url).searchParams.get('state'), 'all');
+  assert.equal(Object.hasOwn(github.calls[0].options.headers, 'Authorization'), false);
+
+  const gitlab = harness([{ body: [{ id: 42, iid: 3, title: 'Release one' }] }]);
+  const project = { type: 'gitlab', url: 'https://tracker.example/git', projectKey: 'team/sub/project' };
+  const choices = await gitlab.context.fetchSyncMilestoneChoices(project, 'fixture');
+  assert.deepEqual(JSON.parse(JSON.stringify(choices)), [{ id: 'team/sub/project@42', name: 'Release one' }]);
+  assert.equal(new URL(gitlab.calls[0].url).pathname, '/git/api/v4/projects/team%2Fsub%2Fproject/milestones');
+
+  const duplicate = harness([{ body: [{ number: 7, title: 'One' }, { number: 7, title: 'Two' }] }]);
+  await assert.rejects(duplicate.context.fetchSyncMilestoneChoices(repo, ''), /repeated milestone/);
+});
+
+test('Gitea and Forgejo milestone lookup and Sync use the stable ID after a rename', async () => {
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity');
+  for (const type of ['gitea', 'forgejo']) {
+    const repo = { type, url: 'https://tracker.example/git', projectKey: 'team/project' };
+    const milestone = normalizeSyncSource({ ...repo, projectKey: 'team/project@7' });
+    assert.equal(syncSourceKey(milestone), syncSourceKey(repo));
+    assert.equal(milestone.filterId, '7');
+    assert.throws(() => normalizeSyncSource({ ...repo, projectKey: 'team/..@7' }), /milestone ID/);
+    const lookup = harness([{ body: [{ id: 7, title: 'Release, first' }] }]);
+    const choices = await lookup.context.fetchSyncMilestoneChoices(repo, credential.token);
+    assert.deepEqual(JSON.parse(JSON.stringify(choices)), [{ id: 'team/project@7', name: 'Release, first' }]);
+
+    const sync = harness([
+      { body: { id: 7, title: 'Release, renamed' } },
+      { body: [{ number: 31, milestone: { id: 8 } }], headers: { 'x-next-page': '2' } },
+      { body: [{ number: 32, milestone: { id: 7 } }, { number: 33, milestone: null }] },
+    ]);
+    const result = await sync.context.fetchGiteaIssues(milestone, credential);
+    assert.deepEqual(Array.from(result, issue => issue.number), [32]);
+    assert.equal(new URL(sync.calls[0].url).pathname, '/git/api/v1/repos/team/project/milestones/7');
+    assert.equal(sync.calls[0].options.headers.Authorization, 'token test-token');
+    const missing = harness([{ status: 404, body: {} }]);
+    await assert.rejects(missing.context.fetchGiteaIssues(milestone, credential), /404/);
+    assert.equal(missing.calls.length, 1);
+  }
 });

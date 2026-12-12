@@ -1,5 +1,7 @@
 'use strict';
 const { jiraEstimateValue, jiraNumericHistoryId, jiraNumericHistoryNames } = require('./jiraEstimateMapping');
+const { validJiraResolutionTimestamp } = require('./jiraSyncTextFields');
+const { isCalendarDate } = require('./listSyncIssueDueDates');
 // Jira sprints, fix versions, rank and epic links as WeKan Scrum planning data
 // (docs/Features/Board-Header/Board-Views/Scrum/Scrum-Design.md:
 // "Jira mappings use the supplied field schema and explicit user choices, not
@@ -77,9 +79,7 @@ function parseJiraSprint(value) {
   const state = String(raw.state || '').toLowerCase();
   if (!/^\d+$/.test(id) || !name || !['future', 'active', 'closed'].includes(state)) return null;
   const when = text => {
-    if (typeof text !== 'string' || !text || text === '<null>') return null;
-    const date = new Date(text);
-    return Number.isFinite(date.getTime()) ? date : null;
+    return isCalendarDate(text) || validJiraResolutionTimestamp(text) ? new Date(text) : null;
   };
   const goal = typeof raw.goal === 'string' && raw.goal !== '<null>' ? raw.goal : '';
   return { id, name: name.slice(0, 200), state, goal, startDate: when(raw.startDate), endDate: when(raw.endDate),
@@ -124,7 +124,8 @@ function jiraChangelogIncomplete(changelog) {
       (total !== undefined && total !== histories.length)) return true;
   const ids = new Set();
   for (const history of histories) {
-    if (history?.id == null) continue;
+    if (!Number.isFinite(jiraEvidenceTimestamp(history?.created)) || !Array.isArray(history.items)) return true;
+    if (history.id == null) continue;
     const id = String(history.id);
     if (ids.has(id)) return true;
     ids.add(id);
@@ -144,8 +145,7 @@ function jiraHistoryNewestFirst(issue) {
   // in reverse source order instead of relying on the timestamp alone.
   const oldestFirst = issue.changelog.oldestFirst === true;
   return histories
-    .map((history, index) => ({ index, created: new Date(history?.created).getTime(), items: Array.isArray(history?.items) ? history.items : [] }))
-    .filter(history => Number.isFinite(history.created))
+    .map((history, index) => ({ index, created: jiraEvidenceTimestamp(history.created), items: history.items }))
     .sort((a, b) => b.created - a.created || (oldestFirst ? b.index - a.index : a.index - b.index));
 }
 
@@ -204,7 +204,7 @@ function jiraSprintHistoryIds(issue, fieldId, idsByName) {
   const histories = issue.changelog?.histories;
   if (issue.fields?.security !== null || issue.jiraHistoryUnavailable === true || !Array.isArray(histories)) return ids;
   for (const history of histories) {
-    if (!Number.isFinite(Date.parse(history?.created)) || !Array.isArray(history.items)) continue;
+    if (!Number.isFinite(jiraEvidenceTimestamp(history?.created)) || !Array.isArray(history.items)) continue;
     for (const item of history.items) {
       if (!jiraHistoryFieldMatches(item, 'sprint', fieldId)) continue;
       for (const value of [{ id: item.from, name: item.fromString }, { id: item.to, name: item.toString }]) {
@@ -226,7 +226,35 @@ function jiraVersionDateValue(value) {
   return Number.isFinite(date.getTime()) && date.getUTCFullYear() <= 9999 ? date.toISOString() : null;
 }
 
-function jiraSuppliedSprintBoundaries(auditRows, dataLakeRows) {
+// An explicit unset flag can stand in for an omitted date. When Jira supplies
+// both parts, they must agree before the snapshot can change a saved date.
+function jiraVersionDate(version, key) {
+  const value = version?.[key];
+  const dateSet = version?.[key + 'Set'];
+  if ((dateSet === true && value === null) || (dateSet === false && value != null)) return undefined;
+  if (value === null || dateSet === false) return null;
+  return jiraVersionDateValue(value) ?? undefined;
+}
+
+function jiraSprintAuditEvent(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return undefined;
+  if (!Object.hasOwn(row, 'CATEGORY') && !Object.hasOwn(row, 'ENTITY_CLASS')) return row;
+  if (row.CATEGORY !== 'SprintOpenClose' || row.ENTITY_CLASS !== 'SPRINT') return undefined;
+  let data = row.DATA;
+  if (typeof data === 'string') {
+    if (data.length > 4096) return undefined;
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return undefined;
+    }
+  }
+  const time = typeof row.TIME === 'string' && /^\d{1,15}$/.test(row.TIME) ? Number(row.TIME) : row.TIME;
+  return { sprintId: row.ENTITY_ID, operation: data?.operation, time };
+}
+
+function jiraSuppliedSprintBoundaries(auditRows, dataLake) {
+  const { sprints: dataLakeRows, workspaceId } = dataLake || {};
   const events = new Map();
   const add = (id, operation, time) => {
     if (!id || !Number.isFinite(time)) return;
@@ -234,7 +262,8 @@ function jiraSuppliedSprintBoundaries(auditRows, dataLakeRows) {
     events.get(id)[operation].add(time);
   };
   if (Array.isArray(auditRows) && auditRows.length <= 20000) {
-    for (const row of auditRows) {
+    for (const value of auditRows) {
+      const row = jiraSprintAuditEvent(value);
       if (!['OPEN', 'CLOSE'].includes(row?.operation) || !Number.isSafeInteger(row.time) ||
           !jiraVersionDateValue(row.time)) continue;
       add(jiraEvidenceId(row.sprintId), row.operation, row.time);
@@ -242,9 +271,16 @@ function jiraSuppliedSprintBoundaries(auditRows, dataLakeRows) {
   }
   if (Array.isArray(dataLakeRows) && dataLakeRows.length <= 20000) {
     for (const row of dataLakeRows) {
-      const id = jiraEvidenceId(row?.sprintId);
-      add(id, 'OPEN', jiraEvidenceTimestamp(row?.activatedAt));
-      add(id, 'CLOSE', jiraEvidenceTimestamp(row?.completedAt));
+      if (row && Object.hasOwn(row, 'sprint_ref')) {
+        if (typeof workspaceId !== 'string' || !workspaceId.trim() || row.workspace_id !== workspaceId) continue;
+        const id = jiraEvidenceId(row.sprint_ref);
+        add(id, 'OPEN', jiraEvidenceTimestamp(row.activated_at));
+        add(id, 'CLOSE', jiraEvidenceTimestamp(row.completed_at));
+      } else {
+        const id = jiraEvidenceId(row?.sprintId);
+        add(id, 'OPEN', jiraEvidenceTimestamp(row?.activatedAt));
+        add(id, 'CLOSE', jiraEvidenceTimestamp(row?.completedAt));
+      }
     }
   }
   return events;
@@ -264,8 +300,8 @@ function applyJiraSuppliedSprintBoundaries(sprint, events) {
 }
 
 function jiraEvidenceTimestamp(value) {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
-    ? Date.parse(value) : NaN;
+  const normalized = typeof value === 'string' ? value.replace(/t/i, 'T').replace(/z$/i, 'Z') : value;
+  return validJiraResolutionTimestamp(normalized) ? Date.parse(normalized) : NaN;
 }
 
 function jiraEvidenceId(value) {
@@ -282,12 +318,17 @@ function jiraSprintBoardColumns(values) {
     const columns = row?.columns;
     if (!id || !Number.isFinite(at) || !Array.isArray(columns) || columns.length > 100) continue;
     if (!columns.every(column => Array.isArray(column) && column.length <= 1000)) continue;
-    const mapped = columns.map(column => column.map(jiraEvidenceId)).filter(column => column.length);
+    const mapped = columns.map(column => column.map(jiraEvidenceId));
     const ids = mapped.flat();
     if (!ids.length || ids.some(id => !id) || new Set(ids).size !== ids.length) continue;
     const done = new Set(mapped.at(-1));
     const key = id + '/' + at;
-    boundaries.set(key, boundaries.has(key) ? null : new Map(ids.map(id => [id, done.has(id)])));
+    const previous = boundaries.get(key);
+    if (previous === undefined) {
+      boundaries.set(key, new Map(ids.map(id => [id, done.has(id)])));
+    } else if (previous && (previous.size !== ids.length || ids.some(id => previous.get(id) !== done.has(id)))) {
+      boundaries.set(key, null);
+    }
   }
   return boundaries;
 }
@@ -296,11 +337,26 @@ function jiraDataLakeSprintHistory(data, issues, estimateFieldId) {
   const members = new Map();
   const statuses = new Map();
   const byKey = new Map(issues.filter(issue => issue.fields?.security === null).map(issue => [issue.key, issue]));
+  const workspaceId = data?.workspaceId;
+  const byRef = new Map();
+  if (typeof workspaceId === 'string' && workspaceId.trim()) {
+    for (const issue of issues) {
+      const ref = jiraEvidenceId(issue.id);
+      if (ref) byRef.set(ref, byRef.has(ref) ? null : issue);
+    }
+  }
+  const issueForRow = (row, warehouseRow) => {
+    if (!warehouseRow) return byKey.get(row?.issueKey);
+    if (row.workspace_id !== workspaceId) return undefined;
+    const issue = byRef.get(jiraEvidenceId(row.issue_ref));
+    return issue?.fields?.security === null ? issue : undefined;
+  };
   if (Array.isArray(data?.membership) && data.membership.length <= 20000) {
     for (const row of data.membership) {
-      const issue = byKey.get(row?.issueKey);
-      const id = jiraEvidenceId(row?.sprintId);
-      const at = jiraEvidenceTimestamp(row?.at);
+      const warehouseRow = row && Object.hasOwn(row, 'action_at');
+      const issue = issueForRow(row, warehouseRow);
+      const id = jiraEvidenceId(warehouseRow ? row.sprint_ref : row?.sprintId);
+      const at = jiraEvidenceTimestamp(warehouseRow ? row.action_at : row?.at);
       if (!issue || !id || !Number.isFinite(at) ||
           !['added', 'removed'].includes(row.action)) continue;
       if (!members.has(issue)) members.set(issue, new Map());
@@ -316,28 +372,39 @@ function jiraDataLakeSprintHistory(data, issues, estimateFieldId) {
   }
   if (Array.isArray(data?.statuses) && data.statuses.length <= 20000) {
     for (const row of data.statuses) {
-      const issue = byKey.get(row?.issueKey);
-      const start = jiraEvidenceTimestamp(row?.start);
-      const end = row?.end === null ? Infinity : jiraEvidenceTimestamp(row?.end);
-      const category = typeof row?.category === 'string'
-        ? { 'to do': 'new', 'in progress': 'indeterminate', done: 'done' }[row.category.toLowerCase()]
+      const warehouseRow = row && Object.hasOwn(row, 'started_at');
+      const issue = issueForRow(row, warehouseRow);
+      const start = jiraEvidenceTimestamp(warehouseRow ? row.started_at : row?.start);
+      const endValue = warehouseRow ? row.ended_at : row?.end;
+      const end = endValue === null ? Infinity : jiraEvidenceTimestamp(endValue);
+      const categoryName = warehouseRow ? row.status_category : row?.category;
+      const category = typeof categoryName === 'string'
+        ? { 'to do': 'new', 'in progress': 'indeterminate', done: 'done' }[categoryName.toLowerCase()]
         : undefined;
-      const name = typeof row?.name === 'string' ? row.name.trim() : '';
+      const status = warehouseRow ? row.status : row?.name;
+      const name = typeof status === 'string' ? status.trim() : '';
       if (!issue || !Number.isFinite(start) || !(end > start) ||
           !['new', 'indeterminate', 'done'].includes(category) ||
           !name || name.length > 200 || /[\x00-\x1f\x7f]/.test(name)) continue;
       if (!statuses.has(issue)) statuses.set(issue, []);
-      statuses.get(issue).push({ start, end, category, name, id: jiraEvidenceId(row.statusId) });
+      statuses.get(issue).push({ start, end, category, name, id: jiraEvidenceId(warehouseRow ? row.status_ref : row.statusId) });
     }
   }
   const estimates = new Map();
   if (estimateFieldId && Array.isArray(data?.estimates) && data.estimates.length <= 20000) {
     for (const row of data.estimates) {
-      const issue = byKey.get(row?.issueKey);
-      const start = jiraEvidenceTimestamp(row?.start);
-      const end = row?.end === null ? Infinity : jiraEvidenceTimestamp(row?.end);
-      const value = row?.value;
-      if (!issue || row.fieldId !== estimateFieldId || !Number.isFinite(start) || !(end > start) ||
+      const warehouseRow = row && Object.hasOwn(row, 'started_at');
+      const issue = issueForRow(row, warehouseRow);
+      const fieldId = warehouseRow ? row.field_ref : row?.fieldId;
+      if (!issue || fieldId !== estimateFieldId) continue;
+      const start = jiraEvidenceTimestamp(warehouseRow ? row.started_at : row.start);
+      const endValue = warehouseRow ? row.ended_at : row.end;
+      const end = endValue === null ? Infinity : jiraEvidenceTimestamp(endValue);
+      let value = row.value;
+      if (warehouseRow && typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) {
+        value = Number(value);
+      }
+      if (!Number.isFinite(start) || !(end > start) ||
           (value !== null && (!Number.isFinite(value) || value < 0 || value > 1e12))) continue;
       if (!estimates.has(issue)) estimates.set(issue, []);
       estimates.get(issue).push({ start, end, value });
@@ -394,8 +461,8 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
   const addRelease = version => {
     const id = String(version.id);
     if (releases.has(id)) return;
-    const releaseDate = jiraVersionDateValue(version.releaseDate);
-    const startDate = jiraVersionDateValue(version.startDate);
+    const releaseDate = jiraVersionDate(version, 'releaseDate');
+    const startDate = jiraVersionDate(version, 'startDate');
     const date = typeof releaseDate === 'string' && Number.isFinite(new Date(releaseDate).getTime())
       ? new Date(releaseDate) : null;
     const start = typeof startDate === 'string' && Number.isFinite(new Date(startDate).getTime())
@@ -504,7 +571,7 @@ function jiraScrumPlanning(data, { estimate = null, includeProjectPlanning = tru
   }
   const dataLakeInput = includeProjectPlanning ? data?.jiraDataLakeSprintHistory : undefined;
   const supplied = jiraSuppliedSprintBoundaries(
-    includeProjectPlanning ? data?.jiraSprintAuditEvents : undefined, dataLakeInput?.sprints);
+    includeProjectPlanning ? data?.jiraSprintAuditEvents : undefined, dataLakeInput);
   for (const [id, events] of supplied) {
     const sprint = closed.get(id) || sprints.get(id);
     if (sprint) applyJiraSuppliedSprintBoundaries(sprint, events);
@@ -675,8 +742,8 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
     const history = historyUnavailable ? undefined : jiraHistoryNewestFirst(issue);
     if (!history) {
       const { created, updated, security } = issue.fields;
-      const createdAt = typeof created === 'string' ? Date.parse(created) : NaN;
-      const updatedAt = typeof updated === 'string' ? Date.parse(updated) : NaN;
+      const createdAt = jiraEvidenceTimestamp(created);
+      const updatedAt = jiraEvidenceTimestamp(updated);
       if (security === null && Number.isFinite(createdAt) && Number.isFinite(updatedAt) && updatedAt >= createdAt) {
         updatedWithoutHistory.set(issue, updatedAt);
       } else if (historyUnavailable || issue.changelog != null) {
@@ -791,7 +858,7 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
       dataLake.members.get(issue)?.get(sprint.id)?.find(([time]) => time <= at)?.[1];
     const inSprintAt = (issue, at) => {
       const created = issue.fields.created;
-      if (typeof created === 'string' && new Date(created) > at) return false;
+      if (jiraEvidenceTimestamp(created) > at) return false;
       const membership = dataLakeMembershipAt(issue, at);
       if (typeof membership === 'boolean') return membership;
       if (membershipOnly.has(issue) || updatedWithoutHistory.get(issue) > at) return false;
@@ -823,8 +890,10 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
       const boardDone = boardColumns.get(sprint.id + '/' + Number(at));
       const observed = dataLake.statuses.get(issue)?.filter(row => row.start <= at && at < row.end);
       if (observed?.length && observed.every(row => row.name === observed[0].name && row.category === observed[0].category)) {
-        const { id, name, category } = observed[0];
-        const done = observed.every(row => row.id === id) ? boardDone?.get(id) : undefined;
+        const { name, category } = observed[0];
+        const ids = new Set(observed.map(row => row.id).filter(Boolean));
+        const [id] = ids;
+        const done = ids.size === 1 ? boardDone?.get(id) : undefined;
         return { cardId: issue.key, listId: name, estimate: estimateOf(issue, at),
           done: done ?? (category === 'done'), archived: false };
       }
@@ -835,8 +904,8 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
       const historicalId = String(then?.id ?? '');
       let isDone;
       const { statuscategorychangedate: categoryChangedAt, created } = issue.fields;
-      const categoryChanged = typeof categoryChangedAt === 'string' ? Date.parse(categoryChangedAt) : NaN;
-      const createdAt = typeof created === 'string' ? Date.parse(created) : NaN;
+      const categoryChanged = validJiraResolutionTimestamp(categoryChangedAt) ? Date.parse(categoryChangedAt) : NaN;
+      const createdAt = jiraEvidenceTimestamp(created);
       // The category can be known even when there is no evidence for the
       // exact historical status within that category.
       const currentCategory = !issue.fields.security && Number.isFinite(categoryChanged) &&
@@ -869,7 +938,7 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
         else if (typeof resolution?.name === 'string') {
           const name = resolution.name.trim();
           isDone = Boolean(name && name.toLowerCase() !== 'unresolved');
-        } else isDone = Boolean(issue.fields.resolutiondate && new Date(issue.fields.resolutiondate) <= at);
+        } else isDone = jiraEvidenceTimestamp(issue.fields.resolutiondate) <= at;
       }
       return { cardId: issue.key, listId: status, estimate: estimateOf(issue, at), done: isDone, archived: false };
     };
@@ -919,4 +988,4 @@ function closedSprintRecords({ closed, sprints, issues, currentSprintsByIssue, f
   return records;
 }
 
-module.exports = { jiraHistoryFieldMatches, jiraVersionDateValue, jiraPlanningFields, parseJiraSprint, jiraSprintCatalog, jiraIssueSprint, jiraIssueSprintField, jiraIssueClosedSprints, jiraSprintIdsByName, jiraSprintHistoryIds, jiraScrumPlanning, jiraValueAt, closedSprintRecords, JIRA_PLANNING_SCHEMA: SCHEMA };
+module.exports = { jiraHistoryFieldMatches, jiraVersionDate, jiraPlanningFields, parseJiraSprint, jiraSprintCatalog, jiraIssueSprint, jiraIssueSprintField, jiraIssueClosedSprints, jiraSprintIdsByName, jiraSprintHistoryIds, jiraScrumPlanning, jiraValueAt, closedSprintRecords, JIRA_PLANNING_SCHEMA: SCHEMA };

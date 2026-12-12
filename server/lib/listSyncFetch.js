@@ -26,15 +26,17 @@ import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails, readOpenProjectVersionChoices } from '/models/lib/apiImport/openproject';
 import { JIRA_SPRINT_FIELDS, jiraSprintCatalogValues, catalogReleaseNotes, catalogReleaseState, catalogReleaseDates, catalogDateRangeValid, CATALOG_DATE_KEYS, catalogReleaseProviderMetadata } from '/models/lib/listSyncPlanning';
 import { allowedWorkLink, sameScalarWorkValue, sameCustomChoice } from '/models/lib/openProjectApiExport';
-import { openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId, isOpenProjectCategoryCollection, sameOpenProjectLabels, OPENPROJECT_LABEL_PATH, OPENPROJECT_VERSION_PATH, OPENPROJECT_CATEGORY_PATH, validOpenProjectLabelName } from '/models/lib/openProjectVersions';
+import { openProjectSprintAssignment, openProjectVersionReferenceLinks, openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId, isOpenProjectCategoryCollection, sameOpenProjectLabels, OPENPROJECT_LABEL_PATH, OPENPROJECT_VERSION_PATH, OPENPROJECT_CATEGORY_PATH, validOpenProjectLabelName } from '/models/lib/openProjectVersions';
 import { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, isoDurationHours, sameOpenProjectDuration } from '/models/lib/openProjectDurations';
 import { readJiraSyncComments, readJiraSyncWebLinks, readJiraCloudIssueHistories, readJiraDataCenterIssueHistories, readJiraProjectComponents, readJiraProjectSprints, readJiraProjectVersions } from '/models/lib/apiImport/jira';
 import { jiraProjectComponents } from '/models/lib/jiraProjectComponents';
+import { JIRA_COMPUTED_TIME_FIELDS } from '/models/lib/jiraVotes';
 import { jiraPersonUpdate } from '/models/lib/jiraSyncTextFields';
 import { applyJiraStatusTransition } from '/models/lib/jiraStatusTransition';
 import { readJiraSyncVoters } from '/models/lib/jiraIssueVoters';
 import * as mstodoClient from '/models/lib/apiImport/mstodo';
 import * as onenoteClient from '/models/lib/apiImport/onenote';
+import * as ticktickapiClient from '/models/lib/apiImport/ticktickapi';
 import * as googlekeepClient from '/models/lib/apiImport/googlekeep';
 import * as teamsClient from '/models/lib/apiImport/teams';
 import * as googletasksClient from '/models/lib/apiImport/googletasks';
@@ -53,6 +55,7 @@ import * as fizzyapiClient from '/models/lib/apiImport/fizzyapi';
 import * as quireapiClient from '/models/lib/apiImport/quireapi';
 import * as kanbanflowClient from '/models/lib/apiImport/kanbanflow';
 import * as kanboardClient from '/models/lib/apiImport/kanboard';
+import * as azuredevopsapiClient from '/models/lib/apiImport/azuredevopsapi';
 import * as deckClient from '/models/lib/apiImport/deck';
 import * as planeapiClient from '/models/lib/apiImport/planeapi';
 import * as vikunjaapiClient from '/models/lib/apiImport/vikunjaapi';
@@ -282,7 +285,7 @@ async function fetchJiraCloudIssues(base, jql, headers, estimateFieldId, plannin
   if (planning.creator) fields.push('creator');
   if (planning.resolution) fields.push('resolution');
   if (planning.resolutionTimestamp) fields.push('resolutiondate');
-  fields.push(...planning.sourceTimestamps || []);
+  fields.push(...planning.sourceTimestamps || [], ...planning.computedTimeFields || []);
   if (planning.issueType && !fields.includes('issuetype')) fields.push('issuetype');
   url.searchParams.set('fields', fields.join(','));
   for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
@@ -373,14 +376,20 @@ export async function fetchJiraIssues(syncSource, credential) {
     subtasks: fields.includes('subtasks'), environment: fields.includes('jiraEnvironment'), votes: fields.includes('jiraVotes'), watchCount: fields.includes('jiraWatchCount'), issueType: fields.includes('jiraIssueType'),
     people: fields.includes('jiraPeople'), assignee: fields.includes('jiraAssignee'), reporter: fields.includes('jiraReporter'), creator: fields.includes('jiraCreator'), resolution: fields.includes('jiraResolution'),
     resolutionTimestamp: fields.includes('jiraResolutionTimestamp'),
-    sourceTimestamps: [fields.includes('jiraCreatedTimestamp') && 'created', (fields.includes('jiraUpdatedTimestamp') || (!cloud && history)) && 'updated'].filter(Boolean),
+    computedTimeFields: [...new Set(Object.entries(JIRA_COMPUTED_TIME_FIELDS)
+      .filter(([field]) => fields.includes(field)).map(([, { sourceField }]) => sourceField))],
+    sourceTimestamps: [
+      fields.includes('jiraCreatedTimestamp') && 'created',
+      (fields.includes('jiraUpdatedTimestamp') || (!cloud && history)) && 'updated',
+      cloud && fields.includes('jiraStatusCategoryChangedTimestamp') && 'statuscategorychangedate',
+    ].filter(Boolean),
     sprintField: fields.includes('sprint') ? await fetchJiraSprintField(base, headers) : null };
   if (cloud) {
     return complete(await fetchJiraCloudIssues(base, query, headers, syncSource.estimateFieldId, planning));
   }
   const estimateFieldId = syncSource.estimateFieldId;
   if (estimateFieldId !== undefined && !/^customfield_\d{1,20}$/.test(estimateFieldId)) throw new Error('Invalid Jira estimate field');
-  const extraFields = [...(planning.sprintField ? [planning.sprintField] : []), ...(startDateField ? [startDateField] : []), ...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || planning.people || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'versions'] : []), ...(labels || planning.releases ? ['fixVersions'] : []), ...(planning.votes ? ['votes'] : []), ...(planning.watchCount ? ['watches'] : []), ...((fields.includes('jiraStatus') || fields.includes('jiraStatusCategory')) ? ['status'] : []), ...(planning.environment ? ['environment'] : []), ...(planning.resolution ? ['resolution'] : []), ...(planning.resolutionTimestamp ? ['resolutiondate'] : []), ...planning.sourceTimestamps, ...(planning.issueType ? ['issuetype'] : []), ...(planning.assignee || planning.people ? ['assignee'] : []), ...(planning.reporter ? ['reporter'] : []), ...(planning.creator ? ['creator'] : [])];
+  const extraFields = [...(planning.sprintField ? [planning.sprintField] : []), ...(startDateField ? [startDateField] : []), ...(estimateFieldId ? [estimateFieldId] : []), ...(planning.dependencies ? ['issuelinks'] : []), ...(planning.subtasks ? ['parent'] : []), ...(comments || planning.people || voterIdentities || history ? ['security'] : []), ...(labels ? ['labels', 'priority', 'components', 'versions'] : []), ...(labels || planning.releases ? ['fixVersions'] : []), ...(planning.votes ? ['votes'] : []), ...(planning.watchCount ? ['watches'] : []), ...((fields.includes('jiraStatus') || fields.includes('jiraStatusCategory')) ? ['status'] : []), ...(planning.environment ? ['environment'] : []), ...(planning.resolution ? ['resolution'] : []), ...(planning.resolutionTimestamp ? ['resolutiondate'] : []), ...planning.sourceTimestamps, ...planning.computedTimeFields, ...(planning.issueType ? ['issuetype'] : []), ...(planning.assignee || planning.people ? ['assignee'] : []), ...(planning.reporter ? ['reporter'] : []), ...(planning.creator ? ['creator'] : [])];
   const selectedFields = extraFields.length ? `&fields=*navigable,${extraFields.join(',')}` : '';
   const issues = [], keys = new Set(), ids = new Set();
   let total;
@@ -406,7 +415,8 @@ export async function fetchJiraIssues(syncSource, credential) {
 // GET /repos/{owner}/{repo}/issues?state=all
 // A public repository or organization needs no token: none is sent then.
 function githubHeaders(token) {
-  return { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `token ${token}` } : {}) };
+  return { Accept: 'application/vnd.github+json', 'User-Agent': 'WeKan',
+    ...(token ? { Authorization: `token ${token}` } : {}) };
 }
 
 // The GitHub REST API for the GitHub organization import
@@ -419,10 +429,44 @@ export async function fetchGithubApiPages(pathAndQuery, token) {
   return fetchArrayPages(`https://api.github.com${pathAndQuery}`, githubHeaders(token));
 }
 
-// With "Comments, labels, state and files" (syncSource.issueDetails), also
-// GET /repos/{owner}/{repo}/issues/comments - every comment of the repository
-// in one paged list, each naming its issue - rather than one call per issue
-// (models/lib/listSyncIssueDetails.js).
+export async function fetchSyncRepositoryChoices(source, token) {
+  if (inGrain()) throw new Error('Repository lookup is not available in Sandstorm.');
+  if (source.type === 'github') {
+    return (await fetchGithubApiPages('/user/repos?per_page=100', token)).map(row => row?.full_name);
+  }
+  if (source.type === 'gitlab') {
+    return (await fetchArrayPages(source.url + '/api/v4/projects?membership=true&per_page=100',
+      { 'PRIVATE-TOKEN': token })).map(row => row?.path_with_namespace);
+  }
+  if (source.type === 'gitea' || source.type === 'forgejo') {
+    return (await fetchArrayPages(source.url + '/api/v1/user/repos?limit=50',
+      { Authorization: 'token ' + token })).map(row => row?.full_name);
+  }
+  throw new Error('Unsupported repository source.');
+}
+
+export async function fetchSyncMilestoneChoices(source, token) {
+  if (inGrain()) throw new Error('Milestone lookup is not available in Sandstorm.');
+  const github = source.type === 'github';
+  const rows = github
+    ? await fetchGithubApiPages('/repos/' + source.projectKey + '/milestones?state=all&per_page=100', token)
+    : source.type === 'gitlab'
+      ? await fetchArrayPages(source.url + '/api/v4/projects/' + encodeURIComponent(source.projectKey) + '/milestones?per_page=100',
+        { 'PRIVATE-TOKEN': token })
+      : await fetchArrayPages(source.url + '/api/v1/repos/' + source.projectKey + '/milestones?state=all&limit=50',
+        { Authorization: 'token ' + token });
+  const choices = new Map();
+  for (const row of rows) {
+    const number = String((github ? row?.number : row?.id) ?? '');
+    if (!/^[1-9]\d{0,15}$/.test(number) || typeof row.title !== 'string' || !row.title.trim() || choices.has(number)) {
+      throw new Error('Invalid or repeated milestone.');
+    }
+    const id = source.projectKey + (github ? '/' : '@') + number;
+    choices.set(number, { id, name: row.title.slice(0, 300) });
+  }
+  return [...choices.values()].slice(0, 1000);
+}
+
 async function withRepositoryMembers(source, issues, readProfile) {
   if (source.fields?.includes('repositoryPeople')) {
     // Keep the issue array shape the import parsers and write-back paths use.
@@ -431,10 +475,24 @@ async function withRepositoryMembers(source, issues, readProfile) {
   return issues;
 }
 
+// With "Comments, labels, state and files" (syncSource.issueDetails), also
+// GET /repos/{owner}/{repo}/issues/comments - every comment of the repository
+// in one paged list, each naming its issue - rather than one call per issue
+// (models/lib/listSyncIssueDetails.js).
 export async function fetchGithubIssues(syncSource, credential) {
-  const url = `https://api.github.com/repos/${syncSource.projectKey}/issues?state=all&per_page=100`;
+  const milestone = syncSource.filterId;
+  if (milestone && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitHub milestone number.');
+  const url = `https://api.github.com/repos/${syncSource.projectKey}/issues?state=all&per_page=100` +
+    (milestone ? '&milestone=' + milestone : '');
   const headers = githubHeaders(credential.token);
+  if (milestone) {
+    const record = await fetchGithubApi('/repos/' + syncSource.projectKey + '/milestones/' + milestone, credential.token);
+    if (String(record?.number) !== milestone) throw new Error('GitHub did not confirm the configured milestone.');
+  }
   let issues = await fetchArrayPages(url, headers);
+  if (milestone && issues.some(issue => String(issue?.milestone?.number) !== milestone)) {
+    throw new Error('GitHub returned an issue outside the configured milestone.');
+  }
   if (syncSource.issueDetails) {
     const comments = await fetchArrayPages(`https://api.github.com/repos/${syncSource.projectKey}/issues/comments?per_page=100`, headers);
     issues = attachRepositoryComments(issues, comments);
@@ -450,7 +508,16 @@ export async function fetchGiteaIssues(syncSource, credential) {
   const base = String(syncSource.url || '').replace(/\/+$/, '');
   const url = `${base}/api/v1/repos/${syncSource.projectKey}/issues?state=all&type=issues&limit=100`;
   const headers = { Authorization: `token ${credential.token}` };
+  const milestone = syncSource.filterId;
+  if (milestone) {
+    if (!/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid milestone ID.');
+    const { body: record } = await fetchJson(base + '/api/v1/repos/' + syncSource.projectKey + '/milestones/' + milestone, headers);
+    if (String(record?.id) !== milestone) throw new Error('The repository did not confirm the configured milestone.');
+  }
   let issues = await fetchArrayPages(url, headers);
+  // The remote issue filter takes names and splits on commas. Match the
+  // stable milestone ID so renames and punctuation cannot change the scope.
+  if (milestone) issues = issues.filter(issue => String(issue?.milestone?.id) === milestone);
   if (syncSource.issueDetails) {
     const comments = await fetchArrayPages(`${base}/api/v1/repos/${syncSource.projectKey}/issues/comments?limit=100`, headers);
     issues = attachRepositoryComments(issues, comments);
@@ -468,7 +535,13 @@ export async function fetchGitlabIssues(syncSource, credential) {
   const grain = inGrain();
   const query = grain && credential.token ? `&private_token=${encodeURIComponent(credential.token)}` : '';
   const headers = grain ? {} : { 'PRIVATE-TOKEN': credential.token };
-  const issues = await fetchArrayPages(`${base}/api/v4/projects/${project}/issues?per_page=100${query}`, headers);
+  const milestone = syncSource.filterId;
+  if (milestone && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitLab milestone ID.');
+  const scope = milestone ? '/milestones/' + milestone : '';
+  const issues = await fetchArrayPages(`${base}/api/v4/projects/${project}${scope}/issues?per_page=100${query}`, headers);
+  if (milestone && issues.some(issue => String(issue?.milestone?.id) !== milestone)) {
+    throw new Error('GitLab returned an issue outside the configured milestone.');
+  }
   const readProfile = async id => (await fetchJson(`${base}/api/v4/users/${id}${query ? '?' + query.slice(1) : ''}`, headers)).body;
   if (!syncSource.issueDetails) return withRepositoryMembers(syncSource, issues, readProfile);
   // GitLab has no project-wide notes list: GET .../issues/{iid}/notes, only
@@ -1509,9 +1582,14 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const observed = field === 'observedInVersions';
     const single = field === 'category';
     const nickname = observed ? 'observed versions' : 'categories';
+    const currentIds = new Set(!observed && Array.isArray(current) ? current.map(link => link?.href) : []);
+    const validSelection = value => validOpenProjectLabelName(value) || (
+      typeof value?.href === 'string' && pathPattern.test(value.href) && currentIds.has(value.href)
+    );
     if (source.statusId || source.filterId || !(single ? current !== undefined : Array.isArray(current)) ||
         !Array.isArray(names) || (single && names.length > 1) ||
-        new Set(names).size !== names.length || names.some(name => !validOpenProjectLabelName(name))) {
+        names.some(name => !validSelection(name)) ||
+        new Set(names.map(name => typeof name === 'string' ? name : name.href)).size !== names.length) {
       warnings.push(`OpenProject could not represent the requested ${nickname}.`);
       continue;
     }
@@ -1519,6 +1597,9 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     try {
       form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, { lockVersion });
     } catch (error) {
+      if (error.status === 409) {
+        return [...warnings, `OpenProject refused the update for work package ${id} with HTTP 409.`].join(' ');
+      }
       if (![403, 404, 405, 422].includes(error.status)) throw error;
     }
     if (stillCurrent && !await stillCurrent()) return;
@@ -1549,15 +1630,17 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       continue;
     }
     const desired = single ? links[0] ?? { href: null } : links;
-    const confirmed = await confirmPlanningLink(field, desired,
-      preview => sameCustomChoice(preview?._links?.[field], desired));
+    let confirmed;
+    try {
+      confirmed = await confirmPlanningLink(field, desired, preview => sameCustomChoice(preview?._links?.[field], desired));
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      return [...warnings, `OpenProject refused the update for work package ${id} with HTTP 409.`].join(' ');
+    }
     if (confirmed === undefined) return;
     if (!confirmed) warnings.push(`OpenProject did not confirm the requested ${nickname}.`);
   }
-  const sameSprint = item => {
-    const link = item?._links?.sprint;
-    return (link === null ? null : link?.href) === fields.sprint;
-  };
+  const sameSprint = item => openProjectSprintAssignment(item) === fields.sprint;
   if (Object.hasOwn(fields, 'sprint')) {
     if (!Object.hasOwn(workPackage._links || {}, 'sprint') ||
         (fields.sprint !== null && !/^\/api\/v3\/sprints\/[1-9]\d{0,15}$/.test(fields.sprint))) {
@@ -1569,7 +1652,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
   }
   const sameVersions = item => {
-    const links = openProjectVersionLinks(item);
+    const links = openProjectVersionReferenceLinks(item);
     const expected = fields.targetVersions;
     return Array.isArray(links) && links.length === expected.length &&
       expected.every(href => links.some(link => link?.href === href));
@@ -1598,23 +1681,61 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const proposed = linked ? { ...payload, _links: { ...payload._links, [key]: value } } : { ...payload, [key]: value };
     const clears = linked ? (Array.isArray(value) ? !value.length : value.href === null) : value === null;
     const matches = item => linked ? sameCustomChoice(item?._links?.[key], value) : sameScalarWorkValue(item?.[key], value, type);
-    const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, proposed)
-      .catch(error => {
-        if (![400, 403, 404, 405, 422].includes(error.status)) throw error;
-        return undefined;
-      });
+    let form;
+    try {
+      form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, proposed);
+    } catch (error) {
+      if (error.status === 409) {
+        warnings.push(`OpenProject refused the update for work package ${id} with HTTP 409.`);
+        return warnings.join(' ');
+      }
+      if (![400, 403, 404, 405, 422].includes(error.status)) throw error;
+    }
     if (stillCurrent && !await stillCurrent()) return;
     const { schema, payload: preview, validationErrors } = form?._embedded || {};
     const property = schema?.[key];
     if (form?._type === 'Form' && property?.type === type && (property.location == null || (linked && property.location === '_links')) &&
         property.writable === true && (!clears || property.required === false) &&
-        !Object.keys(validationErrors || {}).length && matches(preview)) {
+        !Object.keys(validationErrors || {}).length && matches(preview) &&
+        customUpdates.every(confirm => confirm(preview))) {
       if (linked) payload._links = proposed._links;
       else payload[key] = value;
       customUpdates.push(matches);
     } else {
       warnings.push(`OpenProject did not confirm the requested custom field ${key}.`);
     }
+  }
+  const assignmentNames = { labels: 'labels', observedInVersions: 'observed versions',
+    version: 'target versions', targetVersions: 'target versions', sprint: 'sprint',
+    budget: 'budget', projectPhase: 'project phase' };
+  if (Object.hasOwn(fields, 'categoryLabels') || Object.hasOwn(fields, 'category')) {
+    assignmentNames.category = 'categories';
+    assignmentNames.categories = 'categories';
+  }
+  const assignmentFields = Object.keys(assignmentNames).filter(field => Object.hasOwn(payload._links || {}, field));
+  if (assignmentFields.length) {
+    // OpenProject may change assignments without incrementing the work
+    // package's lock version. Recheck them just before sending the update.
+    const { body: current } = await fetchJson(`${base}/api/v3/work_packages/${id}`, { ...auth, Accept: 'application/hal+json' });
+    if (stillCurrent && !await stillCurrent()) return;
+    for (const field of assignmentFields) {
+      const expected = workPackage._links?.[field];
+      const actual = current?._links?.[field];
+      const beforeSprint = field === 'sprint' ? openProjectSprintAssignment(workPackage) : undefined;
+      const beforeVersions = field === 'version' || field === 'targetVersions'
+        ? openProjectVersionReferenceLinks(workPackage) : undefined;
+      const matches = field === 'sprint' ? beforeSprint !== undefined && openProjectSprintAssignment(current) === beforeSprint
+        : field === 'version' || field === 'targetVersions'
+          ? beforeVersions !== undefined && sameCustomChoice(openProjectVersionReferenceLinks(current), beforeVersions)
+        : field === 'labels' ? sameOpenProjectLabels(actual, expected, true)
+        : field === 'budget' || field === 'projectPhase'
+          ? (actual === null ? null : actual?.href) === (expected === null ? null : expected?.href)
+        : sameCustomChoice(actual, expected ?? { href: null });
+      if (current?.id === id && matches) continue;
+      delete payload._links[field];
+      warnings.push(`OpenProject ${assignmentNames[field]} changed before write-back; the remote assignments were preserved.`);
+    }
+    if (!Object.keys(payload._links).length) delete payload._links;
   }
   if (Object.keys(payload).length === 1) return warnings.join(' ') || undefined;
   let updated;
@@ -1634,13 +1755,11 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         if (field === 'targetVersions' || field === 'version') return !sameVersions(updated);
         if (field === 'sprint') return !sameSprint(updated);
         if (field === 'labels') return !sameOpenProjectLabels(updated._links?.labels, link, true);
-        if (field === 'observedInVersions' || (Object.hasOwn(fields, 'categoryLabels') && ['category', 'categories'].includes(field))) {
+        if (field === 'observedInVersions' || Object.hasOwn(assignmentNames, field)) {
           return !sameCustomChoice(updated._links?.[field], link);
         }
         if (/^customField[1-9]\d{0,15}$/.test(field)) return false; // Confirmed by the custom field matcher above.
         const confirmed = updated._links?.[field];
-        if (field === 'categories') return !Array.isArray(confirmed) || confirmed.length !== link.length ||
-          link.some((category, index) => confirmed[index]?.href !== category.href);
         return !((['budget', 'category', 'projectPhase'].includes(field) || Object.hasOwn(OPENPROJECT_PEOPLE_FIELDS, field)) && link.href === null && confirmed === null) && confirmed?.href !== link.href;
       }) ||
       estimates.some(([remote, expected]) => {
@@ -1775,12 +1894,14 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
         fields.includes('releases') || fields.includes('labels')
           ? readOpenProjectPlanning(get, elements, 'version', { onlyUntitled: !fields.includes('releases') }) : [],
         (fields.includes('dependencies') || fields.includes('relationRecords'))
-          ? readOpenProjectRelations(get, elements, { optional: !fields.includes('dependencies') }) : elements,
+          ? readOpenProjectRelations(get, elements, {
+            optional: !fields.includes('dependencies'), servicePath: new URL(base).pathname.replace(/\/+$/, ''),
+          }) : elements,
         readTimeEntries(),
         catalogEligible ? readOpenProjectPlanningCatalog(get, projectId, fields) : undefined,
         readLookup(),
       ]);
-      const detailFields = fields.filter(field => ['comments', 'attachments', 'revisionRecords', 'fileLinkRecords'].includes(field) ||
+      const detailFields = fields.filter(field => ['comments', 'attachments', 'revisionRecords', 'fileLinkRecords', 'activityReactionRecords', 'customActionRecords'].includes(field) ||
         Object.hasOwn(OPENPROJECT_REPOSITORY_FIELDS, field));
       const withDetails = detailFields.length
         ? await readOpenProjectWorkPackageDetails(get, workPackages, detailFields, {
@@ -1793,6 +1914,10 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
         if (fields.includes(field) && !linkFields.includes(field)) linkFields.push(field);
       }
       if (fields.includes('category') && !linkFields.includes('categories')) linkFields.push('categories');
+      if (fields.includes('targetVersionReferences')) linkFields.push('targetVersions', 'version');
+      if (fields.includes('observedVersionReferences') && !linkFields.includes('observedInVersions')) {
+        linkFields.push('observedInVersions');
+      }
       const withLinkTitles = linkFields.length
         ? await readOpenProjectLinkTitles(get, withDetails, linkFields, { singleCategoryOnly: !fields.includes('labels') })
         : withDetails;
@@ -1849,6 +1974,7 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
 export const LIST_SYNC_FETCHERS = {
   mstodo: apiSyncFetcher('mstodo', () => mstodoClient),
   onenote: apiSyncFetcher('onenote', () => onenoteClient),
+  ticktickapi: apiSyncFetcher('ticktickapi', () => ticktickapiClient),
   googlekeep: apiSyncFetcher('googlekeep', () => googlekeepClient),
   teams: apiSyncFetcher('teams', () => teamsClient),
   googletasks: apiSyncFetcher('googletasks', () => googletasksClient),
@@ -1868,6 +1994,7 @@ export const LIST_SYNC_FETCHERS = {
   quireapi: apiSyncFetcher('quireapi', () => quireapiClient),
   kanbanflow: apiSyncFetcher('kanbanflow', () => kanbanflowClient),
   kanboard: apiSyncFetcher('kanboard', () => kanboardClient),
+  azuredevopsapi: apiSyncFetcher('azuredevopsapi', () => azuredevopsapiClient),
   deck: apiSyncFetcher('deck', () => deckClient),
   planeapi: apiSyncFetcher('planeapi', () => planeapiClient),
   vikunjaapi: apiSyncFetcher('vikunjaapi', () => vikunjaapiClient),

@@ -178,6 +178,9 @@ test('Fizzy exposes assignee names to import and keeps matching addresses on the
   card.has_more_assignees = false;
   card.assignees = [{ ...person, email_address: null }];
   assert.deepEqual(await read(), { emails: [], complete: false });
+  card.assignees = [person, { ...person, email_address: 'conflicting@example.test' },
+    { ...person, id: 'person2', email_address: 'confirmed@example.test' }];
+  assert.deepEqual(await read(), { emails: ['confirmed@example.test'], complete: false });
   card.assignees = [];
   assert.deepEqual(await read(), { emails: [], complete: true });
   delete card.assignees;
@@ -258,19 +261,25 @@ test('Fizzy recovers capped assignees through individual board-scoped card filte
   const card = { id: 'cardA', title: 'Review', board, assignees: [first], has_more_assignees: true };
   const path = '/42/boards/board1/accesses';
   let wrongBoard = false;
+  let duplicateAccess = false;
+  let addressChanged = false;
+  let directoryHidesAddress = false;
+  let lookups = 0;
   const get = async (target, options) => {
     const url = new URL(target);
     if (url.pathname === path) {
       return url.searchParams.has('page')
-        ? { data: { board_id: board.id, users: [hidden, unrelated] } }
-        : { data: { board_id: board.id, users: [first] }, link: `<${path}?page=2>; rel="next"` };
+        ? { data: { board_id: board.id, users: [directoryHidesAddress ? { ...hidden, email_address: null } : hidden, unrelated] } }
+        : { data: { board_id: board.id, users: duplicateAccess ? [first, { ...hidden, has_access: false }] : [first] }, link: `<${path}?page=2>; rel="next"` };
     }
     if (url.pathname === '/42/cards') {
       if (!url.searchParams.has('assignee_ids[]')) return { data: url.searchParams.get('indexed_by') === 'all' ? [card] : [] };
+      lookups++;
       assert.deepEqual(url.searchParams.getAll('assignee_ids[]'), [hidden.id]);
       assert.deepEqual(url.searchParams.getAll('card_ids[]'), [card.id]);
       assert.deepEqual(url.searchParams.getAll('board_ids[]'), [board.id]);
-      return { data: [{ ...card, ...(wrongBoard ? { board: { id: 'wrong' } } : {}) }] };
+      return { data: [{ ...card, ...(wrongBoard ? { board: { id: 'wrong' } } : {}),
+        ...(addressChanged ? { assignees: [{ ...hidden, email_address: 'changed@example.test' }] } : {}) }] };
     }
     return request(target, options);
   };
@@ -281,6 +290,145 @@ test('Fizzy recovers capped assignees through individual board-scoped card filte
   assert.doesNotMatch(JSON.stringify(imported), /hidden@example/);
   const synced = await fetchForSync(credentials, board.id, get, ['fizzyPeople']);
   assert.deepEqual(synced.memberSnapshots.get(card.id), { emails: [hidden.email_address], complete: false });
+  addressChanged = true;
+  const changedAddress = await fetchForSync(credentials, board.id, get, ['fizzyPeople']);
+  assert.deepEqual(changedAddress.memberSnapshots.get(card.id), { emails: [], complete: false });
+  directoryHidesAddress = true;
+  const visibleAddress = await fetchForSync(credentials, board.id, get, ['fizzyPeople']);
+  assert.deepEqual(visibleAddress.memberSnapshots.get(card.id), { emails: ['changed@example.test'], complete: false });
+  directoryHidesAddress = false;
+  addressChanged = false;
   wrongBoard = true;
   await assert.rejects(() => fetchForSync(credentials, board.id, get, ['fizzyPeople']), /filtered assignee response/);
+  duplicateAccess = true;
+  const before = lookups;
+  const ambiguous = await fetchForSync(credentials, board.id, get, ['fizzyPeople']);
+  assert.deepEqual(ambiguous.memberSnapshots.get(card.id), { emails: [], complete: false });
+  assert.equal(lookups, before);
+});
+
+test('Fizzy live check verifies capped assignees without treating them as a complete snapshot', async () => {
+  const { default: run } = await import('../releases/live-tests/fizzyapi-import.mjs');
+  const { request } = requestFixture();
+  const people = Array.from({ length: 6 }, (_, index) => ({
+    id: 'user' + index, name: 'User ' + index, active: true, email_address: 'user' + index + '@example.test',
+  }));
+  const card = { id: 'cardA', title: 'Review', board, column: columns[0], closed: false,
+    number: 1, assignees: people.slice(0, 5), has_more_assignees: true };
+  const env = {
+    WEKAN_LIVE_FIZZY_URL: credentials.url, WEKAN_LIVE_FIZZY_TOKEN: credentials.token,
+    WEKAN_LIVE_FIZZY_BOARD: board.id, WEKAN_LIVE_FIZZY_VERIFY_CAPPED_ASSIGNEES: '1',
+  };
+  let canReadSixth = true;
+  const readRequest = async (target, options) => {
+    const url = new URL(target);
+    if (url.pathname === '/42/boards/board1/accesses') {
+      return { data: { board_id: board.id, all_access: true, users: canReadSixth ? people : people.slice(0, 5) } };
+    }
+    if (url.pathname === '/42/cards/1') return { ...card, steps: [{ id: 'step1', content: 'Review', completed: false }] };
+    if (url.pathname === '/42/cards/1/comments') {
+      return { data: [{ id: 'comment1', card: { id: card.id }, body: { plain_text: 'Checked' } }] };
+    }
+    if (url.pathname === '/42/cards' && url.searchParams.has('assignee_ids[]')) return { data: [card] };
+    const result = await request(target, options);
+    if (url.pathname === '/42/cards') return { ...result, data: result.data.map(item => item.id === card.id ? card : item) };
+    return result;
+  };
+  assert.equal(await run({ env, readRequest, log() {} }), 'passed');
+  canReadSixth = false;
+  await assert.rejects(() => run({ env, readRequest, log() {} }), /more than five visible assignees/);
+});
+
+test('Fizzy board Sync looks up named columns and scopes cards by stable column ID', async () => {
+  const { fetchForSync, listSyncFizzyColumns } = await import('../models/lib/apiImport/fizzyapi.js');
+  const { request, calls } = requestFixture();
+  assert.deepEqual(await listSyncFizzyColumns(credentials, board.id, request),
+    columns.map(({ id, name }) => ({ id: board.id + '/' + id, name })));
+  assert.equal(calls.length, 2);
+  assert.deepEqual((await fetchForSync(credentials, 'board1/qa', request)).tasks.map(card => card.id), ['cardA', 'cardC']);
+  assert.deepEqual((await fetchForSync(credentials, 'board1/shipped', request)).tasks, []);
+  assert.equal((await fetchForSync(credentials, 'board1', request)).tasks.length, 4);
+  await assert.rejects(() => fetchForSync(credentials, 'board1/missing', request), /did not confirm the column/);
+  await assert.rejects(() => fetchForSync(credentials, 'board1/qa/extra', request), /Choose a Fizzy board/);
+});
+
+test('Fizzy uses the board column name when cards omit it or report an old name', async () => {
+  const { fetch, fetchForSync } = await import('../models/lib/apiImport/fizzyapi.js');
+  const { parseFizzyApi } = await import('../models/lib/fizzyApiFormat.js');
+  const original = { id: 'qa', name: 'Ready for review' };
+  const destination = { id: 'shipped', name: 'Shipped' };
+  let assignment = { id: original.id };
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname === '/42/boards/board1') return board;
+    if (url.pathname === '/42/boards/board1/columns') return { data: [original, destination] };
+    assert.equal(url.pathname, '/42/cards');
+    return { data: url.searchParams.get('indexed_by') === 'all'
+      ? [{ id: 'cardA', title: 'Review', board, column: assignment, closed: false }] : [] };
+  };
+  const snapshot = await fetch(credentials, board.id, request, ['title']);
+  assert.deepEqual(snapshot.tasks[0].column, original);
+  assert.equal(parseFizzyApi(snapshot).tasks[0].column_name, original.name);
+  assignment = { id: original.id, name: 'Old name' };
+  assert.deepEqual((await fetchForSync(credentials, 'board1/qa', request)).tasks[0].column, original);
+  assignment = { id: destination.id };
+  assert.deepEqual((await fetchForSync(credentials, 'board1/qa', request)).tasks, []);
+  const moved = (await fetchForSync(credentials, 'board1/shipped', request)).tasks[0];
+  assert.equal(moved.id, 'cardA');
+  assert.deepEqual(moved.column, destination);
+});
+
+test('Fizzy keeps card-reported columns separate from same-name board columns', async () => {
+  const { parseFizzyApi } = await import('../models/lib/fizzyApiFormat.js');
+  const current = { id: 'listed', name: 'Review' };
+  const unlisted = { id: 'unlisted', name: 'Review' };
+  const snapshot = { board, columns: [current], tasks: [
+    { id: 'first', title: 'Listed', column: current },
+    { id: 'second', title: 'Unlisted', column: unlisted },
+    { id: 'closed', title: 'Closed', column: { id: 'old', name: 'Old' }, closed: true },
+  ] };
+  const imported = parseFizzyApi(snapshot);
+  assert.deepEqual(imported.tasks.map(card => card.column_name), ['Review', 'Review (2)', 'Done']);
+  assert.deepEqual(imported.columns.map(column => column.title), ['Review', 'Review (2)', 'Done']);
+  snapshot.tasks.push({ id: 'third', title: 'Conflicting', column: { ...unlisted, name: 'Different' } });
+  assert.deepEqual(parseFizzyApi(snapshot).tasks.map(card => card.column_name), ['Review', 'Maybe?', 'Done', 'Maybe?']);
+});
+
+test('Fizzy API import keeps same-name columns and workflow lists distinct', async () => {
+  const { parseFizzyApi } = await import('../models/lib/fizzyApiFormat.js');
+  const columns = [
+    { id: 'a', name: 'Review' }, { id: 'b', name: 'Review' }, { id: 'c', name: 'Review (2)' },
+    { id: 'd', name: 'Done' }, { id: 'e', name: 'Maybe?' }, { id: 'f', name: 'Not now' },
+  ];
+  const tasks = columns.map(column => ({ id: column.id, title: column.id, column }));
+  tasks.push({ id: 'closed', title: 'Closed card', column: columns[3], closed: true },
+    { id: 'postponed', title: 'Postponed card', column: columns[5], postponed: true },
+    { id: 'triage', title: 'Unassigned card' });
+  const result = parseFizzyApi({ board, columns, tasks });
+  assert.deepEqual(result.tasks.map(card => card.column_name), [
+    'Review', 'Review (3)', 'Review (2)', 'Done (2)', 'Maybe? (2)', 'Not now (2)', 'Done', 'Not now', 'Maybe?',
+  ]);
+  assert.deepEqual(result.columns.map(column => column.title), [
+    'Maybe?', 'Review', 'Review (3)', 'Review (2)', 'Done (2)', 'Maybe? (2)', 'Not now (2)', 'Not now', 'Done',
+  ]);
+});
+
+test('Fizzy Board Sync identifies duplicate column names with their stable IDs', async () => {
+  const { listSyncFizzyColumns } = await import('../models/lib/apiImport/fizzyapi.js');
+  const sameName = 'Review '.repeat(50).trim();
+  const request = async address => {
+    const { pathname } = new URL(address);
+    if (pathname === '/42/boards/board1') return board;
+    assert.equal(pathname, '/42/boards/board1/columns');
+    return { data: [
+      { id: 'qa', name: sameName }, { id: 'review', name: sameName }, { id: 'done', name: 'Done' },
+    ] };
+  };
+  const choices = await listSyncFizzyColumns(credentials, board.id, request);
+  assert.deepEqual(choices.map(choice => choice.id), ['board1/qa', 'board1/review', 'board1/done']);
+  assert.ok(choices[0].name.endsWith(' (qa)'));
+  assert.ok(choices[1].name.endsWith(' (review)'));
+  assert.equal(choices[0].name.length, 300);
+  assert.equal(choices[1].name.length, 300);
+  assert.equal(choices[2].name, 'Done');
 });

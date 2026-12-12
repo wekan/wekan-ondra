@@ -172,7 +172,10 @@ test('the newest store revision of every architecture is released; a held one is
     return { ...result, calls };
   };
   const store = ['4793  2026-11-20T10:00:00Z  amd64    13.21    -', '4790  2026-11-19T10:00:00Z  amd64    13.20    -',
-    '4794  2026-11-20T10:00:00Z  arm64    13.21    -', '4765  2026-10-01T10:00:00Z  s390x    13.16    latest/stable*', ''].join('\n');
+    '4794  2026-11-20T10:00:00Z  arm64    13.21    -', '4765  2026-10-01T10:00:00Z  s390x    13.16    latest/stable*',
+    '4795  2026-11-21T10:00:00Z  amd64,arm64  13.9  -',
+    '4796  2026-11-21T10:00:00Z  amd64  13.20  -',
+    '4792  2026-11-19T10:00:00Z  amd64  13.21  -', ''].join('\n');
   const ok = go(store);
   assert.strictEqual(ok.status, 0, ok.stderr);
   for (const rev of [4765, 4793, 4794]) assert.ok(releasedAll(ok.calls, rev), `${rev} to every channel`);
@@ -252,7 +255,7 @@ test('a complete release lists every snap, and Release All Missing makes the mis
   // Negative: no wekan-gantt-gpl snap is expected any more, so none is made.
   assert.doesNotMatch(expected, /wekan-gantt-gpl/);
   const missing = read('.github/workflows/release-all-missing.yml');
-  assert.match(missing, /for kind in extra appimage mac flatpak windows bun variant snap; do/);
+  assert.match(missing, /for kind in [^\n;]*\bvariant snap; do/);
   assert.match(missing, /bash releases\/snap-rename\.sh "source\/wekan_\$\{VERSION\}_\$\{arch\}\.snap" "\$name" "\$title" out/);
   assert.match(missing, /needs: \[plan, variants\]\n\s+if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' \}\}\n[\s\S]*?uses: \.\/\.github\/workflows\/snap-store\.yml/);
   // With no version: only the newest release can start a recovery run.
@@ -315,6 +318,11 @@ test('the scan lists the releases missing something, with a fake gh; negative: a
   fs.mkdirSync(bin);
   const complete = spawnSync('bash', [path.join(ROOT, 'releases/expected-assets.sh'), '13.21'], { encoding: 'utf8' }).stdout
     .trim().split('\n').flatMap(line => { const [, , asset, sums] = line.split(' '); return sums === 'sums' ? [asset, `${asset}.sha256sum`] : [asset]; });
+  const bunTargets = JSON.parse(read('releases/bun/targets.json'));
+  for (const target of bunTargets.filter(item => ['native', 'musl'].includes(item.kind))) {
+    const exe = `wekan-13.21-bun-${target.target}-single-file${target.platform === 'win32' ? '.exe' : ''}`;
+    complete.push(exe, exe + '.sha256sum');
+  }
   fs.writeFileSync(path.join(dir, 'v13.21'), complete.join('\n'));
   fs.writeFileSync(path.join(dir, 'v13.20'), complete.map(name => name.replace(/13\.21/g, '13.20')).filter(name => !/wekan-ondra/.test(name)).join('\n'));
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/bash
@@ -336,6 +344,12 @@ fi
     { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.strictEqual(newest.status, 0, newest.stderr);
   assert.strictEqual(newest.stdout, '', 'the complete newest release does not fall back to incomplete v13.20');
+  fs.writeFileSync(path.join(dir, 'v13.21'),
+    complete.filter(name => name !== 'wekan-13.21-bun-windows-arm64-single-file.exe.sha256sum').join('\n'));
+  const missingBunChecksum = spawnSync('bash', [path.join(ROOT, 'releases/release-missing-scan.sh'), 'wekan/wekan'],
+    { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.strictEqual(missingBunChecksum.status, 0, missingBunChecksum.stderr);
+  assert.strictEqual(missingBunChecksum.stdout, '13.21 1\n');
   fs.writeFileSync(path.join(dir, 'v13.21'), complete.filter(name => !/wekan-ondra/.test(name)).join('\n'));
   const incompleteNewest = spawnSync('bash', [path.join(ROOT, 'releases/release-missing-scan.sh'), 'wekan/wekan', '1'],
     { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });

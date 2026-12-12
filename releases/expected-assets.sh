@@ -16,6 +16,8 @@
 #   extra      the six architectures nobody else builds for, repacked under
 #              QEMU by releases/repack-bundle-for-arch.sh.
 #   appimage   AppImage.yml
+#   android    android.yml
+#   musl       musl.yml
 #   mac        mac.yml
 #   windows    windows.yml
 #   flatpak    Flatpak.yml
@@ -41,7 +43,11 @@
 
 set -euo pipefail
 
-v="${1:?usage: expected-assets.sh <version>   e.g. 10.58}"
+v="${1:?usage: expected-assets.sh <version> [--published-assets]   e.g. 10.58}"
+
+version_at_least() {
+    [ "$(printf '%s\n%s\n' "$1" "$v" | sort -V | head -n1)" = "$1" ]
+}
 
 echo "meteor amd64 wekan-${v}-amd64.zip sums"
 
@@ -63,7 +69,14 @@ done
 
 # AppImage.yml / Flatpak.yml. WeKan-, not wekan-: those two name their assets
 # with the display capitalisation.
-for arch in x86_64 aarch64; do
+appimage_arches="x86_64 aarch64"
+if version_at_least 10.78; then
+    appimage_arches="$appimage_arches i686 armhf"
+fi
+if version_at_least 12.41; then
+    appimage_arches="$appimage_arches x86_64-musl aarch64-musl"
+fi
+for arch in $appimage_arches; do
     echo "appimage ${arch} WeKan-${v}-${arch}.AppImage sums"
 done
 for arch in arm64 amd64; do
@@ -99,7 +112,7 @@ echo "sandstorm sandstorm wekan-${v}-sandstorm.spk nosums"
 #            would go back to 13.20 there.
 snap_arches="amd64 arm64 armhf ppc64el s390x riscv64"
 variant_arches="amd64 arm64"
-if [ "$(printf '%s\n%s\n' 13.30 "$v" | sort -V | head -n1)" = 13.30 ]; then
+if version_at_least 13.30; then
     variant_arches=$snap_arches
 fi
 for arch in $snap_arches; do
@@ -118,3 +131,39 @@ for item in json.load(open(sys.argv[2])):
     target = item['target']
     print(f'bun {target} wekan-{sys.argv[1]}-bun-{target}.zip sums')
 PYBUN
+# When the caller supplies the published inventory on stdin, include the
+# single-file outputs whose checksummed Bun ZIP is available.
+if [ "${2:-}" = --published-assets ]; then
+    published=$(cat)
+    python3 "$(dirname "$0")/bun/assets.py" single-file-expected "v$v" <<< "$published"
+    # Node SEA builds may be skipped for an unsupported binary. Count a
+    # published single file or checksum as a commitment to publish its pair.
+    printf '%s\n' "$published" | python3 -c '
+import json
+import sys
+
+version, catalog = sys.argv[1:]
+published = set(sys.stdin.read().splitlines())
+with open(catalog, encoding="utf-8") as source:
+    for row in json.load(source):
+        target = row["target"]
+        extension = ".exe" if target.startswith("win") else ""
+        name = f"wekan-{version}-{target}-single-file{extension}"
+        if name in published or name + ".sha256sum" in published:
+            print(f"single-file {target} {name} sums")
+' "$v" "$(dirname "$0")/single-file/targets.json"
+fi
+
+# Termux and musl bundles use the same target catalogs as their workflows.
+if version_at_least 12.41; then
+    for kind in android musl; do
+        python3 - "$v" "$kind" "$(dirname "$0")/$kind/targets.json" <<'PYTARGETS'
+import json, sys
+version, kind, path = sys.argv[1:]
+with open(path) as catalog:
+    for item in json.load(catalog):
+        target = item['target']
+        print(f'{kind} {target} wekan-{version}-{target}.zip sums')
+PYTARGETS
+    done
+fi

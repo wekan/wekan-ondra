@@ -17,7 +17,7 @@ export const OPENPROJECT_AUTHOR_FIELD = openProjectDurations.OPENPROJECT_TEXT_FI
 
 const { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_CLEARABLE_METADATA_LINKS, openProjectHasClearedLink } = openProjectDurations;
 const { openProjectChoicePath, openProjectHierarchyTrail, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, sameOpenProjectLabels } = openProjectVersions;
-const { hasOpenProjectScalarType, openProjectHasClearedMappedValue } = openProjectDurations;
+const { hasOpenProjectScalarType, openProjectHasClearedMappedValue, validOpenProjectTimestamp } = openProjectDurations;
 const principalPath = /^\/api\/v3\/(users|groups|placeholder_users)\/[1-9]\d{0,15}$/;
 
 function matchesCustomFieldName(key, property, name, aliases) {
@@ -31,6 +31,7 @@ const linkedFields = {
   status: /^\/api\/v3\/statuses\/[1-9]\d*$/,
   priority: /^\/api\/v3\/priorities\/[1-9]\d*$/,
 };
+const linkedFieldReferences = new Map([...Object.keys(linkedFields), 'projectPhase'].map(field => [field + 'Reference', field]));
 const sourceTimestamps = ['createdAt', 'updatedAt'];
 const nullableEffortFields = new Set([...Object.values(OPENPROJECT_TIME_FIELDS).map(({ remote }) => remote), 'percentageDone', 'storyPoints']);
 const clearableWorkBaselines = new Map([
@@ -51,7 +52,12 @@ const workFields = [
   { remote: 'scheduleManually', name: OPENPROJECT_BOOLEAN_FIELDS.scheduleManually, type: 'checkbox' },
   ...Object.keys(linkedFields).map(remote => ({ remote, name: OPENPROJECT_TEXT_FIELDS[remote].name, type: 'text' })),
   { remote: 'category', name: OPENPROJECT_TEXT_FIELDS.category.name, type: 'text' },
+  ...[...linkedFieldReferences.keys()].map(remote => ({ remote, name: OPENPROJECT_TEXT_FIELDS[remote].name, type: 'text' })),
+  { remote: 'categories', name: OPENPROJECT_TEXT_FIELDS.categoryReferences.name, type: 'text',
+    sourceReference: 'categoryReferences' },
   { remote: 'projectPhase', name: OPENPROJECT_TEXT_FIELDS.projectPhase.name, type: 'text' },
+  ...Object.entries(openProjectDurations.OPENPROJECT_VERSION_REFERENCE_FIELDS)
+    .map(([source, { name, link }]) => ({ name, remote: link, type: 'text', sourceReference: source })),
 ];
 
 export function openProjectExportWorkFields(definitions, { dates = true, customFields = true } = {}) {
@@ -64,23 +70,72 @@ export function openProjectExportWorkFields(definitions, { dates = true, customF
   return mappings;
 }
 
-export function openProjectExportClearableSourceFields(mappings) {
-  return [...mappings.keys()].flatMap(remote => {
+export function openProjectExportWorkSourceFields(mappings) {
+  return [...new Set([...mappings.keys()].flatMap(remote => {
     const baseline = clearableWorkBaselines.get(remote);
     if (baseline) return [baseline.field];
+    const sourceReference = workFields.find(field => field.remote === remote)?.sourceReference;
+    if (sourceReference) return [sourceReference];
+    if (linkedFieldReferences.has(remote)) return [remote, linkedFieldReferences.get(remote)];
     return OPENPROJECT_CLEARABLE_METADATA_LINKS.includes(remote) ? [remote] : [];
-  });
+  }))];
 }
 
-export function openProjectExportWorkValues(card, mappings) {
+function sameOpenProjectSource(card, destinationUrl) {
+  if (!destinationUrl || card.syncSourceType !== 'openproject' || typeof card.syncSourceKey !== 'string') return false;
+  try {
+    const key = JSON.parse(card.syncSourceKey);
+    return Array.isArray(key) && key.length === 3 && key[0] === 'openproject' && key[1] === destinationUrl;
+  } catch {
+    return false;
+  }
+}
+
+export function openProjectExportWorkValues(card, mappings, destinationUrl, labelValues) {
+  const categoryLabels = labelValues?.categories ?? (labelValues ? [] : undefined);
   const values = {};
   for (const [remote, id] of mappings) {
     const entries = (card.customFields || []).filter(entry => entry._id === id);
-    if (entries.length === 1) values[remote] = entries[0].value;
+    if (entries.length === 1) {
+      const field = workFields.find(field => field.remote === remote);
+      if (field?.sourceReference) {
+        const links = openProjectDurations.readOpenProjectLinkCollection(entries[0].value, field.sourceReference);
+        const baseline = card.syncLastSource;
+        const source = field.sourceReference;
+        const sameSource = sameOpenProjectSource(card, destinationUrl) &&
+          baseline?.[source + 'Mapping'] === JSON.stringify([id, source, 'text']) &&
+          baseline[source] === entries[0].value;
+        if (remote === 'categories') {
+          const names = new Set(links?.map(link => link.title).filter(Boolean));
+          if (!links || !sameSource || !categoryLabels || names.size !== categoryLabels.length ||
+              !categoryLabels.every(name => names.has(name))) continue;
+        }
+        // Exact IDs require a verified source baseline and the same server.
+        values[remote] = links?.map(link => sameSource ? { href: link.href } : link.title);
+      } else values[remote] = entries[0].value;
+    }
     else if (OPENPROJECT_CLEARABLE_METADATA_LINKS.includes(remote) && openProjectHasClearedLink(card, remote, id)) values[remote] = null;
     else {
       const baseline = clearableWorkBaselines.get(remote);
       if (baseline && openProjectHasClearedMappedValue(card, baseline.field, id, baseline.source ?? remote, baseline.unit)) values[remote] = null;
+    }
+  }
+  const baseline = card.syncLastSource;
+  const sameServer = sameOpenProjectSource(card, destinationUrl);
+  for (const [reference, field] of linkedFieldReferences) {
+    const href = values[reference];
+    delete values[reference];
+    const currentValue = values[field];
+    if (field === 'projectPhase' && labelValues && !Object.hasOwn(values, field)) {
+      const labels = labelValues.projectPhase ?? [];
+      if (labels.length !== (baseline?.projectPhase ? 1 : 0) ||
+          labels.some(label => label !== baseline?.projectPhase)) continue;
+    }
+    if (sameServer && OPENPROJECT_TEXT_FIELDS[reference].valid(href) &&
+        baseline?.[reference] === href &&
+        baseline[reference + 'Mapping'] === JSON.stringify([mappings.get(reference), reference, 'text']) &&
+        (!Object.hasOwn(values, field) || (typeof currentValue === 'string' && currentValue === baseline[field]))) {
+      values[field] = { href };
     }
   }
   return values;
@@ -126,7 +181,7 @@ export function scalarWorkValue(type, value, targetType) {
   if (type === 'number' && (targetType === 'Integer' ? Number.isSafeInteger(value)
     : targetType === 'Float' && Number.isFinite(value))) return value;
   if (type === 'dateOnly' && targetType === 'Date' && exportDay(value) === value) return value;
-  if (type === 'date' && targetType === 'DateTime' && typeof value === 'string' && Number.isFinite(Date.parse(value))) return value;
+  if (type === 'date' && targetType === 'DateTime' && validOpenProjectTimestamp(value)) return value;
   return undefined;
 }
 
@@ -164,7 +219,10 @@ export function sameScalarWorkValue(actual, expected, type) {
   if (expected === null) return actual === null;
   if (type === 'Link') return validOpenProjectCustomLink(actual) && new URL(actual).href === new URL(expected).href;
   if (type === 'Formattable') return actual?.raw === expected.raw;
-  if (type === 'DateTime') return typeof actual === 'string' && Date.parse(actual) === Date.parse(expected);
+  if (type === 'DateTime') {
+    return validOpenProjectTimestamp(actual) && validOpenProjectTimestamp(expected) &&
+      Date.parse(actual) === Date.parse(expected);
+  }
   return actual === expected;
 }
 
@@ -262,9 +320,10 @@ async function applyChoiceFields(body, fields, schema, loadChoices) {
     if (!allowed) continue;
     const links = choices.map(({ title, trail }) => {
       let matches = allowed.filter(choice => choice.titles.includes(title));
-      if (matches.length > 1 && type === 'CustomField::Hierarchy::Item' && trail &&
-          matches.every(choice => choice.trail?.length >= trail.length)) {
-        matches = matches.filter(choice => choice.trail.slice(-trail.length).every((name, index) => name === trail[index]));
+      if (type === 'CustomField::Hierarchy::Item' && trail) {
+        if (matches.some(choice => !choice.trail)) return undefined;
+        matches = matches.filter(choice => choice.trail.length >= trail.length &&
+          choice.trail.slice(-trail.length).every((name, index) => name === trail[index]));
       }
       const hrefs = new Set(matches.map(choice => choice.href));
       return hrefs.size === 1 ? { href: hrefs.values().next().value } : undefined;
@@ -305,16 +364,23 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
   const payload = {};
   let skipped = 0;
   for (const field of Object.keys(labelCollections)) {
-    if (!Array.isArray(values[field]) || !values[field].length) continue;
+    const versionField = field === 'targetVersions' || field === 'observedInVersions';
+    const acceptsReferences = versionField || field === 'categories';
+    if (!Object.hasOwn(values, field)) continue;
+    if (!Array.isArray(values[field])) {
+      if (versionField) skipped += 1;
+      continue;
+    }
+    if (!values[field].length && !versionField) continue;
     if (values[field].every(value => OPENPROJECT_TEXT_FIELDS.priority.valid(value) ||
-        (field === 'targetVersions' && typeof value?.href === 'string' && labelCollections.targetVersions.path.test(value.href)))) {
+        (acceptsReferences && typeof value?.href === 'string' && labelCollections[field].path.test(value.href)))) {
       payload[field] = values[field];
     }
     else skipped += 1;
   }
   let automatic = false;
-  for (const { remote } of workFields) {
-    if (!Object.hasOwn(values, remote)) continue;
+  for (const { remote, sourceReference } of workFields) {
+    if (sourceReference || !Object.hasOwn(values, remote)) continue;
     const value = values[remote];
     if (value === null && nullableEffortFields.has(remote)) {
       payload[remote] = null;
@@ -323,7 +389,8 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
       if (Array.isArray(value)) continue;
       delete payload.projectPhase;
       if (value === null || value === '') payload.projectPhase = [];
-      else if (OPENPROJECT_TEXT_FIELDS.projectPhase.valid(value)) payload.projectPhase = [value];
+      else if (OPENPROJECT_TEXT_FIELDS.projectPhase.valid(value) ||
+          OPENPROJECT_TEXT_FIELDS.projectPhaseReference.valid(value?.href)) payload.projectPhase = [value];
       else skipped += 1;
     } else if (remote === 'category') {
       // The editable category is the card's current value. An old imported
@@ -333,7 +400,8 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
       else if (OPENPROJECT_TEXT_FIELDS.category.valid(value)) payload.categories = [value];
       else skipped += 1;
     } else if (Object.hasOwn(linkedFields, remote)) {
-      if ((remote === 'budget' && value === null) || OPENPROJECT_TEXT_FIELDS[remote].valid(value)) payload[remote] = value;
+      if ((remote === 'budget' && value === null) || OPENPROJECT_TEXT_FIELDS[remote + 'Reference'].valid(value?.href) ||
+          OPENPROJECT_TEXT_FIELDS[remote].valid(value)) payload[remote] = value;
       else skipped += 1;
     } else if (sourceTimestamps.includes(remote)) {
       if (OPENPROJECT_TEXT_FIELDS[remote].valid(value)) payload[remote] = value;
@@ -397,7 +465,14 @@ function applyVersionAssignments(body, field, references, schema) {
   const { legacy, path } = labelCollections[field];
   const target = legacy && schema?.[field]?.writable !== true ? legacy : field;
   const single = target !== field;
-  const links = references.map(value => allowedWorkLink(value, schema?.[target], path));
+  const property = schema?.[target];
+  if (!references.length) {
+    if (property?.writable !== true || property.required === true) return false;
+    (body._links ||= {})[target] = single ? { href: null } : [];
+    return true;
+  }
+  if (new Set(references.map(value => typeof value === 'string' ? value : value.href)).size !== references.length) return false;
+  const links = references.map(value => allowedWorkLink(value, property, path));
   const distinct = [...new Map(links.filter(Boolean).map(link => [link.href, link])).values()];
   if (!distinct.length || (single && distinct.length !== 1)) return false;
   (body._links ||= {})[target] = single ? distinct[0] : distinct;
@@ -596,6 +671,17 @@ async function exportWorkPackageTimeEntries(base, headers, id, entries, spentTim
     let form;
     try {
       form = await request(base + path + '/form', { method: 'POST', headers, body });
+      const { payload, schema, validationErrors } = form?._embedded || {};
+      const allowed = schema?.activity?._embedded?.allowedValues;
+      if (!activityId && form?._type === 'Form' && !payload?._links?.activity?.href &&
+          !Object.keys(validationErrors || {}).length && schema?.activity?.hasDefault === true && Array.isArray(allowed)) {
+        const defaults = allowed.filter(option => option?._type === 'TimeEntriesActivity' && option.default === true);
+        const href = defaults[0]?._links?.self?.href;
+        if (defaults.length === 1 && typeof href === 'string' && activityPath.test(href)) {
+          body._links.activity = { href };
+          form = await request(base + path + '/form', { method: 'POST', headers, body });
+        }
+      }
     } catch {
       skipped++;
       continue;
@@ -606,7 +692,7 @@ async function exportWorkPackageTimeEntries(base, headers, id, entries, spentTim
         payload?._links?.entity?.href !== body._links.entity.href || payload.spentOn !== date ||
         openProjectDurations.isoDurationHours(payload.hours, 10000) !== hours ||
         typeof activity !== 'string' || !activityPath.test(activity) ||
-        (activityId && activity !== body._links.activity.href)) {
+        (body._links.activity && activity !== body._links.activity.href)) {
       skipped++;
       continue;
     }
@@ -738,7 +824,7 @@ function sourceRelationDetails(cards, createdByCard) {
       else if (record.type === 'blocked' || record.type === 'duplicated') {
         key = `${to}:${from}:${record.type === 'blocked' ? 'blocks' : 'duplicates'}`;
       } else key = `${Math.min(from, to)}:${Math.max(from, to)}:relates`;
-      matches.set(key, matches.has(key) ? null : {
+      matches.set(key, matches.has(key) || !openProjectDurations.isKnownOpenProjectRelationType(record.type) ? null : {
         from, to, type: record.type,
         ...(typeof record.description === 'string' ? { description: record.description } : {}),
         ...(Number.isSafeInteger(record.lag) ? { lag: record.lag } : {}),
@@ -753,14 +839,17 @@ const canonicalRelationTypes = new Map([
   ['partof', 'includes'], ['required', 'requires'],
 ]);
 
-function confirmsSourceRelation(result, { from, to, type, description, lag }) {
+function confirmsRelation(result, { from, to, type, description, lag }, servicePath) {
   const responseFrom = result._links?.from?.href;
   const responseTo = result._links?.to?.href;
-  const fromPath = `/api/v3/work_packages/${from}`;
-  const toPath = `/api/v3/work_packages/${to}`;
-  const same = result.type === type && responseFrom === fromPath && responseTo === toPath;
-  const reversed = result.type === canonicalRelationTypes.get(type) && canonicalRelationTypes.has(type) &&
-    responseFrom === toPath && responseTo === fromPath;
+  const matchesId = (href, id) => {
+    const path = `/api/v3/work_packages/${id}`;
+    return href === path || href === servicePath + path;
+  };
+  const same = result.type === type && matchesId(responseFrom, from) && matchesId(responseTo, to);
+  const reverseType = type === 'relates' ? type : canonicalRelationTypes.get(type);
+  const reversed = reverseType && result.type === reverseType &&
+    matchesId(responseFrom, to) && matchesId(responseTo, from);
   return (same || reversed) && (description === undefined || result.description === description) &&
     (lag === undefined || result.lag === lag);
 }
@@ -771,6 +860,7 @@ async function createRelations(credentials, headers, cards, createdIds, request)
   if (!links.size && !skippedDependencies) return {};
 
   const sourceDetails = sourceRelationDetails(cards, byCard);
+  const servicePath = new URL(credentials.url).pathname.replace(/\/+$/, '');
   let createdDependencies = 0, skippedDetails = 0;
   const counts = () => ({ createdDependencies, skippedDependencies, skippedDetails });
   for (const [key, link] of links) {
@@ -790,8 +880,10 @@ async function createRelations(credentials, headers, cards, createdIds, request)
       return { ...counts(),
         dependencyFailure: { ...requestFailure(error), remaining: links.size - createdDependencies - 1 } };
     }
+    const identifiesRelation = result?.type !== undefined ||
+      result?._links?.from !== undefined || result?._links?.to !== undefined;
     if (result?._type !== 'Relation' || !Number.isSafeInteger(result.id) || result.id < 1 ||
-        (source && !confirmsSourceRelation(result, source))) {
+        ((source || identifiesRelation) && !confirmsRelation(result, source || link, servicePath))) {
       return { ...counts(),
         dependencyFailure: { ...requestFailure(), remaining: links.size - createdDependencies - 1 } };
     }
@@ -1253,7 +1345,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
             labelNameKey(row.name) && Number.isSafeInteger(row.id) && row.id > 0 && row.id).catch(() => undefined);
         labelCatalog = await workspaceLabels;
       }
-      if (typeof otherWork.budget === 'string' && schema?.budget?.writable === true &&
+      if (otherWork.budget != null && schema?.budget?.writable === true &&
           schema.budget._links?.allowedValues?.href === budgetPath) {
         budgetChoices ??= request(credentials.url + budgetPath, { method: 'GET', headers })
           .then(openProjectBudgetLinks).catch(() => undefined);
@@ -1344,16 +1436,23 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       if (appliedScalars.length || appliedChoices.length || authorLink) {
         const submittedScalars = appliedScalars.length;
         const preview = await postToCollection('/form', body).catch(() => undefined);
-        const { payload, validationErrors } = preview?._embedded || {};
-        const confirmed = key => preview?._type === 'Form' && !Object.hasOwn(validationErrors || {}, key);
+        const { payload, schema: previewSchema, validationErrors } = preview?._embedded || {};
+        const confirmed = (key, clears) => {
+          const property = previewSchema?.[key];
+          return preview?._type === 'Form' && property?.writable !== false &&
+            (property?.type == null || property.type === schema[key]?.type) &&
+            (!clears || property?.required !== true) && !Object.hasOwn(validationErrors || {}, key);
+        };
         appliedScalars = appliedScalars.filter(([key, type]) => {
-          if (confirmed(key) && sameScalarWorkValue(payload?.[key], body[key], type)) return true;
+          if (confirmed(key, body[key] === null) && sameScalarWorkValue(payload?.[key], body[key], type)) return true;
           delete body[key];
           return false;
         });
         skipped += submittedScalars - appliedScalars.length;
         appliedChoices = appliedChoices.filter(key => {
-          if (confirmed(key) && sameCustomChoice(payload?._links?.[key], body._links[key])) return true;
+          const value = body._links[key];
+          const clears = Array.isArray(value) ? value.length === 0 : value.href === null;
+          if (confirmed(key, clears) && sameCustomChoice(payload?._links?.[key], value)) return true;
           delete body._links[key];
           return false;
         });
@@ -1450,6 +1549,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     }
     if (wantsAuthor && (!authorLink || result._links?.author?.href !== authorLink.href)) skipped += 1;
     if (body._links?.labels && !sameOpenProjectLabels(result._links?.labels, body._links.labels, true)) skippedLabels = true;
+    for (const field of ['type', 'status', 'priority']) {
+      const expected = field === 'type' ? type : otherWork[field];
+      if (expected?.href && body._links?.[field]?.href === expected.href &&
+          result._links?.[field]?.href !== expected.href) skipped += 1;
+    }
     for (const field of confirmedWorkLinks) {
       const expected = body._links?.[field];
       if (!expected) continue;

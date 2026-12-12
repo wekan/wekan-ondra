@@ -491,7 +491,11 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(parseJira({ issues: own.issues }).tasks[0].description, '1. Heading\n+ item **em**', 'a Server export is converted');
   const { formatters } = await import('../models/lib/externalExportFormatters.js');
   const exported = formatters.jira({ board: { title: 'Board' }, items: [
-    { cardId: 'card', title: 'Issue', description: markdownText, createdAt: '2028-01-02T03:00:00Z', customFields: { 'Jira watcher count': 0, 'Jira source status': 'Awaiting review', 'Jira source status category': 'indeterminate', 'Jira source creation time': '2028-01-01T04:05:06+0200', 'Jira source update time': '2028-01-03T00:00:00Z' } },
+    { cardId: 'card', title: 'Issue', description: markdownText, createdAt: '2028-01-02T03:00:00Z', customFields: { 'Jira watcher count': 0, 'Jira source status': 'Awaiting review', 'Jira source status category': 'indeterminate', 'Jira source creation time': '2028-01-01T04:05:06+0200', 'Jira source update time': '2028-01-03T00:00:00Z',
+      'Jira status category changed time': '2028-01-02T03:04:05.001-0800',
+      'Jira aggregate original estimate (seconds)': 3600, 'Jira aggregate remaining estimate (seconds)': 0,
+      'Jira aggregate time spent (seconds)': 3600, 'Jira progress elapsed (seconds)': 0,
+      'Jira aggregate progress elapsed (seconds)': 50, 'Jira aggregate progress total (seconds)': 100, 'Jira aggregate progress (%)': 50 } },
   ] });
   assert.equal(exported.wekanTextFormat, 'markdown');
   assert.deepEqual(exported.issues[0].fields.watches, { watchCount: 0 });
@@ -501,6 +505,17 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
   assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira source status'], 'Awaiting review');
   assert.equal(exported.issues[0].fields.created, '2028-01-01T04:05:06+0200');
   assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira source update time'], '2028-01-03T00:00:00Z');
+  assert.equal(exported.issues[0].fields.aggregatetimeoriginalestimate, 3600);
+  assert.equal(exported.issues[0].fields.aggregatetimeestimate, 0);
+  assert.equal(exported.issues[0].fields.aggregatetimespent, 3600);
+  assert.deepEqual(exported.issues[0].fields.progress, { progress: 0 });
+  assert.deepEqual(exported.issues[0].fields.aggregateprogress, { progress: 50, total: 100, percent: 50 });
+  assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira progress elapsed (seconds)'], 0);
+  assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira aggregate progress total (seconds)'], 100);
+  assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira aggregate progress (%)'], 50);
+  assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira aggregate remaining estimate (seconds)'], 0);
+  assert.equal(exported.issues[0].fields.statuscategorychangedate, '2028-01-02T03:04:05.001-0800');
+  assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira status category changed time'], '2028-01-02T03:04:05.001-0800');
   assert.equal(jiraIssueExtras(exported.issues[0]).custom_fields['Jira watcher count'], 0);
   assert.equal(parseJira(exported).tasks[0].description, markdownText);
 
@@ -2313,4 +2328,142 @@ require('node:test').test('Jira Data Center keeps escaped formatting punctuation
   assert.equal(written, previous.replace('See', 'Review'));
   assertEquivalentDescription(edited, jiraWikiToMarkdown(written));
   assert.throws(() => jiraDataCenterDescription(edited.replace('">&#42;<', '">&#43;<'), previous, jiraWikiToMarkdown), /formatting/);
+});
+
+
+require('node:test').test('Jira checkbox and radio choices import as typed dropdowns', async () => {
+  const { jiraIssueExtras, planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+  const base = 'com.atlassian.jira.plugin.system.customfieldtypes:';
+  const data = {
+    names: { customfield_10: 'Channel', customfield_11: 'Targets', customfield_12: 'Regions' },
+    schema: {
+      customfield_10: { type: 'option', custom: base + 'radiobuttons' },
+      customfield_11: { type: 'array', items: 'option', custom: base + 'multicheckboxes' },
+      customfield_12: { type: 'array', items: 'option', custom: base + 'multicheckboxes' },
+    },
+    issues: [{ key: 'PROJ-9', fields: { summary: 'Test choices', customfield_10: { id: '1', value: 'Beta' },
+      customfield_11: [{ id: '2', value: 'Desktop' }, { id: '3', value: 'Mobile' }], customfield_12: null } }],
+  };
+  const task = jiraIssueExtras(data.issues[0], data);
+  assert.deepEqual(task.custom_fields, { Channel: 'Beta', Targets: ['Desktop', 'Mobile'], Regions: [] });
+  assert.deepEqual(task.custom_field_types, {
+    Channel: 'dropdown', Targets: 'dropdownMultiSelect', Regions: 'dropdownMultiSelect',
+  });
+  const { fields } = planJiraCustomFields([task], data);
+  assert.deepEqual(fields.map(field => [field.name, field.type, field.settings.dropdownItems.map(item => item.name)]), [
+    ['Channel', 'dropdown', ['Beta']],
+    ['Targets', 'dropdownMultiSelect', ['Desktop', 'Mobile']],
+    ['Regions', 'dropdownMultiSelect', []],
+  ]);
+});
+
+require('node:test').test('Jira custom labels import separately from issue labels', async () => {
+  const { jiraIssueExtras, planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const { importedCustomFieldValues } = await import('../models/lib/importedTaskPlan.js');
+  const labelSchema = { type: 'array', items: 'string',
+    custom: 'com.atlassian.jira.plugin.system.customfieldtypes:labels' };
+  const task = jiraIssueExtras({ key: 'PROJ-9', fields: { summary: 'Test labels', labels: ['ordinary'],
+    customfield_10: ['desktop', 'mobile'], customfield_11: null, customfield_12: [{ value: 'desktop' }] } }, {
+    names: { customfield_10: 'Targets', customfield_11: 'Regions', customfield_12: 'Malformed' },
+    schema: { customfield_10: labelSchema, customfield_11: labelSchema, customfield_12: labelSchema },
+  });
+  assert.deepEqual(task.tags, []);
+  assert.deepEqual(task.custom_fields, { Targets: ['desktop', 'mobile'], Regions: [] });
+  assert.deepEqual(task.custom_field_types, { Targets: 'jiraLabels', Regions: 'jiraLabels' });
+  const doc = formatters.jira({ board: { title: 'Board' }, items: [{
+    cardId: 'card', title: 'Test labels', labels: ['ordinary'],
+    customFields: task.custom_fields, customFieldTypes: task.custom_field_types,
+  }] });
+  const reimported = jiraIssueExtras(doc.issues[0], doc);
+  assert.deepEqual(doc.issues[0].fields.labels, ['ordinary']);
+  assert.deepEqual(reimported.custom_fields, task.custom_fields);
+  const { fields } = planJiraCustomFields([reimported], doc);
+  assert.deepEqual(fields.map(field => [field.name, field.type, field.settings.jiraLabels]), [
+    ['Targets', 'dropdownMultiSelect', true], ['Regions', 'dropdownMultiSelect', true],
+  ]);
+  assert.deepEqual(importedCustomFieldValues(reimported, fields), [
+    { name: 'Targets', value: ['1', '2'] }, { name: 'Regions', value: [] },
+  ]);
+});
+
+require('node:test').test('Jira URL fields retain their type through Jira JSON', async () => {
+  const { jiraIssueExtras, planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const schema = { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:url' };
+  const url = 'https://docs.example.test/reference?a=1';
+  const task = jiraIssueExtras({ key: 'PROJ-9', fields: { summary: 'Test URLs', customfield_10: url,
+    customfield_11: 'file:///local', customfield_12: 'https://user:pass@docs.example.test/reference' } }, {
+    names: { customfield_10: 'Reference', customfield_11: 'Local path', customfield_12: 'Private link' },
+    schema: { customfield_10: schema, customfield_11: schema, customfield_12: schema },
+  });
+  assert.deepEqual(task.custom_fields, { Reference: url });
+  const doc = formatters.jira({ board: { title: 'Board' }, items: [{
+    cardId: 'card', title: 'Test URLs', customFields: task.custom_fields, customFieldTypes: task.custom_field_types,
+  }] });
+  const reimported = jiraIssueExtras(doc.issues[0], doc);
+  assert.deepEqual(reimported.custom_fields, { Reference: url });
+  assert.deepEqual(planJiraCustomFields([reimported], doc).fields, [
+    { name: 'Reference', type: 'text', settings: { jiraUrl: true } },
+  ]);
+});
+
+require('node:test').test('Jira cascading selections keep their branch in portable JSON and WeKan dropdowns', async () => {
+  const { jiraIssueExtras, planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+  const { jiraCascadeSelection } = await import('../models/lib/jiraCascadingSelect.js');
+  const { importedCustomFieldValues } = await import('../models/lib/importedTaskPlan.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const metadata = { names: { customfield_10: 'Platform' }, schema: {
+    customfield_10: { type: 'option-with-child', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect' },
+  } };
+  const branch = { value: 'Web', child: { value: 'Shared' } };
+  const selections = [branch, { value: 'Desktop', child: { value: 'Shared' } },
+    { value: 'Web › Shared' }, { value: 'Web' }, null];
+  const tasks = selections.map((selection, index) => jiraIssueExtras({
+    key: 'PROJ-' + (index + 1), fields: { summary: 'Test choices', customfield_10: selection },
+  }, metadata));
+  const { fields } = planJiraCustomFields(tasks, metadata);
+  assert.deepEqual(fields, [{ name: 'Platform', type: 'dropdown', settings: { jiraCascade: true, dropdownItems: [
+    { _id: '1', name: 'Web › Shared' }, { _id: '2', name: 'Desktop › Shared' },
+    { _id: '3', name: 'Web \\› Shared' }, { _id: '4', name: 'Web' },
+  ] } }]);
+  assert.deepEqual(tasks.map(task => importedCustomFieldValues(task, fields)[0].value), ['1', '2', '3', '4', '']);
+  assert.deepEqual(tasks.map(task => jiraCascadeSelection(task.custom_fields.Platform)), selections);
+  const doc = formatters.jira({ board: { title: 'Board' }, items: selections.map((selection, index) => ({
+    cardId: 'card-' + index, title: 'Card', customFields: { Platform: selection }, customFieldTypes: { Platform: 'jiraCascade' },
+  })) });
+  assert.deepEqual(doc.schema[Object.keys(doc.names)[0]], metadata.schema.customfield_10);
+  assert.deepEqual(doc.issues.map(issue => jiraIssueExtras(issue, doc).custom_fields), tasks.map(task => task.custom_fields));
+  const malformed = jiraIssueExtras({ key: 'PROJ-9', fields: { customfield_10: { value: 'Web', child: {} } } }, metadata);
+  assert.equal(malformed.custom_fields.Platform, undefined);
+});
+
+require('node:test').test('Jira multiline custom fields keep their type and Markdown through JSON', async () => {
+  const { jiraIssueExtras, planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const { importedCustomFieldValues } = await import('../models/lib/importedTaskPlan.js');
+  const schema = { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' };
+  const names = { customfield_10: 'Notes' };
+  const metadata = { names, schema: { customfield_10: schema } };
+  const inputs = [
+    '*Ready*\n\nSecond paragraph',
+    { type: 'doc', version: 1, content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Second paragraph' }] },
+    ] },
+    null,
+  ];
+  const tasks = inputs.map(value => jiraIssueExtras({ key: 'PROJ-9', fields: { customfield_10: value } }, metadata));
+  const { fields } = planJiraCustomFields(tasks, metadata);
+  assert.deepEqual(fields, [{ name: 'Notes', type: 'text', settings: { jiraRichText: true } }]);
+  assert.deepEqual(tasks.map(task => importedCustomFieldValues(task, fields)[0].value), [
+    '**Ready**\n\nSecond paragraph', '**Ready**\n\nSecond paragraph', '',
+  ]);
+  const doc = formatters.jira({ board: { title: 'Board' }, items: tasks.map((task, index) => ({
+    cardId: 'card-' + index, title: 'Card', customFields: task.custom_fields, customFieldTypes: task.custom_field_types,
+  })) });
+  assert.deepEqual(doc.schema[Object.keys(doc.names)[0]], schema);
+  assert.deepEqual(doc.issues.map(issue => jiraIssueExtras(issue, doc).custom_fields), tasks.map(task => task.custom_fields));
+  const malformed = jiraIssueExtras({ key: 'PROJ-10', fields: { customfield_10: { value: 'Not ADF' } } }, metadata);
+  assert.equal(malformed.custom_fields.Notes, undefined);
 });

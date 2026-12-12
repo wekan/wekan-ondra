@@ -89,6 +89,7 @@ sources of the format.
 | [Todoist](./Todoist/README.md) | Project template CSV | Todoist CSV |
 | [Todoist (API)](./Todoist/README.md) | Choose a project with an API token | — |
 | [TickTick](./TickTick/README.md) | Backup CSV | TickTick backup CSV |
+| [TickTick (API)](./TickTick/README.md#open-api-import-and-sync) | Project tasks, columns and checklists | — |
 | [Tasks.org](./Tasks-org/README.md) | Backup JSON | Tasks.org backup JSON |
 | [Super Productivity](./Super-Productivity/README.md) | Backup JSON | Super Productivity backup JSON |
 | [Vikunja](./Vikunja/README.md) | Data export `.zip` | Vikunja data export `.zip` |
@@ -102,7 +103,7 @@ sources of the format.
 | [OpenProject](./OpenProject/README.md) | Work packages (`GET /api/v3/work_packages`) | OpenProject work packages JSON, with versions |
 | [Planka](./Planka/README.md) | Fetched from its API with your address, username and password | — |
 | [Microsoft To Do](./Microsoft-To-Do/README.md) | Fetched from Microsoft Graph with your access token | — |
-| [Azure DevOps Boards](./Azure-DevOps/README.md) | A query's *Export to CSV* (a tree query keeps parents) | The CSV *Import from CSV* reads |
+| [Azure DevOps Boards](./Azure-DevOps/README.md) and **Azure DevOps Boards (API)** | A query's *Export to CSV* or a project through the API | The CSV *Import from CSV* reads |
 | [Microsoft Lists](./Microsoft-Lists/README.md) | A list's *Export to CSV* | The CSV *New list → From CSV* reads |
 | [Microsoft Project (XML)](./Microsoft-Project/README.md) | *Save As → XML Format* (MSPDI) | Project XML that *File → Open* reads |
 | [Microsoft OneNote](./Microsoft-OneNote/README.md) | Fetched from Microsoft Graph with your access token | OneNote pages `.zip` (Graph's create-page XHTML) |

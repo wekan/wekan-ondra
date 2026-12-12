@@ -37,16 +37,25 @@ test('the bundle is rebuilt by the Android Node.js itself, checked and started',
   // happened in programs/server/node_modules, where sharp is not.
   assert.match(build, /appmods="\$server\/npm\/node_modules"\nrm -rf "\$appmods\/@img\/sharp-linux-"\*/);
   assert.doesNotMatch(build, /rm -rf "\$server\/node_modules\/@img/, 'not the wrong directory');
-  assert.match(build, /cd "\$appmods\/sharp" && bash "\$root\/releases\/npm-retry\.sh" "\$node" "\$npm_cli" install --no-save --omit=dev node-addon-api node-gyp && "\$node" install\/build\.js/);
+  assert.match(build, /mktemp -d "\$TMPDIR\/android-sharp\.XXXXXX"/);
+  assert.match(build, /trap 'rm -rf "\$sharp_tools"' EXIT/);
+  assert.match(build, /--prefix "\$sharp_tools" --no-save --omit=dev --ignore-scripts/);
+  assert.match(build, /"\$sharp_tools\/node_modules\/\.bin\/node-gyp" install --devdir "\$sharp_tools\/headers"/);
+  assert.match(build, /node_headers="\$sharp_tools\/headers\/\$\("\$node" -p process\.versions\.node\)"/);
+  assert.match(build, /android_ndk_path\)\/sources\/android\/cpufeatures[^\n]*\n\s+"\$node_headers\/include\/node\/common\.gypi"/);
+  assert.match(build, /cd "\$sharp_tools\/sharp" &&\s+PATH="\$root\/android-tools:\$sharp_tools\/node_modules\/\.bin:\$PATH"[^\n]*\n\s+NODE_PATH="\$sharp_tools\/node_modules[^\n]*\n\s+npm_package_config_node_gyp_nodedir="\$node_headers"[^\n]*\n\s+"\$node" install\/build\.js/);
+  assert.match(build, /cp -R "\$appmods\/sharp" "\$sharp_tools\/sharp"/);
+  assert.match(build, /cp src\/build\/Release\/sharp-android-"\$arch"-\*\.node "\$appmods\/sharp\/src\/build\/Release\/"/);
   assert.match(build, /::warning::sharp could not be built[^\n]*WebAssembly/);
   // Termux's user does not own the bind mount: chmod only what is not
   // already executable (v12.43-v12.44 stopped at "Operation not permitted").
   assert.match(build, /\[ -x "\$node" \] \|\| chmod \+x "\$node"/);
   assert.doesNotMatch(build, /^chmod \+x/m, 'no unconditional chmod');
-  assert.match(build, /\(cd "\$server\/npm" && "\$root\/bundle\/node" -e 'const s = require\("sharp"\)/, 'sharp resolves where the application resolves it');
+  assert.match(build, /\(cd "\$server\/npm" && "\$root\/bundle\/node" <<'NODE'/, 'sharp resolves where the application resolves it');
+  assert.match(build, /await sharp\(input\)\.resize\(2, 2\)\.png\(\)\.toBuffer/);
   assert.match(build, /rm -rf "\$root\/bundle\/node-runtime"/);
   assert.match(build, /check-addon-arch\.mjs" "\$root\/bundle" "\$arch" --platform linux/);
-  assert.match(build, /require\("sharp"\)/);
+  assert.match(build, /require\('sharp'\)/);
   assert.match(build, /releases\/bsd\/smoke\.sh" "\$root\/bundle"/);
 });
 
@@ -79,12 +88,41 @@ test('negative: nothing is built from an unverified download, and a missing Node
   assert.match(all, /build-extra-arches, bsd, android\]/, 'single files wait for the Android bundles');
 });
 
+test('repack workflows read one exact Node.js version from the executable', () => {
+  const { spawnSync } = require('node:child_process');
+  for (const workflow of ['android', 'musl', 'single-file']) {
+    assert.match(read(`.github/workflows/${workflow}.yml`), /bash releases\/read-bundled-node-version.sh /);
+  }
+  const tempRoot = path.join(ROOT, '.tools', 'tmp');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(tempRoot, 'node-version-test-'));
+  const binary = path.join(dir, 'node');
+  const releaseUrl = version => `https://nodejs.org/download/release/${version}/SHASUMS256.txt\0\n`;
+  const run = () => spawnSync('bash', ['releases/read-bundled-node-version.sh', binary],
+    { cwd: ROOT, encoding: 'utf8' });
+  try {
+    fs.writeFileSync(path.join(dir, '.node_version.txt'), 'v26.13.1\n');
+    fs.writeFileSync(binary, releaseUrl('v26.15.0').repeat(30000));
+    const valid = run();
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(valid.stdout.trim(), 'v26.15.0');
+    for (const data of ['no release marker', releaseUrl('v26.15.0') + releaseUrl('v26.13.1')]) {
+      fs.writeFileSync(binary, data);
+      const invalid = run();
+      assert.equal(invalid.status, 1);
+      assert.match(invalid.stderr, /Could not determine one Node.js release version/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the checkout is OWNED by Termux\'s user, not only writable, and handed back', () => {
   // npm chmods each package's bin on install, and only a file's owner may chmod
   // it: a+rwX alone ended every Android build of v12.51 with EPERM.
   const wf = read('.github/workflows/android.yml');
   const run = wf.slice(wf.indexOf('- name: Rebuild and start it in Termux'), wf.indexOf('- name: Package'));
-  assert.match(run, /owner="\$\(docker run --rm "termux\/termux-docker:\$TERMUX_ARCH" sh -c 'echo "\$\(id -u\):\$\(id -g\)"'/);
+  assert.match(run, /owner="\$\(docker run --rm --security-opt seccomp=unconfined "termux\/termux-docker:\$TERMUX_ARCH" sh -c 'echo "\$\(id -u\):\$\(id -g\)"'/);
   assert.match(run, /sudo chown -R "\$owner" \./);
   assert(run.indexOf('sudo chown -R "$owner"') < run.indexOf('bash releases/android/build-bundle.sh'), 'owned before npm runs');
   const pkg = wf.slice(wf.indexOf('- name: Package'));
@@ -111,6 +149,35 @@ test('termux-exec is preloaded before npm, so #!/usr/bin/env scripts run', () =>
 test('negative: an LD_PRELOAD already set is not replaced', () => {
   const build = read('releases/android/build-bundle.sh');
   assert.match(build, /if \[ -z "\$\{LD_PRELOAD:-\}" \]/);
+});
+
+test('Android ARMv7 registers QEMU before starting Termux and reports Docker errors', () => {
+  const targets = JSON.parse(read('releases/android/targets.json'));
+  assert.equal(targets.find(target => target.target === 'android-armv7').runner, 'ubuntu-24.04');
+  const wf = read('.github/workflows/android.yml');
+  const qemu = wf.indexOf('- name: Set up QEMU for 32-bit ARM Termux');
+  const termux = wf.indexOf('- name: Rebuild and start it in Termux');
+  assert(qemu >= 0 && qemu < termux);
+  assert.match(wf.slice(qemu, termux), /matrix\.target == 'android-armv7'[\s\S]+platforms: arm/);
+  assert.match(wf.slice(termux), /set -o pipefail\s+if ! owner=.*docker run/);
+});
+
+test('release recovery plans every Android bundle and waits before building single files', () => {
+  const { execFileSync } = require('node:child_process');
+  const expected = version => execFileSync('bash', ['releases/expected-assets.sh', version],
+    { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(line => line.startsWith('android '));
+  assert.deepEqual(expected('12.40'), []);
+  assert.deepEqual(expected('13.52'), JSON.parse(read('releases/android/targets.json'))
+    .map(({ target }) => `android ${target} wekan-13.52-${target}.zip sums`));
+
+  const recovery = read('.github/workflows/release-all-missing.yml');
+  assert.match(recovery, /for kind in .*\bandroid\b/);
+  const job = recovery.match(/^  android:\n([\s\S]*?)(?=^  \S)/m)[1];
+  assert.match(job, /needs: \[plan, extra-arches\]/);
+  assert.match(job, /uses: \.\/\.github\/workflows\/android\.yml/);
+  assert.match(job, /only: \$\{\{ needs\.plan\.outputs\.android \}\}/);
+  assert.match(recovery, /single-file:\n[^\n]+\n    needs: \[plan, extra-arches, android\]/);
+  assert.match(recovery, /name: what is still missing\n    needs: \[[^\n]+\bandroid\b/);
 });
 
 console.log(`androidBundles: ${passed} tests passed`);

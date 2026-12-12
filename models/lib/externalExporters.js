@@ -1,4 +1,6 @@
+import { jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { PORTABLE_CUSTOM_FIELD_TYPES, SCOPED_PORTABLE_CUSTOM_FIELD_TYPES, portableCurrencyCode, portableCustomFieldDisplay, portableStringTemplateSettings, isPortableStringTemplateValue } from './importedTaskPlan.js';
+import { jiraCascadeSelection } from './jiraCascadingSelect.js';
 import { jiraComponentMetadata } from './jiraProjectComponents.js';
 import { isOpenProjectPrincipalPath, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 import { ReactiveCache } from '/imports/reactiveCache';
@@ -338,13 +340,19 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
 
   const portableFieldDefinitions = ['jira', 'openproject'].includes(format) && want('custom-fields')
     ? definitions.flatMap(field => {
+      const jiraSourceFieldName = field.settings?.jiraSourceFieldName;
+      const hasJiraSourceName = format === 'jira' && validJiraSourceFieldName(jiraSourceFieldName);
       if (field.adminOnly || !PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type) ||
-          (cardSelector && (!SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type) || !scopedCustomFieldIds.has(field._id))) ||
+          (cardSelector && ((!SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(field.type) && !hasJiraSourceName) ||
+            !scopedCustomFieldIds.has(field._id))) ||
           ((anonymized || !want('people')) && isImportedPersonField(field)) ||
           !exportNames.has(field._id)) return [];
       const currencyCode = field.type === 'currency' ? portableCurrencyCode(field.settings?.currencyCode) : undefined;
       if (field.type === 'currency' && !currencyCode) return [];
+      const jiraFieldType = format === 'jira' ? jiraPortableFieldType(field) : undefined;
       return [{ name: exportNames.get(field._id) ?? field.name, type: field.type,
+        ...(jiraFieldType ? { jiraFieldType } : {}),
+        ...(hasJiraSourceName ? { jiraSourceFieldName } : {}),
         ...(!cardSelector ? portableCustomFieldDisplay(field) : {}), ...(currencyCode ? { currencyCode } : {}),
         ...(field.type === 'stringtemplate' ? portableStringTemplateSettings(field.settings) : {}) }];
     }) : [];
@@ -425,6 +433,14 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         continue;
       }
       const multi = type === 'dropdownMultiSelect' && Array.isArray(field.value);
+      const jiraTextKind = format === 'jira' && type === 'text' ? jiraPortableFieldType(field.definition) : undefined;
+      if (jiraTextKind) {
+        if (typeof value === 'string' && (value || jiraTextKind === 'jiraRichText')) {
+          customFieldTypes[name] = jiraTextKind;
+          customFields[name] = value;
+        }
+        continue;
+      }
       if (format === 'jira' && type === 'date') {
         const dateTime = settings?.jiraDateTime === true;
         const day = exportDay(value);
@@ -435,12 +451,21 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         }
         continue;
       }
+      if (format === 'jira' && type === 'dropdown' && settings?.jiraCascade === true) {
+        const nameOfChoice = field.value === '' ? '' : settings.dropdownItems?.find(item => item._id === field.value)?.name;
+        const selection = jiraCascadeSelection(nameOfChoice);
+        if (selection !== undefined) {
+          customFieldTypes[name] = 'jiraCascade';
+          customFields[name] = selection;
+        }
+        continue;
+      }
       if (format === 'jira' && (type === 'dropdown' || multi)) {
         const options = new Map((settings?.dropdownItems || []).map(item => [item._id, item.name]));
         const selected = multi ? field.value.map(id => options.get(id))
           : [field.value === '' ? '' : options.get(field.value)];
         if (selected.every(option => typeof option === 'string')) {
-          customFieldTypes[name] = type;
+          customFieldTypes[name] = multi && settings?.jiraLabels === true ? 'jiraLabels' : type;
           customFields[name] = multi ? selected : selected[0];
         }
         continue;

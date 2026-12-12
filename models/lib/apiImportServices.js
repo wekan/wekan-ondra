@@ -22,6 +22,10 @@
 // self-hosted one; a hosted service's address is fixed in its client.
 
 const API_IMPORT_SERVICES = [
+  { key: 'azuredevopsapi', name: 'Azure DevOps Boards', fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
   { key: 'planeapi', name: 'Plane', fields: [
     { name: 'url', label: 'api-import-url', required: true },
     { name: 'token', label: 'api-import-token', secret: true, required: true },
@@ -89,6 +93,9 @@ const API_IMPORT_SERVICES = [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
   { key: 'googlekeep', name: 'Google Keep', fields: [
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
+  ] },
+  { key: 'ticktickapi', name: 'TickTick', fields: [
     { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
   { key: 'todoistapi', name: 'Todoist', fields: [

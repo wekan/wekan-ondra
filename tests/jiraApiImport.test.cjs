@@ -19,6 +19,11 @@ for (const cloud of [true, false]) {
       if (pathname.endsWith('/project/DEMO')) return {
         ...project, description: 'Project overview', ...(cloud ? { insight } : {}),
       };
+      if (pathname.endsWith('/project/DEMO/workflowscheme')) return { id: 45, name: 'Team workflow' };
+      if (pathname.endsWith('/project/DEMO/priorityscheme')) return { id: 46, optionIds: ['2'], defaultOptionId: '2' };
+      if (pathname.endsWith('/api/2/priority')) return [{ id: '2', name: 'Normal' }];
+      if (pathname.endsWith('/project/DEMO/notificationscheme')) return { id: 47, name: 'Notifications' };
+      if (/\/project\/DEMO\/(?:avatars|issuesecuritylevelscheme|permissionscheme|classification-config|classification-level\/default|roledetails|role)$/.test(pathname)) return undefined;
       if (pathname.endsWith('/versions')) return [{ id: '32', name: 'Unassigned release' }];
       if (pathname.endsWith('/statuses')) return [{ statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] }];
       if (pathname.endsWith('/components')) return [{ id: '41', name: 'Unassigned component' }];
@@ -49,7 +54,14 @@ for (const cloud of [true, false]) {
     assert.deepEqual(result.jiraProjectVersions.map(row => row.name), ['Unassigned release']);
     assert.deepEqual(result.jiraProjectSprints.map(row => row.name), ['Future sprint']);
     assert.deepEqual(result.jiraProjectStatuses, [{ id: '18', name: 'Released', category: 'done' }]);
-    assert.deepEqual(result.board, { name: 'Demo', description: 'Project overview', labels: ['Unassigned component'], projectIdentity: { key: 'DEMO', name: 'Demo', ...(cloud ? { insight } : {}) } });
+    assert.deepEqual(result.board, { name: 'Demo', description: 'Project overview', labels: ['Unassigned component'],
+      projectIdentity: { key: 'DEMO', name: 'Demo', notificationScheme: { id: '47', name: 'Notifications' },
+        ...(cloud ? { insight } : {
+          workflowScheme: { id: '45', name: 'Team workflow' },
+          prioritySchemeId: '46', priorities: [{ id: '2', name: 'Normal', isDefault: true }],
+        }),
+      },
+    });
     assert.deepEqual(result.issues.map(issue => issue.key), ['DEMO-1', 'DEMO-2']);
     const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
     assert.deepEqual(jiraIssueExtras(result.issues[0]).watchers, ['person1']);
@@ -83,7 +95,7 @@ test('Jira Cloud and Data Center import reject a repeated issue ID under a diffe
   }
 });
 
-test('Jira follows truncated comments and worklogs, honoring the comment selection', async () => {
+test('Jira follows truncated comments and worklogs only when selected', async () => {
   const client = await import('../models/lib/apiImport/jira.js');
   const credentials = { url: 'https://example.test', token: 'fixture' };
   const calls = [];
@@ -115,6 +127,9 @@ test('Jira follows truncated comments and worklogs, honoring the comment selecti
   calls.length = 0;
   await client.fetch(credentials, 'DEMO', request, ['dates']);
   assert.deepEqual(calls, ['worklogs', 'worklogs']);
+  calls.length = 0;
+  await client.fetch(credentials, 'DEMO', request, ['comments']);
+  assert.deepEqual(calls, ['comments', 'comments']);
 });
 
 test('Jira import retrieves omitted worklogs when the issue reports spent time', async () => {
@@ -376,6 +391,7 @@ test('Jira API import includes complete history in all-fields and Comments impor
           assert.ok(!fields?.length || scrumOnly);
           return [{ statuses: [{ id: '18', name: 'Released', statusCategory: { key: 'done' } }] }];
         }
+        if (/\/project\/DEMO\/(?:avatars|issuesecuritylevelscheme|permissionscheme|notificationscheme|classification-config|classification-level\/default|roledetails|role|workflowscheme|priorityscheme)$/.test(pathname)) return undefined;
         if (pathname.endsWith('/project/DEMO')) return { key: 'DEMO' };
         if (pathname.endsWith('/versions') || pathname.endsWith('/components')) return [];
         if (pathname.endsWith('/agile/1.0/board')) return { startAt: 0, isLast: true, values: [] };
@@ -649,6 +665,23 @@ test('Jira Agile project sprint import rejects repeated IDs and still reads lega
   await assert.rejects(() => readJiraProjectSprints(get(true), 'DEMO'), /repeated Jira Agile record ID/);
 });
 
+test('Jira excludes sprints reported as owned by more than one board', async () => {
+  const { readJiraProjectSprints } = await import('../models/lib/apiImport/jira.js');
+  const get = async value => {
+    const { pathname } = new URL(value, 'https://jira.example.test');
+    if (pathname.endsWith('/board')) {
+      return { startAt: 0, isLast: true, values: [{ id: 1 }, { id: 2 }, { id: 3 }] };
+    }
+    const board = Number(pathname.split('/').at(-2));
+    return { startAt: 0, isLast: true, values: [
+      { id: 14, originBoardId: board }, { id: 20 + board, originBoardId: board },
+    ] };
+  };
+  const result = await readJiraProjectSprints(get, 'DEMO');
+  assert.equal(result.jiraProjectSprintsUnavailable, true);
+  assert.deepEqual(result.jiraProjectSprints.map(sprint => sprint.id), [21, 22, 23]);
+});
+
 test('Jira Cloud project picker follows the final page marker and checks every page', async () => {
   const { list } = await import('../models/lib/apiImport/jira.js');
   const credentials = { url: 'https://example.atlassian.net', username: 'test@example.test', token: 'fixture' };
@@ -689,7 +722,7 @@ test('Jira imports project descriptions and categories only when selected and fr
     name: 'Jira project', style: 'CLASSIC', simplified: false,
     assigneeType: 'UNASSIGNED', leadDisplayName: 'Casey Patel', url: 'https://projects.example.test/demo',
     insight: { totalIssueCount: 0, lastIssueUpdateTime: '2021-04-22T05:37:05.000+0000' },
-    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2,
+    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2, avatarId: '10324',
       entityId: '9d7dd6f7-e8b6-4247-954b-7b2c9b2a5ba2', scope: { type: 'PROJECT', project: { id: '10010' } } },
       { id: '9', name: 'Subtask', subtask: true, hierarchyLevel: -1 }] };
   for (const [fields, mode] of [[['description'], 'match'], [['description'], 'wrong'], [['description'], 'denied'], [['dates'], 'excluded']]) {
@@ -703,8 +736,8 @@ test('Jira imports project descriptions and categories only when selected and fr
       const { leadDisplayName, ...details } = projectIdentity;
       return { ...details, insight: { ...details.insight, extra: true }, lead: { displayName: leadDisplayName, emailAddress: 'private@example.test', accountId: 'private-key' }, id: 10010, key: mode === 'wrong' ? 'OTHER' : 'DEMO', name: 'Jira project', description: 'Project notes',
         issueTypes: [
-          { ...projectIdentity.issueTypes[0], scope: { type: 'PROJECT', project: { id: 10010, self: 'ignored' } } },
-          { ...projectIdentity.issueTypes[1], entityId: 'invalid', scope: { type: 'PROJECT', project: { id: -1 } } },
+          { ...projectIdentity.issueTypes[0], avatarId: 10324, iconUrl: 'https://example.test/secure/viewavatar', scope: { type: 'PROJECT', project: { id: 10010, self: 'ignored' } } },
+          { ...projectIdentity.issueTypes[1], avatarId: -1, entityId: 'invalid', scope: { type: 'PROJECT', project: { id: -1 } } },
           { id: '7', name: 'Duplicate' }, { id: 'unsafe', name: 'Invalid' },
         ],
         projectCategory: { ...projectCategory, self: 'https://example.test/api/category' } };
@@ -935,7 +968,7 @@ test('Jira Cloud import preserves the confirmed company-managed issue type schem
   const expected = { id: '99', name: 'Engineering issue types', description: 'Project scheme',
     defaultIssueTypeId: '7', isDefault: false };
   for (const mode of ['match', 'mapping-denied', 'mapping-foreign', 'mapping-repeat',
-    'other-project', 'denied', 'partial', 'duplicate', 'team-managed', 'not-selected']) {
+    'other-project', 'denied', 'partial', 'duplicate', 'team-managed', 'not-selected', 'embedded', 'embedded-denied', 'embedded-mismatch', 'count-mismatch']) {
     let calls = 0;
     const result = await fetch(credentials, 'DEMO', async address => {
       const url = new URL(address);
@@ -944,7 +977,9 @@ test('Jira Cloud import preserves the confirmed company-managed issue type schem
       if (url.pathname.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
       if (url.pathname === '/rest/api/3/project/DEMO') return {
         key: 'DEMO', id: '84', name: 'Engineering', simplified: mode === 'team-managed',
+        ...(mode.startsWith('embedded') ? { issueTypeScheme: expected } : {}),
       };
+      if (url.pathname === '/rest/api/3/project/84/avatars') return undefined;
       if (url.pathname === '/rest/api/3/project/84/hierarchy') return undefined;
       if (url.pathname === '/rest/api/3/issuetypescheme/mapping') {
         assert.equal(url.searchParams.get('issueTypeSchemeId'), expected.id);
@@ -961,13 +996,16 @@ test('Jira Cloud import preserves the confirmed company-managed issue type schem
       assert.equal(url.pathname, '/rest/api/3/issuetypescheme/project');
       assert.deepEqual(url.searchParams.getAll('projectId'), ['84']);
       calls++;
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
-      const row = { projectIds: [mode === 'other-project' ? '123' : '84'], issueTypeScheme: { ...expected, extra: 'ignored' } };
-      return { isLast: mode !== 'partial', startAt: 0, values: mode === 'duplicate' ? [row, row] : [row] };
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      const row = { projectIds: [mode === 'other-project' ? '123' : 84], issueTypeScheme: {
+        ...expected, ...(mode === 'embedded-mismatch' ? { id: '100' } : {}), extra: 'ignored',
+      } };
+      return { isLast: mode !== 'partial', startAt: 0, total: mode === 'count-mismatch' ? 2 : 1,
+        values: mode === 'duplicate' ? [row, row] : [row] };
     }, mode === 'not-selected' ? ['description'] : ['description', 'scrum']);
     assert.equal(calls, ['team-managed', 'not-selected'].includes(mode) ? 0 : 1, mode);
-    const scheme = mode === 'match' ? { ...expected, issueTypeIds: ['7', '9'] }
-      : mode.startsWith('mapping-') ? expected : undefined;
+    const scheme = ['match', 'embedded'].includes(mode) ? { ...expected, issueTypeIds: ['7', '9'] }
+      : (mode.startsWith('mapping-') || mode.startsWith('embedded-')) ? expected : undefined;
     assert.deepEqual(result.board.projectIdentity.issueTypeScheme, scheme, mode);
   }
 });
@@ -979,9 +1017,10 @@ test('Jira Cloud imports the project screen scheme and complete issue type mappi
   const first = { issueTypeId: 'default', screenSchemeId: '10' };
   const second = { issueTypeId: '7', screenSchemeId: '11' };
   const root = '/rest/api/3/issuetypescreenscheme';
-  for (const mode of ['complete', 'tabs-denied', 'fields-denied', 'wrong-screen', 'denied', 'wrong-project', 'mapping-denied', 'wrong-scheme', 'duplicate', 'team-managed', 'not-selected']) {
+  for (const mode of ['complete', 'tabs-denied', 'fields-denied', 'wrong-screen', 'denied', 'wrong-project', 'mapping-denied', 'wrong-scheme', 'duplicate', 'team-managed', 'not-selected', 'embedded-header', 'embedded-mappings', 'embedded-mismatch', 'embedded-screens', 'embedded-missing-screen', 'embedded-complete']) {
     const offsets = [];
-    const detailMode = ['complete', 'tabs-denied', 'fields-denied', 'wrong-screen'].includes(mode);
+    const embeddedScreens = ['embedded-screens', 'embedded-missing-screen', 'embedded-complete'].includes(mode);
+    const detailMode = embeddedScreens || ['complete', 'tabs-denied', 'fields-denied', 'wrong-screen', 'embedded-header', 'embedded-mappings', 'embedded-screens'].includes(mode);
     const screenSchemes = [
       { id: '10', name: 'Default scheme', screens: { default: '101' } },
       { id: '11', name: 'Review scheme', screens: { default: '101', edit: '102' } },
@@ -994,34 +1033,53 @@ test('Jira Cloud imports the project screen scheme and complete issue type mappi
       if (url.pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
       if (url.pathname === '/rest/api/3/project/DEMO') return {
         key: 'DEMO', id: '84', name: 'Engineering', simplified: mode === 'team-managed',
+        ...(mode.startsWith('embedded') ? { issueTypeScreenScheme: {
+          ...expected, ...(mode === 'embedded-mappings' || embeddedScreens ? { issueTypeMappings: [first, second] } : {}),
+          ...(embeddedScreens ? { screenSchemes,
+            screens: [{ ...screens[0], tabs: [{ id: '9', name: 'Overview',
+              ...(mode === 'embedded-screens' ? {} : { fields }),
+            }] }, ...(mode === 'embedded-missing-screen' ? [] : [
+              mode === 'embedded-complete' ? { ...screens[1], tabs: [] } : screens[1],
+            ])],
+          } : {}),
+        } } : {}),
       };
       if (url.pathname === '/rest/api/3/config/fieldschemes') return undefined;
+      if (url.pathname === '/rest/api/3/fieldconfigurationscheme/project') return undefined;
       if (url.pathname === root + '/project') {
         associations++;
         assert.deepEqual(url.searchParams.getAll('projectId'), ['84']);
         if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
         return { isLast: true, startAt: 0, total: 1, values: [{
-          projectIds: [mode === 'wrong-project' ? '85' : '84'], issueTypeScreenScheme: { ...expected, extra: 'ignored' },
+          projectIds: [mode === 'wrong-project' ? '85' : '84'], issueTypeScreenScheme: { ...expected, ...(mode === 'embedded-mismatch' ? { id: '99' } : {}), extra: 'ignored' },
         }] };
       }
       if (url.pathname === '/rest/api/3/screenscheme') {
-        assert.ok(detailMode);
+        assert.ok(detailMode && !embeddedScreens);
         assert.deepEqual(url.searchParams.getAll('id'), ['10', '11']);
         const offset = Number(url.searchParams.get('startAt'));
         const scheme = screenSchemes[offset];
         return { isLast: offset === 1, startAt: offset, total: 2, values: [{ ...scheme, id: Number(scheme.id) }] };
       }
       if (url.pathname === '/rest/api/3/screens') {
+        if (mode === 'embedded-missing-screen') {
+          assert.deepEqual(url.searchParams.getAll('id'), ['102']);
+          return { isLast: true, startAt: 0, total: 1, values: [screens[1]] };
+        }
+        assert.equal(embeddedScreens, false);
         assert.deepEqual(url.searchParams.getAll('id'), ['101', '102']);
         return { isLast: true, startAt: 0, total: 2, values: mode === 'wrong-screen'
           ? [...screens.slice(0, 1), { ...screens[1], id: 100 }] : screens };
       }
       if (/^\/rest\/api\/3\/screens\/10[12]\/tabs$/.test(url.pathname)) {
         assert.equal(url.searchParams.get('projectKey'), 'DEMO');
+        assert.notEqual(mode, 'embedded-complete');
+        if (embeddedScreens) assert.ok(url.pathname.includes('/102/'));
         if (mode === 'tabs-denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
         return url.pathname.includes('/101/') ? [{ id: 9, name: 'Overview' }] : [];
       }
       if (url.pathname === '/rest/api/3/screens/101/tabs/9/fields') {
+        if (embeddedScreens) assert.equal(mode, 'embedded-screens');
         assert.equal(url.searchParams.get('projectKey'), 'DEMO');
         if (mode === 'fields-denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
         return fields;
@@ -1036,15 +1094,16 @@ test('Jira Cloud imports the project screen scheme and complete issue type mappi
         issueTypeScreenSchemeId: offset && mode === 'wrong-scheme' ? '99' : '98',
       }] };
     }, mode === 'not-selected' ? ['description'] : ['description', 'custom-fields']);
-    assert.equal(associations, ['team-managed', 'not-selected'].includes(mode) ? 0 : 1, mode);
-    assert.deepEqual(offsets, detailMode || ['mapping-denied', 'wrong-scheme', 'duplicate'].includes(mode) ? [0, 1] : [], mode);
+    assert.equal(associations, embeddedScreens || ['team-managed', 'not-selected', 'embedded-mappings'].includes(mode) ? 0 : 1, mode);
+    assert.deepEqual(offsets, (detailMode && !embeddedScreens && mode !== 'embedded-mappings') ||
+      ['mapping-denied', 'wrong-scheme', 'duplicate'].includes(mode) ? [0, 1] : [], mode);
     const scheme = detailMode ? { ...expected, issueTypeMappings: [first, second], screenSchemes,
       ...(mode === 'wrong-screen' ? {} : { screens: mode === 'tabs-denied' ? screens : [
         { ...screens[0], tabs: [{ id: '9', name: 'Overview', ...(mode === 'fields-denied' ? {} : { fields }) }] },
         { ...screens[1], tabs: [] },
       ] }),
     }
-      : ['mapping-denied', 'wrong-scheme', 'duplicate'].includes(mode) ? expected : undefined;
+      : ['mapping-denied', 'wrong-scheme', 'duplicate', 'embedded-mismatch'].includes(mode) ? expected : undefined;
     assert.deepEqual(result.board.projectIdentity.issueTypeScreenScheme, scheme, mode);
   }
 });
@@ -1067,28 +1126,36 @@ test('Jira Cloud imports project role definitions and falls back when details ar
   const expected = { id: '20', name: 'Reviewers', description: 'Reviews changes',
     type: 'DEFAULT', admin: false, default: true, roleConfigurable: true, translatedName: 'Reviewing group' };
   const base = '/rest/api/3/project/84';
-  for (const mode of ['details', 'forbidden', 'foreign-project', 'wrong-role', 'embedded']) {
+  const observers = { id: '22', name: 'Observers' };
+  for (const mode of ['details', 'forbidden', 'foreign-project', 'wrong-role', 'embedded',
+    'embedded-partial', 'embedded-empty-details', 'empty-details']) {
     const calls = [];
     const result = await fetch(credentials, 'DEMO', async address => {
       const { pathname } = new URL(address);
       if (pathname === '/rest/api/3/project/84/notificationscheme') return undefined;
       if (pathname === '/rest/api/3/project/84/permissionscheme') return undefined;
       if (pathname === '/rest/api/3/project/84/issuesecuritylevelscheme') return undefined;
+      if (pathname === base + '/classification-config' || pathname === base + '/classification-level/default') return undefined;
       if (pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
       if (pathname === '/rest/api/3/project/DEMO') return {
-        key: 'DEMO', id: '84', ...(mode === 'embedded' ? { roles: { Reviewers: base + '/role/20' } } : {}),
+        key: 'DEMO', id: '84', ...(mode.startsWith('embedded') ? { roles: {
+          Reviewers: base + '/role/20',
+          ...(mode === 'embedded-partial' ? { Observers: base + '/role/22' } : {}),
+        } } : {}),
       };
       calls.push(pathname);
       if (pathname === base + '/role') return { Reviewers: base + '/role/20' };
       assert.equal(pathname, base + '/roledetails');
       if (['forbidden', 'embedded'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (mode.endsWith('empty-details')) return [];
       return [{ ...expected, id: 20,
         self: `/rest/api/3/project/${mode === 'foreign-project' ? 'OTHER' : 'DEMO'}/role/${mode === 'wrong-role' ? 21 : 20}`,
         actors: [{ name: 'private user' }],
       }];
     }, ['description', 'people']);
-    assert.deepEqual(result.board.projectIdentity.roles, [mode === 'details' ? expected : { id: '20', name: 'Reviewers' }], mode);
-    assert.deepEqual(calls, [base + '/roledetails', ...(['details', 'embedded'].includes(mode) ? [] : [base + '/role'])]);
+    assert.deepEqual(result.board.projectIdentity.roles,
+      mode === 'embedded-partial' ? [expected, observers] : [mode === 'details' ? expected : { id: '20', name: 'Reviewers' }], mode);
+    assert.deepEqual(calls, [base + '/roledetails', ...(mode === 'details' || mode.startsWith('embedded') ? [] : [base + '/role'])]);
   }
 });
 
@@ -1096,7 +1163,9 @@ test('Jira Cloud and Data Center import only the requested project’s active wo
   const { fetch } = await import('../models/lib/apiImport/jira.js');
   const scheme = { name: 'Engineering workflow', description: 'Project configuration', defaultWorkflow: 'Default workflow',
     issueTypeMappings: { 7: 'Delivery workflow' }, lastModifiedUser: { name: 'private' } };
+  const header = { id: '42', name: scheme.name, description: scheme.description };
   for (const [cloud, mode] of [[true, 'match'], [true, 'other'], [true, 'default'],
+    [true, 'embedded'], [true, 'embedded-mismatch'], [false, 'embedded'], [false, 'embedded-denied'],
     [false, 'match'], [false, 'draft'], [false, 'denied']]) {
     const version = cloud ? 3 : 2;
     const base = `/rest/api/${version}`;
@@ -1108,26 +1177,28 @@ test('Jira Cloud and Data Center import only the requested project’s active wo
       if (url.pathname === base + '/search') return { issues: [], startAt: 0, total: 0 };
       if (url.pathname.endsWith('/versions') || url.pathname.endsWith('/statuses')) return [];
       if (url.pathname.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
-      if (url.pathname === base + '/project/DEMO') return { key: 'DEMO', id: '84', name: 'Engineering' };
+      if (url.pathname === base + '/project/DEMO') return { key: 'DEMO', id: '84', name: 'Engineering',
+        ...(mode.startsWith('embedded') ? { workflowScheme: header } : {}) };
+      if (url.pathname === base + '/project/84/avatars') return undefined;
       if (url.pathname === base + '/issuetypescheme/project') return { values: [], startAt: 0, isLast: true };
       if (url.pathname === base + '/priority/search' || url.pathname === base + '/project/84/priorityscheme') {
         throw Object.assign(new Error('Forbidden'), { status: 403 });
       }
-      const data = { ...scheme, ...(mode !== 'default' ? { id: 42 } : {}), draft: mode === 'draft' };
+      const data = { ...scheme, ...(mode !== 'default' ? { id: mode === 'embedded-mismatch' ? 43 : 42 } : {}), draft: mode === 'draft' };
       if (cloud) {
         assert.equal(url.pathname, base + '/workflowscheme/project');
         assert.equal(url.searchParams.get('projectId'), '84');
-        return { values: [{ projectIds: [mode === 'other' ? '123' : '84'], workflowScheme: data }] };
+        return { values: [{ projectIds: [mode === 'other' ? '123' : 84], workflowScheme: data }] };
       }
       assert.equal(url.pathname, base + '/project/84/workflowscheme');
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
       return data;
     }, ['description', 'scrum']);
     const { lastModifiedUser, ...fields } = scheme;
-    assert.deepEqual(result.board.projectIdentity.workflowScheme, ['match', 'default'].includes(mode) ? {
+    assert.deepEqual(result.board.projectIdentity.workflowScheme, ['match', 'default', 'embedded'].includes(mode) ? {
       ...fields, ...(mode === 'default' ? {} : { id: '42' }),
       issueTypeMappings: [{ issueTypeId: '7', workflow: 'Delivery workflow' }],
-    } : undefined);
+    } : mode.startsWith('embedded') ? header : undefined, mode);
   }
 });
 
@@ -1135,17 +1206,25 @@ test('Jira project priority import preserves scoped Cloud pages and Data Center 
   const { fetch } = await import('../models/lib/apiImport/jira.js');
   const urgency = { id: '1', name: 'Urgent', description: 'Requires immediate action', statusColor: '#ff0000' };
   const normal = { id: '2', name: 'Normal' };
-  for (const [cloud, mode] of [[true, 'match'], [true, 'partial'], [false, 'match'], [false, 'catalog-denied']]) {
+  for (const [cloud, mode] of [
+    [true, 'match'], [true, 'partial'], [true, 'embedded'], [true, 'embedded-partial'],
+    [false, 'match'], [false, 'catalog-denied'], [false, 'embedded'], [false, 'embedded-catalog-denied'],
+    [false, 'embedded-mismatch'],
+  ]) {
     const base = `/rest/api/${cloud ? 3 : 2}`;
     const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://jira.example.test',
       username: 'admin@example.test', token: 'fixture' };
+    const embedded = mode.startsWith('embedded') ? [{ id: '2', name: 'Existing name' }, { id: '1' }] : undefined;
+    const restrictedScheme = mode === 'embedded-mismatch' ? '50' : '51';
     const result = await fetch(credentials, 'DEMO', async address => {
       const url = new URL(address);
       if (url.pathname === base + '/search/jql') return { issues: [], isLast: true, names: { priority: 'Issue priority' } };
       if (url.pathname === base + '/search') return { issues: [], startAt: 0, total: 0 };
       if (url.pathname.endsWith('/versions') || url.pathname.endsWith('/statuses')) return [];
       if (url.pathname.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
-      if (url.pathname === base + '/project/DEMO') return { key: 'DEMO', id: '84', name: 'Engineering' };
+      if (url.pathname === base + '/project/DEMO') return { key: 'DEMO', id: '84', name: 'Engineering',
+        ...(embedded ? { priorities: embedded, ...(!cloud ? { prioritySchemeId: restrictedScheme } : {}) } : {}) };
+      if (url.pathname === base + '/project/84/avatars') return undefined;
       if (url.pathname === base + '/issuetypescheme/project' || url.pathname === base + '/workflowscheme/project' ||
           url.pathname === base + '/project/84/workflowscheme') throw Object.assign(new Error('Forbidden'), { status: 403 });
       if (cloud) {
@@ -1153,7 +1232,7 @@ test('Jira project priority import preserves scoped Cloud pages and Data Center 
         assert.equal(url.searchParams.get('projectId'), '84');
         const offset = Number(url.searchParams.get('startAt'));
         assert.ok([0, 1].includes(offset));
-        if (offset && mode === 'partial') throw Object.assign(new Error('Forbidden'), { status: 403 });
+        if (offset && ['partial', 'embedded-partial'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
         return { values: [offset ? { ...normal, isDefault: true } : { ...urgency, iconUrl: 'ignored' }],
           startAt: offset, total: 2, isLast: offset === 1 };
       }
@@ -1161,32 +1240,90 @@ test('Jira project priority import preserves scoped Cloud pages and Data Center 
         id: 51, name: 'Engineering priorities', optionIds: ['2', '1'], defaultOptionId: '2',
       };
       assert.equal(url.pathname, base + '/priority');
-      if (mode === 'catalog-denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (['catalog-denied', 'embedded-catalog-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
       return [urgency, normal, { id: '3', name: 'Other scheme' }];
     }, ['description', 'scrum']);
     const { priorities, priorityCatalogName, prioritySchemeId } = result.board.projectIdentity;
-    assert.deepEqual(priorities, cloud ? (mode === 'partial' ? undefined : [urgency, { ...normal, isDefault: true }])
-      : mode === 'catalog-denied' ? [{ id: '2', isDefault: true }, { id: '1', isDefault: false }]
-        : [{ ...normal, isDefault: true }, { ...urgency, isDefault: false }]);
+    assert.deepEqual(priorities, cloud ? (['partial', 'embedded-partial'].includes(mode) ? embedded : [urgency, { ...normal, isDefault: true }])
+      : mode === 'embedded-mismatch' ? embedded
+        : ['catalog-denied', 'embedded-catalog-denied'].includes(mode) ? [
+          { ...(embedded?.[0] || { id: '2' }), isDefault: true }, { id: '1', isDefault: false },
+        ] : [{ ...normal, isDefault: true }, { ...urgency, isDefault: false }]);
     if (!cloud) {
-      assert.equal(priorityCatalogName, 'Engineering priorities');
-      assert.equal(prioritySchemeId, '51');
+      assert.equal(priorityCatalogName, mode === 'embedded-mismatch' ? undefined : 'Engineering priorities');
+      assert.equal(prioritySchemeId, restrictedScheme);
     }
+  }
+});
+
+test('Jira project detail headers preserve embedded records for the same scheme', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const credentials = { url: 'https://jira.atlassian.net', username: 'admin@example.test', token: 'fixture' };
+  const association = { issueTypeId: 'default', screenSchemeId: '20' };
+  const embedded = {
+    issueTypeScheme: { id: '98', name: 'Work types', issueTypeIds: ['7'] },
+    issueTypeScreenScheme: { id: '99', name: 'Screens', issueTypeMappings: [association],
+      screenSchemes: [{ id: '20', name: 'Operations', screens: { default: '21' } }],
+      screens: [{ id: '21', name: 'Submit', tabs: [] }] },
+    fieldScheme: { id: '100', name: 'Fields', fieldsCount: 1, fields: [{ id: 'summary' }] },
+    fieldConfigurationScheme: { id: '101', name: 'Legacy fields',
+      issueTypeMappings: [{ issueTypeId: 'default', fieldConfigurationId: '31' }],
+      configurations: [{ id: '31', fields: [{ id: 'summary', isRequired: true }] }] },
+    workflowScheme: { id: '102', name: 'Workflow', defaultWorkflow: 'Default workflow',
+      issueTypeMappings: [{ issueTypeId: '7', workflow: 'Review' }] },
+    issueSecurityScheme: { id: '103', name: 'Security', defaultLevelId: '41',
+      levels: [{ id: '41', name: 'Internal' }] },
+    permissionScheme: { id: '104', name: 'Permission',
+      grants: [{ id: '51', permission: 'BROWSE_PROJECTS', holderType: 'projectRole' }] },
+    notificationScheme: { id: '105', name: 'Notification',
+      events: [{ id: '61', name: 'Updated', recipientTypes: ['ProjectRole'] }] },
+  };
+  for (const mode of ['same', 'other', 'changed-count']) {
+    const details = Object.fromEntries(Object.entries(embedded).map(([field, scheme]) => [
+      field, { id: mode === 'other' ? '199' : scheme.id, name: scheme.name + ' updated' },
+    ]));
+    if (mode === 'changed-count') details.fieldScheme.fieldsCount = 2;
+    const metadataReads = [];
+    const result = await fetch(credentials, 'DEMO', async address => {
+      const { pathname } = new URL(address);
+      if (pathname.endsWith('/search/jql')) return { issues: [{ id: '1', key: 'DEMO-1',
+        fields: { summary: 'Issue', project: { id: '84', key: 'DEMO', ...embedded } },
+      }], isLast: true };
+      if (pathname.endsWith('/project/DEMO')) return { id: '84', key: 'DEMO', ...details };
+      if (pathname.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
+      if (pathname.endsWith('/versions') || pathname.endsWith('/statuses')) return [];
+      if (/\/(issuetypescheme|issuetypescreenscheme|config\/fieldschemes)(?:\/|$)/.test(pathname)) {
+        metadataReads.push(pathname);
+      }
+      return undefined;
+    }, ['description', 'custom-fields', 'people', 'scrum']);
+    const { issueTypeScheme, issueTypeScreenScheme, fieldScheme } = result.board.projectIdentity;
+    assert.deepEqual(issueTypeScheme, mode === 'other' ? details.issueTypeScheme
+      : { ...embedded.issueTypeScheme, ...details.issueTypeScheme });
+    assert.deepEqual(issueTypeScreenScheme, mode === 'other' ? details.issueTypeScreenScheme
+      : { ...embedded.issueTypeScreenScheme, ...details.issueTypeScreenScheme });
+    assert.deepEqual(fieldScheme, mode === 'same' ? { ...embedded.fieldScheme, ...details.fieldScheme } : details.fieldScheme);
+    for (const key of ['fieldConfigurationScheme', 'workflowScheme', 'issueSecurityScheme', 'permissionScheme', 'notificationScheme']) {
+      assert.deepEqual(result.board.projectIdentity[key], mode === 'other' ? details[key]
+        : { ...embedded[key], ...details[key] }, key);
+    }
+    if (mode === 'same') assert.deepEqual(metadataReads, []);
   }
 });
 
 test('Jira Cloud retains only a field scheme confirmed for the imported project', async () => {
   const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
   const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
   const credentials = { url: 'https://jira.atlassian.net', username: 'admin@example.test', token: 'fixture' };
   const expected = { id: '98', name: 'Engineering fields', description: 'Project fields', fieldsCount: 2, isDefault: false };
   const fields = [
-    { fieldId: 'customfield_51', parameters: { description: 'Risk', isRequired: false, rendererType: 'jira-text-renderer' },
+    { fieldId: 'customfield_51', allowedOperations: ['REMOVE', 'CHANGE_REQUIRED', 'REMOVE'], parameters: { description: 'Risk', isRequired: false, rendererType: 'jira-text-renderer' },
       restrictedToWorkTypes: [7], workTypeParameters: [{ workTypeId: '7', isRequired: true }] },
-    { fieldId: 'summary' },
+    { fieldId: 'summary', allowedOperations: ['not a Jira operation'] },
   ];
   for (const mode of ['matched', 'denied', 'wrong-project', 'incomplete', 'team-managed', 'not-selected',
-    'denied-details', 'duplicate-field', 'count-mismatch']) {
+    'denied-details', 'duplicate-field', 'count-mismatch', 'embedded', 'embedded-denied', 'embedded-mismatch']) {
     let calls = 0;
     const offsets = [];
     const result = await fetch(credentials, 'DEMO', async address => {
@@ -1194,6 +1331,7 @@ test('Jira Cloud retains only a field scheme confirmed for the imported project'
       if (url.pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
       if (url.pathname === '/rest/api/3/project/DEMO') return {
         key: 'DEMO', id: '84', name: 'Engineering', simplified: mode === 'team-managed',
+        ...(mode.startsWith('embedded') ? { fieldScheme: expected } : {}),
       };
       if (url.pathname === '/rest/api/3/config/fieldschemes/98/fields') {
         const offset = Number(url.searchParams.get('startAt'));
@@ -1205,32 +1343,38 @@ test('Jira Cloud retains only a field scheme confirmed for the imported project'
       if (url.pathname !== '/rest/api/3/config/fieldschemes') return undefined;
       calls++;
       assert.equal(url.searchParams.get('projectId'), '84');
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
       return { isLast: mode !== 'incomplete', startAt: 0, total: 1, values: [{
-        ...expected, id: 98, matchedFilters: { projectIds: [mode === 'wrong-project' ? 85 : 84] },
+        ...expected, id: mode === 'embedded-mismatch' ? 99 : 98, matchedFilters: { projectIds: [mode === 'wrong-project' ? 85 : 84] },
         links: { associations: 'https://example.test/ignore' },
       }] };
     }, mode === 'not-selected' ? ['description'] : ['description', 'custom-fields']);
     assert.equal(calls, ['team-managed', 'not-selected'].includes(mode) ? 0 : 1, mode);
     const identity = result.board.projectIdentity;
-    const header = ['matched', 'denied-details', 'duplicate-field', 'count-mismatch'].includes(mode);
-    assert.deepEqual(offsets, header ? (['matched', 'duplicate-field'].includes(mode) ? [0, 1] : [0]) : [], mode);
+    const complete = ['matched', 'embedded'].includes(mode);
+    const header = ['denied-details', 'duplicate-field', 'count-mismatch', 'embedded-denied', 'embedded-mismatch'].includes(mode);
+    assert.deepEqual(offsets, complete || mode === 'duplicate-field' ? [0, 1]
+      : ['denied-details', 'count-mismatch'].includes(mode) ? [0] : [], mode);
     const expectedFields = [
-      { id: 'customfield_51', restrictedToWorkTypes: ['7'], parameters: fields[0].parameters,
+      { id: 'customfield_51', allowedOperations: ['REMOVE', 'CHANGE_REQUIRED'], restrictedToWorkTypes: ['7'], parameters: fields[0].parameters,
         workTypeParameters: fields[0].workTypeParameters },
       { id: 'summary' },
     ];
-    assert.deepEqual(identity.fieldScheme, mode === 'matched' ? { ...expected, fields: expectedFields }
+    assert.deepEqual(identity.fieldScheme, complete ? { ...expected, fields: expectedFields }
       : header ? expected : undefined, mode);
     assert.deepEqual(jiraProjectIdentity(JSON.parse(JSON.stringify(identity))), identity, mode);
+    const exported = formatters.jira({ board: { title: 'Board' }, items: [], jiraProjectIdentity: identity });
+    assert.deepEqual(JSON.parse(JSON.stringify(exported)).board.projectIdentity, identity, mode);
   }
 });
 
 test('Jira project import preserves notification events without recipient identities', async () => {
   const { fetch } = await import('../models/lib/apiImport/jira.js');
   const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
-  for (const mode of ['cloud', 'data-center', 'denied', 'not-selected']) {
-    const cloud = mode !== 'data-center';
+  const header = { id: '45', name: 'Engineering notifications', description: 'Project notifications' };
+  for (const mode of ['cloud', 'data-center', 'data-center-events', 'denied', 'not-selected',
+    'embedded', 'embedded-denied', 'embedded-mismatch', 'embedded-empty']) {
+    const cloud = !mode.startsWith('data-center');
     const root = '/rest/api/' + (cloud ? '3' : '2');
     const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://jira.example.test',
       username: 'admin@example.test', token: 'fixture' };
@@ -1239,13 +1383,16 @@ test('Jira project import preserves notification events without recipient identi
       const url = new URL(address);
       if (url.pathname === root + '/search/jql') return { issues: [], isLast: true };
       if (url.pathname === root + '/search') return { issues: [], startAt: 0, total: 0 };
-      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84' };
+      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84',
+        ...(mode.startsWith('embedded') ? { notificationScheme: {
+          ...header, ...(mode === 'embedded-empty' ? { events: [] } : {}),
+        } } : {}) };
       if (url.pathname !== root + '/project/84/notificationscheme') return undefined;
       calls++;
       assert.equal(url.searchParams.get('expand'), cloud ? 'notificationSchemeEvents' : null);
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
-      return { id: 45, name: 'Engineering notifications', description: 'Project notifications',
-        ...(cloud ? { notificationSchemeEvents: [{
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      return { ...header, id: mode === 'embedded-mismatch' ? 46 : 45,
+        ...(cloud || mode === 'data-center-events' ? { notificationSchemeEvents: [{
           event: { id: 1, name: 'Issue created', description: 'New issue' },
           notifications: [
             { notificationType: 'EmailAddress', emailAddress: 'private@example.test' },
@@ -1255,13 +1402,13 @@ test('Jira project import preserves notification events without recipient identi
           ],
         }] } : {}) };
     }, mode === 'not-selected' ? ['description'] : ['description', 'people']);
-    const header = { id: '45', name: 'Engineering notifications', description: 'Project notifications' };
     const identity = result.board.projectIdentity;
-    assert.equal(calls, mode === 'not-selected' ? 0 : 1, mode);
-    assert.deepEqual(identity.notificationScheme, mode === 'cloud' ? { ...header, events: [
+    assert.equal(calls, ['not-selected', 'embedded-empty'].includes(mode) ? 0 : 1, mode);
+    assert.deepEqual(identity.notificationScheme, ['cloud', 'embedded', 'data-center-events'].includes(mode) ? { ...header, events: [
       { id: '1', name: 'Issue created', description: 'New issue',
         recipientTypes: ['EmailAddress', 'User', 'ProjectRole'] },
-    ] } : mode === 'data-center' ? header : undefined, mode);
+    ] } : mode === 'embedded-empty' ? { ...header, events: [] }
+      : ['data-center', 'embedded-denied', 'embedded-mismatch'].includes(mode) ? header : undefined, mode);
     assert.deepEqual(jiraProjectIdentity(JSON.parse(JSON.stringify(identity))), identity, mode);
   }
 });
@@ -1269,7 +1416,8 @@ test('Jira project import preserves notification events without recipient identi
 test('Jira project import preserves assigned permission schemes and redacts grant identities', async () => {
   const { fetch } = await import('../models/lib/apiImport/jira.js');
   const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
-  for (const mode of ['cloud', 'data-center', 'denied', 'duplicate', 'not-selected']) {
+  const header = { id: '45', name: 'Engineering permissions', description: 'Project permissions' };
+  for (const mode of ['cloud', 'data-center', 'denied', 'duplicate', 'not-selected', 'embedded', 'embedded-denied', 'embedded-mismatch', 'embedded-empty']) {
     const cloud = mode !== 'data-center';
     const root = '/rest/api/' + (cloud ? '3' : '2');
     const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://jira.example.test',
@@ -1279,25 +1427,28 @@ test('Jira project import preserves assigned permission schemes and redacts gran
       const url = new URL(address);
       if (url.pathname === root + '/search/jql') return { issues: [], isLast: true };
       if (url.pathname === root + '/search') return { issues: [], startAt: 0, total: 0 };
-      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84' };
+      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84',
+        ...(mode.startsWith('embedded') ? { permissionScheme: {
+          ...header, ...(mode === 'embedded-empty' ? { grants: [] } : {}),
+        } } : {}) };
       if (url.pathname !== root + '/project/84/permissionscheme') return undefined;
       calls++;
       assert.equal(url.searchParams.get('expand'), 'permissions');
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
-      return { id: 45, name: 'Engineering permissions', description: 'Project permissions', permissions: [
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      return { id: mode === 'embedded-mismatch' ? 46 : 45, name: 'Engineering permissions', description: 'Project permissions', permissions: [
         { id: 1, permission: 'BROWSE_PROJECTS', holder: { type: 'projectRole', parameter: 'private-role' } },
         { id: mode === 'duplicate' ? 1 : 2, permission: 'EDIT_ISSUES', holder: {
           type: 'user', parameter: 'private-account', user: { emailAddress: 'private@example.test' },
         } },
       ] };
     }, mode === 'not-selected' ? ['description'] : ['description', 'people']);
-    const header = { id: '45', name: 'Engineering permissions', description: 'Project permissions' };
     const identity = result.board.projectIdentity;
-    assert.equal(calls, mode === 'not-selected' ? 0 : 1, mode);
-    assert.deepEqual(identity.permissionScheme, ['cloud', 'data-center'].includes(mode) ? { ...header, grants: [
+    assert.equal(calls, ['not-selected', 'embedded-empty'].includes(mode) ? 0 : 1, mode);
+    assert.deepEqual(identity.permissionScheme, ['cloud', 'data-center', 'embedded'].includes(mode) ? { ...header, grants: [
       { id: '1', permission: 'BROWSE_PROJECTS', holderType: 'projectRole' },
       { id: '2', permission: 'EDIT_ISSUES', holderType: 'user' },
-    ] } : mode === 'duplicate' ? header : undefined, mode);
+    ] } : mode === 'embedded-empty' ? { ...header, grants: [] }
+      : ['duplicate', 'embedded-denied', 'embedded-mismatch'].includes(mode) ? header : undefined, mode);
     assert.deepEqual(jiraProjectIdentity(JSON.parse(JSON.stringify(identity))), identity, mode);
   }
 });
@@ -1307,7 +1458,7 @@ test('Jira Cloud imports the verified hierarchy of a team-managed project', asyn
   const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
   const credentials = { url: 'https://jira.atlassian.net', username: 'admin@example.test', token: 'fixture' };
   const expected = [
-    { level: 1, name: 'Epic', issueTypes: [{ id: '7', name: 'Delivery epic' }] },
+    { level: 1, name: 'Epic', issueTypes: [{ id: '7', name: 'Delivery epic', avatarId: '10324' }] },
     { level: 0, name: 'Base', issueTypes: [{ id: '9', name: 'Story' }] },
     { level: -1, name: 'Subtask', issueTypes: [] },
   ];
@@ -1374,7 +1525,7 @@ test('Jira project import preserves issue security level definitions without mem
   const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
   const level = { id: '21', name: 'Reporter Only', description: 'Limited visibility' };
   const expected = { id: '45', name: 'Project issue security', defaultLevelId: '21' };
-  for (const mode of ['cloud', 'data-center', 'denied', 'duplicate', 'not-selected']) {
+  for (const mode of ['cloud', 'data-center', 'denied', 'duplicate', 'not-selected', 'embedded', 'embedded-denied', 'embedded-mismatch', 'embedded-empty']) {
     const cloud = mode !== 'data-center';
     const root = '/rest/api/' + (cloud ? '3' : '2');
     const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://jira.example.test',
@@ -1384,18 +1535,22 @@ test('Jira project import preserves issue security level definitions without mem
       const url = new URL(address);
       if (url.pathname === root + '/search/jql') return { issues: [], isLast: true };
       if (url.pathname === root + '/search') return { issues: [], startAt: 0, total: 0 };
-      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84' };
+      if (url.pathname === root + '/project/DEMO') return { key: 'DEMO', id: '84',
+        ...(mode.startsWith('embedded') ? { issueSecurityScheme: {
+          ...expected, ...(mode === 'embedded-empty' ? { levels: [] } : {}),
+        } } : {}) };
       if (url.pathname !== root + '/project/84/issuesecuritylevelscheme') return undefined;
       calls++;
-      if (mode === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
-      return { id: 45, name: expected.name, defaultSecurityLevelId: 21,
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      return { id: mode === 'embedded-mismatch' ? 46 : 45, name: expected.name, defaultSecurityLevelId: 21,
         levels: [{ ...level, members: [{ accountId: 'private-account' }] },
           ...(mode === 'duplicate' ? [level] : [])] };
     }, mode === 'not-selected' ? ['description'] : ['description', 'people']);
-    assert.equal(calls, mode === 'not-selected' ? 0 : 1, mode);
+    assert.equal(calls, ['not-selected', 'embedded-empty'].includes(mode) ? 0 : 1, mode);
     const identity = result.board.projectIdentity;
-    assert.deepEqual(identity.issueSecurityScheme, ['cloud', 'data-center'].includes(mode) ? { ...expected, levels: [level] }
-      : mode === 'duplicate' ? expected : undefined, mode);
+    assert.deepEqual(identity.issueSecurityScheme, ['cloud', 'data-center', 'embedded'].includes(mode) ? { ...expected, levels: [level] }
+      : mode === 'embedded-empty' ? { ...expected, levels: [] }
+      : ['duplicate', 'embedded-denied', 'embedded-mismatch'].includes(mode) ? expected : undefined, mode);
     assert.deepEqual(jiraProjectIdentity(JSON.parse(JSON.stringify(identity))), identity, mode);
   }
 });
@@ -1429,4 +1584,241 @@ test('Jira Cloud imports issues and available roles when optional project scheme
   assert.deepEqual(result.board.projectIdentity, {
     id: '84', key: 'DEMO', name: 'Engineering', roles: [{ id: '20', name: 'Reviewers' }],
   });
+});
+
+test('Jira Cloud preserves project classification metadata and keeps issues when a read is denied', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
+  const credentials = { url: 'https://jira.atlassian.net', username: 'admin@example.test', token: 'fixture' };
+  const level = { id: 'ari:cloud:platform::classification-tag/5bfa70f7-4af1-44f5-9e12-1ce185f15a38',
+    name: 'Restricted', rank: 1, status: 'published', color: 'RED',
+    description: 'Restricted data', guideline: 'Use only for project work.',
+    guidelineADF: JSON.stringify({ type: 'doc', version: 1, content: [{ type: 'paragraph',
+      content: [{ type: 'text', text: 'Use only for project work.', marks: [{ type: 'strong' }] }] }] }) };
+  const orgLevel = { id: 'ari:cloud:platform::classification-tag/a82d653e-1035-4aa2-b9de-4265511fd487', name: 'Confidential' };
+  for (const mode of ['available', 'denied', 'duplicate', 'not-selected', 'fallback', 'unset',
+    'partial', 'partial-invalid', 'partial-denied', 'partial-unset', 'embedded', 'embedded-denied', 'embedded-unset']) {
+    let calls = 0;
+    let fallbackCalls = 0;
+    const result = await fetch(credentials, 'DEMO', async address => {
+      const { pathname } = new URL(address);
+      if (pathname.endsWith('/search/jql')) return { issues: [{ id: '106', key: 'DEMO-1',
+        fields: { summary: 'Imported issue', project: { id: '84', key: 'DEMO' } } }], isLast: true };
+      if (pathname === '/rest/api/3/project/DEMO') return { id: '84', key: 'DEMO',
+        ...(mode.startsWith('embedded') ? { classification: { defaultClassificationLevel: level } } : {}) };
+      if (pathname === '/rest/api/3/project/84/classification-level/default') {
+        fallbackCalls++;
+        if (['denied', 'partial-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+        return { classification: { ...level, extra: true } };
+      }
+      if (pathname !== '/rest/api/3/project/84/classification-config') return undefined;
+      calls++;
+      if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (mode === 'fallback') throw Object.assign(new Error('Unavailable'), { status: 404 });
+      if (['unset', 'embedded-unset'].includes(mode)) return { defaultClassificationLevel: null };
+      if (mode.startsWith('partial')) return {
+        classificationLevels: [level], organizationClassificationLevel: orgLevel, containerOverride: 'ANY',
+        ...(mode === 'partial-invalid' ? { defaultClassificationLevel: { id: 'invalid' } } : {}),
+        ...(mode === 'partial-unset' ? { defaultClassificationLevel: null } : {}),
+      };
+      return { classificationLevels: [{ ...level, extra: true }, ...(mode === 'duplicate' ? [level] : [])],
+        containerOverride: 'ANY', ...(mode === 'embedded' ? {} : { defaultClassificationLevel: level }),
+        organizationClassificationLevel: { ...orgLevel, guidelineADF: 'invalid JSON' } };
+    }, mode === 'not-selected' ? ['description'] : ['description', 'people']);
+    assert.equal(calls, mode === 'not-selected' ? 0 : 1, mode);
+    assert.equal(fallbackCalls, ['fallback', 'denied', 'partial', 'partial-invalid', 'partial-denied'].includes(mode) ? 1 : 0, mode);
+    assert.deepEqual(result.issues.map(issue => issue.key), ['DEMO-1']);
+    const { projectIdentity } = result.board;
+    assert.deepEqual(projectIdentity.classification, (['available', 'duplicate', 'embedded'].includes(mode) || mode.startsWith('partial')) ? {
+      ...(mode === 'duplicate' ? {} : { classificationLevels: [level] }),
+      ...(['partial-denied', 'partial-unset'].includes(mode) ? {} : { defaultClassificationLevel: level }),
+      containerOverride: 'ANY', organizationClassificationLevel: orgLevel,
+    } : ['fallback', 'embedded-denied'].includes(mode) ? { defaultClassificationLevel: level } : undefined, mode);
+    assert.deepEqual(jiraProjectIdentity(JSON.parse(JSON.stringify(projectIdentity))), projectIdentity, mode);
+  }
+});
+
+test('Jira project metadata preserves avatar records from Cloud and Data Center', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const system = { id: 101, isSystemAvatar: true, isSelected: false, isDeletable: false };
+  const custom = { id: '102', isSystemAvatar: false, selected: true, isDeletable: true,
+    urls: { '48x48': 'https://images.example.test/private?token=sample' }, owner: 'private' };
+  const expected = {
+    system: [{ id: '101', isSelected: false, isDeletable: false }],
+    custom: [{ id: '102', isSelected: true, isDeletable: true }],
+  };
+  for (const [url, version] of [['https://example.atlassian.net', '3'], ['https://jira.example.test/jira', '2']]) {
+    const base = '/rest/api/' + version;
+    for (const mode of ['matched', 'denied', 'duplicate', 'contradictory', 'multiple-selected', 'not-selected', 'system-only', 'embedded-partial', 'embedded-denied']) {
+      let avatarReads = 0;
+      const result = await fetch({ url, username: 'admin@example.test', token: 'fixture' }, 'DEMO',
+        async (address, options) => {
+          assert.equal(options.method, 'GET');
+          const path = new URL(address).pathname;
+          if (path === (new URL(url).pathname.replace(/\/$/, '') + base + '/project/84/avatars')) {
+            avatarReads++;
+            if (mode === 'system-only') return { system: [system] };
+            if (mode === 'embedded-partial') return { custom: [custom] };
+            if (['denied', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
+            return { system: [{ ...system, isSelected: mode === 'multiple-selected' }], custom: [{
+              ...custom, ...(mode === 'duplicate' ? { id: '101' } : {}),
+              ...(mode === 'contradictory' ? { isSystemAvatar: true } : {}),
+            }] };
+          }
+          if (path.endsWith('/search/jql')) return { issues: [], isLast: true };
+          if (path.endsWith('/search')) return { issues: [], startAt: 0, total: 0 };
+          if (path.endsWith('/project/DEMO')) return { key: 'DEMO', id: '84', name: 'Demo',
+            ...(mode.startsWith('embedded') ? { avatars: { system: [system] } } : {}) };
+          if (path.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
+          if (path.endsWith('/versions') || path.endsWith('/statuses')) return [];
+          return undefined;
+        }, mode === 'not-selected' ? ['description'] : ['description', 'scrum']);
+      const identity = result.board.projectIdentity;
+      assert.equal(avatarReads, mode === 'not-selected' ? 0 : 1);
+      assert.deepEqual(identity.avatars, ['matched', 'embedded-partial'].includes(mode) ? expected
+        : ['system-only', 'embedded-denied'].includes(mode) ? { system: expected.system } : undefined);
+      const exported = formatters.jira({ board: { title: 'Board' }, items: [], jiraProjectIdentity: identity });
+      assert.deepEqual(jiraProjectIdentity(exported.board.projectIdentity), identity);
+      assert.doesNotMatch(JSON.stringify(exported), /private|token=|images.example/);
+    }
+  }
+});
+
+test('Jira Cloud falls back to the confirmed legacy field configuration scheme', async () => {
+  const { fetch } = await import('../models/lib/apiImport/jira.js');
+  const { jiraProjectIdentity } = require('../models/lib/jiraProjectIdentity.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const credentials = { url: 'https://jira.atlassian.net', username: 'admin@example.test', token: 'fixture' };
+  const root = '/rest/api/3/fieldconfigurationscheme';
+  const base = { id: '98', name: 'Legacy configuration', description: 'Project configuration' };
+  const mapping = { fieldConfigurationSchemeId: '98', issueTypeId: 'default', fieldConfigurationId: '51' };
+  const field = { id: 'description', isHidden: false, isRequired: true, renderer: 'wiki-renderer', description: 'Enter details' };
+  const partialEmbedded = { ...base,
+    issueTypeMappings: [{ issueTypeId: 'default', fieldConfigurationId: '51' }, { issueTypeId: '7', fieldConfigurationId: '52' }],
+    configurations: [{ id: '51', fields: [field] }],
+  };
+  for (const mode of ['mapped', 'default', 'wrong-project', 'wrong-scheme', 'denied', 'removed', 'partial', 'modern', 'embedded', 'embedded-denied', 'embedded-mismatch', 'embedded-default', 'embedded-partial']) {
+    const calls = [];
+    const result = await fetch(credentials, 'DEMO', async address => {
+      const url = new URL(address);
+      const { pathname, searchParams } = url;
+      if (pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
+      if (pathname === '/rest/api/3/project/DEMO') return { key: 'DEMO', id: '84', name: 'Demo',
+        ...(mode.startsWith('embedded') ? {
+          fieldConfigurationScheme: mode === 'embedded-default' ? { isDefault: true }
+            : mode === 'embedded-partial' ? partialEmbedded : base,
+        } : {}) };
+      if (pathname === '/rest/api/3/config/fieldschemes' && mode === 'modern') {
+        return { total: 1, startAt: 0, isLast: true, values: [{
+          id: '99', name: 'Modern', fieldsCount: 0, matchedFilters: { projectIds: ['84'] },
+        }] };
+      }
+      if (!pathname.startsWith(root) && !pathname.startsWith('/rest/api/3/fieldconfiguration/')) return undefined;
+      calls.push(pathname);
+      if (pathname === root + '/project') {
+        assert.equal(searchParams.get('projectId'), '84');
+        if (['denied', 'removed', 'embedded-denied'].includes(mode)) throw Object.assign(new Error('Unavailable'), { status: mode === 'removed' ? 410 : 403 });
+        return { startAt: 0, total: 1, isLast: true, values: [{ projectIds: [mode === 'wrong-project' ? '85' : '84'],
+          ...(mode === 'default' ? {} : { fieldConfigurationScheme: mode === 'embedded-mismatch' ? { ...base, id: '99' } : base }) }] };
+      }
+      if (pathname === root + '/mapping') {
+        assert.equal(searchParams.get('fieldConfigurationSchemeId'), '98');
+        const offset = Number(searchParams.get('startAt'));
+        assert.ok([0, 1].includes(offset));
+        const values = offset ? [{ ...mapping, issueTypeId: '7',
+          fieldConfigurationId: mode === 'embedded-partial' ? '52' : '51', fieldConfigurationSchemeId: mode === 'wrong-scheme' ? '100' : '98' }] : [mapping];
+        return { startAt: offset, total: 2, isLast: offset === 1, values };
+      }
+      assert.equal(pathname, '/rest/api/3/fieldconfiguration/' + (mode === 'embedded-partial' ? '52' : '51') + '/fields');
+      return { values: [{ ...field, self: 'ignored' }], startAt: 0, isLast: true, total: mode === 'partial' ? 2 : 1 };
+    }, ['description', 'custom-fields']);
+    const identity = result.board.projectIdentity;
+    assert.equal(calls.length, ['modern', 'embedded-default'].includes(mode) ? 0 : ['partial', 'mapped', 'embedded', 'embedded-partial'].includes(mode) ? 4 : mode === 'wrong-scheme' ? 3 : 1, mode);
+    const expected = ['default', 'embedded-default'].includes(mode) ? { isDefault: true }
+      : ['wrong-scheme', 'embedded-denied', 'embedded-mismatch'].includes(mode) ? base
+      : mode === 'embedded-partial' ? { ...partialEmbedded,
+        configurations: [...partialEmbedded.configurations, { id: '52', fields: [field] }],
+      } : ['mapped', 'partial', 'embedded'].includes(mode) ? { ...base,
+        issueTypeMappings: [{ issueTypeId: 'default', fieldConfigurationId: '51' }, { issueTypeId: '7', fieldConfigurationId: '51' }],
+        ...(mode !== 'partial' ? { configurations: [{ id: '51', fields: [field] }] } : {}),
+      } : undefined;
+    assert.deepEqual(identity.fieldConfigurationScheme, expected, mode);
+    const exported = formatters.jira({ board: { title: 'Board' }, items: [], jiraProjectIdentity: identity });
+    assert.deepEqual(jiraProjectIdentity(exported.board.projectIdentity), identity);
+  }
+});
+
+test('the live Jira metadata checker verifies avatars, Cloud classification and both Cloud field scheme APIs', async t => {
+  const { default: run } = await import('../releases/live-tests/jira-project-metadata.mjs');
+  const level = { id: 'ari:cloud:platform::classification-tag/5bfa70f7-4af1-44f5-9e12-1ce185f15a38', name: 'Restricted' };
+  const secrets = ['WEKAN_LIVE_JIRA_URL', 'WEKAN_LIVE_JIRA_TOKEN', 'WEKAN_LIVE_JIRA_PROJECT', 'WEKAN_LIVE_JIRA_USERNAME',
+    'WEKAN_LIVE_JIRA_FIELD_SCHEME'];
+  const original = Object.fromEntries(secrets.map(name => [name, process.env[name]]));
+  t.after(() => {
+    for (const [name, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  for (const name of secrets) delete process.env[name];
+  assert.equal(await run({ log() {}, read: () => assert.fail('requested Jira without credentials') }), 'skipped');
+
+  for (const [site, expectedCloud] of [['https://example.atlassian.net', true], ['https://jira.example.test/jira', false]]) {
+    Object.assign(process.env, {
+      WEKAN_LIVE_JIRA_URL: site, WEKAN_LIVE_JIRA_TOKEN: 'fixture', WEKAN_LIVE_JIRA_USERNAME: 'example@example.test',
+      WEKAN_LIVE_JIRA_PROJECT: 'DEMO',
+    });
+    let checkedCloud = false;
+    const runFixture = (selected, hasDefault = true) => run({
+      log(message) { assert.doesNotMatch(message, /DEMO|fixture|example/); },
+      async read(address, { method }) {
+        assert.equal(method, 'GET');
+        const { pathname } = new URL(address);
+        const mode = process.env.WEKAN_LIVE_JIRA_FIELD_SCHEME;
+        const page = values => ({ startAt: 0, total: values.length, isLast: true, values });
+        if (mode === 'modern' && pathname.endsWith('/config/fieldschemes')) {
+          return page([{ id: '98', name: 'Modern', fieldsCount: 1, matchedFilters: { projectIds: ['84'] } }]);
+        }
+        if (pathname.endsWith('/config/fieldschemes/98/fields')) {
+          return page([{ fieldId: 'customfield_10', restrictedToWorkTypes: ['7'],
+            workTypeParameters: [{ workTypeId: '7', ...(hasDefault ? { isRequired: false } : {}) }] }]);
+        }
+        if (mode === 'legacy' && pathname.endsWith('/fieldconfigurationscheme/project')) {
+          return page([{ projectIds: ['84'], fieldConfigurationScheme: { id: '99', name: 'Legacy' } }]);
+        }
+        if (pathname.endsWith('/fieldconfigurationscheme/mapping')) {
+          return page([{ fieldConfigurationSchemeId: '99', issueTypeId: '7', fieldConfigurationId: '51' }]);
+        }
+        if (pathname.endsWith('/fieldconfiguration/51/fields')) {
+          return page([{ id: 'description', ...(hasDefault ? { isRequired: false } : {}) }]);
+        }
+        if (pathname.endsWith('/search/jql')) return { issues: [], isLast: true };
+        if (pathname.endsWith('/search')) return { issues: [], startAt: 0, total: 0 };
+        if (pathname.endsWith('/project/DEMO')) return { key: 'DEMO', id: '84', name: 'Demo' };
+        if (pathname.endsWith('/avatars')) return { system: [], custom: [{ id: '15', isSelected: selected }] };
+        if (pathname.endsWith('/classification-config')) {
+          checkedCloud = true;
+          return { classificationLevels: [level], defaultClassificationLevel: hasDefault ? level : null,
+            organizationClassificationLevel: level };
+        }
+        if (pathname.endsWith('/board')) return { values: [], startAt: 0, isLast: true };
+        if (pathname.endsWith('/versions') || pathname.endsWith('/statuses')) return [];
+        return undefined;
+      },
+    });
+    assert.equal(await runFixture(true), 'passed');
+    assert.equal(checkedCloud, expectedCloud);
+    await assert.rejects(runFixture(false), /selected custom avatar/);
+    if (expectedCloud) {
+      await assert.rejects(runFixture(true, false), /project default/);
+      for (const mode of ['modern', 'legacy']) {
+        process.env.WEKAN_LIVE_JIRA_FIELD_SCHEME = mode;
+        assert.equal(await runFixture(false), 'passed');
+        await assert.rejects(runFixture(false, false), /field scheme did not preserve/);
+      }
+      delete process.env.WEKAN_LIVE_JIRA_FIELD_SCHEME;
+    }
+  }
 });

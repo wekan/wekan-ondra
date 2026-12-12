@@ -125,7 +125,7 @@ export function pack({ launcher, payload, version }) {
  *
  *   *.exe            node.exe, ferretdb.exe and the MongoDB Database Tools are
  *                    separate processes; Windows needs a real path to start one
- *   *.node           native addons are loaded with LoadLibrary, same reason
+ *   *.node, *.dll    native addons and their libraries are loaded by Windows
  *   main.js          Node resolves the entry before the VFS hooks could see it
  *   start-wekan.bat  cmd.exe reads it
  *   *.cmd            the MongoDB Database Tools' launchers (mongodump.cmd runs
@@ -142,7 +142,7 @@ export function realFileMembers(names, strip = 'bundle/') {
     const rel = name.slice(strip.length);
     const base = path.posix.basename(rel);
     const top = !rel.includes('/');
-    if (rel.endsWith('.node') ||
+    if (rel.endsWith('.node') || /\.dll$/i.test(rel) ||
         (top && (rel.endsWith('.exe') || rel.endsWith('.cmd'))) ||
         (top && (base === 'main.js' || base === 'start-wekan.bat' ||
                  base === 'wekan-vfs.cjs' || base === 'run-wekan.cjs' ||
@@ -212,7 +212,14 @@ function main(argv) {
 
   const verify = argument(argv, 'verify');
   if (verify) {
+    const expectedHash = argument(argv, 'payload-sha256');
+    if (argv.includes('--payload-sha256') && !/^[a-f0-9]{64}$/i.test(expectedHash ?? '')) {
+      throw new Error('--payload-sha256 requires a 64-digit SHA-256 digest');
+    }
     const trailer = verifyBuffer(fs.readFileSync(verify));
+    if (expectedHash && trailer.sha256.toString('hex') !== expectedHash.toLowerCase()) {
+      throw new Error('embedded payload does not match the expected ZIP SHA-256');
+    }
     console.log(
       `${path.basename(verify)}: WeKan ${trailer.version}, payload ${trailer.payloadSize} bytes at ${trailer.payloadOffset}, SHA-256 ${trailer.sha256.toString('hex')}`);
     return 0;
@@ -226,7 +233,7 @@ function main(argv) {
     console.error(
       'Usage: append-windows-payload.mjs --manifest <zip> --header <file.h>\n' +
       '       append-windows-payload.mjs --launcher <exe> --payload <zip> --output <exe> --version <v>\n' +
-      '       append-windows-payload.mjs --verify <exe>');
+      '       append-windows-payload.mjs --verify <exe> [--payload-sha256 <digest>]');
     return 2;
   }
 

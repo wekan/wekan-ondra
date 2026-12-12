@@ -1,3 +1,4 @@
+import { distinctTaskListTitles } from './taskListTitles.js';
 import issueDates from './listSyncIssueDueDates.js';
 import emailToCard from './emailToCard.js';
 import { ESTIMATE_FIELD, TEAMWORK_PRIORITY } from './teamworkFormat.js';
@@ -19,25 +20,30 @@ export function teamworkTaskComplete(task) {
 
 function calendarFields(value, importer, sync) {
   if (value === null || value === '') return { [sync]: '' };
-  const date = typeof value === 'string' && value.slice(0, 10);
-  return date && isCalendarDate(date) ? { [importer]: date, [sync]: date } : {};
+  if (typeof value !== 'string') return {};
+  const date = value.slice(0, 10);
+  const timed = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/;
+  if (!isCalendarDate(date) || (value !== date && (!timed.test(value) || !Number.isFinite(Date.parse(value))))) return {};
+  return { [importer]: date, [sync]: date };
 }
 
-export function parseTeamworkApi(document, fields) {
-  const projectId = teamworkId(document?.project?.id);
-  if (!projectId || typeof document.project.name !== 'string' || !Array.isArray(document.tasks) ||
-      !Array.isArray(document.tasklists)) throw new Error('Invalid Teamwork project.');
+export function teamworkTaskListTitles(tasklists) {
   const lists = new Map();
-  for (const list of document.tasklists) {
+  for (const list of tasklists) {
     const id = teamworkId(list?.id);
     if (!id || lists.has(id) || typeof list.name !== 'string' || !list.name.trim()) {
       throw new Error('Invalid or repeated Teamwork task list.');
     }
     lists.set(id, list.name);
   }
-  const names = new Map();
-  for (const name of lists.values()) names.set(name, (names.get(name) || 0) + 1);
-  const titleOf = id => names.get(lists.get(id)) > 1 ? lists.get(id) + ' (' + id + ')' : lists.get(id);
+  return distinctTaskListTitles(lists);
+}
+
+export function parseTeamworkApi(document, fields) {
+  const projectId = teamworkId(document?.project?.id);
+  if (!projectId || typeof document.project.name !== 'string' || !Array.isArray(document.tasks) ||
+      !Array.isArray(document.tasklists)) throw new Error('Invalid Teamwork project.');
+  const lists = teamworkTaskListTitles(document.tasklists);
   const includeCustomFields = !fields?.length || fields.includes('custom-fields');
   const includeLabels = !fields?.length || fields.includes('labels');
   const includePeople = !fields?.length || fields.includes('people');
@@ -85,7 +91,7 @@ export function parseTeamworkApi(document, fields) {
       return typeof name === 'string' && name.trim() ? [['teamwork-user:' + userId, name]] : [];
     }));
     return {
-      externalId: id, ref: id, title: task.name, column_name: titleOf(listId),
+      externalId: id, ref: id, title: task.name, column_name: lists.get(listId),
       ...(description !== undefined ? { description } : {}),
       ...(assignees.length ? { assignees: assignees.map(userId => 'teamwork-user:' + userId), assigneeNames } : {}),
       ...(Object.keys(customFields).length ? { custom_fields: customFields } : {}),
@@ -98,5 +104,5 @@ export function parseTeamworkApi(document, fields) {
     };
   });
   return { board: { name: document.project.name },
-    columns: [...lists.keys()].map(id => ({ title: titleOf(id) })), tasks, unsupported };
+    columns: [...lists.values()].map(title => ({ title })), tasks, unsupported };
 }

@@ -9,12 +9,16 @@ const BoardPage = require('../pages/BoardPage');
 const CardPage = require('../pages/CardPage');
 const { targetsWeLite, openWeLiteBoard } = require('../helpers/welite-auth');
 
+const targetsWeddy = process.env.WEKAN_PLAYWRIGHT_TARGET === 'weddy';
+const usesDurationBadge = targetsWeddy || process.env.WEKAN_PLAYWRIGHT_TARGET === 'welite-html5';
+
 if (targetsWeLite) test.use({ javaScriptEnabled: false });
 
 const headers = token => ({ Authorization: `Bearer ${token}` });
 const cardPath = card => `/api/boards/${card.boardId}/lists/${card.listId}/cards/${card._id}`;
 
 test('REST overtime persists and updates the open card for JSON and form edits', async ({ page, request, user, board }) => {
+  if (process.env.WELITE_WKUI_BACKEND === 'cli') test.setTimeout(480_000);
   if (!targetsWeLite) {
     await loginWithToken(page, user.id, user.token);
     await openBoard(page, board.boardId, board.slug);
@@ -34,7 +38,15 @@ test('REST overtime persists and updates the open card for JSON and form edits',
   const heading = targetsWeLite
     ? page.getByRole('heading', { name: /^(Spent time|Overtime)/ })
     : cp.root.locator('.card-details-item-spent .card-details-item-title');
-  await expect(heading).toContainText('Spent time');
+  const expectOvertime = async enabled => {
+    if (usesDurationBadge) {
+      const badge = cp.root.locator('.card-time').filter({ hasText: '2h' });
+      await expect(badge).toHaveClass(enabled ? /card-label-red/ : /card-label-green/);
+    } else {
+      await expect(heading).toContainText(enabled ? 'Overtime' : 'Spent time');
+    }
+  };
+  await expectOvertime(false);
 
   for (const format of ['json', 'form']) {
     for (const isOverTime of [true, false]) {
@@ -52,7 +64,7 @@ test('REST overtime persists and updates the open card for JSON and form edits',
       expect(read.status()).toBe(200);
       expect((await read.json()).isOvertime).toBe(isOverTime);
       if (targetsWeLite) await page.reload();
-      await expect(heading).toContainText(isOverTime ? 'Overtime' : 'Spent time');
+      await expectOvertime(isOverTime);
     }
   }
 
@@ -73,7 +85,7 @@ test('REST overtime persists and updates the open card for JSON and form edits',
     await bp.clickCard(card.listId, card.title);
     await cp.waitForOpen();
   }
-  await expect(heading).toContainText('Overtime');
+  await expectOvertime(true);
 });
 
 test('REST overtime rejects invalid, unauthenticated, unauthorized and incorrectly scoped edits without writes', async ({ request, user, user2, board }) => {
@@ -100,7 +112,9 @@ test('REST overtime rejects invalid, unauthenticated, unauthorized and incorrect
     ]) {
       const response = await putWithRevision(request, cardPath(target), { headers: headers(user.token), data: { isOverTime: false } });
       expect(response.status()).toBe(404);
-      expect(await response.json()).toEqual({ error: 'Card not found' });
+      expect(await response.json()).toEqual(targetsWeddy
+        ? { error: 'no such card', statusCode: 404 }
+        : { error: 'Card not found' });
       expect(db.findOne('cards', { _id: card._id })).toEqual(before);
     }
   } finally {

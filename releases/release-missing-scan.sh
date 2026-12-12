@@ -31,13 +31,13 @@ while read -r tag; do
     if [ "$?" -eq 3 ]; then echo "::error::Release $tag disappeared while scanning $repo." >&2; fi
     exit 1
   fi
-  expected=$(bash "$here/expected-assets.sh" "$version")
+  expected=$(bash "$here/expected-assets.sh" "$version" --published-assets <<< "$existing")
   missing=0
   while read -r kind selector asset sums; do
     need="$asset"
     [ "$sums" = "sums" ] && need="$need ${asset}.sha256sum"
     for n in $need; do
-      if ! printf '%s\n' "$existing" | grep -qxF "$n"; then missing=$((missing + 1)); break; fi
+      if ! grep -qxF "$n" <<< "$existing"; then missing=$((missing + 1)); break; fi
     done
   done <<< "$expected"
   if [ "$missing" -gt 0 ]; then results+=("$version $missing"); fi

@@ -16,6 +16,7 @@
 // creators read `board.cards`, `board.checklists` and so on directly, and an
 // undefined array is a crash where an empty one is "there were none".
 
+import { JIRA_COMPUTED_TIME_FIELDS } from './jiraVotes.js';
 import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue } from './openProjectDurations.js';
 const OPENPROJECT_CUSTOM_PROPERTIES = [
   ...OPENPROJECT_WORK_FIELDS.map(({ remote }) => remote),
@@ -69,7 +70,10 @@ function pruneOpenProject(doc, wanted) {
       delete row.wekanAttachments;
     }
     if (!wanted.has('dependencies')) {
-      if (details) delete details.relations;
+      if (details) {
+        delete details.relations;
+        delete details.relationsUnavailable;
+      }
       delete row.relationRecords;
     }
     if (!wanted.has('people')) {
@@ -90,6 +94,9 @@ function pruneOpenProject(doc, wanted) {
       if (details) {
         delete details.schema;
         delete details.revisions;
+        delete details.revisionsUnavailable;
+        delete details.activityEmojiReactions;
+        delete details.activityEmojiReactionsUnavailable;
         delete details.fileLinks;
         delete details.fileLinksUnavailable;
         for (const { key } of Object.values(OPENPROJECT_REPOSITORY_FIELDS)) {
@@ -105,18 +112,32 @@ function pruneOpenProject(doc, wanted) {
       delete row.wekanSourceWorkPackage;
       delete row.wekanSourceMarkdown;
       delete row.wekanSourceFileLinks;
+      delete row.categoryReferences;
+      delete row.targetVersionReferences;
+      delete row.observedVersionReferences;
       delete row.wekanSourceRelations;
+      delete row.wekanSourceActivities;
       delete row.wekanSourceWatchers;
       delete row.wekanSourceTimeEntries;
       delete row.wekanSourceAttachments;
       delete row.wekanSourceAvailableWatchers;
       delete row.wekanSourceRevisions;
       delete row.wekanSourceWorkspace;
+      delete row.wekanSourceType;
+      delete row.wekanSourceStatus;
+      delete row.wekanSourcePriority;
+      delete row.wekanSourceBudget;
       delete row.wekanSourceProjectPhase;
       delete row.wekanSourceProjectPhaseDefinition;
       delete row.wekanSourceParent;
       if (row._links && typeof row._links === 'object') {
         if (row._links.project && typeof row._links.project === 'object') delete row._links.project.href;
+        if (row._links.type && typeof row._links.type === 'object') delete row._links.type.href;
+        if (row._links.status && typeof row._links.status === 'object') delete row._links.status.href;
+        if (row._links.priority && typeof row._links.priority === 'object') delete row._links.priority.href;
+        for (const category of [row._links.category, ...(Array.isArray(row._links.categories) ? row._links.categories : [])]) {
+          if (typeof category?.href === 'string') delete category.href;
+        }
         delete row._links.schema;
         delete row._links.budget;
         delete row._links.projectPhaseDefinition;
@@ -128,6 +149,7 @@ function pruneOpenProject(doc, wanted) {
         delete row._links.fileLinks;
         for (const { key } of Object.values(OPENPROJECT_REPOSITORY_FIELDS)) delete row._links[key];
         delete row._links.relations;
+        delete row._links.activities;
         delete row._links.watchers;
         delete row._links.timeEntries;
         delete row._links.attachments;
@@ -199,6 +221,7 @@ function pruneImportDocument(doc, fields, source) {
       delete values.environment;
       delete values.timeoriginalestimate;
       delete values.timeestimate;
+      for (const { sourceField } of Object.values(JIRA_COMPUTED_TIME_FIELDS)) delete values[sourceField];
       if (tracking && typeof tracking === 'object') {
         delete tracking.originalEstimateSeconds;
         delete tracking.remainingEstimateSeconds;

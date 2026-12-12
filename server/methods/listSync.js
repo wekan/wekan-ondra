@@ -13,6 +13,34 @@ import Lists from '/models/lists';
 import Swimlanes from '/models/swimlanes';
 import Cards from '/models/cards';
 import { assertExportEnabled } from '/models/lib/importExportSecurity';
+import { businessmapOrigin, listSyncBusinessmapColumns } from '/models/lib/apiImport/businessmapapi';
+import { listSyncProjectTargets } from '/models/lib/apiImport/basecamp';
+import { listPlannerBuckets, validPlannerId } from '/models/lib/apiImport/plannerapi';
+import { apiImportRequest } from '/server/lib/apiImportRequest';
+import { cleanApiImportCredentials } from '/models/lib/apiImportServices';
+import { listSyncStacks } from '/models/lib/apiImport/deck';
+import { listSyncFizzyColumns } from '/models/lib/apiImport/fizzyapi';
+import { listSyncTodoistSections } from '/models/lib/apiImport/todoistapi';
+import { listSyncVikunjaBuckets } from '/models/lib/apiImport/vikunjaapi';
+import { listSyncOneNoteSections } from '/models/lib/apiImport/onenote';
+import { listSyncTeamworkTaskLists } from '/models/lib/apiImport/teamworkapi';
+import { listSyncNotionStatuses } from '/models/lib/apiImport/notionapi';
+import { listSyncWrikeStatuses } from '/models/lib/apiImport/wrikeapi';
+import { listSyncQuireStatuses } from '/models/lib/apiImport/quireapi';
+import { listSyncLinearStates } from '/models/lib/apiImport/linearapi';
+import { listSyncMondayGroups } from '/models/lib/apiImport/mondayapi';
+import { listSyncClickUpStatuses } from '/models/lib/apiImport/clickupapi';
+import { listSyncAsanaSections } from '/models/lib/apiImport/asana';
+import { listSyncRedmineStatuses } from '/models/lib/apiImport/redmineapi';
+import { listSyncTaigaStatuses } from '/models/lib/apiImport/taiga';
+import { listSyncPlaneStates } from '/models/lib/apiImport/planeapi';
+import { listSyncKanboardColumns } from '/models/lib/apiImport/kanboard';
+import { listSyncMeisterTaskSections } from '/models/lib/apiImport/meistertaskapi';
+import { listSyncTickTickColumns } from '/models/lib/apiImport/ticktickapi';
+import { listSyncLists } from '/models/lib/apiImport/planka';
+import { listSyncColumns } from '/models/lib/apiImport/kanbanflow';
+import { listSyncStatuses as listJiraSyncStatuses, listSyncSavedFilters as listJiraSyncSavedFilters } from '/models/lib/apiImport/jira';
+import { listSyncStatuses as listOpenProjectSyncStatuses, listSyncSavedFilters as listOpenProjectSyncSavedFilters } from '/models/lib/apiImport/openproject';
 import CustomFields from '/models/customFields';
 const { canApplyScopedSync } = require('/models/lib/listSyncTextMerge');
 const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
@@ -22,7 +50,7 @@ const { MAPPED_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdent
 import ListSyncCredentials from '/models/listSyncCredentials';
 import { readImportSyncCredential } from '/server/lib/importSyncCredentials';
 import ListSyncRunReports from '/server/lib/listSyncRunReports';
-import { assertSyncUrlAllowed, fetchOpenProjectCardTimeEntries } from '/server/lib/listSyncFetch';
+import { assertSyncUrlAllowed, fetchOpenProjectCardTimeEntries, fetchSyncMilestoneChoices, fetchSyncRepositoryChoices } from '/server/lib/listSyncFetch';
 const { reportScope } = require('/server/lib/syncRunReport');
 const { syncRunReportPage, recentSyncRunSelector } = require('/server/lib/syncRunReportPage');
 import { ReactiveCache } from '/imports/reactiveCache';
@@ -31,8 +59,8 @@ import { openProjectTimeEntriesByPackage } from '/models/lib/externalParsers';
 import { syncOneList } from '/server/listSync';
 import { withListSyncLease } from '/server/lib/listSyncLease';
 import { effectiveScopedSyncSource, linkedScopedSource, scopedSourcePolicy, readScopedSyncSettings, scopedSyncSettingsKey, writeScopedSyncSettings } from '/server/lib/scopedSyncSettings';
-const { normalizeSyncSource, syncSourceKey, configuredSyncSourceKey } = require('/models/lib/listSyncSourceIdentity');
-const { SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, listSyncProvider, LIST_SYNC_FIELDS, listSyncFields } = require('/models/lib/apiSyncSources');
+const { validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey } = require('/models/lib/listSyncSourceIdentity');
+const { basecampSyncAccount, SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, listSyncProvider, LIST_SYNC_FIELDS, listSyncFields } = require('/models/lib/apiSyncSources');
 const { ISSUE_DETAIL_SOURCES } = require('/models/lib/listSyncIssueDetails');
 // The credential of a Jira source in a Sandstorm grain: the sign-in is in the
 // Powerbox grant, and this marker only says so; it is never sent anywhere.
@@ -40,6 +68,7 @@ const SANDSTORM_GRANT_HOLDS_SIGN_IN = 'sandstorm-powerbox-grant';
 const { readSyncCredential, commitSyncConfiguration } = require('/server/lib/listSyncConfiguration');
 const { csvLine } = require('/models/lib/adminCsvExport');
 const { listCan } = require('/models/lib/listPermissions');
+const { importedSyncCandidates } = require('/models/lib/importSyncMappings');
 const { assignedOnlyAllowsCard, assignedOnlyCardScope } = require('/models/lib/boardCardScope');
 
 const { SCOPED_SYNC_CONFLICT_FIELDS } = require('/server/lib/listSyncConflict');
@@ -215,7 +244,114 @@ async function scopedSettingsLists(userId, type, id) {
   return settings;
 }
 
-Meteor.methods({
+const boardSyncTargetPatterns = {
+  github: /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}(?:\/[1-9]\d{0,15})?$/i,
+  trellolist: /^[0-9a-f]{24}$/i,
+  googletasks: /^[A-Za-z0-9_+=-]+$/,
+  mstodo: /^[A-Za-z0-9_+/=-]+$/,
+  clickupapi: /^\d{1,32}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  asana: /^\d{1,32}(?:\/\d{1,32})?$/,
+  googlekeep: /^all$/,
+  azuredevopsapi: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
+  ticktickapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  onenote: /^[A-Za-z0-9!_.+@=:-]{1,256}(?:\/[A-Za-z0-9!_.+@=:-]{1,256})?$/,
+  teams: /^(?:chat:[A-Za-z0-9!_.+@=:-]+|channel:[A-Za-z0-9_-]+:[A-Za-z0-9!_.+@=:-]+)$/,
+  gitea: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@[1-9]\d{0,15})?$/,
+  forgejo: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@[1-9]\d{0,15})?$/,
+  wrikeapi: /^[A-Za-z0-9_:=.-]{1,256}(?:\/[A-Z0-9]{16})?$/,
+  mondayapi: /^[1-9]\d{0,19}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  notionapi: null, // Validated by validNotionSyncTarget.
+  kanboard: /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/,
+  planeapi: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/,
+  vikunjaapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14}\/(?:[1-9]\d{0,14}|rule-[a-f0-9]{64}))?$/,
+  taiga: /^[1-9]\d{0,15}(?:\/(?:userstories|tasks|issues|epics)\/[1-9]\d{0,15})?$/,
+  redmineapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/,
+  fizzyapi: /^[a-z0-9]{1,64}(?:\/[a-z0-9]{1,64})?$/i,
+  businessmapapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/,
+  quireapi: /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:\/(?:0|[1-9]\d{0,15}))?$/,
+  meistertaskapi: /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/,
+  todoistapi: /^[A-Za-z0-9]+(?:\/[A-Za-z0-9]+)?$/,
+  linearapi: /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$/i,
+  teamworkapi: /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/,
+  plannerapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  basecamp: /^[1-9]\d{0,19}(?:\/(?:todos\/)?[1-9]\d{0,19})?$/,
+  deck: /^[1-9]\d{0,15}\/[1-9]\d{0,15}$/,
+  planka: /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/,
+  kanbanflow: /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/,
+  gitlab: /^(?:[1-9]\d{0,19}|(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*)(?:@[1-9]\d{0,15})?$/i,
+};
+
+const boardSyncTaskListAliases = {
+  googletasks: ['all', '@default'],
+  mstodo: ['all'],
+};
+
+const boardSyncCaseInsensitiveTargets = ['github', 'gitlab', 'gitea', 'forgejo', 'trellolist', 'azuredevopsapi', 'linearapi'];
+
+function boardSyncTargetKey(type, projectKey) {
+  if (type === 'notionapi') return projectKey?.replace(/^[^/]+/, id => id.toLowerCase());
+  return boardSyncCaseInsensitiveTargets.includes(type) ? projectKey?.toLowerCase() : projectKey;
+}
+
+const boardSyncTargetLengths = { onenote: 513, wrikeapi: 273, plannerapi: 257, ticktickapi: 257 };
+
+function validBoardSyncTarget(type, projectKey) {
+  if (boardSyncTaskListAliases[type]?.includes(projectKey)) return false;
+  if (type === 'teams' && /(?:^|:)\.{1,2}$/.test(projectKey)) return false;
+  if (type === 'meistertaskapi') return validMeisterTaskTarget(projectKey);
+  if (type === 'notionapi') return validNotionSyncTarget(projectKey);
+  if (type === 'kanboard' && !projectKey.split('/').every(id => Number.isSafeInteger(Number(id)))) return false;
+  const maxLength = boardSyncTaskListAliases[type] ? 1024 : boardSyncTargetLengths[type] || 256;
+  return projectKey.length <= maxLength && !projectKey.split('@')[0].split('/').some(part => part === '.' || part === '..') &&
+    boardSyncTargetPatterns[type].test(projectKey);
+}
+
+const boardSyncWholeOrPart = ['plannerapi', 'basecamp', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
+
+function boardSyncTargetOverlaps(first, second, separator = '/') {
+  return typeof first === 'string' &&
+    (first === second || first.startsWith(second + separator) || second.startsWith(first + separator));
+}
+
+function notionBoardSyncOverlapPattern(projectKey) {
+  const [id, status] = projectKey.split('/');
+  const uuid = id.replace(/[a-f]/gi, letter => '[' + letter.toLowerCase() + letter.toUpperCase() + ']');
+  return status === undefined ? '^' + uuid + '(?:/|$)'
+    : '^' + uuid + '(?:/' + status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')?$';
+}
+
+function boardSyncSourceUrls(source) {
+  if (source.type !== 'taiga') return [source.url];
+  const base = source.url.replace(/\/api\/v1$/, '');
+  return [base, base + '/api/v1'];
+}
+
+async function saveBoardSyncMappings(invocation, boardId, source, mappings, token, username, imported) {
+  if (!mappings.length) return [];
+  return withListSyncLease(`board-setup:${boardId}`, async ({ assertCurrent }) => {
+    const results = [];
+    for (const { listId, statusId, filterId, projectKey = source.projectKey } of mappings) {
+      await assertCurrent();
+      let status;
+      try {
+        await listSyncMethods.setListSyncSource.call(invocation, listId, {
+          type: source.type, url: source.url, projectKey,
+          ...(statusId ? { statusId } : {}), ...(filterId ? { filterId } : {}),
+          setupBoardId: boardId, useImportedStatus: imported,
+          token: token || null, username, reuseImportCredential: imported && !token,
+        });
+        status = 'list-sync-enabled';
+      } catch (error) {
+        status = error.error === 'sync-config-changed' ? 'sync-report-skipped' : 'sync-report-failed';
+      }
+      results.push({ listId, status });
+    }
+    await assertWriteAccess(invocation.userId, boardId);
+    return results;
+  });
+}
+
+const listSyncMethods = {
   // Configure (or clear) a list's sync source. `token`/`username` are stored
   // separately in ListSyncCredentials; pass `token: null` to leave a
   // previously stored credential untouched only for the SAME source.
@@ -243,6 +379,8 @@ Meteor.methods({
       token: Match.Optional(Match.OneOf(String, null)),
       username: Match.Optional(String),
       reuseImportCredential: Match.Optional(Boolean),
+      setupBoardId: Match.Optional(String),
+      useImportedStatus: Match.Optional(Boolean),
     }));
 
     const list = await Lists.findOneAsync(listId);
@@ -263,6 +401,44 @@ Meteor.methods({
       } catch (error) {
         throw new Meteor.Error('invalid-sync-source', error.message);
       }
+      const targetMapping = source && Object.hasOwn(boardSyncTargetPatterns, source.type);
+      if (config?.setupBoardId && (!source || (!targetMapping && !source.statusId && !source.filterId) || list.boardId !== config.setupBoardId || list.archived ||
+          list.syncSource?.type || assignedOnlyCardScope(board, this.userId))) {
+        throw new Meteor.Error('sync-config-changed');
+      }
+      if (config?.useImportedStatus && (!board.importSyncSource ||
+          syncSourceKey(board.importSyncSource) !== sourceKey || list.importSyncStatus?.sourceKey !== sourceKey ||
+          list.importSyncStatus.statusId !== source.statusId)) {
+        throw new Meteor.Error('sync-config-changed');
+      }
+      if (config?.setupBoardId && targetMapping && !validBoardSyncTarget(source.type, source.projectKey)) {
+        throw new Meteor.Error('invalid-sync-source');
+      }
+      if (config?.setupBoardId && await Lists.findOneAsync({
+        _id: { $ne: list._id }, boardId: list.boardId, archived: { $ne: true },
+        'syncSource.type': source.type, 'syncSource.url': { $in: boardSyncSourceUrls(source) },
+        ...(boardSyncTaskListAliases[source.type]
+          ? { 'syncSource.projectKey': { $in: [source.projectKey, ...boardSyncTaskListAliases[source.type]] } }
+          : ['github', 'gitlab', 'gitea', 'forgejo'].includes(source.type)
+            ? { 'syncSource.projectKey': { $regex: '^' + source.projectKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', $options: 'i' },
+              ...(source.filterId ? { 'syncSource.filterId': { $in: [source.filterId, '', null] } } : {}) }
+            : source.type === 'notionapi'
+              ? { 'syncSource.projectKey': { $regex: notionBoardSyncOverlapPattern(source.projectKey) } }
+            : source.type === 'linearapi'
+              ? { 'syncSource.projectKey': { $regex: source.projectKey.includes('/')
+                ? '^(?:' + source.projectKey + '|' + source.projectKey.split('/')[0] + ')$'
+                : '^' + source.projectKey + '(?:/|$)', $options: 'i' } }
+            : boardSyncWholeOrPart.includes(source.type) && !source.projectKey.includes('/')
+            ? { 'syncSource.projectKey': { $regex: '^' + source.projectKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:/|$)' } }
+            : ['deck', 'planka', 'kanbanflow', ...boardSyncWholeOrPart].includes(source.type)
+              ? { 'syncSource.projectKey': { $in: [source.projectKey, source.projectKey.split('/')[0]] } }
+              : boardSyncCaseInsensitiveTargets.includes(source.type)
+                ? { 'syncSource.projectKey': { $regex: '^' + source.projectKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', $options: 'i' } }
+                : targetMapping ? { 'syncSource.projectKey': source.projectKey }
+                  : { 'syncSource.projectKey': source.projectKey,
+                    [source.filterId ? 'syncSource.filterId' : 'syncSource.statusId']:
+                      { $in: [source.filterId || source.statusId, '', null] } }),
+      })) throw new Meteor.Error('sync-config-changed');
       // SyncBleed: never store an address the fetch would refuse.
       if (source) {
         try { await assertSyncUrlAllowed(source.url, { userId: this.userId }); } catch (error) {
@@ -316,6 +492,10 @@ Meteor.methods({
         // In a grain Jira's sign-in is kept in the Powerbox grant, not here
         // (imports/sandstorm/egress.mjs syncApiRoot); the fetcher sends none.
         credential = { token: SANDSTORM_GRANT_HOLDS_SIGN_IN, username: '', sourceKey };
+      } else if (source?.type === 'github') {
+        // Public GitHub reads need no token, but the scheduled run still
+        // belongs to the account that saved this source.
+        credential = { sourceKey };
       }
       const activity = config?.openProjectTimeActivityId?.trim();
       const timeActivityId = activity ? Number(activity) : null;
@@ -397,7 +577,8 @@ Meteor.methods({
           credential: credential && { ...credential, runAsUserId: this.userId },
           previousCredential, assertCurrent: async () => {
             await assertCurrent();
-            await assertConflictAccess(this.userId, list);
+            const assigned = await assertConflictAccess(this.userId, list);
+            if (config?.setupBoardId && assigned) throw new Meteor.Error('not-authorized');
           } });
       } catch (error) {
         if (error.code === 'sync-config-changed') {
@@ -414,7 +595,7 @@ Meteor.methods({
     if (!list) throw new Meteor.Error('list-not-found', 'List not found.');
     await assertListWriteAccess(this.userId, list);
     const credential = await readSyncCredential(ListSyncCredentials, list);
-    if (!credential || !list.syncSource) return false;
+    if (!credential?.token || !list.syncSource) return false;
     try { return credential.sourceKey === syncSourceKey(list.syncSource); } catch (error) { return false; }
   },
 
@@ -427,7 +608,9 @@ Meteor.methods({
     if (list.syncSource?.type || !board.importSyncSource) return null;
     const { type, url, projectKey } = board.importSyncSource;
     const hasCredential = !!await readImportSyncCredential(board._id, this.userId, { type, url });
-    return { type, url, projectKey, hasCredential };
+    const hint = list.importSyncStatus;
+    const statusId = hint && hint.sourceKey === syncSourceKey(board.importSyncSource) ? hint.statusId : undefined;
+    return { type, url, projectKey, hasCredential, ...(statusId ? { statusId } : {}) };
   },
 
   async listSyncImportProjects(listId, type, url) {
@@ -456,6 +639,349 @@ Meteor.methods({
     await assertListWriteAccess(this.userId, list);
     return syncOneList(list, { previewConflicts: true,
       assertConflictAccess: () => assertConflictAccess(this.userId, list) });
+  },
+
+  async syncBoardListsNow(boardId) {
+    check(boardId, String);
+    const authorizeBoard = async () => {
+      const board = await assertWriteAccess(this.userId, boardId);
+      if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+      return board;
+    };
+    const board = await authorizeBoard();
+    const selector = { boardId, archived: { $ne: true },
+      'syncSource.type': { $in: SYNC_CAPABLE_SOURCES }, 'syncSource.enabled': { $ne: false } };
+    const lists = await Lists.find(selector, {
+      fields: { roleExceptions: 1 }, sort: { sort: 1, _id: 1 },
+    }).fetchAsync();
+    const results = [];
+    for (const target of lists.filter(list => listCan(board, list, this.userId, 'write'))) {
+      const current = await Lists.findOneAsync({ ...selector, _id: target._id });
+      if (!current || !listCan(await authorizeBoard(), current, this.userId, 'write')) continue;
+      let status;
+      try {
+        const result = await syncOneList(current, {
+          assertConflictAccess: async () => {
+            if (await assertConflictAccess(this.userId, current)) throw new Meteor.Error('not-authorized');
+            return null;
+          },
+        });
+        if (result?.conflicts?.length) status = 'sync-conflict-heading';
+        else if (result?.error) status = 'sync-report-failed';
+        else status = result?.skipped ? 'sync-report-skipped' : 'sync-report-completed';
+      } catch {
+        status = 'sync-report-failed';
+      }
+      results.push({ listId: current._id, status });
+    }
+    await authorizeBoard();
+    return results;
+  },
+
+  async configureImportedBoardSync(boardId, token, username) {
+    check(boardId, String);
+    check(token, String);
+    check(username, String);
+    if (token.length > 16384 || username.length > 1024) throw new Meteor.Error('invalid-sync-source');
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    const source = board.importSyncSource;
+    if (!source || !['jira', 'openproject'].includes(source.type)) throw new Meteor.Error('invalid-sync-source');
+    const lists = await Lists.find({ boardId, archived: { $ne: true } }, {
+      sort: { sort: 1, _id: 1 },
+    }).fetchAsync();
+    const candidates = importedSyncCandidates(source, lists).filter(list => listCan(board, list, this.userId, 'write'));
+    if (!candidates.length) return [];
+    if (!token && !await readImportSyncCredential(boardId, this.userId, source)) {
+      throw new Meteor.Error('invalid-sync-source', 'Enter the Sync credential again.');
+    }
+
+    const mappings = candidates.map(list => ({ listId: list._id, statusId: list.importSyncStatus.statusId }));
+    return saveBoardSyncMappings(this, boardId, source, mappings, token, username, true);
+  },
+
+  async configureBoardSync(boardId, config, mappings) {
+    check(boardId, String);
+    check(config, { type: Match.OneOf('jira', 'openproject', 'github', 'gitlab', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'deck', 'planka', 'kanbanflow', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'gitea', 'forgejo', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'), url: String, projectKey: String,
+      token: String, username: String });
+    check(mappings, [{ listId: String, statusId: Match.Optional(String), filterId: Match.Optional(String),
+      projectKey: Match.Optional(String) }]);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    const targetMapping = Object.hasOwn(boardSyncTargetPatterns, config.type);
+    const taskListAliases = boardSyncTaskListAliases[config.type];
+    if ((config.type !== 'github' && !config.token.trim()) || config.token.length > 16384 || config.username.length > 1024 ||
+        !mappings.length || new Set(mappings.map(row => row.listId)).size !== mappings.length) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    if (config.type === 'trellolist' && (!config.username.trim() || /["\\\r\n]/.test(config.username + config.token))) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    if ((['deck', 'kanboard'].includes(config.type) && (!config.username.trim() || config.username.includes(':'))) ||
+        (config.type === 'planka' && !config.username.trim())) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    let source;
+    let normalizedMappings;
+    try {
+      source = normalizeSyncSource(targetMapping ? { ...config, projectKey: mappings[0].projectKey } : config);
+      if (config.type === 'businessmapapi' && !businessmapOrigin(source.url)) {
+        throw new Error('Enter the HTTPS address of your Businessmap account on kanbanize.com');
+      }
+      if (config.type === 'fizzyapi' && !/^\/[0-9]+$/.test(new URL(source.url).pathname)) {
+        throw new Error('Enter the Fizzy account URL, including its numeric account path');
+      }
+      if (config.type === 'planeapi' && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(new URL(source.url).pathname.split('/').at(-1))) {
+        throw new Error('Provide a Plane API workspace URL and API key.');
+      }
+      if (config.type === 'teamworkapi') {
+        const { protocol, hostname, pathname } = new URL(source.url);
+        const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+        if (pathname !== '/' || (protocol !== 'https:' && !loopback) || /[:\x00-\x20\x7f]/.test(config.token.trim())) {
+          throw new Error('Provide the Teamwork site URL and API key.');
+        }
+      }
+      normalizedMappings = mappings.map(({ listId, statusId, filterId, projectKey }) => {
+        if (targetMapping) {
+          const target = (projectKey || '').trim();
+          if (statusId || filterId || !validBoardSyncTarget(config.type, target)) {
+            throw new Error('Enter a valid ID or path for this Sync source.');
+          }
+          return { listId, projectKey: config.type === 'github' || config.type === 'trellolist' ? target.toLowerCase() : target };
+        }
+        const { statusId: status, filterId: filter } = normalizeSyncSource({ ...source, statusId, filterId });
+        if (projectKey || Boolean(status) === Boolean(filter)) throw new Error('Enter a status ID or saved filter ID for each list.');
+        return status ? { listId, statusId: status } : { listId, filterId: filter };
+      });
+    } catch (error) {
+      throw new Meteor.Error('invalid-sync-source', error.message);
+    }
+    const keys = normalizedMappings.map(row => targetMapping ? boardSyncTargetKey(config.type, row.projectKey) : row.filterId || row.statusId);
+    if (normalizedMappings.some(row => row.filterId) && normalizedMappings.some(row => row.statusId)) {
+      throw new Meteor.Error('invalid-sync-source', 'Use the same mapping type for all selected lists.');
+    }
+    if (new Set(keys).size !== mappings.length || (boardSyncWholeOrPart.includes(config.type) &&
+        keys.some(key => key.includes('/') && keys.includes(key.split('/')[0]))) ||
+        (config.type === 'github' && keys.some(key => {
+          const parts = key.split('/');
+          return parts.length === 3 && keys.includes(parts.slice(0, 2).join('/'));
+        })) || (['gitlab', 'gitea', 'forgejo'].includes(config.type) && keys.some(key => {
+          const index = key.indexOf('@');
+          return index !== -1 && keys.includes(key.slice(0, index));
+        }))) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    const lists = await Lists.find({ boardId, archived: { $ne: true } }).fetchAsync();
+    const eligible = new Set(lists.filter(list => !list.syncSource?.type &&
+      listCan(board, list, this.userId, 'write')).map(list => list._id));
+    const selected = normalizedMappings.filter(row => eligible.has(row.listId));
+    const sourceUrls = boardSyncSourceUrls(source);
+    const occupied = lists.filter(list => list.syncSource?.type === source.type &&
+      sourceUrls.includes(list.syncSource.url));
+    if (selected.some(row => occupied.some(({ syncSource }) => targetMapping
+      ? (taskListAliases
+        ? syncSource.projectKey === row.projectKey || taskListAliases.includes(syncSource.projectKey)
+        : config.type === 'github'
+          ? boardSyncTargetOverlaps(boardSyncTargetKey('github', [syncSource.projectKey, syncSource.filterId].filter(Boolean).join('/')), row.projectKey)
+          : ['gitlab', 'gitea', 'forgejo'].includes(config.type)
+            ? boardSyncTargetOverlaps(boardSyncTargetKey(config.type, [syncSource.projectKey, syncSource.filterId].filter(Boolean).join('@')),
+              row.projectKey.toLowerCase(), '@')
+          : boardSyncWholeOrPart.includes(config.type) ? boardSyncTargetOverlaps(boardSyncTargetKey(config.type, syncSource.projectKey), boardSyncTargetKey(config.type, row.projectKey))
+          : ['deck', 'planka', 'kanbanflow'].includes(config.type)
+            ? [row.projectKey, row.projectKey.split('/')[0]].includes(syncSource.projectKey)
+            : boardSyncTargetKey(config.type, syncSource.projectKey) === boardSyncTargetKey(config.type, row.projectKey))
+      : syncSource.projectKey === source.projectKey && (row.filterId ? !syncSource.filterId || syncSource.filterId === row.filterId
+        : !syncSource.statusId || syncSource.statusId === row.statusId)))) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    return saveBoardSyncMappings(this, boardId, source, selected, config.token.trim(), config.username.trim(), false);
+  },
+
+  async listBoardSyncMilestones(boardId, type, url, token, projectKey) {
+    check(boardId, String);
+    check(type, Match.OneOf('github', 'gitlab', 'gitea', 'forgejo'));
+    check(url, String);
+    check(token, String);
+    check(projectKey, String);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    token = token.trim();
+    if ((!token && type !== 'github') || token.length > 16384 || !validBoardSyncTarget(type, projectKey)) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    let source;
+    try {
+      source = normalizeSyncSource({ type, url, projectKey });
+      if (source.filterId) throw new Error('Choose a project or repository.');
+    } catch (error) {
+      throw new Meteor.Error('invalid-sync-source', error.message);
+    }
+    let choices;
+    try {
+      await assertSyncUrlAllowed(source.url, { userId: this.userId });
+      choices = await fetchSyncMilestoneChoices(source, token);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    return choices;
+  },
+
+  async listBoardSyncRepositories(boardId, type, url, token) {
+    check(boardId, String);
+    check(type, Match.OneOf('github', 'gitlab', 'gitea', 'forgejo'));
+    check(url, String);
+    check(token, String);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    token = token.trim();
+    if (!token || token.length > 16384) {
+      throw new Meteor.Error('invalid-sync-source', 'Enter a repository access token.');
+    }
+    let names;
+    try {
+      const source = normalizeSyncSource({ type, url, projectKey: 'unused' });
+      await assertSyncUrlAllowed(source.url, { userId: this.userId });
+      names = await fetchSyncRepositoryChoices(source, token);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    const seen = new Set();
+    const choices = [];
+    for (const id of names) {
+      if (typeof id !== 'string' || !validBoardSyncTarget(type, id)) continue;
+      const key = boardSyncTargetKey(type, id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      choices.push({ id, name: id });
+      if (choices.length === 1000) break;
+    }
+    return choices;
+  },
+
+  async listBoardSyncPlannerBuckets(boardId, planId, token) {
+    check(boardId, String);
+    check(planId, String);
+    check(token, String);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    token = token.trim();
+    if (!validPlannerId(planId) || !token || token.length > 4096) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
+    let buckets;
+    try {
+      buckets = await listPlannerBuckets({ token }, planId, apiImportRequest);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    return buckets.slice(0, 1000).map(({ id, name }) => ({ id: planId + '/' + id, name: name.slice(0, 300) }));
+  },
+
+  async listBoardSyncBasecampTargets(boardId, projectId, accountUrl, token) {
+    check(boardId, String);
+    check(projectId, String);
+    check(accountUrl, String);
+    check(token, String);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    token = token.trim();
+    if (!/^[1-9]\d{0,19}$/.test(projectId) || !token || token.length > 4096) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
+    let targets;
+    try {
+      const account = basecampSyncAccount(accountUrl.trim());
+      targets = await listSyncProjectTargets({ account, token }, projectId, apiImportRequest);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    return targets.slice(0, 1000).map(({ id, name }) => ({ id, name: name.slice(0, 300) }));
+  },
+
+  async listBoardSyncColumns(boardId, type, projectId, credentials) {
+    check(boardId, String);
+    check(type, Match.OneOf('deck', 'planka', 'kanbanflow', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'));
+    check(projectId, String);
+    check(credentials, Object);
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
+    let targets;
+    try {
+      const clean = cleanApiImportCredentials(type, credentials);
+      if (type === 'deck') targets = await listSyncStacks(clean, projectId, apiImportRequest);
+      else if (type === 'planka') targets = await listSyncLists(clean, projectId, apiImportRequest);
+      else if (type === 'ticktickapi') targets = await listSyncTickTickColumns(clean, projectId, apiImportRequest);
+      else if (type === 'meistertaskapi') targets = await listSyncMeisterTaskSections(clean, projectId, apiImportRequest);
+      else if (type === 'fizzyapi') targets = await listSyncFizzyColumns(clean, projectId, apiImportRequest);
+      else if (type === 'businessmapapi') targets = await listSyncBusinessmapColumns(clean, projectId, apiImportRequest);
+      else if (type === 'kanboard') targets = await listSyncKanboardColumns(clean, projectId, apiImportRequest);
+      else if (type === 'planeapi') targets = await listSyncPlaneStates(clean, projectId, apiImportRequest);
+      else if (type === 'taiga') targets = await listSyncTaigaStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'redmineapi') targets = await listSyncRedmineStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'asana') targets = await listSyncAsanaSections(clean, projectId, apiImportRequest);
+      else if (type === 'clickupapi') targets = await listSyncClickUpStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'mondayapi') targets = await listSyncMondayGroups(clean, projectId, apiImportRequest);
+      else if (type === 'linearapi') targets = await listSyncLinearStates(clean, projectId, apiImportRequest);
+      else if (type === 'quireapi') targets = await listSyncQuireStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'wrikeapi') targets = await listSyncWrikeStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'notionapi') targets = await listSyncNotionStatuses(clean, projectId, apiImportRequest);
+      else if (type === 'teamworkapi') targets = await listSyncTeamworkTaskLists(clean, projectId, apiImportRequest);
+      else if (type === 'onenote') targets = await listSyncOneNoteSections(clean, projectId, apiImportRequest);
+      else if (type === 'vikunjaapi') targets = await listSyncVikunjaBuckets(clean, projectId, apiImportRequest);
+      else if (type === 'todoistapi') targets = await listSyncTodoistSections(clean, projectId, apiImportRequest);
+      else targets = await listSyncColumns(clean, apiImportRequest);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    const seen = new Set();
+    const choices = [];
+    for (const target of targets) {
+      const { id, name } = target || {};
+      if (typeof id !== 'string' || typeof name !== 'string' || !name.trim() || !validBoardSyncTarget(type, id)) continue;
+      const key = boardSyncTargetKey(type, id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      choices.push({ id, name: name.slice(0, 300) });
+      if (choices.length === 1000) break;
+    }
+    return choices;
+  },
+
+  async listBoardSyncStatuses(boardId, type, projectId, credentials, mode) {
+    check(boardId, String);
+    check(type, Match.OneOf('jira', 'openproject'));
+    check(projectId, String);
+    check(credentials, Object);
+    check(mode, Match.Optional(Match.OneOf('status', 'filter')));
+    const board = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
+    if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
+    let choices;
+    try {
+      const clean = cleanApiImportCredentials(type, credentials);
+      const providers = type === 'jira'
+        ? { status: listJiraSyncStatuses, filter: listJiraSyncSavedFilters }
+        : { status: listOpenProjectSyncStatuses, filter: listOpenProjectSyncSavedFilters };
+      choices = await providers[mode || 'status'](clean, projectId, apiImportRequest);
+    } catch (error) {
+      throw new Meteor.Error('sync-report-failed', error.message);
+    }
+    const currentBoard = await assertWriteAccess(this.userId, boardId);
+    if (assignedOnlyCardScope(currentBoard, this.userId)) throw new Meteor.Error('not-authorized');
+    return choices.slice(0, 1000).map(({ id, name }) => ({ id, name: name.slice(0, 300) }));
   },
 
   async syncRecoveryReport(query) {
@@ -733,7 +1259,9 @@ Meteor.methods({
     await assertConflictAccess(this.userId, list);
     return syncOneList(list, { resolution, assertConflictAccess: () => assertConflictAccess(this.userId, list) });
   },
-});
+};
+
+Meteor.methods(listSyncMethods);
 
 DDPRateLimiter.addRule({ type: 'method', name: name => ['listSyncRunReports', 'scopedSyncRunReports'].includes(name),
   connectionId: () => true }, 10, 10000);
@@ -741,8 +1269,14 @@ DDPRateLimiter.addRule({ type: 'method', name: name => ['listSyncRunReports', 's
 DDPRateLimiter.addRule({ type: 'method', name: 'syncRecoveryReport',
   connectionId: () => true }, 10, 10000);
 
+DDPRateLimiter.addRule({ type: 'method', name: name => ['listBoardSyncRepositories', 'listBoardSyncMilestones', 'listBoardSyncPlannerBuckets', 'listBoardSyncBasecampTargets', 'listBoardSyncColumns', 'listBoardSyncStatuses'].includes(name),
+  userId: id => Boolean(id) }, 3, 30000);
+
 DDPRateLimiter.addRule({ type: 'method', name: 'listSyncImportProjects',
   connectionId: () => true }, 10, 60000);
 
 DDPRateLimiter.addRule({ type: 'method', name: name => ['exportOpenProjectCardTimeEntries', 'browseOpenProjectCardTimeEntries'].includes(name),
   connectionId: () => true }, 3, 10000);
+
+DDPRateLimiter.addRule({ type: 'method', name: name => ['configureBoardSync', 'configureImportedBoardSync', 'syncBoardListsNow'].includes(name),
+  userId: id => Boolean(id) }, 2, 60000);

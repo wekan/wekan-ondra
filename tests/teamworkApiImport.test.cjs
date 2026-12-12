@@ -72,6 +72,48 @@ test('Teamwork API project import uses bounded pagination, stable task IDs and t
   await assert.rejects(() => fetch({ ...credentials, url: 'http://example.teamwork.com' }, '70', request), /site URL/);
 });
 
+test('Teamwork leaves the label snapshot incomplete when a tag name is unavailable on either page', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/teamworkapi.js');
+  const { parseTeamworkApi } = await import('../models/lib/teamworkApiFormat.js');
+  const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
+  const page = (offset, hasMore) => ({ page: { pageOffset: offset, hasMore } });
+  for (const unnamedPage of [1, 2]) {
+    const request = async value => {
+      const url = new URL(value);
+      if (url.pathname.endsWith('/70.json')) return { project: { id: 70, name: 'Project' } };
+      if (url.pathname.endsWith('/tasklists.json')) {
+        return { tasklists: [{ id: 71, projectId: 70, name: 'List' }], meta: page(0, false) };
+      }
+      const number = Number(url.searchParams.get('page'));
+      return {
+        tasks: [{ id: 71 + number, projectId: 70, tasklistId: 71, name: 'Task', tagIds: [6] }],
+        meta: page(number - 1, number === 1),
+        included: { tags: { 6: { id: 6, ...(number !== unnamedPage ? { name: 'Urgent' } : {}) } } },
+      };
+    };
+    const source = await fetchForSync(credentials, '70/71', request, ['labels']);
+    const { tasks, unsupported } = parseTeamworkApi(source, ['labels']);
+    assert.deepEqual(tasks.map(task => task.teamworkLabels), [undefined, undefined]);
+    assert.deepEqual(unsupported.map(item => item.path), ['/tasks/72/tags', '/tasks/73/tags']);
+  }
+});
+
+test('Teamwork dates preserve source days and explicit clears without accepting malformed values', async () => {
+  const { parseTeamworkApi } = await import('../models/lib/teamworkApiFormat.js');
+  const project = { id: 70, name: 'Project' };
+  const tasklists = [{ id: 71, projectId: 70, name: 'List' }];
+  const task = { id: 72, projectId: 70, tasklistId: 71, name: 'Task' };
+  const parse = (startDate, dueDate) => parseTeamworkApi({ project, tasklists,
+    tasks: [{ ...task, startDate, dueDate }],
+  }).tasks[0];
+  const malformed = parse('2028-02-29garbage', '2028-02-29T24:00:00Z');
+  assert.equal(malformed.startDate, undefined);
+  assert.equal(malformed.dueDate, undefined);
+  const valid = parse('2028-02-29T23:59:59-03:00', null);
+  assert.equal(valid.startDate, '2028-02-29');
+  assert.equal(valid.dueDate, '');
+});
+
 test('Teamwork Sync reads assignee emails only for Members and preserves incomplete snapshots', async () => {
   const { fetchForSync } = await import('../models/lib/apiImport/teamworkapi.js');
   const { planSyncMembers, verifiedMemberIds } = require('../models/lib/notionSyncMembers.js');
@@ -91,7 +133,8 @@ test('Teamwork Sync reads assignee emails only for Members and preserves incompl
       { ...task, id: 73, assigneeUsers: [{ id: 21 }] },
       { ...task, id: 74, assigneeUserIds: [] },
       { ...task, id: 75 },
-    ], included: { users: { 21: { id: 21, email: ' Jo@Example.test ' } } } };
+      { ...task, id: 76, assigneeUserIds: [21, 23] },
+    ], included: { users: { 21: { id: 21, email: ' Jo@Example.test ' }, 23: { id: 23, email: 'Private email' } } } };
   };
   const titleOnly = await fetchForSync(credentials, '70', request, ['title']);
   assert.equal(fields, null);
@@ -102,6 +145,7 @@ test('Teamwork Sync reads assignee emails only for Members and preserves incompl
     ['72', { emails: ['jo@example.test'], complete: false }],
     ['73', { emails: ['jo@example.test'], complete: true }],
     ['74', { emails: [], complete: true }],
+    ['76', { emails: ['jo@example.test'], complete: false }],
   ]));
   const membersByEmail = verifiedMemberIds([
     { _id: 'jo', emails: [{ address: 'jo@example.test', verified: true }] },
@@ -114,6 +158,31 @@ test('Teamwork Sync reads assignee emails only for Members and preserves incompl
   assert.deepEqual(planSyncMembers(card, memberSnapshots.get('74'), membersByEmail, 'teamworkSyncedMemberIds'), {
     members: ['local'], teamworkSyncedMemberIds: [],
   });
+});
+
+test('Teamwork treats an assignee email redacted on either page as unavailable', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/teamworkapi.js');
+  const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
+  const task = { projectId: 70, tasklistId: 71, name: 'Task', assigneeUserIds: [21] };
+  const onePage = { meta: { page: { pageOffset: 0, hasMore: false } } };
+  for (const redactedPage of [1, 2]) {
+    const { memberSnapshots } = await fetchForSync(credentials, '70', async address => {
+      const url = new URL(address);
+      if (url.pathname.endsWith('/70.json')) return { project: { id: 70, name: 'Project' } };
+      if (url.pathname.endsWith('/tasklists.json')) {
+        return { ...onePage, tasklists: [{ id: 71, projectId: 70, name: 'List' }] };
+      }
+      const page = Number(url.searchParams.get('page'));
+      return {
+        meta: { page: { pageOffset: page - 1, hasMore: page === 1 } },
+        tasks: [{ ...task, id: 71 + page }],
+        included: { users: { 21: { id: 21, email: page === redactedPage ? null : 'jo@example.test' } } },
+      };
+    }, ['teamworkPeople']);
+    assert.deepEqual([...memberSnapshots.values()], [
+      { emails: [], complete: false }, { emails: [], complete: false },
+    ]);
+  }
 });
 
 test('Teamwork write-back rechecks task identity and skips a stale or revoked edit', async () => {
@@ -159,7 +228,47 @@ test('Teamwork estimate write-back sends whole minutes after checking the remote
   remote = { ...task };
   assert.equal(await update(31 / 60, false), false);
   await assert.rejects(() => update(0.01), /Invalid Teamwork task update/);
+  await assert.rejects(() => updateTask(credentials, 70, { ...task, id: '9007199254740993' }, () => {
+    assert.fail('A task ID that cannot be represented exactly must not be sent.');
+  }, { estimate: 31 / 60 }, async () => true), /Invalid Teamwork task update/);
   assert.equal(writes, 0);
   assert.equal(await update(31 / 60), true);
   assert.equal(writes, 1);
+});
+
+test('Teamwork maps named task lists and rejects write-back after a task moves', async () => {
+  const { fetchForSync, listSyncTeamworkTaskLists, updateTask } = await import('../models/lib/apiImport/teamworkapi.js');
+  const { parseTeamworkApi } = await import('../models/lib/teamworkApiFormat.js');
+  const credentials = { url: 'https://example.teamwork.com', token: 'fixture' };
+  const task = { id: 72, projectId: 70, tasklistId: 71, name: 'Task', status: 'active' };
+  const completed = { ...task, id: 73, tasklistId: 74, status: 'completed' };
+  const page = { meta: { page: { pageOffset: 0, hasMore: false } } };
+  let wrongList = false;
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname.endsWith('/projects/70.json')) return { project: { id: 70, name: 'Project' } };
+    if (url.pathname.endsWith('/tasklists.json')) {
+      assert.equal(url.searchParams.get('getEmptyLists'), 'true');
+      return { ...page, tasklists: [{ id: 71, projectId: 70, name: 'Review' }, { id: 74, projectId: 70, name: 'Review' },
+        { id: 76, projectId: 70, name: 'Review (71)' }] };
+    }
+    assert.ok(url.pathname.endsWith('/projects/70/tasks.json'));
+    assert.equal(url.searchParams.get('includeCompletedTasks'), 'true');
+    const filter = url.searchParams.get('tasklistIds');
+    return { ...page, tasks: [task, completed].filter(row => !filter || wrongList || String(row.tasklistId) === filter) };
+  };
+  assert.deepEqual(await listSyncTeamworkTaskLists(credentials, '70', request),
+    [{ id: '70/71', name: 'Review (71) (2)' }, { id: '70/74', name: 'Review (74)' },
+      { id: '70/76', name: 'Review (71)' }]);
+  assert.deepEqual((await fetchForSync(credentials, '70/71', request)).tasks.map(row => row.id), [72]);
+  assert.deepEqual((await fetchForSync(credentials, '70/74', request)).tasks.map(row => row.id), [73]);
+  const whole = await fetchForSync(credentials, '70', request);
+  assert.deepEqual(parseTeamworkApi(whole).tasks.map(row => row.column_name), ['Review (71) (2)', 'Review (74)']);
+  await assert.rejects(() => fetchForSync(credentials, '70/75', request), /did not confirm the selected task list/);
+  wrongList = true;
+  await assert.rejects(() => fetchForSync(credentials, '70/71', request), /outside the selected task list/);
+  assert.equal(await updateTask(credentials, '70', task, async (_address, { method }) => {
+    assert.equal(method, 'GET');
+    return { task: { ...task, tasklistId: 74 } };
+  }, { title: 'Updated' }, () => true), false);
 });

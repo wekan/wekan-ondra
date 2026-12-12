@@ -1,5 +1,7 @@
 'use strict';
 
+const { JIRA_COMPUTED_TIME_FIELDS } = require('./jiraVotes');
+
 // List Sync provider directions and project lookup. The API import catalog
 // supplies the names and lookup availability for services with an import client.
 // The list's Sync settings hold the same things as for every source: the
@@ -30,6 +32,8 @@ const SYNC_PROVIDERS = {
   googlekeep: { url: 'https://keep.googleapis.com', sign: 'token', archiveMissing: false },
   teams: { url: 'https://graph.microsoft.com', sign: 'token' },
   googletasks: { url: 'https://tasks.googleapis.com', sign: 'token', writeBack: ['title', 'description', 'due-date'] },
+  azuredevopsapi: { url: null, sign: 'urltoken', archiveMissing: false },
+  ticktickapi: { url: 'https://api.ticktick.com', sign: 'token', archiveMissing: false },
   todoistapi: { url: 'https://api.todoist.com', sign: 'token', writeBack: ['title', 'description', 'comments'] },
   teamworkapi: { url: null, sign: 'urltoken', writeBack: ['title', 'due-complete', 'estimate'] },
   basecamp: { url: null, sign: 'accounttoken', writeBack: ['title', 'due-date', 'due-complete'] },
@@ -70,10 +74,10 @@ const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => 
 }));
 
 const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
-const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'basecamp', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi'];
-const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi', 'basecamp', 'teamworkapi'];
-const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi'];
-const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
+const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'basecamp', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'azuredevopsapi'];
+const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi', 'basecamp', 'teamworkapi', 'azuredevopsapi'];
+const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi', 'ticktickapi'];
+const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'ticktickapi'];
 
 const API_SYNC_TYPES = Object.keys(API_SYNC_SOURCES);
 
@@ -127,6 +131,7 @@ function apiSyncItemCount(type, raw) {
     total + (notebook.sections || []).reduce((count, section) => count + (section.pages || []).length, 0), 0);
   if (type === 'teamworkapi') return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
   if (['kanboard', 'vikunjaapi', 'planeapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(type)) return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
+  if (type === 'azuredevopsapi') return Array.isArray(raw.workItems) ? raw.workItems.length : 0;
   if (type === 'deck') return (raw.stacks || []).reduce((count, stack) =>
     count + (stack.cards || []).length, 0);
   if (type === 'basecamp') {
@@ -134,7 +139,7 @@ function apiSyncItemCount(type, raw) {
       count + (table.lists || []).reduce((total, list) => total + (list.cards || []).length, 0), 0) +
       (raw.todolists || []).reduce((count, list) => count + (list.todos || []).length, 0);
   }
-  if (type === 'kanbanflow' || type === 'todoistapi') {
+  if (['kanbanflow', 'todoistapi', 'ticktickapi'].includes(type)) {
     return (Array.isArray(raw.tasks) ? raw.tasks.length : 0);
   }
   if (['clickupapi', 'wrikeapi'].includes(type)) return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
@@ -160,9 +165,9 @@ function apiSyncItemCount(type, raw) {
 
 const DEPENDENCY_SYNC_SOURCES = ['vikunjaapi', 'linearapi', 'redmineapi', 'openproject', 'jira', 'notionapi', 'quireapi', 'businessmapapi'];
 
-const LABEL_SYNC_SOURCES = ['planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
+const LABEL_SYNC_SOURCES = ['azuredevopsapi', 'planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
 const COMMENT_SYNC_SOURCES = ['basecamp', 'fizzyapi', 'businessmapapi', 'quireapi', 'meistertaskapi', 'teams', 'vikunjaapi', 'planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
-const SUBTASK_SYNC_SOURCES = ['onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
+const SUBTASK_SYNC_SOURCES = ['azuredevopsapi', 'onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
 
 const SOURCE_PLANNING = {
   jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'], openproject: ['sprint', 'releases'],
@@ -181,12 +186,14 @@ function listSyncFields(type) {
   if (type === 'fizzyapi') return ['title', 'description', 'dueComplete', 'labels', 'checklists', 'comments', 'fizzyPeople', 'attachments'];
   if (type === 'quireapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'spentTime', 'subtasks', 'dependencies', 'labels', 'comments'];
   if (type === 'teamworkapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'subtasks', 'estimate', 'labels', 'teamworkPeople'];
+  if (type === 'azuredevopsapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'spentTime', 'labels', 'subtasks'];
+  if (type === 'ticktickapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete'];
   if (type === 'kanboard') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'kanboardPeople'];
   if (type === 'deck') return ['title', 'description', 'dueDate', 'dueComplete', 'deckPeople'];
   if (type === 'planeapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'planePeople'];
   if (type === 'vikunjaapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'dependencies', 'comments'];
   if (type === 'jira') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', 'estimate',
-    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraWatchCount', 'jiraStatus', 'jiraStatusCategory', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraCreator', 'jiraPeople', 'jiraVoterIdentities', 'jiraHistory', 'jiraWebLinks', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
+    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraWatchCount', ...Object.keys(JIRA_COMPUTED_TIME_FIELDS), 'jiraStatus', 'jiraStatusCategory', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraStatusCategoryChangedTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraCreator', 'jiraPeople', 'jiraVoterIdentities', 'jiraHistory', 'jiraWebLinks', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
   if (type === 'openproject') return ['title', 'description', 'dueDate', 'dueComplete', 'startDate', 'spentTime', ...planning,
     'dependencies', 'subtasks', 'comments', 'attachments', 'labels', 'timeEntries', 'openProjectPeople', 'openProjectResponsiblePeople', 'openProjectWatchers', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',
     ...Object.keys(OPENPROJECT_READ_ONLY_WORK_NAMES), ...Object.keys(OPENPROJECT_DERIVED_DATES), ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS), ...Object.keys(OPENPROJECT_TEXT_FIELDS), 'openProjectMilestone', 'position', 'estimate'];

@@ -1,3 +1,4 @@
+import { JIRA_PORTABLE_FIELD_TYPES, jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import cardKinds from './cardKinds.js';
 import { ALLOWED_BOARD_COLORS } from '../../config/const.js';
 import { MAX_BOARD_ANNOUNCEMENT } from './boardAnnouncement.js';
@@ -272,7 +273,7 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
   if (color) card.color = color;
   const email = importedEmail(task.email);
   if (email) card.email = email;
-  if (['openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(source) && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
+  if (['azuredevopsapi', 'openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source) && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
   else if (task.due_complete === true && card.dueAt) card.dueComplete = true;
   // Blocked, with its reason: the card's Blocked flow field.
   const blockedFlow = importedBlockedFlow(task.blocked, task.blocked_reason);
@@ -357,14 +358,14 @@ const openProjectScalarTypes = new Map([
   ['String', { fieldType: 'text', valueType: 'string' }],
 ]);
 
-function explicitOpenProjectScalarType(hint, value) {
+function explicitImportScalarType(hint, value) {
   if (value === null) {
     if (hint === 'openProjectDuration') return 'text';
     if (['date', 'openProjectDate', 'openProjectDerivedDate', 'DateTime'].includes(hint)) return 'date';
     if (['openProjectLink', 'openProjectFormattable'].includes(hint)) return 'text';
     return openProjectScalarTypes.get(hint)?.fieldType || (hint === 'number' ? 'number' : undefined);
   }
-  if (value === '' && ['String', 'openProjectFormattable'].includes(hint)) return 'text';
+  if (value === '' && ['String', 'openProjectFormattable', 'jiraRichText'].includes(hint)) return 'text';
   return undefined;
 }
 
@@ -384,8 +385,8 @@ function customFieldValue(value) {
 }
 
 function isEmptyDropdownValue(type, value) {
-  return type === 'dropdown' ? value === ''
-    : type === 'dropdownMultiSelect' && Array.isArray(value) && value.length === 0;
+  return ['dropdown', 'jiraCascade'].includes(type) ? value === ''
+    : ['dropdownMultiSelect', 'jiraLabels'].includes(type) && Array.isArray(value) && value.length === 0;
 }
 
 // One WeKan custom field per distinct source field name, typed from the values
@@ -418,7 +419,7 @@ export function portableCustomFieldDisplay(field) {
   return display;
 }
 
-export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedCatalogs = false, fieldDefinitions } = {}) {
+export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedCatalogs = false, fieldDefinitions, jira = false } = {}) {
   const values = new Map();
   const fieldHints = new Map();
   const unsupported = [];
@@ -436,7 +437,7 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       const hint = task.custom_field_types?.[rawName] || (hasCatalog ? catalog.type : undefined);
       const emptyChoice = isEmptyDropdownValue(hint, rawValue);
       const stringTemplate = hint === 'stringtemplate' && isPortableStringTemplateValue(rawValue);
-      if (!name || (value === undefined && !hasCatalog && !emptyChoice && !stringTemplate && !explicitOpenProjectScalarType(hint, rawValue))) continue;
+      if (!name || (value === undefined && !hasCatalog && !emptyChoice && !stringTemplate && !explicitImportScalarType(hint, rawValue))) continue;
       if (!values.has(name)) {
         if (values.size >= MAX_IMPORTED_CUSTOM_FIELDS) {
           if (!unsupported.some(u => u.path === '/custom_fields')) {
@@ -463,6 +464,11 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
     if (hints.every(({ hint, rawValue }) => hint === 'jiraDateOnly' && importedDate(rawValue))) {
       return { name, type: 'date', settings: { jiraDateOnly: true } };
     }
+    const jiraTextKind = hints[0].hint;
+    if (JIRA_PORTABLE_FIELD_TYPES.get(jiraTextKind) === 'text' &&
+        hints.every(({ hint, rawValue }) => hint === jiraTextKind && typeof rawValue === 'string')) {
+      return { name, type: 'text', settings: { [jiraTextKind]: true } };
+    }
     if (hints.every(({ hint, rawValue }) => hint === 'jiraDateTime' && importedDate(rawValue))) {
       return { name, type: 'date', settings: { jiraDateTime: true } };
     }
@@ -486,8 +492,9 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       hint === type && (typeof rawValue === scalar.valueType || rawValue === null))) {
       return { name, type: scalar.fieldType, settings: { openProjectScalarType: type } };
     }
-    if (['dropdown', 'dropdownMultiSelect'].includes(type) && hints.every(({ hint, rawValue }) =>
-      hint === type && (rawValue == null || (type === 'dropdown' ? typeof rawValue === 'string' :
+    const dropdownType = JIRA_PORTABLE_FIELD_TYPES.get(type) || type;
+    if (['dropdown', 'dropdownMultiSelect'].includes(dropdownType) && hints.every(({ hint, rawValue }) =>
+      hint === type && (rawValue == null || (dropdownType === 'dropdown' ? typeof rawValue === 'string' :
         Array.isArray(rawValue) && rawValue.every(value => typeof value === 'string'))))) {
       const choices = new Map();
       for (const { rawValue, choiceLinks } of hints) {
@@ -512,7 +519,8 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       const emptyChoiceResource = hints[0].emptyChoiceResource;
       const preserveResource = !choices.size && ['principals', 'versions', 'custom_field_items', 'custom_options'].includes(emptyChoiceResource) &&
         hints.every(hint => hint.emptyChoiceResource === emptyChoiceResource);
-      return { name, type, settings: { ...(preserveResource ? { openProjectEmptyChoiceResource: emptyChoiceResource } : {}),
+      return { name, type: dropdownType,
+        settings: { ...(type !== dropdownType ? { [type]: true } : {}), ...(preserveResource ? { openProjectEmptyChoiceResource: emptyChoiceResource } : {}),
         dropdownItems: [...choices.values()].map(({ title, href, weight, parent, label, short }, index) => ({
         _id: String(index + 1), name: title, ...(href ? { openProjectHref: href } : {}),
         ...(weight === null ? { openProjectUnweighted: true } : weight !== undefined ? { openProjectWeight: weight } : {}),
@@ -556,6 +564,13 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       field.settings = portableStringTemplateSettings(entry);
     }
     if (!field || field.type !== entry.type) continue;
+    if (jira && validJiraSourceFieldName(entry.jiraSourceFieldName)) {
+      field.settings = { ...field.settings, jiraSourceFieldName: entry.jiraSourceFieldName };
+    }
+    const jiraFieldType = entry.jiraFieldType;
+    if (jira && JIRA_PORTABLE_FIELD_TYPES.get(jiraFieldType) === field.type && !jiraPortableFieldType(field)) {
+      field.settings = { ...field.settings, [jiraFieldType]: true };
+    }
     const display = portableCustomFieldDisplay(entry);
     if (Object.keys(display).length) field.display = display;
   }
@@ -625,7 +640,8 @@ export function importedCustomFieldValues(task, fields) {
     let value = customFieldValue(rawValue);
     if (!field) continue;
     const hint = task.custom_field_types?.[rawName];
-    if (explicitOpenProjectScalarType(hint, rawValue) === field.type || (hint === field.type && isEmptyDropdownValue(field.type, rawValue))) {
+    if (explicitImportScalarType(hint, rawValue) === field.type || (isEmptyDropdownValue(hint, rawValue) &&
+      (hint === field.type || hint === jiraPortableFieldType(field)))) {
       out.push({ name: field.name, value: rawValue });
       continue;
     }

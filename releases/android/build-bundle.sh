@@ -28,8 +28,7 @@
 set -euo pipefail
 arch="${1:?usage: build-bundle.sh <arm64|x64|arm|ia32>}"
 root="$PWD"
-mkdir -p "$root/.tools/tmp"
-export TMPDIR="$root/.tools/tmp"
+. "$root/releases/tools-env.sh"
 export DO_NOT_TRACK=1 npm_config_update_notifier=false
 
 # Termux has no /usr/bin/env: a `#!/usr/bin/env node` script runs only through
@@ -91,7 +90,32 @@ for (const name of ["argon2", "bcrypt"]) {
   catch (error) { console.error(`::error::${name} has no Android addon: ${error.message.split("\n")[0]}`); process.exit(1); }
 }')
 # sharp has no Android prebuilt: built from source against Termux's libvips.
-if ! (cd "$appmods/sharp" && bash "$root/releases/npm-retry.sh" "$node" "$npm_cli" install --no-save --omit=dev node-addon-api node-gyp && "$node" install/build.js); then
+# Sharp declares its build tools as devDependencies. Install them separately
+# so npm's --omit=dev leaves them available to Sharp and its gyp subprocesses.
+if ! (
+  sharp_tools="$(mktemp -d "$TMPDIR/android-sharp.XXXXXX")" || exit 1
+  trap 'rm -rf "$sharp_tools"' EXIT
+  printf '%s\n' '{"private":true}' > "$sharp_tools/package.json" &&
+    bash "$root/releases/npm-retry.sh" "$node" "$npm_cli" install \
+      --prefix "$sharp_tools" --no-save --omit=dev --ignore-scripts \
+      node-addon-api@8.9.2 node-gyp@13.2.0 &&
+    "$node" "$sharp_tools/node_modules/.bin/node-gyp" install --devdir "$sharp_tools/headers" &&
+    node_headers="$sharp_tools/headers/$("$node" -p process.versions.node)" &&
+    # Like Termux's common.gypi patch, omit the NDK-only cpufeatures include.
+    sed -i.bak "s|, '-I<(android_ndk_path)/sources/android/cpufeatures'||" \
+      "$node_headers/include/node/common.gypi" &&
+    rm "$node_headers/include/node/common.gypi.bak" &&
+    # node-addon-api's gyp paths are relative to the build directory. Build
+    # outside the bundle so that generated makefiles and objects stay in scratch.
+    cp -R "$appmods/sharp" "$sharp_tools/sharp" &&
+    cd "$sharp_tools/sharp" &&
+    PATH="$root/android-tools:$sharp_tools/node_modules/.bin:$PATH" \
+      NODE_PATH="$sharp_tools/node_modules:$appmods${NODE_PATH:+:$NODE_PATH}" \
+      npm_package_config_node_gyp_nodedir="$node_headers" \
+      "$node" install/build.js &&
+    mkdir -p "$appmods/sharp/src/build/Release" &&
+    cp src/build/Release/sharp-android-"$arch"-*.node "$appmods/sharp/src/build/Release/"
+); then
   echo "::warning::sharp could not be built against Termux's libvips here; it runs as WebAssembly (@img/sharp-wasm32)."
 fi
 "$node" "$root/releases/prune-build-only-modules.mjs" "$root/bundle"
@@ -106,5 +130,24 @@ touch "$root/bundle/.ferretdb-default"
 
 "$root/bundle/node" "$root/releases/check-addon-arch.mjs" "$root/bundle" "$arch" --platform linux
 # An application package: it resolves from programs/server/npm.
-(cd "$server/npm" && "$root/bundle/node" -e 'const s = require("sharp"); console.log(`sharp loads on Android (${s.versions.sharp}, libvips ${s.versions.vips || "WebAssembly"})`)')
+(cd "$server/npm" && "$root/bundle/node" <<'NODE'
+const assert = require('node:assert/strict');
+const sharp = require('sharp');
+
+async function smoke() {
+  const input = { create: { width: 4, height: 4, channels: 3, background: '#ff0000' } };
+  const { data, info } = await sharp(input).resize(2, 2).png().toBuffer({ resolveWithObject: true });
+  assert.equal(info.format, 'png');
+  assert.equal(info.width, 2);
+  assert.equal(info.height, 2);
+  assert.ok(data.length > 0);
+  console.log(`sharp resized and encoded a PNG on Android (${sharp.versions.sharp}, libvips ${sharp.versions.vips})`);
+}
+
+smoke().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+)
 bash "$root/releases/bsd/smoke.sh" "$root/bundle"

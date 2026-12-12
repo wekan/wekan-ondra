@@ -199,6 +199,7 @@ test('the recovery planner schedules packaging only when its source assets are p
       const outputs = fs.readFileSync(output, 'utf8').split('\n');
       assert.ok(outputs.includes('variant=["wekan-ondra:armhf"]'));
       assert.ok(outputs.includes(ready ? 'windows=["win64"]' : 'windows=[]'));
+      assert.match(outputs.find(line => line.startsWith('manual=')), /snap\/wekan:riscv64/);
       const missing = fs.readFileSync(path.join(dir, 'missing.txt'), 'utf8');
       assert.match(missing, /^variant wekan-ondra:riscv64$/m);
       assert.match(missing, /^windows win64$/m);
@@ -222,19 +223,25 @@ test('the final recovery check fails for missing Snaps, bundles, and checksums',
     const [, , asset, sums] = row.split(' ');
     return sums === 'sums' ? [asset, asset + '.sha256sum'] : [asset];
   });
+  const bunTargets = JSON.parse(read('releases/bun/targets.json'));
+  for (const target of bunTargets.filter(item => ['native', 'musl'].includes(item.kind))) {
+    const exe = `wekan-13.51-bun-${target.target}-single-file${target.platform === 'win32' ? '.exe' : ''}`;
+    assets.push(exe, exe + '.sha256sum');
+  }
   const dir = fs.mkdtempSync(path.join(ROOT, '.tools', 'tmp', 'release-verify-'));
   try {
     fs.symlinkSync(path.join(ROOT, 'releases'), path.join(dir, 'releases'));
     fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\ncat assets\n', { mode: 0o755 });
     const summary = path.join(dir, 'summary');
     for (const [missing, ...diagnostics] of [
-      [['wekan_13.51_armhf.snap'], /still missing: snap\/wekan:armhf/],
+      [['wekan_13.51_armhf.snap'], /only release-all\.yml builds: snap\/wekan:armhf\. Inspect/],
       [['wekan-ondra_13.51_s390x.snap'], /still missing: variant\/wekan-ondra:s390x/],
+      [['wekan-13.51-bun-windows-arm64-single-file.exe.sha256sum'], /still missing: bun-single-file\/windows-arm64/],
       [['WeKan-13.51-win64.exe.sha256sum'], /still missing: windows\/win64/],
       [['wekan-13.51-win64.zip'], /only release-all\.yml builds: repack\/win64\. Inspect/],
       [['wekan-13.51-win64.zip', 'WeKan-13.51-win64.exe.sha256sum', 'wekan_13.51_armhf.snap'],
-        /only release-all\.yml builds: repack\/win64\. Inspect/,
-        /still missing: windows\/win64 snap\/wekan:armhf\. Inspect/],
+        /only release-all\.yml builds: repack\/win64 snap\/wekan:armhf\. Inspect/,
+        /still missing: windows\/win64\. Inspect/],
       [[], /v13\.51 is complete/],
     ]) {
       assert.ok(missing.every(asset => assets.includes(asset)));
@@ -254,6 +261,42 @@ test('the final recovery check fails for missing Snaps, bundles, and checksums',
       assert.equal(result.status, missing.length ? 1 : 0, result.stderr + result.stdout);
       for (const diagnostic of diagnostics) assert.match(result.stdout, diagnostic);
       assert.match(fs.readFileSync(summary, 'utf8'), missing.length ? /Still missing/ : /is complete/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('historical recovery leaves Snap Store publishing to the newest release', () => {
+  const recovery = yaml.load(read('.github/workflows/release-all-missing.yml'));
+  assert.equal(recovery.jobs['snap-store'].with.only_latest, true);
+  assert.match(snapStore.jobs.push.if, /needs\.plan\.outputs\.publish == 'true'/);
+  const retry = recovery.jobs.recover.steps.find(step => step.name?.startsWith('Retry failed')).run;
+  const plan = snapStore.jobs.plan.steps.find(step => step.id === 'plan').run;
+  const mockCommands = 'gh() { printf "%s\\n" v13.52; }\n'
+    + 'python3() { printf "rerun %s\\n" "$2"; }\n';
+  const tempRoot = path.join(ROOT, '.tools', 'tmp');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(tempRoot, 'snap-history-'));
+  try {
+    const output = path.join(dir, 'output');
+    for (const [version, latest] of [['13.51', false], ['13.52', true]]) {
+      const env = {
+        ...process.env,
+        VERSION: version,
+        INPUT_TAG: 'v' + version,
+        ONLY_LATEST: 'true',
+        GITHUB_REPOSITORY: 'wekan/wekan',
+        GITHUB_OUTPUT: output,
+      };
+      const run = script => spawnSync('bash', ['-c', mockCommands + script], { env, encoding: 'utf8' });
+      const rerun = run(retry);
+      assert.equal(rerun.status, 0, rerun.stderr);
+      assert.equal(rerun.stdout.includes('rerun ' + version), latest);
+      fs.writeFileSync(output, '');
+      const store = run(plan);
+      assert.equal(store.status, 0, store.stderr);
+      assert.match(fs.readFileSync(output, 'utf8'), new RegExp('^publish=' + latest + '$', 'm'));
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

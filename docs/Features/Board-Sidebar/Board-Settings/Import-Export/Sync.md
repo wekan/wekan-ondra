@@ -20,13 +20,198 @@ implemented, the historical issues and the wishes.
 ## How to use it
 
 1. Open the list's menu (☰ at the list header), then **Sync**
-   (`js-list-sync`).
+   (`js-list-sync`). You can also open **Board Settings → Sync** and choose
+   a writable list on the current board.
 2. Choose the **Source**, and fill in the **URL**, the **Project key** and the
    **Credential** the source needs. The credential is write-only: it is never
    sent back to the browser.
 3. Tick **Sync enabled** and click **Save**. The list is then synced every 15
    minutes by the account that saved it; **Sync now** runs it at once, and
    **Stop syncing** ends it.
+
+For a public GitHub repository, enter `owner/repo` and leave the token
+blank. If the same repository already has a saved token, leaving the
+field blank keeps that token.
+
+Jira and OpenProject API imports retain the source issue or work package
+ID on their cards. When an imported list corresponds to a single source
+status, List Sync pre-fills that status ID. Review the project and status
+before saving.
+On an imported board, **Board Settings → Sync** shows the lists that can
+be configured together. Enter the project's credential once or leave it
+blank to reuse your saved import credential. Each listed status becomes
+its own List Sync filter. Lists with existing Sync settings can still be
+edited individually.
+For manual setup, expand **Source** in the same popup. Choose Jira or
+OpenProject and enter the project details and credential. Fill in the
+status IDs beside the lists you want to configure and leave other lists
+blank. Use a different status for each selected list.
+Use **List what can be imported** to find projects, then choose a
+project and run the lookup again to find status IDs by name. Jira
+shows statuses for the selected project. OpenProject shows its
+instance-wide status catalog.
+To map saved queries, select **Filter**, choose the project, and select
+**List what can be imported** again. Start typing the saved filter or query
+name in a list's mapping field and choose a suggestion. You can also enter
+its ID directly.
+Jira Cloud shows filters available to your account, Jira Data Center shows
+your favorites, and OpenProject shows saved queries for the selected project.
+Use distinct queries whose results do not overlap if the same source item
+should appear only once.
+Board setup rejects a mix of statuses and filters for the same project.
+For GitHub, enter `owner/repo` for a whole repository or
+`owner/repo/7` for milestone number 7. Distinct milestones in the same
+repository can map to separate lists. Choose either the whole repository
+or milestone mappings for that repository.
+Leave the credential blank for public repositories or enter one token
+with read access to all the selected repositories. Existing list Sync
+settings are kept.
+For GitLab, leave the URL blank for GitLab.com or enter your server URL.
+Enter one token with read access to all the selected projects. Enter a
+numeric project ID or full namespace path for a whole project, or append
+a project milestone's global ID, such as `group/project@42` or `123@42`.
+Use the same project identifier for all its lists. You can map distinct
+milestones in a project to separate lists.
+To find GitHub or GitLab milestones by name, enter the repository or
+project in the lookup field and select **List what can be imported**.
+Then start typing a milestone title in a list's mapping field. For a public
+GitHub repository, enter the repository path and leave the token blank.
+For Gitea or Forgejo, enter the server URL and one API token with read
+access to the selected repositories. Enter `owner/repo` for a whole
+repository or `owner/repo@7` for milestone ID 7. To look up milestone
+titles, enter the repository in the lookup field and select
+**List what can be imported**. Each scoped Sync reads the repository's
+issue pages and selects issues assigned to the configured milestone ID.
+For GitHub, GitLab, Gitea and Forgejo, enter a token and use
+**List what can be imported** to display repositories the token can
+list. GitLab lookup lists projects the account belongs to. You can
+still paste a repository path directly, including public GitHub
+repositories without a token.
+For Trello, enter the API key and token once. Use **List what can be
+imported** to look up open Trello lists, then fill in one Trello list
+beside each WeKan list you want to configure. You can also enter a
+Trello list ID directly.
+For Google Tasks or Microsoft To Do, enter one access token and use the
+same lookup to choose an individual task list for each selected WeKan
+list. Enter the exact list ID when filling it in manually.
+For ClickUp or Asana, the lookup lists ClickUp lists or Asana projects.
+Choose a ClickUp list and look up its statuses to map WeKan lists by
+`list/status` ID. A whole-list mapping blocks status mappings for the
+same ClickUp list.
+Choose an Asana project and look up its sections to map individual
+WeKan lists by `project/section` ID. A whole-project mapping blocks
+section mappings for that project.
+Enter one access token and assign a different list or project to each
+selected WeKan list. You can also paste its numeric ID directly.
+For Nextcloud Deck, enter the instance URL, username and app password.
+Use `boardID/stackID` beside each selected WeKan list, for example
+`7/12`. Each mapping reads one stack. Existing whole-board Sync for the
+same source board takes precedence over new stack mappings.
+For Planka, enter the server URL, username and password. Use
+`boardID/listID` beside each selected WeKan list. Sync reads only the
+selected Planka list. If you enable write-back in List Sync settings,
+changes apply only to cards that are still in that source list.
+For KanbanFlow, enter one board's API token and use `boardID/columnID`
+beside each WeKan list. Each mapping reads one column across its
+swimlanes. A whole-board mapping for the same source blocks new column
+mappings.
+Use the lookup to find boards for Deck and Planka, then choose a board
+in **Project key** and run the lookup again to find its stacks or lists.
+For KanbanFlow, the lookup goes directly to the token's board columns.
+For Todoist, use an API token to look up projects. Choose a project and
+run lookup again to assign its active sections by `project/section` ID.
+A whole-project mapping blocks section mappings for that project. For
+Linear, use an API token to look up teams. Choose a team and look up its
+workflow states to map lists by
+`team/state` ID. A whole-team mapping blocks state mappings for that
+team. For Teamwork,
+enter the site URL and API key to look up projects. Choose a project
+and look up its task lists before mapping WeKan lists by
+`project/task-list` ID. A whole-project mapping blocks task-list
+mappings for the same project.
+For Quire and MeisterTask, enter one access token to look up projects.
+Choose a Quire project and look up its task statuses to map lists by
+`project/status` value. A whole-project mapping blocks status
+mappings for that project.
+For MeisterTask, choose a project in **Project key** and run the lookup
+again to find its sections. Assign each section to a separate WeKan list
+using its `project/section` ID. A whole-project mapping for the same
+source blocks section mappings on that board.
+For Fizzy, enter the account URL with its numeric account path and an
+access token. Look up boards, then choose a board in **Project key** and
+look up its columns. Assign a column using its `board/column` ID. A
+whole-board mapping for the same Fizzy board blocks column mappings.
+For Businessmap, enter the HTTPS address of your account
+on kanbanize.com and an API key. Look up boards, then look up the
+selected board's columns. Map each WeKan list to a `board/column` ID
+to sync cards from that column across swimlanes. A whole-board mapping
+for the same source blocks column mappings.
+For Taiga and Redmine, enter the server URL and a Taiga access token or
+Redmine API key. Use the lookup to assign individual projects to WeKan
+lists. For Taiga, select a project and look up its statuses for user
+stories, tasks, issues, and epics. Assign a status using its
+`project/resource/status` ID. A whole-project mapping blocks
+status mappings for that project. For Redmine, choose a project and
+look up the server's issue statuses. Assign each WeKan list by its
+`project/status` ID. A whole-project mapping blocks status
+mappings for the same project.
+For Plane, enter the workspace URL and API key. Choose a project and
+look up its workflow states. Map each WeKan list by its
+`project/state` ID. A whole-project mapping blocks mappings for
+that project's states. For Vikunja, enter
+the instance URL and API token. Choose a project and look up its Kanban
+buckets. Assign a bucket using the value offered by lookup. A whole-project
+mapping blocks bucket mappings for that project. Manual buckets use their
+`project/view/bucket` IDs. Filter-based buckets require the Vikunja v2
+task-list API and use a key derived from the query and search term.
+Renaming or reordering rules preserves a mapping. When a rule is edited,
+removed, or duplicated, select a unique rule again before syncing.
+For Kanboard, enter the URL, username and API token to look up
+projects. Choose a project and look up its columns, then map separate
+WeKan lists using the `project/column` IDs. A whole-project mapping
+blocks mappings for that project's columns. For Notion, enter an integration token to look up data
+sources the integration can access, then assign them to selected
+WeKan lists. Choose a data source and look up its Status options to
+map lists by `data-source/status` ID. A whole-source mapping blocks
+status mappings for that source.
+For Wrike, enter the API server URL and access token to look up folders
+or projects. Choose a folder to look up account-wide workflow statuses
+and custom status IDs reported by tasks in that folder and its descendants.
+Map a WeKan list by its `folder/status` ID. Enter a space-specific custom
+status ID manually when no task in the folder tree reports it.
+A whole-folder mapping blocks its status mappings.
+For monday.com, enter an API token to look up boards.
+Choose a board and look up its groups. Assign each group to a WeKan
+list using its `board/group` ID. A whole-board mapping blocks group
+mappings for the same monday.com board.
+For OneNote or Teams, use one Microsoft Graph access token to look up
+notebooks or conversations and map them to selected WeKan lists.
+Choose a OneNote notebook and look up its sections, including those
+inside nested section groups. Map by `notebook/section` ID. A whole
+notebook mapping blocks its section mappings.
+Enable **Comments** in a Teams list's Sync settings to include messages.
+For Google Keep, enter an access token and choose the all-notes source
+for one WeKan list. Sync reads the notes visible to that token.
+For Microsoft Planner, use an access token to look up basic plans.
+To Sync one bucket, choose a plan in **Project key**, then use
+**List what can be imported** again to look up that plan's buckets.
+Choose a bucket beside each selected WeKan list, or enter
+`planID/bucketID` directly. Whole-plan and bucket mappings for the same plan cannot overlap
+in board setup.
+For Basecamp, enter the API account URL (for example
+`https://3.basecampapi.com/123456`) and an access token to look up projects.
+Choose a project in **Project key** and use **List what can be imported**
+again to look up that project's card-table columns and to-do lists.
+You can also enter `projectID/columnID` for one card-table column or
+`projectID/todos/listID` for one to-do list. Board setup rejects
+overlapping whole-project and scoped mappings. When write-back is
+enabled, Sync checks the card's current column or to-do list before
+sending an update.
+
+From **Board Settings → Sync**, **Sync now** runs the enabled Sync sources
+on writable, active lists in that board. Each list keeps its own source,
+credential and Sync settings. Results appear next to each list. Open a
+list's settings to review and resolve its conflicts.
 
 ### List sync (implemented, Jira end to end)
 
@@ -222,6 +407,11 @@ When Jira omits the count, Sync keeps the previous value. The field is
 read-only in the integration and independent of WeKan card watchers.
 Jira import and JSON export also carry the count.
 
+Select **Jira status category changed time** to mirror the timestamp returned
+by Jira Cloud when an issue moves between status categories. Changes between
+two statuses in the same category leave this timestamp unchanged. Jira JSON
+import and export retain the source offset. The field is read-only in Sync.
+
 Select **Jira source creation time** or **Jira source update time** to mirror
 Jira's original issue timestamps into board-visible text fields with those
 names. Sync preserves the time zone offset and keeps the previous value
@@ -258,15 +448,46 @@ status change, it reads the issue back to confirm the new resolution.
 Sync also reads Jira description and Environment edits back in their source
 format. It reports either field as unconfirmed if the saved value differs.
 
+When importing a Jira project with **Description** and **Scrum**, WeKan
+keeps the source's system and custom avatar IDs and their selection state.
+The board sidebar displays the selected source ID. Jira board JSON carries
+the metadata without loading avatar images.
+
+For company-managed Jira Cloud projects, **Description** and **Custom Fields**
+also preserve the source field scheme. If Jira does not provide a current
+field scheme, WeKan reads the legacy field configuration scheme when available.
+The sidebar and Jira board JSON retain verified issue type mappings, required
+and hidden flags, and renderers from the source configuration.
+
 With **Custom Fields** selected, Jira API export matches board-visible
 numbers, single-line text, calendar dates, date-times, and single- and
 multi-select dropdowns to writable Jira custom fields of the same name
 and type. WeKan verifies saved date-times by their instant. Each
 match must be unique. Dropdown options match by name within the destination
 field. If any selected option is unavailable, the export skips that field.
-For multiline text fields, WeKan sends Atlassian Document Format to Jira
-Cloud and wiki markup to Jira Data Center. A Data Center field configured
-with the plain text renderer will display the markup literally.
+Jira radio buttons import as single-select dropdowns, and checkboxes import
+as multi-select dropdowns. The same WeKan fields can populate matching Jira
+radio-button or checkbox fields through API export. Jira custom label fields
+also import as multi-select dropdowns. Jira JSON preserves the custom label
+type, and API export sends the selected names to a matching Jira custom
+label field. Jira's standard issue labels map to WeKan board labels.
+Jira cascading selects import as single dropdown choices such as
+**Web › Shared**. Jira JSON keeps the parent and child values separately.
+API export resolves the parent first, then finds the child among that
+parent's enabled options in the destination issue type.
+Jira URL fields import as text fields that retain the Jira URL type for
+Jira JSON and API export. API export writes HTTP and HTTPS addresses up to
+255 characters to matching Jira URL fields.
+Full board Jira JSON transfers also preserve custom label, URL, date-only,
+and date-time field definitions when no card has a value for the field.
+Imported single-line and multiline text fields keep their Jira type in board
+JSON. WeKan sends Atlassian Document Format to Jira Cloud and wiki markup
+to Jira Data Center for multiline fields. A Data Center field configured
+with the plain text renderer displays the markup literally.
+
+When two Jira source fields share a title, WeKan stores them under distinct
+source IDs. Jira JSON keeps the original title for API export, which matches
+by title and type and skips ambiguous destinations.
 The exporter reads the created issue to check the saved values and reports
 omitted or unconfirmed fields in the receipt.
 
@@ -354,11 +575,33 @@ that the source returned no links. OpenProject JSON export restores these
 arrays while the card's WeKan parent relationship is managed separately.
 
 OpenProject import and JSON export preserve the source paths for relations,
-watchers, and the booked-time page in board-visible text fields. Select
-**OpenProject source relations path**, **OpenProject source watchers path**,
-or **OpenProject source time entries path** in List Sync to refresh those
-fields. A missing path keeps the saved value. These fields retain the
-references without requesting the linked pages.
+activities, watchers, and the booked-time page in board-visible text fields.
+Select **OpenProject source relations path**, **OpenProject source activities
+path**, **OpenProject source watchers path**, or **OpenProject source time
+entries path** in List Sync to refresh those fields. A missing path keeps
+the saved value. These fields retain the references without requesting the
+linked pages.
+
+**OpenProject source target versions** and **OpenProject source observed
+versions** retain the source version paths and any supplied titles during
+import, JSON export, and List Sync. The paths distinguish versions that
+share a title. Sync saves a complete empty collection and keeps the previous
+value if the collection is missing or invalid. These fields are read-only
+in Sync. Version edits still use the destination's version choices.
+
+Select **OpenProject activity reactions** to mirror the reaction emoji,
+count, activity reference, and first reaction time into the board-visible
+text field of that name. OpenProject API import and OpenProject JSON export
+preserve the same summaries. Sync retains the previous field value when the
+source collection is unavailable or incomplete. A complete empty collection
+is saved as an empty list.
+[OpenProject activity reactions API](https://www.openproject.org/docs/api/endpoints/work-packages/#list-emoji-reactions-by-work-package-activities).
+
+Select **OpenProject custom action details** to mirror the names and
+descriptions of actions advertised on a work package. API import and
+OpenProject JSON export carry the same details. Sync keeps saved details
+when an action cannot be read and records an empty list when no actions
+are explicitly advertised. These records are read-only.
 
 Select **OpenProject source revisions path** to mirror the work package's
 read-only revisions link in a board-visible text field of that name. JSON
@@ -542,13 +785,15 @@ archives the missing parent if card archiving is enabled.
 
 For Todoist, select **Comments** to sync comments of active tasks and the
 project discussion. The discussion goes on its own project-named card in
-the list. Sync adds new comments and updates their text by comment ID. Comments
+the list when the entire project is mapped. Section mappings sync comments
+from their own tasks. Sync adds new comments and updates their text by comment ID. Comments
 written in WeKan and previously imported comments without a Sync ID are
 preserved.
 
 The **WeKan → Todoist** option writes changes to the selected title and
 description fields of an active task when the Todoist value still matches
 the last synced value. Edits on both sides appear as a Sync conflict.
+When a section is mapped, Sync checks the task's section before sending edits.
 With **Comments** selected, new WeKan comments also go to the matching
 task or project. Todoist's command ID prevents duplicates if a reply is
 lost. An unconfirmed send older than 14 days is reported for review.
@@ -901,6 +1146,34 @@ Select **OpenProject author name** to mirror the displayed source author in
 a single board-visible text field of that name. A link without a title leaves
 the field intact, and an explicit clear removes it. JSON import and export
 carry the name with the work package.
+
+Select **OpenProject source budget path** to mirror the original budget
+reference into a board text field. JSON import and export preserve this path
+even when OpenProject omits the budget name. In Sync, an explicit null clears
+the field and an omitted link leaves it intact. Use **OpenProject budget
+name** to edit the assignment through an allowed budget choice.
+API export can reuse a budget ID from a verified Sync mapping on the same
+server when the destination form allows it. An edited budget name takes
+precedence over the saved reference.
+
+
+Select **OpenProject source type path**, **OpenProject source status path**,
+or **OpenProject source priority path** to mirror the original resource
+reference into a board text field. JSON import and export preserve these paths
+alongside the display names.
+
+Select **OpenProject source categories** to mirror the original category
+links in a board text field. JSON import and export preserve every distinct
+category ID, including categories with the same display name. Category
+labels continue to control category write-back. When **OpenProject source
+categories** is also mapped, Sync can retain multiple existing assignments
+for a shared label if their IDs still match the saved source references.
+Removing the shared label removes those assignments together.
+
+When API export includes both Labels and Custom Fields, it can reuse the
+source category IDs on the same server if the saved Sync references still
+match the card's category labels and the destination form allows every ID.
+
 
 OpenProject exposes read-only origin metadata for some work packages.
 Select **OpenProject origin source**, **OpenProject origin identifier**,
@@ -1417,6 +1690,21 @@ or manual time edits participate in conflict detection. This syncs the aggregate
 total, not individual worklogs. Sprints and releases sync through their own
 opt-in switches; see "Sprints and releases (Scrum planning)" below.
 
+Jira aggregate time fields mirror the combined time of the issue and its
+subtasks in seconds. Use board-visible numeric fields named **Jira aggregate
+original estimate (seconds)**, **Jira aggregate remaining estimate (seconds)**,
+and **Jira aggregate time spent (seconds)**. These read-only totals stay
+separate from the issue's own estimates and time spent. Jira JSON import and
+export preserve the totals, including zero.
+
+To mirror Jira's calculated progress, add board-visible numeric fields
+named **Jira progress elapsed (seconds)** and **Jira progress total (seconds)**.
+Use **Jira aggregate progress elapsed (seconds)** and **Jira aggregate
+progress total (seconds)** for the issue and its subtasks together.
+Use **Jira progress (%)** and **Jira aggregate progress (%)** for the
+percentages Jira supplies. The read-only values are also preserved in Jira
+JSON import and export.
+
 Jira also offers **Original time estimate (hours)** and **Remaining time estimate
 (hours)**. Each is opt-in and uses the numeric field created by Jira import,
 identified by its original/remaining time marker. Exactly one matching numeric
@@ -1662,6 +1950,19 @@ are not synced.
 
 ### Sync from the services WeKan imports from through their API
 
+For **Azure DevOps Boards**, enter the Azure DevOps Services organization URL
+(`https://dev.azure.com/your-organization`) and a personal access token that
+can read projects and work items. In **Board Settings → Sync**, use the
+project lookup to assign a whole Azure DevOps project to a WeKan list.
+Import groups work items by state and carries their title, description text,
+tags, dates, completed work, and parent links within the import.
+
+List Sync links cards by work item ID. A work item missing from the response
+leaves its WeKan card in place. Completion follows the source work item type's
+state category when Azure DevOps makes that information available.
+
+[Azure DevOps work item query API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql)
+
 For **Notion**, select **Dependencies** to mirror relations as card links.
 Both Notion data sources must be accessible to the connection. For a
 relation to another data source, the target page must already have exactly
@@ -1781,6 +2082,20 @@ with their checked state. If a note disappears from the accessible results,
 its card stays in WeKan. Use the Google Keep board import to create native
 WeKan checklists from list notes.
 [Google Keep API reference](https://developers.google.com/workspace/keep/api/reference/rest/v1/notes/list)
+
+#### TickTick
+
+For **TickTick**, use an OAuth access token with the `tasks:read` scope.
+Select a project to import its visible tasks, columns, and checklists.
+In Board Settings Sync, choose a project or look up a column within it.
+Enter `project/column` to map a column by ID. Choose one mapping per
+column and use column mappings on boards imported with several columns.
+A scoped sync needs the API to provide task column assignments.
+List Sync uses the task ID to mirror the title, description, start and due
+dates, and completion when TickTick returns it. The API can omit completed
+tasks, so a missing task leaves its WeKan card in place. Use the CSV backup
+import when you need completed tasks that the API omits.
+[TickTick Open API](https://developer.ticktick.com/docs#/openapi)
 
 ### API packages on npm (checked 2026-11-28)
 

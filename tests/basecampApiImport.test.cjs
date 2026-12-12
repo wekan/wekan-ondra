@@ -399,7 +399,12 @@ async function main() {
     const plan = planTaskTextWriteBack({ tasks: parsed.tasks.filter(task => task.basecampTodo),
       cards: selected, fields: ['dueComplete'] });
     assert.deepEqual(plan.map(({ card, body }) => [card.syncExternalId, body]), [['601', { dueComplete: true }]]);
-    assert.equal(parseBasecampApi(await client.fetch(credentials, '77', request)).tasks[1].dueComplete, undefined);
+    const { planImportedTask } = await import('../models/lib/importedTaskPlan.js');
+    const imported = parseBasecampApi(await client.fetch(credentials, '77', request)).tasks;
+    for (const task of [imported[1], imported[3]]) {
+      assert.equal(task.date_due, undefined);
+      assert.equal(planImportedTask(task, { source: 'basecamp' }).card.dueComplete, true);
+    }
   }
 
   {
@@ -561,3 +566,105 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exit(1); });
+
+require('node:test').test('Basecamp column Sync fetches only the selected column and checks the current column before writing', async () => {
+  const { fetchForSync, writeCardFields } = await import('../models/lib/apiImport/basecamp.js');
+  const credentials = { account: '42', token: 'fixture' };
+  const writes = [];
+  let cardColumn = 32;
+  let listedColumn = 31;
+  const request = async (target, options) => {
+    const url = new URL(target);
+    const path = url.pathname;
+    if (path === '/42/projects/77.json') return { id: 77, name: 'Project', dock: [
+      { id: 300, name: 'kanban_board' }, { id: 400, name: 'todoset' },
+    ] };
+    if (path === '/42/card_tables/300.json') {
+      return { id: 300, title: 'Table', lists: [{ id: 31, title: 'Ready' }, { id: 32, title: 'Done' }] };
+    }
+    const card = { id: 501, type: 'Kanban::Card', title: 'Original', due_on: null, bucket: { id: 77 } };
+    if (path === '/42/card_tables/lists/31/cards.json') {
+      return url.searchParams.get('page') === '1' ? [{ ...card, parent: { id: listedColumn } }] : [];
+    }
+    assert.equal(path, '/42/card_tables/cards/501.json');
+    if (options.method === 'PUT') writes.push(options.body);
+    return { ...card, parent: { id: cardColumn }, ...options.body };
+  };
+  const data = await fetchForSync(credentials, '77/31', request, ['title']);
+  assert.deepEqual(data.cardTables[0].lists.map(list => list.id), ['31']);
+  assert.deepEqual(data.cardTables[0].lists[0].cards.map(card => card.id), [501]);
+  assert.deepEqual(data.todolists, []);
+  await assert.rejects(fetchForSync(credentials, '77/99', request), /selected card-table column/);
+  listedColumn = 32;
+  await assert.rejects(fetchForSync(credentials, '77/31', request), /outside the selected column/);
+  const update = () => writeCardFields(credentials, '77/31', '501',
+    { title: 'Original' }, { title: 'Edited' }, request, async () => true);
+  assert.equal(await update(), false);
+  assert.deepEqual(writes, []);
+  cardColumn = 31;
+  assert.equal(await update(), true);
+  assert.deepEqual(writes, [{ title: 'Edited' }]);
+});
+
+require('node:test').test('Basecamp to-do list Sync isolates tasks and checks their current list before completion', async () => {
+  const { fetchForSync, writeTodoCompletion } = await import('../models/lib/apiImport/basecamp.js');
+  const credentials = { account: '42', token: 'fixture' };
+  const writes = [];
+  let listingParent = 41;
+  let currentParent = 42;
+  let completed = false;
+  const request = async (target, options) => {
+    const url = new URL(target);
+    const path = url.pathname;
+    if (path === '/42/projects/77.json') return { id: 77, name: 'Project', dock: [
+      { id: 300, name: 'kanban_board' }, { id: 400, name: 'todoset' },
+    ] };
+    if (path === '/42/todosets/400/todolists.json') {
+      return url.searchParams.get('page') === '1' ? [{ id: 41, title: 'Ready' }, { id: 42, title: 'Later' }] : [];
+    }
+    const todo = { id: 501, type: 'Todo', title: 'Original', completed, bucket: { id: 77 } };
+    if (path === '/42/todolists/41/todos.json') {
+      return url.searchParams.get('page') === '1' && !url.searchParams.has('completed')
+        ? [{ ...todo, parent: { id: listingParent } }] : [];
+    }
+    if (path === '/42/todos/501.json') return { ...todo, parent: { id: currentParent } };
+    assert.equal(path, '/42/todos/501/completion.json');
+    writes.push(options.method);
+    completed = options.method === 'POST';
+  };
+  const target = '77/todos/41';
+  const data = await fetchForSync(credentials, target, request, ['title']);
+  assert.deepEqual(data.todolists.map(list => list.id), ['41']);
+  assert.deepEqual(data.todolists[0].todos.map(todo => todo.id), [501]);
+  assert.deepEqual(data.cardTables, []);
+  await assert.rejects(fetchForSync(credentials, '77/todos/99', request), /selected to-do list/);
+  listingParent = 42;
+  await assert.rejects(fetchForSync(credentials, target, request), /outside the selected list/);
+  const update = () => writeTodoCompletion(credentials, target, '501', false, true, request);
+  assert.equal(await update(), false);
+  assert.deepEqual(writes, []);
+  currentParent = 41;
+  assert.equal(await update(), true);
+  assert.deepEqual(writes, ['POST']);
+});
+
+require('node:test').test('Basecamp project lookup lists only mapping targets from its enabled tools', async () => {
+  const { listSyncProjectTargets } = await import('../models/lib/apiImport/basecamp.js');
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname === '/42/projects/77.json') return { id: 77, dock: [
+      { id: 300, name: 'kanban_board' }, { id: 400, title: 'Release tasks', name: 'todoset' },
+      { id: 500, name: 'kanban_board', enabled: false },
+    ] };
+    if (url.pathname === '/42/card_tables/300.json') {
+      return { id: 300, title: 'Delivery', lists: [{ id: 31, title: 'Ready' }, { id: 32, title: 'Ready' }] };
+    }
+    assert.equal(url.pathname, '/42/todosets/400/todolists.json');
+    return url.searchParams.get('page') === '1' ? [{ id: 31, name: 'Later' }] : [];
+  };
+  assert.deepEqual(await listSyncProjectTargets({ account: '42', token: 'fixture' }, '77', request), [
+    { id: '77/31', name: 'Delivery / Ready (77/31)' },
+    { id: '77/32', name: 'Delivery / Ready (77/32)' },
+    { id: '77/todos/31', name: 'Release tasks / Later' },
+  ]);
+});

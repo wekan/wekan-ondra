@@ -105,12 +105,39 @@ test('everything in the AppDir is readable by every user before it is packed (v1
 test('the full release waits for every bundle that an AppImage wraps', () => {
   const job = releaseAll.match(/^  appimage:\n([\s\S]*?)(?=^  \S)/m);
   assert.ok(job, 'release-all.yml must contain an appimage job');
+  assert.match(job[1], /if: \$\{\{ !cancelled\(\) && needs\.release\.result == 'success' \}\}/);
   assert.match(job[1], /needs: \[prepare, release, build-extra-arches\]/,
     'i686 and armhf bundles are attached by build-extra-arches');
   assert.match(job[1], /uses: \.\/\.github\/workflows\/AppImage\.yml/);
   assert.match(job[1], /contents: write/);
   assert.match(job[1], /tag: v\$\{\{ needs\.prepare\.outputs\.version \}\}/);
   assert.match(job[1], /publish: true/);
+});
+
+test('armhf AppImages use the native aarch64 packer and embed the armhf runtime', () => {
+  assert.match(workflow, /appimage_arch: armhf\s+tool_arch: aarch64\s+bundle_arch: armhf\s+runs_on: ubuntu-24\.04-arm/);
+  const pack = workflow.slice(workflow.indexOf('- name: Pack the AppImage'));
+  assert.match(pack, /appimagetool-\$\{MATRIX_TOOL_ARCH\}\.AppImage/);
+  assert.match(pack, /ARCH="\$arch"\s+\\\s+\.\/appimagetool/);
+});
+
+test('armhf AppImages must start under QEMU before they can be attached', () => {
+  const smoke = workflow.slice(workflow.indexOf('- name: Register QEMU for ARMHF'));
+  assert.match(smoke, /matrix\.appimage_arch == 'armhf'[\s\S]+platforms: arm/);
+  assert.match(smoke, /if \[ "\$MATRIX_APPIMAGE_ARCH" = armhf \]; then[\s\S]+--platform linux\/arm\/v7/);
+  assert.match(smoke, /APPIMAGE_EXTRACT_AND_RUN=1 \/emulator\/qemu-arm-static \/input\/WeKan\.AppImage/);
+  assert.match(smoke, /127\.0\.0\.1:8080\/healthz[\s\S]+127\.0\.0\.1:8080\/sign-in[\s\S]+exit 1/);
+  assert.match(smoke, /steps\.smoke\.outcome == 'success'/);
+});
+
+test('recovery plans all AppImage variants when their release supported them', () => {
+  const { execFileSync } = require('node:child_process');
+  const expected = version => execFileSync('bash', ['releases/expected-assets.sh', version],
+    { encoding: 'utf8' }).split('\n').filter(line => line.startsWith('appimage '));
+  assert.equal(expected('10.77').length, 2);
+  assert.equal(expected('12.40').length, 4);
+  assert.deepEqual(expected('13.52'), ['x86_64', 'aarch64', 'i686', 'armhf', 'x86_64-musl', 'aarch64-musl']
+    .map(arch => `appimage ${arch} WeKan-13.52-${arch}.AppImage sums`));
 });
 
 console.log(`\nappImageRuntime: ${passed} tests passed`);

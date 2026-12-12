@@ -585,10 +585,12 @@ Jira administrators can check the reconstructed snapshots against these sources:
   [Jira sprint date and audit entry documentation](https://support.atlassian.com/jira/kb/how-to-update-the-dates-of-a-closed-sprint-in-jira/).
 
 For a Jira Data Center JSON import with Scrum selected, add a top-level
-`jiraSprintAuditEvents` array to the issue document. From each relevant
-`SprintOpenClose` audit entry, use `ENTITY_ID` as `sprintId`, the operation
-in `DATA` as `operation` (`OPEN` or `CLOSE`), and `TIME` as `time`
-(integer Unix milliseconds). Export only events for sprints in the import.
+`jiraSprintAuditEvents` array to the issue document. You can supply the
+`SprintOpenClose` database rows directly with `CATEGORY`, `ENTITY_CLASS`,
+`ENTITY_ID`, `DATA`, and `TIME`. For normalized rows, use `ENTITY_ID` as
+`sprintId`, the operation in `DATA` as `operation` (`OPEN` or `CLOSE`), and
+`TIME` as `time` (integer Unix milliseconds). Export only events for
+sprints in the import.
 
 ```json
 {
@@ -633,6 +635,19 @@ timezone. WeKan uses these rows to fill missing actual dates on already known
 sprints. Existing actual dates take precedence, and conflicting evidence for
 the same sprint is ignored.
 
+You can also put unrenamed `jsw_sprint` rows in `sprints`. Set
+`jiraDataLakeSprintHistory.workspaceId` to the workspace that supplied the
+Jira issue export. WeKan reads `sprint_ref`, `activated_at`, and `completed_at`
+from rows whose `workspace_id` matches. The warehouse's `sprint_id` is a join
+key and does not identify a sprint in the Jira issue export.
+
+For SQL exports, join `jsw_issue_sprint_history` to `jira_issue` on
+`issue_id` and to `jsw_sprint` on `sprint_id`. Include `workspace_id` in
+both joins. Put the result in `membership` with `workspace_id`, `issue_ref`,
+`sprint_ref`, `action`, and `action_at`. WeKan matches these rows to the
+selected `workspaceId` and uses `issue_ref` to look up the issue's Jira REST
+ID. Export `action_at` with an explicit timezone.
+
 Use `added` or `removed` for membership actions and `To do`, `In progress`,
 or `Done` for status categories. Use timestamps with an explicit timezone
 and `null` for a status interval still open. The Jira issue must explicitly
@@ -641,6 +656,14 @@ matching membership event supplies the state from that event time. An
 unambiguous status interval supplies the status at the boundary. The import
 ignores conflicting events and intervals, keeps the snapshots partial, and
 exports the resulting snapshots without the source history rows.
+
+For status intervals from SQL, join `jira_issue_status_history` to
+`jira_issue` on both `workspace_id` and `issue_id`. Put `workspace_id`,
+`issue_ref`, `started_at`, `ended_at`, `status`, and `status_category` in
+`statuses`. Use timezone-qualified timestamps and preserve SQL NULL as JSON
+`null`. If you have the site's REST status ID, include it as `status_ref` for
+matching boundary column configuration. The warehouse `status_id` is omitted
+from this lookup.
 
 To supply historical numeric estimates, join Data Lake work item field
 history to the issue key and identify the same Jira custom field selected
@@ -658,14 +681,22 @@ as the WeKan estimate mapping. Use the field history's `started_at` and
 }
 ```
 
+For SQL exports, join `jira_issue_history` to `jira_issue` on
+`workspace_id` and `issue_id`. Include `workspace_id`, `issue_ref`,
+`started_at`, `ended_at`, and `value` in `estimates`. Include the Jira REST
+custom field ID as `field_ref`. It can come from `jira_issue_field.field_ref`
+when joined on `workspace_id`, `issue_id`, and `field_id`. Use
+timezone-qualified timestamps. WeKan accepts nonnegative decimal strings
+such as `"3.5"` or JSON numbers for SQL exports. Preserve an explicit clear
+as JSON `null`.
+
 Select both Scrum and Custom Fields. These rows affect sprint snapshot
 totals and leave the card's current estimate intact. An interval supplies
 an estimate only when it covers the boundary and any overlapping intervals
 agree. [Jira work item field history schema](https://support.atlassian.com/analytics/docs/schema-for-jira-family-of-products/).
 
 Atlassian Insights counts completion using the Done status category. Jira's
-Sprint Report uses the last board column with statuses mapped to it. When you
-have the board configuration from the actual sprint boundary, supply it as a
+Sprint Report uses the rightmost board column. When you have the board configuration from the actual sprint boundary, supply it as a
 top-level `jiraSprintBoardColumns` array:
 
 ```json
@@ -676,18 +707,41 @@ top-level `jiraSprintBoardColumns` array:
 }
 ```
 
-Copy the Jira status IDs from each column in order, and use the exact start or
-close timestamp for `at`. To match Data Lake status intervals, include the
+Copy the Jira status IDs from each column in order, keeping an empty column
+as `[]`, and use the exact start or close timestamp for `at`. To match Data Lake status intervals, include the
 Jira status ID as `statusId` on those rows. WeKan uses the configuration
 only for the matching sprint boundary and statuses mapped on that board.
-Duplicate records for the same boundary and configurations that place a
-status in multiple columns are ignored. A board's current configuration is
+Equivalent records at the same boundary are accepted. Conflicting records
+and configurations that place a status in multiple columns are ignored. A board's current configuration is
 evidence for a past boundary only if you can establish that it was the same
 then. See [Jira board configuration](https://developer.atlassian.com/cloud/jira/software/rest/api-group-board/#api-rest-agile-1-0-board-boardid-configuration-get).
 
 Compare the board scope and these completion rules before treating a
 difference in counts as a missing item.
 [Atlassian's comparison of sprint templates and Jira reports](https://support.atlassian.com/atlassian-analytics/kb/comparing-sprint-template-data-in-atlassian-analytics-and-jira/).
+
+#### Compare reconstructed snapshots with a Jira Sprint Report
+
+Use a Jira issue export for the same board and sprint, with the audit or Data
+Lake history and boundary columns described above. Record the expected start
+and close snapshots from Jira. Use issue keys, their completion state, and
+optionally the estimate at each boundary. An estimate of `null` means
+explicitly unestimated. Leave out `estimate` when the report has no value to
+compare.
+
+```json
+{
+  "sprintId": "97",
+  "start": { "at": "2028-04-04T10:00:00Z", "issues": { "DEMO-1": { "done": false, "estimate": 3.5 } } },
+  "close": { "at": "2028-04-09T12:00:00Z", "issues": { "DEMO-1": { "done": true, "estimate": 3.5 } } }
+}
+```
+
+Run `node releases/compare-jira-sprint-report.cjs JIRA_EXPORT.json EXPECTED_REPORT.json`
+to compare the timestamps, memberships, completion flags and supplied estimates.
+The command exits with status 1 if either snapshot differs. It reads local
+files and uses the same reconstruction and estimate mapping as the Jira
+import. It does not import the board or contact Jira.
 
 The import reports these on the loss report:
 

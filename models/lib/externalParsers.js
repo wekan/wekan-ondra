@@ -1,7 +1,9 @@
+import { statusIdsByList } from './importSyncMappings.js';
 import { importedPortableAttachments } from './portableAttachments.js';
 import cardKinds from './cardKinds.js';
 import { isPersonWipLimit } from './boardFlowPolicies.js';
 import { jiraImportListName } from './jiraScrumMetadata.js';
+import { parseAzureDevOpsApi } from './azureDevOpsApiFormat.js';
 import { jiraImportTitle, jiraPortableSwimlane } from './jiraIssueExtras.js';
 import { jiraIssueReferenceResolver } from './jiraIssueDependencies.js';
 import { importedBoardAppearance, importedColor, importedContainerColors, importedListFlow, importedListLimits, isPortableStringTemplateValue, MAX_CUSTOM_FIELD_TEXT } from './importedTaskPlan.js';
@@ -15,7 +17,7 @@ import { jiraSyncFieldLabels } from './jiraLabelWriteBack.js';
 import { jiraIssueHistory } from './jiraIssueHistory.js';
 import { jiraDeliveryId } from './jiraCommentDelivery.js';
 import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectEmbeddedObservedVersions, openProjectPlanningLinkId, openProjectChoicePath, isOpenProjectPrincipalPath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, openProjectBacklogPosition, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue, isoDurationHours, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, openProjectBacklogPosition, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, openProjectRelationRows, openProjectTextValue, isoDurationHours, validOpenProjectTimestamp, validOpenProjectWorkValue } from './openProjectDurations.js';
 import timeEntryLimits from './timeEntries.js';
 import { jiraTimeTracking } from './jiraTimeTracking.js';
 import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
@@ -30,6 +32,7 @@ import { parseMeisterTaskCsv } from './meistertaskCsvFormat.js';
 import { parseObsidianKanban } from './obsidianKanbanFormat.js';
 import { parseLinearCsv } from './linearCsvFormat.js';
 import { parseMeisterTaskApi } from './meisterTaskApiFormat.js';
+import { parseTickTickApi } from './ticktickApiFormat.js';
 import { parseTickTickCsv } from './ticktickCsvFormat.js';
 import { parseClickUpCsv } from './clickupCsvFormat.js';
 import { parseNullboard } from './nullboardFormat.js';
@@ -79,24 +82,9 @@ import { parseMattermostBulk, parseTelegramExport, parseWhatsAppChat, parseDisco
 import {
   gitlabScrumPlanning, openProjectScrumPlanning, asanaScrumPlanning, STORY_POINTS_FIELD,
 } from './externalScrumPlanning.js';
-// Jira Cloud v3 descriptions use Atlassian Document Format, not strings.
-// Preserve readable text and block boundaries; rich source formatting is not
-// treated as trusted HTML. Input has already passed the import security boundary.
-export function adfPlainText(value) {
-  if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object') return '';
-  const walk = node => {
-    if (!node || typeof node !== 'object') return '';
-    if (node.type === 'text') return typeof node.text === 'string' ? node.text : '';
-    if (node.type === 'hardBreak') return '\n';
-    if (node.type === 'mention' || node.type === 'emoji' || node.type === 'status') return node.attrs?.text || '';
-    if (node.type === 'inlineCard') return node.attrs?.url || '';
-    const text = (Array.isArray(node.content) ? node.content : []).map(walk).join('');
-    return ['paragraph', 'heading', 'listItem', 'codeBlock', 'tableRow'].includes(node.type)
-      ? text.replace(/\n+$/, '') + '\n' : text;
-  };
-  return walk(value).replace(/\n+$/, '');
-}
+import { adfPlainText } from './jiraAdfPlainText.js';
+
+export { adfPlainText };
 
 // Parsers that normalize exports/API responses from other tools into the common
 // "Kanboard shape" { board, columns, swimlanes, tasks } that KanboardCreator
@@ -588,9 +576,7 @@ function openProjectScalarSelection(type, value) {
     if (type === 'Float' && !Number.isFinite(value)) return undefined;
     if (type === 'Boolean' && typeof value !== 'boolean') return undefined;
     if (type === 'Date' && !isCalendarDate(value)) return undefined;
-    if (type === 'DateTime' && (typeof value !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
-        !isCalendarDate(value.slice(0, 10)) || !Number.isFinite(Date.parse(value)))) return undefined;
+    if (type === 'DateTime' && !validOpenProjectTimestamp(value)) return undefined;
     if (localType === 'text') {
       if (typeof value !== 'string') return undefined;
       value = value.slice(0, MAX_CUSTOM_FIELD_TEXT);
@@ -603,7 +589,8 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   const validContainerName = name => typeof name === 'string' && name.trim().length > 0;
   const includesField = field => !importFields?.length || importFields.includes(field);
   const includeLabels = !importFields?.length || importFields.includes('labels');
-  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase', 'parentReference', ...Object.keys(OPENPROJECT_REPOSITORY_FIELDS)]);
+  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase', 'parentReference',
+    'typeReference', 'statusReference', 'priorityReference', 'categoryReferences', ...Object.keys(OPENPROJECT_REPOSITORY_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS)]);
   const includeLabelMetadata = !importFields?.length || importFields.includes('custom-fields');
   const elements =
     (data._embedded && data._embedded.elements) ||
@@ -857,13 +844,34 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     }
     for (const [remote, { name, valid }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
       if (!includeLabelMetadata && labelMetadataFields.has(remote)) continue;
-      const value = openProjectTextValue(wp, remote);
+      const value = openProjectTextValue(wp, remote, { projectVersions });
       if (valid(value)) {
         custom[name] = value;
         delete customTypes[name];
       } else if (remote === 'duration' && value === null) {
         custom[name] = null;
         customTypes[name] = 'openProjectDuration';
+      } else if (remote === 'revisionRecords') {
+        const path = at + '/_embedded/revisions';
+        if (wp._embedded?.revisionsUnavailable === true) {
+          warnings.push({ path, reason: 'OpenProject did not provide the revision collection.' });
+        } else if (Object.hasOwn(wp._embedded || {}, 'revisions')) {
+          unsupported.push({ path, reason: 'The OpenProject revision collection is incomplete, invalid, or too large to store.' });
+        }
+      } else if (remote === 'customActionRecords') {
+        const path = at + '/_embedded/customActions';
+        if (wp._embedded?.customActionsUnavailable === true) {
+          warnings.push({ path, reason: 'OpenProject did not provide the custom action details.' });
+        } else if (Object.hasOwn(wp._embedded || {}, 'customActions')) {
+          unsupported.push({ path, reason: 'The OpenProject custom action details are invalid or too large to store.' });
+        }
+      } else if (remote === 'activityReactionRecords') {
+        const path = at + '/_embedded/activityEmojiReactions';
+        if (wp._embedded?.activityEmojiReactionsUnavailable === true) {
+          warnings.push({ path, reason: 'OpenProject did not provide a complete activity reaction collection.' });
+        } else if (Object.hasOwn(wp._embedded || {}, 'activityEmojiReactions')) {
+          unsupported.push({ path, reason: 'The OpenProject activity reaction collection is invalid or too large to store.' });
+        }
       } else if (remote === 'fileLinkRecords' && includeLabelMetadata) {
         const path = `${at}/_embedded/fileLinks`;
         if (wp._embedded?.fileLinksUnavailable === true) {
@@ -905,13 +913,20 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     // Sync mirrors the reported total. Visible time entries can be incomplete.
     const spentHours = !forSync && worklogs.length ? Math.max(sourceHours || 0, logHours) : sourceHours;
     const dependencies = [];
-    embeddedElements(wp, 'relations').forEach(rel => {
+    const relationCollection = wp._embedded?.relations;
+    const relations = openProjectRelationRows(relationCollection) || [];
+    if (!forSync && (wp._embedded?.relationsUnavailable === true ||
+        (!Array.isArray(relationCollection) && Number.isSafeInteger(relationCollection?.total) &&
+          relationCollection.total > relations.length))) {
+      warnings.push({ path: at + '/_embedded/relations', reason: 'OpenProject did not provide all work package relations.' });
+    }
+    relations.forEach(rel => {
       const relLinks = (rel && rel._links) || {};
       const from = halId(relLinks.from);
       const to = halId(relLinks.to);
       // Each relation is listed on both work packages; keep the "from" side.
       if (!id || from !== id || !to) return;
-      dependencies.push({ ref: to, type: OPENPROJECT_RELATIONS[rel.type] || 'related-to' });
+      dependencies.push({ ref: to, type: Object.hasOwn(OPENPROJECT_RELATIONS, rel.type) ? OPENPROJECT_RELATIONS[rel.type] : 'related-to' });
     });
     // Watchers become card watchers when mapped to a board member (the
     // importer decides, models/lib/importedTaskPlan.js); others are reported.
@@ -1059,6 +1074,13 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     ...(!forSync && Array.isArray(data.wekanLists) ? data.wekanLists.filter(validContainerName) : []),
     ...tasks.map(task => task.column_name),
   ]);
+  const importedStatuses = !forSync && !data.wekanLists && !elements.some(wp => validContainerName(wp.wekanListName))
+    ? statusIdsByList(elements.map((wp, index) => {
+      const href = wp._links?.status?.href;
+      const match = typeof href === 'string' && /\/api\/v3\/statuses\/(\d+)\/?$/.exec(href);
+      return [tasks[index].column_name, match?.[1]];
+    }))
+    : new Map();
   const listLimits = importedListLimits(!forSync && data.wekanListLimits);
   const listColors = importedContainerColors(!forSync && data.wekanListColors, ALLOWED_COLORS, true);
   const listFlow = importedListFlow(!forSync && data.wekanListFlow);
@@ -1094,6 +1116,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     columns: listNames.map(title => ({
       title, ...listColors.get(title), ...listFlow.get(title), ...listLimits.get(title),
     })),
+    ...(importedStatuses.size ? { importStatusIds: Object.fromEntries(importedStatuses) } : {}),
     swimlanes: (laneNames.length ? laneNames : ['Default']).map(name => ({
       name, ...laneColors.get(name),
     })),
@@ -1898,6 +1921,7 @@ export const EXTERNAL_PARSERS = {
   linear: parseLinearCsv,
   // TickTick's backup CSV (ticktickCsvFormat.js).
   ticktick: parseTickTickCsv,
+  ticktickapi: parseTickTickApi,
   // ClickUp's task CSV, export or importer shape (clickupCsvFormat.js).
   clickup: parseClickUpCsv,
   // A Nullboard .nbx board file, JSON text (nullboardFormat.js).
@@ -1950,6 +1974,7 @@ export const EXTERNAL_PARSERS = {
   mstodo: parseMicrosoftTodoApi,
   // Azure DevOps Boards' and Microsoft Lists' CSV, Microsoft Project's XML.
   azuredevops: parseAzureDevOpsCsv,
+  azuredevopsapi: parseAzureDevOpsApi,
   mslists: parseMsListsCsv,
   msproject: parseMsProjectXml,
   // OneNote and Teams, fetched from Microsoft Graph or read from a file

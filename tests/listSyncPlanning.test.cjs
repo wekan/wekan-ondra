@@ -467,16 +467,21 @@ test('Jira numeric version dates survive import and Sync without guessing invali
   const versions = [
     { id: '60', name: 'Released on March 1', released: true, startDate: start, releaseDate: end },
     { id: '61', name: 'Invalid dates', startDate: 1.5, releaseDate: 8640000000000000 },
+    { id: '62', name: 'Contradictory dates', released: true, startDate: null, startDateSet: true,
+      releaseDate: end, releaseDateSet: false },
   ];
   const raw = { jiraProjectVersions: versions, issues: [{ key: 'PLAN-1', fields: { fixVersions: versions } }] };
   const imported = jiraScrumPlanning(raw).transfer.releases;
   const synced = P.sourcePlanning('jira', raw, ['releases']).get('PLAN-1').releases;
-  for (const [valid, invalid] of [imported, synced]) {
+  for (const [valid, invalid, contradictory] of [imported, synced]) {
     assert.equal(valid.plannedStart.getTime(), start);
     assert.equal(valid.plannedEnd.getTime(), end);
     assert.equal(valid.releasedAt.getTime(), end);
     assert.equal(invalid.plannedStart, undefined);
     assert.equal(invalid.plannedEnd, undefined);
+    assert.equal(contradictory.plannedStart, undefined);
+    assert.equal(contradictory.plannedEnd, undefined);
+    assert.equal(contradictory.releasedAt, undefined);
   }
 });
 
@@ -606,11 +611,14 @@ test('Jira List Sync resolves name-only closed sprint history only when the name
     { id: 23, name: 'Repeated', state: 'active' },
     { id: 24, name: 'Sprint, comma', state: 'closed' },
     { id: 25, name: 'Explicit ID only', state: 'closed' },
+    { id: 26, name: 'Invalid timestamp', state: 'closed' },
   ], issues: [{ key: 'PLAN-1', fields: { security: null }, changelog: { histories: [
     { created: '2028-01-03T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1',
       fromString: 'Unique', toString: 'Repeated' }] },
     { created: '2028-01-04T10:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1',
       fromString: 'Sprint, comma', to: '999', toString: 'Explicit ID only' }] },
+    { created: '2028-02-30T00:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1', from: '26' }] },
+    { created: '2028-04-04T24:00:00Z', items: [{ field: 'Sprint', fieldId: 'customfield_1', from: '26' }] },
   ] } }] };
   const planning = P.sourcePlanning('jira', raw, ['sprint'], { includeJiraHistory: true }).get('PLAN-1');
   assert.deepEqual(planning.pastSprints.map(sprint => sprint.recordId), ['21']);
@@ -843,6 +851,9 @@ test('Jira project Sync tracks planned sprint goals and preserves timestamp prec
   const missingGoal = { ...next };
   delete missingGoal.goal;
   assert.equal(plan(missingGoal, [existing]).sprintMetadataUpdates[0].changes.goal, undefined);
+  const malformedDates = { ...next, startDate: '2026-02-30T12:15:00+02:00', endDate: '2026-12-16T12:15:00' };
+  const invalidDateChanges = plan(malformedDates, [existing]).sprintMetadataUpdates[0].changes;
+  assert.deepEqual(invalidDateChanges, { name: 'Renamed', goal: '' });
   assert.deepEqual(plan({ ...next, state: 'closed' }, [existing]).sprintMetadataUpdates, []);
 });
 

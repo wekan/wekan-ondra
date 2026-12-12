@@ -107,6 +107,19 @@ async function readComments(client, card) {
   return result;
 }
 
+function personEmail(person) {
+  const email = typeof person.email_address === 'string' ? person.email_address.trim().toLowerCase() : '';
+  return /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined;
+}
+
+function uniquePeople(rows) {
+  const people = new Map();
+  for (const row of rows) {
+    if (validId(row?.id)) people.set(row.id, people.has(row.id) ? undefined : row);
+  }
+  return [...people.values()].filter(Boolean);
+}
+
 async function expandCardAssignees(client, boardId, cards) {
   // Board access lists omit some users. Filter results can confirm extra
   // assignments but cannot turn a capped card into a complete snapshot.
@@ -121,10 +134,9 @@ async function expandCardAssignees(client, boardId, cards) {
     if (![403, 404].includes(error.status)) throw error;
     return undefined;
   });
-  const users = new Map((directory || []).filter(user => validId(user?.id) && user.active === true &&
-    user.has_access === true).map(user => [user.id, user]));
+  const users = uniquePeople(directory || []).filter(user => user.active === true && user.has_access === true);
   let queries = 0;
-  for (const person of users.values()) {
+  for (const person of users) {
     const pending = capped.filter(card => !card.assignees.some(assignee => assignee?.id === person.id));
     for (let offset = 0; offset < pending.length; offset += ASSIGNEE_CARD_BATCH) {
       if (++queries > MAX_ASSIGNEE_QUERIES) return;
@@ -145,10 +157,12 @@ async function expandCardAssignees(client, boardId, cards) {
           throw new Error('Invalid Fizzy filtered assignee response');
         }
         hit.add(row.id);
-      }
-      for (const id of hit) {
-        const card = batch.get(id);
-        card.assignees = [...card.assignees, person];
+        const returned = Array.isArray(row.assignees) ? row.assignees.filter(user => user?.id === person.id) : [];
+        const email = returned.length === 1 ? personEmail(returned[0]) : undefined;
+        const directoryEmail = personEmail(person);
+        if (returned.length > 1 || returned[0]?.active === false ||
+            (email && directoryEmail && email !== directoryEmail)) continue;
+        card.assignees = [...card.assignees, email && !directoryEmail ? { ...person, email_address: email } : person];
       }
     }
   }
@@ -158,31 +172,50 @@ export function fetch(credentials, boardId, request, fields) {
   return fetchBoard(credentials, boardId, request, fields);
 }
 
-export function fetchForSync(credentials, boardId, request, fields) {
-  return fetchBoard(credentials, boardId, request, fields || ['title'], fields?.includes('fizzyPeople'));
+export async function fetchForSync(credentials, target, request, fields) {
+  const [boardId, columnId, extra] = String(target || '').split('/');
+  if (extra !== undefined || (columnId !== undefined && !validId(columnId))) throw new Error('Choose a Fizzy board or board/column');
+  return fetchBoard(credentials, boardId, request, fields || ['title'], fields?.includes('fizzyPeople'), columnId);
 }
 
-async function fetchBoard(credentials, boardId, request, fields, syncPeople = false) {
+async function boardColumns(client, boardId) {
   if (!validId(boardId)) throw new Error('Choose a Fizzy board');
-  const client = fizzyClient(credentials, request);
   const path = '/boards/' + boardId;
   const sourceBoard = await client.detail(path);
   if (sourceBoard?.id !== boardId || !validName(sourceBoard.name)) throw new Error('Fizzy did not confirm the board');
-  const columns = namedRecords(await client.collection(path + '/columns'));
+  return { sourceBoard, columns: namedRecords(await client.collection(path + '/columns')) };
+}
+
+export async function listSyncFizzyColumns(credentials, boardId, request) {
+  const { columns } = await boardColumns(fizzyClient(credentials, request), boardId);
+  const counts = new Map();
+  for (const { name } of columns) counts.set(name, (counts.get(name) || 0) + 1);
+  return columns.map(({ id, name }) => {
+    const suffix = counts.get(name) > 1 ? ' (' + id + ')' : '';
+    return { id: boardId + '/' + id, name: name.slice(0, 300 - suffix.length) + suffix };
+  });
+}
+
+async function fetchBoard(credentials, boardId, request, fields, syncPeople = false, columnId) {
+  const client = fizzyClient(credentials, request);
+  const { sourceBoard, columns } = await boardColumns(client, boardId);
+  const columnsById = new Map(columns.map(column => [column.id, column]));
+  if (columnId && !columnsById.has(columnId)) throw new Error('Fizzy did not confirm the column');
   // Fizzy's default result excludes both closed and postponed cards.
-  const cards = [];
+  const visibleCards = [];
   for (const indexed_by of ['all', 'closed', 'not_now']) {
     const group = await client.collection('/cards', { 'board_ids[]': boardId, indexed_by, sorted_by: 'oldest' });
-    if (cards.length + group.length > MAX_ROWS) throw new Error('Fizzy card limit exceeded');
-    cards.push(...group.map(card => card && { ...card }));
+    if (visibleCards.length + group.length > MAX_ROWS) throw new Error('Fizzy card limit exceeded');
+    visibleCards.push(...group.map(card => card && { ...card }));
   }
   const ids = new Set();
-  for (const card of cards) {
+  for (const card of visibleCards) {
     if (!validId(card?.id) || card.board?.id !== boardId || !validName(card.title) || ids.has(card.id)) {
       throw new Error('Invalid, repeated or out-of-board Fizzy card');
     }
     ids.add(card.id);
   }
+  const cards = columnId ? visibleCards.filter(card => card.column?.id === columnId) : visibleCards;
   const memberSnapshots = new Map();
   const importPeople = !fields?.length || fields.includes('people');
   if (importPeople || syncPeople) await expandCardAssignees(client, boardId, cards);
@@ -190,21 +223,21 @@ async function fetchBoard(credentials, boardId, request, fields, syncPeople = fa
     const { id, title, description, tags, closed, postponed, created_at, last_active_at } = card;
     let assignees;
     if ((importPeople || syncPeople) && Array.isArray(card.assignees)) {
-      const known = card.assignees.filter(person => validId(person?.id) && person.active !== false);
+      const known = uniquePeople(card.assignees).filter(person => person.active !== false);
       if (importPeople) assignees = known.filter(person => validName(person.name))
         .map(person => ({ id: person.id, name: person.name.trim() }));
       if (syncPeople) {
-        const emails = known.map(person => typeof person.email_address === 'string'
-          ? person.email_address.trim().toLowerCase() : '').filter(email => /^[^\s@]+@[^\s@]+$/.test(email));
+        const emails = known.map(personEmail).filter(Boolean);
         memberSnapshots.set(id, { emails: [...new Set(emails)],
           complete: card.has_more_assignees === false && emails.length === card.assignees.length });
       }
     }
+    const reported = card.column;
+    const column = columnsById.get(reported?.id) ||
+      (validId(reported?.id) && validName(reported.name) ? { id: reported.id, name: reported.name.trim() } : undefined);
     return { id, title, description, tags, closed, postponed, created_at, last_active_at,
       ...(assignees?.length ? { assignees } : {}),
-      ...(validId(card.column?.id) && validName(card.column.name) ? {
-        column: { id: card.column.id, name: card.column.name.trim() },
-      } : {}),
+      ...(column ? { column } : {}),
     };
   });
   if (!fields?.length || fields.includes('checklists')) {

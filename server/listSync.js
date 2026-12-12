@@ -313,7 +313,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   try {
     sourceKey = syncSourceKey(source);
     if (scoped && scoped.sourceKey !== sourceKey) return { error: 'Sync settings changed. Run Sync again.' };
-    if (!credential || credential.sourceKey !== sourceKey) {
+    if (!credential || credential.sourceKey !== sourceKey || (!credential.token && source.type !== 'github')) {
       throw new Error('Save Sync settings with a credential for this server and project before syncing.');
     }
     const mapping = syncEstimateMapping(source, source.estimateCustomFieldId &&
@@ -438,17 +438,12 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       peopleSnapshots = plankaMemberSnapshots(raw, source.projectKey);
     }
     if (source.type === 'jira' && source.fields?.includes('jiraPeople')) {
-      peopleSnapshots = new Map();
-      for (const issue of raw.issues) {
+      peopleSnapshots = assigneeEmailSnapshots(raw.issues, 'key', issue => {
         const { security, assignee } = issue.fields || {};
-        if (typeof issue.key !== 'string' || security === undefined) continue;
-        if (security !== null || assignee === null) {
-          peopleSnapshots.set(issue.key, { emails: [], complete: true });
-        } else if (assignee?.active !== false && typeof assignee?.emailAddress === 'string') {
-          const address = assignee.emailAddress.trim().toLowerCase();
-          if (address) peopleSnapshots.set(issue.key, { emails: [address], complete: true });
-        }
-      }
+        if (security === undefined || assignee === undefined && security === null) return undefined;
+        if (security !== null || assignee === null) return [];
+        return [assignee?.active === false ? undefined : { email: assignee?.emailAddress }];
+      });
     }
     if (source.type === 'jira' && source.fields?.includes('jiraVoterIdentities')) {
       jiraVoterSnapshots = raw.jiraVoterSnapshots;
@@ -636,7 +631,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   const { isDeepStrictEqual } = require('node:util');
   const jiraCollectionChanged = ({ rows, cardField }, card) => rows.has(card.syncExternalId) &&
     !isDeepStrictEqual(rows.get(card.syncExternalId), card[cardField] || []);
-  const discussionId = source.type === 'todoistapi' ? todoistDiscussionId(source.projectKey) : null;
+  const discussionId = source.type === 'todoistapi' && !source.projectKey.includes('/')
+    ? todoistDiscussionId(source.projectKey) : null;
   const discussionMissing = discussionId && !parsed.tasks.some(task => String(task.externalId) === discussionId);
   let existingCards = (
     await Cards.find({ boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
@@ -656,7 +652,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
-    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(['azuredevopsapi', 'ticktickapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
     ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
       dueAt: c.dueAt,
       dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',

@@ -19,10 +19,140 @@ repository, for example in your shell's profile.
 | `mstodo-import` | Microsoft To Do: all lists - read only | `WEKAN_LIVE_MSTODO_TOKEN` (Microsoft Graph, Tasks.Read) |
 | `onenote-import` | Microsoft OneNote: the first notebook - read only | `WEKAN_LIVE_ONENOTE_TOKEN` (Microsoft Graph, Notes.Read) |
 | `teams-import` | Microsoft Teams: the first chat or channel - read only | `WEKAN_LIVE_TEAMS_TOKEN` (Microsoft Graph, Chat.Read; channels also ChannelMessage.Read.All) |
-| `kanbanflow-import` | the token's board - read only | `WEKAN_LIVE_KANBANFLOW_TOKEN` |
+| `kanbanflow-import` | the token's board, with optional member Sync verification | `WEKAN_LIVE_KANBANFLOW_TOKEN`, optionally `WEKAN_LIVE_KANBANFLOW_VERIFY_MEMBERS=1` |
+| `azuredevopsapi-import` | discovers the configured project and parses its work items into workflow-state lists | `WEKAN_LIVE_AZURE_DEVOPS_URL`, `WEKAN_LIVE_AZURE_DEVOPS_TOKEN`, `WEKAN_LIVE_AZURE_DEVOPS_PROJECT` (project UUID) |
+| `ticktickapi-import` | checks Kanban column lookup, unassigned tasks and column-scoped reads | `WEKAN_LIVE_TICKTICK_TOKEN` (tasks:read), `WEKAN_LIVE_TICKTICK_PROJECT` (project ID) |
+| `fizzyapi-import` | checks card states, steps, comments, assignees and a column-scoped read | `WEKAN_LIVE_FIZZY_URL`, `WEKAN_LIVE_FIZZY_TOKEN`, `WEKAN_LIVE_FIZZY_BOARD` (board ID) |
+| `jira-project-metadata` | verifies the selected custom avatar, Cloud classification and JSON export | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME` (Cloud account email, optional for Data Center bearer authentication) |
+| `teamworkapi-import` | checks subtasks, assignee data and two same-name task-list mappings | `WEKAN_LIVE_TEAMWORK_URL`, `WEKAN_LIVE_TEAMWORK_TOKEN` (API key), `WEKAN_LIVE_TEAMWORK_PROJECT` (numeric project ID) |
+| `trello-members` | checks member Sync for assigned and unassigned cards | `WEKAN_LIVE_TRELLO_KEY`, `WEKAN_LIVE_TRELLO_TOKEN` (read and account scopes), `WEKAN_LIVE_TRELLO_LIST` (list ID) |
 | `basecamp-import` | lists your projects, fetches the first - read only | `WEKAN_LIVE_BASECAMP_ACCOUNT`, `WEKAN_LIVE_BASECAMP_TOKEN` |
 | `googletasks-import` | all task lists - read only | `WEKAN_LIVE_GOOGLE_TASKS_TOKEN` (tasks.readonly) |
 | `googlekeep-import` | all notes - read only | `WEKAN_LIVE_GOOGLE_KEEP_TOKEN` (keep.readonly, Google Workspace) |
 
 The import tests only read. The GitLab test writes, to the scratch issue it
 creates and removes.
+
+## Azure DevOps Boards import and Sync
+
+Use a test project containing work items in custom states, including one in a
+completed category. Run `node releases/live-tests/run.mjs azuredevopsapi-import`
+with a personal access token that can read the project and its work items.
+
+1. Import the project through the WeKan import wizard and check that each
+   work item lands in its state list with the expected completion flag.
+2. On a separate WeKan test board, map the whole project to a single list
+   through Board Settings → Sync. Select Dates and Labels in List Sync and
+   run Sync to create the cards. Record the ID of one card to verify it
+   stays the same on subsequent runs.
+3. In Azure DevOps, change that work item's start date, due date, and tags.
+   Run Sync and check that the existing card reflects the changes. Run Sync
+   again and verify that it reports no further changes to those fields.
+4. Remove the token owner's read access to a work item while leaving the
+   project and another work item readable. Run Sync again and verify that
+   the existing WeKan card for the inaccessible item stays in place. If the
+   service refuses the snapshot, check that Sync reports the error and the
+   previously synced cards remain in place.
+
+## TickTick import and Sync
+
+Use a test Kanban project with tasks in at least two columns and an unassigned
+task. Run `node releases/live-tests/run.mjs ticktickapi-import` with a
+`tasks:read` OAuth token. Leave the project unchanged while the script compares
+the project and column reads.
+
+1. Import the project and check that assigned tasks land in their columns and
+   the unassigned task lands in **Tasks**.
+2. On a separate WeKan test board, map two lists to distinct TickTick columns
+   in **Board Settings → Sync**. Run Sync and check that each list contains
+   its column's tasks. Record one existing card ID.
+3. Complete that task and run Sync again. If TickTick still returns the task,
+   check the completion flag on the same card. If the task disappears from the
+   API response, check that the card stays in place. Reopen the task and
+   verify that the same card reflects the open state when TickTick returns it.
+4. Move a task to the other column and repeat the scoped reads. Verify that
+   its ID is returned only under the destination column. Check both WeKan
+   lists and record how the existing card is handled.
+
+## Fizzy import and Sync
+
+Use a test board with open, closed and postponed cards, a populated custom
+column, and cards with steps, comments and assignees. Run
+`node releases/live-tests/run.mjs fizzyapi-import` with the account URL
+including its numeric path and a token that can read the board. Set
+`WEKAN_LIVE_FIZZY_VERIFY_CAPPED_ASSIGNEES=1` to check a card with more
+than five assignees whose email addresses are visible to the token. The check
+expects to discover more than five addresses while reporting the assignment
+snapshot as incomplete.
+
+1. Import the board and check each card state and its imported steps,
+   comments and assignees. Include a card with more than five assignees.
+   Check the Sync preview for incomplete assignee data when someone is
+   missing from the board's access directory.
+2. On a separate WeKan test board, map two lists to distinct Fizzy columns.
+   Rename one column and move a card between the columns. Verify that lookup
+   reports the new name for the same ID and that the scoped API reads report
+   the moved card only in the destination.
+3. Repeat with published cards containing attachments on both disk-backed
+   and CDN-backed Fizzy test installations. Check that the imported and
+   synced files open in WeKan and match the original files.
+
+## Jira project metadata
+
+Run `node releases/live-tests/run.mjs jira-project-metadata` once for a Jira
+Cloud project and once for a Jira Data Center project. Use a project with a
+selected custom avatar. For Cloud, also configure a project default, an
+organization default, and one or more permitted classification levels. The
+read-only test compares the imported selection and Cloud classification IDs
+with the API responses and checks the exported project's metadata.
+
+To check Jira Cloud field configuration instead, set
+`WEKAN_LIVE_JIRA_FIELD_SCHEME=modern` or `WEKAN_LIVE_JIRA_FIELD_SCHEME=legacy`
+when running the same command. For modern mode, use a project with an
+admin-readable Field Scheme, a field restricted to a work type, and at least
+one work-type override of its required setting. For legacy mode, use a
+company-managed project where the modern API is unavailable and a legacy
+field configuration identifies a work type and at least one required
+or optional field. Each mode verifies the imported settings and JSON export.
+
+## Teamwork import and Sync
+
+Use a test project with two populated lists sharing a name, a subtask with
+a visible parent, and a task with a visible assignee email in one of those
+lists. Run `node releases/live-tests/run.mjs teamworkapi-import`.
+
+1. Import the project into WeKan. Check that the lists are distinct, the
+   subtask links to its parent, and the assignee name appears.
+2. On a separate WeKan test board, map the two lists by ID. Enable Members
+   and Subtasks, then verify the assignee and parent links after Sync.
+3. Edit a linked test card's title and completion state in WeKan with
+   write-back enabled. Verify the edits in Teamwork and run Sync again
+   to check that the state stays consistent.
+4. Move the source task to the other Teamwork list, rerun the read-only
+   check, and verify that the old mapping skips write-back for the moved
+   task. Keep at least one task in each list for the read-only check.
+
+## KanbanFlow member Sync
+
+On a test board, give a task a responsible user and a different collaborator
+with visible email addresses. Leave another task unassigned. Set
+`WEKAN_LIVE_KANBANFLOW_VERIFY_MEMBERS=1` and run
+`node releases/live-tests/run.mjs kanbanflow-import`.
+
+Map the test board to a WeKan list with Members enabled. Run Sync, change the
+responsible user and collaborator in KanbanFlow, then run Sync again. Check
+that the linked card shows the new members. Clear both assignments on the
+source and verify that the synced members are cleared in WeKan.
+
+## Trello member Sync
+
+Use an open test list with one card assigned only to the token owner, one
+assigned only to someone else, and one unassigned. Run
+`node releases/live-tests/run.mjs trello-members` with a token that can
+read the list and the owner's account profile.
+
+In WeKan, map the list and enable Members. Run Sync and check that the owner
+maps to the WeKan account with the matching email. A card assigned only to an
+unresolved member should keep its existing WeKan members. Clear the source
+assignment on the owner-only card, run Sync again, and check that the synced
+member is removed.

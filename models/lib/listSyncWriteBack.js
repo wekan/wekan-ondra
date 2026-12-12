@@ -1,5 +1,6 @@
 'use strict';
 const { sameOpenProjectDuration } = require('./openProjectDurations');
+const { openProjectSprintAssignment, openProjectVersionReferenceLinks } = require('./openProjectVersions');
 
 // #2698: List Sync's write-back to GitLab (syncSource.writeBack). Before a
 // GitLab list is synced, what members changed on its cards in WeKan goes to
@@ -130,8 +131,7 @@ function planReleaseAssignmentWriteBack({ card, origin, releases, system, upstre
 }
 
 function planOpenProjectReleaseWriteBack({ card, origin, releases, remote }) {
-  const { openProjectVersionLinks } = require('./openProjectVersions');
-  const upstream = openProjectVersionLinks(remote)?.map(link => /^\/api\/v3\/versions\/([1-9]\d{0,15})$/.exec(link?.href)?.[1]);
+  const upstream = openProjectVersionReferenceLinks(remote)?.map(link => link.href.split('/').at(-1));
   return planReleaseAssignmentWriteBack({ card, origin, releases, system: 'openproject', upstream })
     ?.map(id => '/api/v3/versions/' + id);
 }
@@ -157,11 +157,10 @@ function planOpenProjectSprintWriteBack({ card, origin, sprints, remote }) {
     return '/api/v3/sprints/' + provenance.recordId;
   };
   if (local && !['planned', 'active'].includes(sprints.get(local)?.state)) return;
-  const link = remote?._links?.sprint;
   const before = hrefFor(baseline);
   const desired = hrefFor(local);
   if (before === undefined || desired === undefined || before === desired ||
-      (link === null ? null : link?.href) !== before) return;
+      openProjectSprintAssignment(remote) !== before) return;
   return desired;
 }
 
@@ -171,8 +170,8 @@ function jiraOpenSprintId(fields, fieldId, catalog) {
   const { jiraIssueSprint } = require('./jiraScrumPlanning');
   const value = fields?.[fieldId];
   if (value === null) return '';
-  if (!Array.isArray(value)) return undefined;
-  const parsed = value.map(row => jiraIssueSprint(row, catalog));
+  const entries = Array.isArray(value) ? value : [value];
+  const parsed = entries.map(row => jiraIssueSprint(row, catalog));
   if (parsed.some(row => !row)) return undefined;
   const ids = [...new Set(parsed.filter(row => row.state !== 'closed').map(row => row.id))];
   return ids.length <= 1 ? ids[0] || '' : undefined;

@@ -175,10 +175,18 @@ test('Jira selective import separates checklists, parent cards and dependencies'
 
 test('Jira project identity and category survive empty project import and whole-board export', async ({ loggedInPage: page, request, user }) => {
   const category = { id: '36', name: 'Research', description: 'Internal programs' };
+  const level = { id: 'ari:cloud:platform::classification-tag/5bfa70f7-4af1-44f5-9e12-1ce185f15a38',
+    name: 'Restricted', status: 'published', description: 'Restricted data', guideline: 'Use only for project work.',
+    color: 'RED', rank: 1,
+    guidelineADF: JSON.stringify({ type: 'doc', version: 1, content: [{ type: 'paragraph',
+      content: [{ type: 'text', text: 'Use only for project work.', marks: [{ type: 'strong' }] }] }] }) };
   const projectIdentity = { key: 'DEMO', id: '10010', projectTypeKey: 'software',
     name: 'Original Jira project', previousKeys: ['OLDTEAM', 'PROJECT_1'], style: 'CLASSIC', simplified: false,
     assigneeType: 'PROJECT_LEAD', leadDisplayName: 'Casey Patel', url: 'https://projects.example.test/demo',
     insight: { totalIssueCount: 0, lastIssueUpdateTime: '2021-04-22T05:37:05.000+0000' },
+    classification: { containerOverride: 'ANY', classificationLevels: [level], defaultClassificationLevel: level,
+      organizationClassificationLevel: { id: 'ari:cloud:platform::classification-tag/a82d653e-1035-4aa2-b9de-4265511fd487',
+        name: 'Confidential', rank: 2, description: 'Organization policy', guideline: 'Encrypt at rest.' } },
     priorityCatalogName: 'Engineering priorities', prioritySchemeId: '51',
     priorities: [{ id: '1', name: 'Urgent', description: 'Requires immediate action', statusColor: '#ff0000' },
       { id: '2', name: 'Normal', isDefault: true }],
@@ -187,7 +195,7 @@ test('Jira project identity and category survive empty project import and whole-
     issueTypeScheme: { id: '99', name: 'Engineering issue types', description: 'Project scheme',
       defaultIssueTypeId: '7', isDefault: false, issueTypeIds: ['7', '9', '16'] },
     fieldScheme: { id: '77', name: 'Engineering fields', description: 'Project fields', fieldsCount: 2, isDefault: false,
-      fields: [{ id: 'customfield_51', restrictedToWorkTypes: ['7'],
+      fields: [{ id: 'customfield_51', restrictedToWorkTypes: ['7'], allowedOperations: ['REMOVE', 'CHANGE_REQUIRED'],
         parameters: { description: 'Project risk', isRequired: false, rendererType: 'jira-text-renderer' },
         workTypeParameters: [{ workTypeId: '7', isRequired: true }] }, { id: 'summary' }] },
     issueTypeScreenScheme: { id: '98', name: 'Engineering screens', description: 'Project screens',
@@ -207,9 +215,9 @@ test('Jira project identity and category survive empty project import and whole-
       type: 'DEFAULT', admin: false, default: true, roleConfigurable: true }],
     features: [{ id: 'jsw.classic.backlog', name: 'Backlog', state: 'ENABLED',
       description: 'Plan and prioritize work', toggleLocked: true, prerequisites: [] }],
-    hierarchy: [{ level: 1, name: 'Epic', issueTypes: [{ id: '12', name: 'Delivery epic' }] },
+    hierarchy: [{ level: 1, name: 'Epic', issueTypes: [{ id: '12', name: 'Delivery epic', avatarId: '10324' }] },
       { level: 0, name: 'Base', issueTypes: [{ id: '16', name: 'Story' }] }],
-    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2,
+    issueTypes: [{ id: '7', name: 'Initiative', description: 'Portfolio objectives', subtask: false, hierarchyLevel: 2, avatarId: '10325',
       entityId: '9d7dd6f7-e8b6-4247-954b-7b2c9b2a5ba2', scope: { type: 'PROJECT', project: { id: '10010' } } },
       { id: '9', name: 'Subtask', subtask: true, hierarchyLevel: -1 }] };
   const { leadDisplayName, ...sourceIdentity } = projectIdentity;
@@ -222,6 +230,7 @@ test('Jira project identity and category survive empty project import and whole-
   const boardId = await importBoard(input);
   let restored;
   let nativeRestored;
+  let defaultOnly;
   try {
     expect(db.findOne('boards', { _id: boardId }).jiraProjectCategory).toEqual(category);
     const { slug } = db.findOne('boards', { _id: boardId });
@@ -244,6 +253,16 @@ test('Jira project identity and category survive empty project import and whole-
     await expect(priorities.locator('summary')).toHaveText('Engineering priorities');
     await priorities.locator('summary').click();
     await expect(priorities.locator('li')).toHaveText(['Urgent', 'Normal (Default)']);
+    const classification = sidebar.locator('.jira-project-classification');
+    await classification.locator('summary').click();
+    await expect(classification.locator('.jira-project-classification-default')).toHaveText('Default · Restricted');
+    const organizationLevel = classification.locator('.jira-project-classification-organization');
+    await expect(organizationLevel).toHaveText('org (Default) · Confidential');
+    await expect(organizationLevel).toHaveAttribute('title', 'Organization policy');
+    await expect(classification.getByText('Encrypt at rest.', { exact: true })).toBeVisible();
+    await expect(classification.locator('li')).toHaveAttribute('title', 'Restricted data');
+    await expect(classification.getByText('Use only for project work.')).toBeVisible();
+    await expect(classification.getByText('Use only for project work.')).toHaveCount(1);
     const security = sidebar.locator('.jira-project-issue-security-scheme');
     await expect(security).toHaveText('Engineering issue security');
     await security.click();
@@ -274,6 +293,7 @@ test('Jira project identity and category survive empty project import and whole-
     await fields.click();
     const fieldDetails = sidebar.locator('.jira-project-field-scheme-details');
     await expect(fieldDetails.getByText('Project risk')).toBeVisible();
+    await expect(fieldDetails.locator('.jira-project-field-operations')).toHaveText('REMOVE, CHANGE_REQUIRED');
     await expect(fieldDetails.getByText('customfield_51 (Initiative)', { exact: false })).toBeVisible();
     await expect(fieldDetails.getByText('Initiative *', { exact: true })).toBeVisible();
     const screens = sidebar.locator('.jira-project-screen-scheme');
@@ -328,8 +348,23 @@ test('Jira project identity and category survive empty project import and whole-
     const datesBoard = (await withoutDescription.json()).board;
     expect(datesBoard).not.toHaveProperty('projectCategory');
     expect(datesBoard).not.toHaveProperty('projectIdentity');
+
+    const { guideline, ...richTextLevel } = level;
+    defaultOnly = await importBoard({ ...input, board: { ...input.board, name: 'Jira default classification only',
+      projectIdentity: { ...input.board.projectIdentity, classification: { defaultClassificationLevel: richTextLevel } } } });
+    const defaultBoard = db.findOne('boards', { _id: defaultOnly });
+    await navigateInApp(page, `/b/${defaultOnly}/${defaultBoard.slug}`);
+    if (!await sidebar.evaluate(el => el.classList.contains('is-open'))) {
+      const BoardPage = require('../pages/BoardPage');
+      await new BoardPage(page).openSidebar();
+    }
+    await classification.locator('summary').click();
+    await expect(classification.locator('.jira-project-classification-default')).toHaveText('Default · Restricted');
+    await expect(classification.getByText(guideline, { exact: true })).toBeVisible();
+    await expect(classification.locator('li')).toHaveCount(0);
+    await expect(organizationLevel).toHaveCount(0);
   } finally {
-    db.cleanup({ boardIds: [boardId, restored, nativeRestored].filter(Boolean) });
+    db.cleanup({ boardIds: [boardId, restored, nativeRestored, defaultOnly].filter(Boolean) });
   }
 });
 

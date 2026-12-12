@@ -21,11 +21,24 @@ if env -u MONGO_URL -u ROOT_URL "$exe" >/dev/null 2>&1; then
 fi
 
 # It extracts the bundle - without a second Bun - and the extraction is reused.
-dir="$(WEKAN_SINGLE_FILE_CACHE="$cache" "$exe" --extract-only)"
+cache_for_exe="$cache"
+if [[ "$TARGET" == windows-* ]]; then
+  cache_for_exe="$(cygpath -aw "$cache")"
+fi
+extract_bundle() {
+  local extracted
+  extracted="$(WEKAN_SINGLE_FILE_CACHE="$cache_for_exe" "$exe" --extract-only)" || return
+  if [[ "$TARGET" == windows-* ]]; then
+    cygpath -u "${extracted%$'\r'}"
+  else
+    printf '%s\n' "$extracted"
+  fi
+}
+dir="$(extract_bundle)"
 [ -f "$dir/index.mjs" ] || { echo "::error::$TARGET: no index.mjs in $dir"; exit 1; }
 [ -f "$dir/.extracted" ] || { echo "::error::$TARGET: extraction not marked complete"; exit 1; }
 if [ -e "$dir/bun" ] || [ -e "$dir/bun.exe" ]; then echo "::error::$TARGET: the bundle's bun was extracted"; exit 1; fi
-again="$(WEKAN_SINGLE_FILE_CACHE="$cache" "$exe" --extract-only)"
+again="$(extract_bundle)"
 [ "$again" = "$dir" ] || { echo "::error::$TARGET: a second start extracted again"; exit 1; }
 
 # Its native addons load with the embedded Bun: the bundle's own check, as
@@ -39,5 +52,15 @@ if [ -n "$plat" ] && [ -n "$arch" ] && [ -f "$dir/bun-native-packages.json" ]; t
     || { echo "::error::$TARGET: native addons do not load under the single file"; exit 1; }
 fi
 
-if command -v sha256sum >/dev/null; then sha256sum "$OUT" > "$OUT.sha256sum"; else shasum -a 256 "$OUT" > "$OUT.sha256sum"; fi
+# Use the verified build runtime on every target, including Windows Git Bash.
+WEKAN_SINGLE_FILE_OUTPUT="$OUT" "$BUN" -e '
+  const { createHash } = require("node:crypto");
+  const { createReadStream, writeFileSync } = require("node:fs");
+  const { basename } = require("node:path");
+  const output = process.env.WEKAN_SINGLE_FILE_OUTPUT;
+  const hash = createHash("sha256");
+  createReadStream(output).on("data", chunk => hash.update(chunk)).on("end", () => {
+    writeFileSync(output + ".sha256sum", hash.digest("hex") + "  " + basename(output) + "\n");
+  });
+'
 ls -la "$OUT" "$OUT.sha256sum"

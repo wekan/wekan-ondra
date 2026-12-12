@@ -219,17 +219,51 @@ test('Jira watcher count distinguishes zero, missing data and the legacy watcher
   assert.deepEqual(time.syncValueChanges({ jiraWatchCount: 0 }, { watchers: ['user'] }, null, mappings),
     { customFields: [{ _id: 'watch-count', value: 0 }] });
 });
+test('Jira aggregate time stays separate from direct time and distinguishes zero, null and omitted', () => {
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraAggregateTimeSpent'] }, [
+    { _id: 'total', name: 'Jira aggregate time spent (seconds)', type: 'number' },
+  ]);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields }] }, mappings)[0];
+  assert.deepEqual(read({ timespent: 45, aggregatetimespent: 3600 }), { externalId: 'A', jiraAggregateTimeSpent: 3600 });
+  assert.equal(read({ aggregatetimespent: 0 }).jiraAggregateTimeSpent, 0);
+  assert.equal(read({ aggregatetimespent: null }).jiraAggregateTimeSpent, null);
+  assert.equal(read({ timespent: 45 }).jiraAggregateTimeSpent, undefined);
+  assert.throws(() => read({ aggregatetimespent: '60' }), /Invalid Jira aggregate/);
+});
+
+test('Jira direct and aggregate progress snapshots preserve zero, null and omitted totals', () => {
+  const mappings = time.syncTimeMappings({ type: 'jira',
+    fields: ['jiraProgressElapsed', 'jiraAggregateProgressTotal', 'jiraAggregateProgressPercent'] }, [
+    { _id: 'elapsed', name: 'Jira progress elapsed (seconds)', type: 'number' },
+    { _id: 'total', name: 'Jira aggregate progress total (seconds)', type: 'number' },
+    { _id: 'percent', name: 'Jira aggregate progress (%)', type: 'number' },
+  ]);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: 'A' }],
+    { issues: [{ key: 'A', fields }] }, mappings)[0];
+  assert.deepEqual(read({ progress: { progress: 0, total: 45 }, aggregateprogress: { progress: 60, total: 300, percent: 20 } }),
+    { externalId: 'A', jiraProgressElapsed: 0, jiraAggregateProgressTotal: 300, jiraAggregateProgressPercent: 20 });
+  assert.deepEqual(read({ progress: null, aggregateprogress: { progress: 60 } }),
+    { externalId: 'A', jiraProgressElapsed: null });
+  assert.equal(read({ aggregateprogress: { percent: 0 } }).jiraAggregateProgressPercent, 0);
+  assert.throws(() => read({ aggregateprogress: { percent: 101 } }), /Invalid Jira aggregate progress/);
+});
+
 test('Jira source timestamps keep their offset and skip omissions and impossible dates', () => {
-  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraCreatedTimestamp', 'jiraUpdatedTimestamp'] }, [
+  const mappings = time.syncTimeMappings({ type: 'jira', fields: ['jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraStatusCategoryChangedTimestamp'] }, [
     { _id: 'created', name: 'Jira source creation time', type: 'text' },
     { _id: 'updated', name: 'Jira source update time', type: 'text' },
+    { _id: 'category-change', name: 'Jira status category changed time', type: 'text' },
   ]);
   assert.equal(mappings.jiraCreatedTimestamp.jiraReadOnly, true);
   assert.equal(mappings.jiraUpdatedTimestamp.jiraReadOnly, true);
+  assert.equal(mappings.jiraStatusCategoryChangedTimestamp.jiraReadOnly, true);
   const read = fields => time.addSyncTimeEstimates([{ externalId: 'A' }],
     { issues: [{ key: 'A', fields }] }, mappings)[0];
   const created = '2028-02-29T03:04:05.001+0200';
   assert.deepEqual(read({ created, updated: '2027-02-29T03:04:05Z' }), { externalId: 'A', jiraCreatedTimestamp: created });
+  assert.deepEqual(read({ statuscategorychangedate: created }), { externalId: 'A', jiraStatusCategoryChangedTimestamp: created });
+  assert.deepEqual(read({ statuscategorychangedate: '2027-02-29T03:04:05Z' }), { externalId: 'A' });
   assert.deepEqual(read({ updated: null }), { externalId: 'A', jiraUpdatedTimestamp: null });
 });
 test('Jira source status maps the issue status independently of its WeKan list', () => {

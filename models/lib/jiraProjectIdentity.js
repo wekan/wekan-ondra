@@ -57,6 +57,29 @@ function jiraProjectFeatures(value) {
   });
 }
 
+function jiraProjectAvatars(value) {
+  function normalize(rows, system) {
+    return jiraScreenRecords(rows, row => {
+      const id = jiraScreenId(row?.id);
+      if (!id || (typeof row.isSystemAvatar === 'boolean' && row.isSystemAvatar !== system)) return undefined;
+      const isSelected = row.isSelected ?? row.selected;
+      return { id,
+        ...(typeof isSelected === 'boolean' ? { isSelected } : {}),
+        ...(typeof row.isDeletable === 'boolean' ? { isDeletable: row.isDeletable } : {}),
+      };
+    });
+  }
+  const system = normalize(value?.system, true);
+  const custom = normalize(value?.custom, false);
+  if ((!system && !custom) || (value?.system !== undefined && !system) ||
+      (value?.custom !== undefined && !custom)) return undefined;
+  const avatars = [...(system || []), ...(custom || [])];
+  if (avatars.length > MAX_JIRA_PROJECT_ISSUE_TYPES) return undefined;
+  if (new Set(avatars.map(avatar => avatar.id)).size !== avatars.length ||
+      avatars.filter(avatar => avatar.isSelected).length > 1) return undefined;
+  return { ...(system ? { system } : {}), ...(custom ? { custom } : {}) };
+}
+
 function jiraIssueSecurityScheme(value) {
   const scheme = jiraScreenRecord(value);
   if (!scheme) return undefined;
@@ -109,9 +132,13 @@ function jiraFieldParameters(value) {
 }
 
 function jiraFieldSchemeField(value) {
-  const { fieldId, restrictedToWorkTypes, workTypeParameters } = value || {};
+  const { fieldId, allowedOperations, restrictedToWorkTypes, workTypeParameters } = value || {};
   if (typeof fieldId !== 'string' || !/^[a-z0-9._:-]{1,128}$/i.test(fieldId)) return undefined;
   const field = { id: fieldId };
+  if (Array.isArray(allowedOperations) && allowedOperations.length <= 64 &&
+      allowedOperations.every(operation => typeof operation === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(operation))) {
+    field.allowedOperations = [...new Set(allowedOperations)];
+  }
   if (restrictedToWorkTypes !== undefined) {
     if (!Array.isArray(restrictedToWorkTypes) || restrictedToWorkTypes.length > MAX_JIRA_PROJECT_ISSUE_TYPES) return undefined;
     const ids = restrictedToWorkTypes.map(jiraScreenId);
@@ -139,6 +166,35 @@ function jiraFieldScheme(value) {
   if (typeof isDefault === 'boolean') scheme.isDefault = isDefault;
   const fields = jiraScreenRecords(value.fields, row => jiraFieldSchemeField({ ...row, fieldId: row?.id }));
   if (fields && (scheme.fieldsCount === undefined || fields.length === scheme.fieldsCount)) scheme.fields = fields;
+  return scheme;
+}
+
+function jiraLegacyFieldConfiguration(value) {
+  const scheme = value?.isDefault === true && value.id === undefined ? { isDefault: true } : jiraScreenRecord(value);
+  if (!scheme) return undefined;
+  const mappings = jiraScreenRecords(value.issueTypeMappings, row => {
+    const id = row?.issueTypeId === 'default' ? 'default' : jiraScreenId(row?.issueTypeId);
+    const fieldConfigurationId = jiraScreenId(row?.fieldConfigurationId);
+    return id && fieldConfigurationId ? { id, fieldConfigurationId } : undefined;
+  });
+  if (!mappings) return scheme;
+  scheme.issueTypeMappings = mappings.map(({ id, fieldConfigurationId }) => ({ issueTypeId: id, fieldConfigurationId }));
+  const mappedIds = new Set(mappings.map(row => row.fieldConfigurationId));
+  const configurations = jiraScreenRecords(value.configurations, row => {
+    const id = jiraScreenId(row?.id);
+    if (!mappedIds.has(id)) return undefined;
+    const fields = jiraScreenRecords(row.fields, field => {
+      if (typeof field?.id !== 'string' || !/^[a-z0-9._:-]{1,128}$/i.test(field.id)) return undefined;
+      const parameters = jiraFieldParameters({ ...field, rendererType: field.renderer });
+      const { rendererType, ...settings } = parameters;
+      return { id: field.id, ...settings, ...(rendererType ? { renderer: rendererType } : {}),
+        ...(typeof field.isHidden === 'boolean' ? { isHidden: field.isHidden } : {}) };
+    });
+    return fields ? { id, fields } : undefined;
+  });
+  if (configurations && configurations.reduce((count, row) => count + row.fields.length, 0) <= MAX_JIRA_PROJECT_ISSUE_TYPES) {
+    scheme.configurations = configurations;
+  }
   return scheme;
 }
 
@@ -244,12 +300,14 @@ function jiraProjectIssueTypes(value) {
     if (!validJiraNumericId(id) || types.has(id) ||
         !name || name.length > 256 || /[\x00-\x1f\x7f]/.test(name)) continue;
     const { description, subtask, hierarchyLevel, entityId, scope } = row;
+    const avatarId = jiraScreenId(row.avatarId);
     const scopedId = scope?.project?.id;
     const projectId = Number.isSafeInteger(scopedId) ? String(scopedId) : scopedId;
     types.set(id, { id, name,
       ...(typeof description === 'string' && description.length <= 4000 &&
         !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(description) ? { description } : {}),
       ...(typeof subtask === 'boolean' ? { subtask } : {}),
+      ...(avatarId ? { avatarId } : {}),
       ...(typeof entityId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(entityId)
         ? { entityId } : {}),
       ...(scope?.type === 'PROJECT' && validJiraNumericId(projectId)
@@ -273,8 +331,8 @@ function jiraProjectHierarchy(value) {
     const types = jiraProjectIssueTypes(row.issueTypes);
     if (types.length !== row.issueTypes.length || types.some(type => ids.has(type.id))) return undefined;
     for (const type of types) ids.add(type.id);
-    levels.set(level, { level, name, issueTypes: types.map(({ id, name, entityId }) =>
-      ({ id, name, ...(entityId ? { entityId } : {}) })) });
+    levels.set(level, { level, name, issueTypes: types.map(({ id, name, entityId, avatarId }) =>
+      ({ id, name, ...(entityId ? { entityId } : {}), ...(avatarId ? { avatarId } : {}) })) });
   }
   return [...levels.values()];
 }
@@ -318,6 +376,47 @@ function jiraProjectRoles(value, identity) {
   return [...roles.values()];
 }
 
+function jiraClassificationLevel(value) {
+  const name = typeof value?.name === 'string' ? value.name.trim() : '';
+  const id = value?.id;
+  if (typeof id !== 'string' || !/^ari:cloud:platform::classification-tag\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+      !name || name.length > 256 || /[\x00-\x1f\x7f]/.test(name)) return undefined;
+  const level = { id, name };
+  if (Number.isSafeInteger(value.rank) && value.rank >= 0) level.rank = value.rank;
+  for (const key of ['status', 'color']) {
+    if (typeof value[key] === 'string' && /^[a-z][a-z0-9_-]{0,31}$/i.test(value[key])) level[key] = value[key];
+  }
+  for (const key of ['description', 'guideline']) {
+    if (typeof value[key] === 'string' && value[key].length <= 4000 &&
+        !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value[key])) level[key] = value[key];
+  }
+  const adf = value.guidelineADF;
+  if (typeof adf === 'string' && adf.length <= 4000) {
+    try {
+      const doc = JSON.parse(adf);
+      if (doc?.version === 1 && doc.type === 'doc' && Array.isArray(doc.content)) level.guidelineADF = adf;
+    } catch {
+      // A malformed rich-text guideline does not invalidate the classification.
+    }
+  }
+  return level;
+}
+
+function jiraProjectClassification(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const classification = {};
+  const levels = jiraScreenRecords(value.classificationLevels, jiraClassificationLevel);
+  if (levels) classification.classificationLevels = levels;
+  for (const key of ['defaultClassificationLevel', 'organizationClassificationLevel']) {
+    const level = jiraClassificationLevel(value[key]);
+    if (level) classification[key] = level;
+  }
+  if (typeof value.containerOverride === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(value.containerOverride)) {
+    classification.containerOverride = value.containerOverride;
+  }
+  return Object.keys(classification).length ? classification : undefined;
+}
+
 function jiraProjectIdentity(project) {
   const key = project?.key;
   if (!validJiraProjectKey(key)) return undefined;
@@ -358,6 +457,8 @@ function jiraProjectIdentity(project) {
     insight.lastIssueUpdateTime = lastIssueUpdateTime;
   }
   if (Object.keys(insight).length) identity.insight = insight;
+  const avatars = jiraProjectAvatars(project.avatars);
+  if (avatars) identity.avatars = avatars;
   const features = jiraProjectFeatures(project.features);
   if (features) identity.features = features;
   const hierarchy = jiraProjectHierarchy(project.hierarchy);
@@ -370,6 +471,8 @@ function jiraProjectIdentity(project) {
   if (screenScheme) identity.issueTypeScreenScheme = screenScheme;
   const fieldScheme = jiraFieldScheme(project.fieldScheme);
   if (fieldScheme) identity.fieldScheme = fieldScheme;
+  const fieldConfigurationScheme = jiraLegacyFieldConfiguration(project.fieldConfigurationScheme);
+  if (fieldConfigurationScheme) identity.fieldConfigurationScheme = fieldConfigurationScheme;
   const priorities = jiraProjectPriorities(project.priorities);
   if (priorities) identity.priorities = priorities;
   if (validJiraNumericId(project.prioritySchemeId)) identity.prioritySchemeId = project.prioritySchemeId;
@@ -384,9 +487,11 @@ function jiraProjectIdentity(project) {
   if (permissions) identity.permissionScheme = permissions;
   const notifications = jiraNotificationScheme(project.notificationScheme);
   if (notifications) identity.notificationScheme = notifications;
+  const classification = jiraProjectClassification(project.classification);
+  if (classification) identity.classification = classification;
   const roles = jiraProjectRoles(project.roles, identity);
   if (roles) identity.roles = roles;
   return identity;
 }
 
-module.exports = { jiraProjectIdentity, jiraIssueSecurityScheme, jiraProjectFeatures, jiraProjectHierarchy, jiraPermissionScheme, jiraNotificationScheme, jiraFieldScheme, jiraFieldSchemeField, jiraProjectRoles, jiraIssueTypeScheme, jiraIssueTypeScreenScheme, jiraScreenId, jiraScreenSchemeDetails, jiraScreenRecord, jiraScreenTabDetails, jiraWorkflowScheme, jiraProjectPriorities };
+module.exports = { jiraProjectIdentity, jiraProjectAvatars, jiraProjectClassification, jiraIssueSecurityScheme, jiraProjectFeatures, jiraProjectHierarchy, jiraPermissionScheme, jiraNotificationScheme, jiraLegacyFieldConfiguration, jiraFieldScheme, jiraFieldSchemeField, jiraProjectRoles, jiraIssueTypeScheme, jiraIssueTypeScreenScheme, jiraScreenId, jiraScreenSchemeDetails, jiraScreenRecord, jiraScreenTabDetails, jiraWorkflowScheme, jiraProjectPriorities };

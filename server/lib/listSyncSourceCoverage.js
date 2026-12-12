@@ -4,27 +4,41 @@
 // are inspected so unused siblings cannot hide beside one mapped field.
 // `sprint` and `releases`: Scrum planning (models/lib/listSyncPlanning.js).
 const { JIRA_OPTION_MARKERS, jiraSyncFieldLabels } = require('../../models/lib/jiraLabelWriteBack');
+const { JIRA_COMPUTED_TIME_FIELDS, readJiraComputedTime, validJiraCount } = require('../../models/lib/jiraVotes');
 const { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_TIMESTAMPS } = require('../../models/lib/jiraSyncTextFields');
 const { jiraIssueHistory } = require('../../models/lib/jiraIssueHistory');
 const { openProjectSyncAttachmentSnapshot } = require('../../models/lib/apiImport/openproject.js');
-const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue } = require('../../models/lib/openProjectDurations');
+const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, openProjectTextValue } = require('../../models/lib/openProjectDurations');
 const { validOpenProjectBacklogPosition } = require('../../models/lib/openProjectDurations');
 const openProjectLinkedText = Object.keys(OPENPROJECT_TEXT_FIELDS).filter(field => OPENPROJECT_TEXT_FIELDS[field].linked);
 const openProjectEmbeddedText = {
-  revisions: 'revisionRecords', fileLinks: 'fileLinkRecords',
+  revisions: 'revisionRecords', fileLinks: 'fileLinkRecords', activityEmojiReactions: 'activityReactionRecords', customActions: 'customActionRecords',
   ...Object.fromEntries(Object.entries(OPENPROJECT_REPOSITORY_FIELDS).map(([field, { key }]) => [key, field])),
 };
 
 const WRITABLE_FIELDS = new Set(['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'progress',
   'derivedStartDate', 'derivedDueDate', 'derivedEstimatedTime', 'derivedRemainingTime', 'allocatedTime', 'derivedPercentageDone', 'position', 'lockVersion',
-  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', 'attachments', ...openProjectLinkedText, ...Object.values(openProjectEmbeddedText), ...Object.keys(OPENPROJECT_ORIGIN_FIELDS),
-  'sprint', 'releases', 'jiraHistory', 'jiraWebLinks', 'dueDate', 'dueComplete', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', 'jiraWatchCount', 'repositoryPeople', 'parentDisplayId', ...Object.keys(JIRA_SYNC_TEXT_FIELDS), 'openProjectHierarchy']);
+  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', 'attachments', ...openProjectLinkedText, ...Object.values(openProjectEmbeddedText), ...Object.keys(OPENPROJECT_ORIGIN_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS),
+  'sprint', 'releases', 'jiraHistory', 'jiraWebLinks', 'dueDate', 'dueComplete', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', 'jiraWatchCount', 'repositoryPeople', 'parentDisplayId', ...Object.keys(JIRA_SYNC_TEXT_FIELDS), ...Object.keys(JIRA_COMPUTED_TIME_FIELDS), 'openProjectHierarchy']);
 const { jiraPlanningFields, jiraIssueSprintField, jiraIssueClosedSprints } = require('../../models/lib/jiraScrumPlanning');
 const { sourceProjectPlanning } = require('../../models/lib/listSyncPlanning');
 const mapped = (target, converted = false) => ({ target, converted });
 const unusedFallback = { reason: 'fallback' };
 const present = value => value !== undefined && value !== null && value !== '' &&
   (!Array.isArray(value) || value.length > 0);
+
+function jiraComputedTimeRules(fields, mappings) {
+  const rules = {};
+  for (const [field, spec] of Object.entries(JIRA_COMPUTED_TIME_FIELDS)) {
+    if (!mappings[field]) continue;
+    const value = readJiraComputedTime(fields, spec);
+    const rule = value === null || validJiraCount(value, spec.max)
+      ? { ...mapped(field), includeEmpty: true } : { reason: 'unmapped' };
+    if (spec.sourcePart && fields[spec.sourceField] !== null) (rules[spec.sourceField] ??= {})[spec.sourcePart] = rule;
+    else rules[spec.sourceField] = rule;
+  }
+  return rules;
+}
 
 // The planning attributes as Sync reads them once selected; otherwise what the
 // one-time import does with them (a tag), as before.
@@ -134,6 +148,8 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
         includeEmpty: estimateMapping?.provider === 'openproject' && issue.storyPoints === null },
       relationRecords: timeMappings.relationRecords ? mapped('relationRecords', true) : mapped('custom_fields'),
       _embedded: {
+        revisionsUnavailable: unusedFallback,
+        relationsUnavailable: unusedFallback,
         attachments: openProjectSyncAttachmentSnapshot(issue._embedded?.attachments, issue.id) === undefined
           ? { reason: 'unmapped' } : { ...mapped('attachments', true), includeEmpty: true },
         relations: timeMappings.relationRecords && selected.has('relationRecords') &&
@@ -204,6 +220,7 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       reporter: timeMappings.jiraReporter ? { ...mapped('jiraReporter', true), includeEmpty: true } : mapped('requested_by'),
       timespent: fields.timetracking?.timeSpentSeconds == null ? mapped('spentTime', true) : unusedFallback,
       ...timeRules, timetracking: trackingRules,
+      ...jiraComputedTimeRules(fields, timeMappings),
       ...(timeMappings.jiraEnvironment ? { environment: { ...mapped('jiraEnvironment', true), includeEmpty: true } } : {}),
       ...Object.fromEntries(Object.entries(JIRA_SYNC_TIMESTAMPS).filter(([field]) => timeMappings[field])
         .map(([field, { sourceField }]) => [sourceField, resolutionRule(field, fields[sourceField])])),
@@ -369,6 +386,21 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
       }
       for (const key of openProjectDetails?.hierarchyLinkKeys?.get(index) || []) {
         rules._links[key] = mapped('openProjectHierarchy', true);
+      }
+    }
+    if (type === 'openproject') {
+      for (const [field, { link }] of Object.entries(OPENPROJECT_VERSION_REFERENCE_FIELDS)) {
+        const value = openProjectTextValue(issue, field);
+        if (Object.hasOwn(issue, field)) {
+          rules[field] = value === undefined ? { reason: 'unmapped' }
+            : mapped(timeMappings[field] ? field : 'custom_fields', true);
+          continue;
+        }
+        const links = issue._links || {};
+        const key = link === 'targetVersions' && !Object.hasOwn(links, link) ? 'version' : link;
+        if (timeMappings[field] && selected.has(field) && Object.hasOwn(links, key)) {
+          add(issuePath + '/_links/' + key, value === undefined ? 'unmapped' : 'converted', field);
+        }
       }
     }
     if (workPackages && selected.has('attachments') && !Object.hasOwn(issue._embedded || {}, 'attachments')) {

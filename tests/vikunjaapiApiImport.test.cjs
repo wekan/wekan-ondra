@@ -199,3 +199,94 @@ test('Vikunja description patches escape text and retain the existing checklist 
   await assert.rejects(updateTask(credentials, '12', before, async () => ({ ...before, description: '' }),
     { description: '' }, ready), /did not confirm/);
 });
+
+test('Vikunja maps manual Kanban buckets and refuses write-back to a task moved out of scope', async () => {
+  const { fetchForSync, listSyncVikunjaBuckets, updateTask } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'fixture' };
+  const views = [
+    { id: 5, project_id: 12, title: 'Workflow', view_kind: 'kanban', bucket_configuration_mode: 'manual' },
+    { id: 6, project_id: 12, title: 'Filters', view_kind: 'kanban', bucket_configuration_mode: 'filter', bucket_configuration: [] },
+  ];
+  const bucket = { id: 20, title: 'Review', project_view_id: 5 };
+  const other = { ...bucket, id: 21, title: 'Done' };
+  const task = { id: 30, project_id: 12, title: 'Task', buckets: [bucket] };
+  let wrongBucket = false;
+  let moved = false;
+  const request = async (address, options) => {
+    const url = new URL(address);
+    if (options.method === 'PATCH') {
+      assert.equal(url.pathname, '/api/v2/tasks/30');
+      assert.equal(moved, false);
+      return { ...task, title: 'Changed' };
+    }
+    assert.equal(options.method, 'GET');
+    if (url.pathname === '/api/v1/projects/12') return { id: 12, title: 'Project', views };
+    if (url.pathname === '/api/v1/projects/12/views/5/buckets') return [bucket, other];
+    if (url.pathname === '/api/v2/tasks/30') {
+      assert.equal(url.searchParams.get('expand'), 'buckets');
+      return { ...task, buckets: [moved ? other : bucket] };
+    }
+    assert.equal(url.pathname, '/api/v1/projects/12/views/5/tasks');
+    assert.equal(url.searchParams.get('filter'), 'bucket_id = 20');
+    assert.equal(url.searchParams.get('expand'), 'buckets');
+    assert.equal(options.pagination, true);
+    return { data: [{ ...task, buckets: [wrongBucket ? other : bucket] }], totalPages: 1, resultCount: 1 };
+  };
+  assert.deepEqual(await listSyncVikunjaBuckets(credentials, '12', request), [
+    { id: '12/5/20', name: 'Workflow · Review' }, { id: '12/5/21', name: 'Workflow · Done' },
+  ]);
+  assert.deepEqual((await fetchForSync(credentials, '12/5/20', request)).tasks.map(row => row.id), [30]);
+  await assert.rejects(() => fetchForSync(credentials, '12/6/20', request), /did not confirm the selected manual Kanban view/);
+  const updated = await updateTask(credentials, '12/5/20', task, request, { title: 'Changed' }, () => true);
+  assert.equal(updated.title, 'Changed');
+  moved = true;
+  await assert.rejects(() => updateTask(credentials, '12/5/20', task, request, { title: 'Changed' }, () => true), /moved out/);
+  wrongBucket = true;
+  await assert.rejects(() => fetchForSync(credentials, '12/5/20', request), /out-of-scope item/);
+});
+
+test('Vikunja filter bucket mappings survive reordering and reject ambiguous or changed scopes', async () => {
+  const { fetchForSync, listSyncVikunjaBuckets, updateTask } = await import('../models/lib/apiImport/vikunjaapi.js');
+  const credentials = { url: 'https://vikunja.example.test', token: 'fixture' };
+  const rule = { title: 'Review', filter: { filter: 'priority > 1', s: 'draft' } };
+  const other = { title: 'Done', filter: { filter: 'done = true' } };
+  const view = { id: 5, project_id: 12, title: 'Workflow', view_kind: 'kanban',
+    bucket_configuration_mode: 'filter', bucket_configuration: [rule, other], filter: { filter: 'done = false' } };
+  const task = { id: 30, project_id: 12, title: 'Draft task' };
+  let matches = true;
+  let changeViewOnRead = false;
+  let writes = 0;
+  const request = async (address, options) => {
+    const { pathname, searchParams } = new URL(address);
+    if (pathname === '/api/v1/projects/12') return { id: 12, title: 'Project', views: [view] };
+    if (options.method === 'PATCH') {
+      assert.equal(pathname, '/api/v2/tasks/30');
+      writes++;
+      return { ...task, title: 'Updated draft' };
+    }
+    assert.equal(pathname, '/api/v2/projects/12/tasks');
+    const filter = searchParams.get('filter');
+    assert.ok(['(done = false) && (priority > 1)', '(done = false) && (priority > 1) && id = 30'].includes(filter));
+    assert.equal(searchParams.get('q'), 'draft');
+    assert.equal(searchParams.get('sort_by'), 'id');
+    if (changeViewOnRead) view.filter = { filter: 'done = true' };
+    const items = matches ? [task] : [];
+    return { items, total: items.length, page: 1, per_page: 50, total_pages: items.length };
+  };
+  const choices = () => listSyncVikunjaBuckets(credentials, '12', request);
+  const [first] = await choices();
+  assert.match(first.id, /^12\/5\/rule-[a-f0-9]{64}$/);
+  view.bucket_configuration = [other, { ...rule, title: 'Renamed' }];
+  assert.deepEqual((await choices())[1], { id: first.id, name: 'Workflow · Renamed' });
+  assert.deepEqual((await fetchForSync(credentials, first.id, request)).tasks, [task]);
+  const write = () => updateTask(credentials, first.id, task, request, { title: 'Updated draft' }, () => true);
+  assert.equal((await write()).title, 'Updated draft');
+  matches = false;
+  await assert.rejects(write, /moved out/);
+  changeViewOnRead = true;
+  await assert.rejects(() => fetchForSync(credentials, first.id, request), /scope changed/);
+  view.bucket_configuration.push(rule);
+  assert.equal((await choices()).some(choice => choice.id === first.id), false);
+  await assert.rejects(write, /missing or ambiguous/);
+  assert.equal(writes, 1);
+});

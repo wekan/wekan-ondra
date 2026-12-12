@@ -59,6 +59,42 @@ test('String Template context updates on minicards and open details after titles
   } finally { db.deleteMany('customFields', { _id: id }); }
 });
 
+for (const [description, regex, flags, input, replacement, expected] of [
+  ['wide fixed-width groups', '^(?<part>a{2}){1200}!$', 'i', 'a'.repeat(2398) + 'AA!', 'Matched [$<part>]', 'Matched [AA]'],
+  ['wide grouped alternatives', '^pre(?<part>a{1200}|b{1300})end$', '', 'pre' + 'b'.repeat(1300) + 'end', 'Matched [$<part>]', 'Matched [' + 'b'.repeat(1300) + ']'],
+  ['wide nullable groups', '^(?:(?<part>a{600})?){1,10000}!$', '', 'a'.repeat(600) + '!', 'Matched [$<part>]', 'Matched [' + 'a'.repeat(600) + ']'],
+  ['Unicode property line alternatives', String.raw`^(\p{L}+)$|^(\d+)$`, 'gmu', '猫é\n123', '[$1/$2]', /\[猫é\/\]\s*\[\/123\]/],
+  ['line-prefix alternatives', String.raw`^(\d+)|^(cat)`, 'gm', '12 tail\ncatapult', '[$1/$2]', /\[12\/\] tail\s*\[\/cat\]apult/],
+  ['absolute line-end alternatives', String.raw`(\d+)\z|(cat)$`, 'gm', '123\ncat\n456', '[$1/$2]', /123\s*\[\/cat\]\s*\[456\/\]/],
+  ['nullable line-end alternatives', String.raw`(?<digits>\d*)$|(cat)$`, 'gm', 'x123\ncat', '[$<digits>/$2]', /x\[123\/\]\[\/\]\s*\[\/cat\]\[\/\]/],
+  ['cross-line suffix alternatives', String.raw`(start\n\d+)$|(cat)$`, 'g', 'prefix\nstart\n456', '[$1/$2]', /prefix\s*\[start\s*456\/\]/],
+  ['CRLF line alternatives', String.raw`^(\d+)\r?$|^(cat)\r?$`, 'gm', '12\r\ncat\r\n34', '[$1/$2]', /\[12\/\]\s*\[\/cat\]\s*\[34\/\]/],
+  ['unanchored variable-width alternatives', String.raw`(\d+)|(cat)`, 'gu', '猫12 cat 003', '[$1/$2]', '猫[12/] [/cat] [003/]'],
+  ['unanchored before-match alternatives', String.raw`(\d+)|(cat)`, 'gu', '猫12 cat', "$`|$1|$2", '猫猫|12| 猫12 ||cat'],
+  ['unanchored word-boundary alternatives', String.raw`(\d+)|\b(cat)`, 'gu', '猫12cat cat 003', '[$1/$2]', '猫[12/]cat [/cat] [003/]'],
+  ['cross-line multiline alternatives', String.raw`^start\n(\d+)$|^(cat)$`, 'gm', 'start\n12\ncat\nstart\n345', '[$1/$2]', /\[12\/\]\s*\[\/cat\]\s*\[345\/\]/],
+  ['nested variable-width alternatives', String.raw`(?<outer>(?<run>\d+|cat))`, 'g', '12 cat 003', '[$<run>/$1/$2/$<missing>]', '[12/12/12/] [cat/cat/cat/] [003/003/003/]'],
+  ['anchored branch-local alternatives', String.raw`^(?:(\d+)|(cat))$`, 'gm', '12\ncat\nx12', '[$1/$2]', /\[12\/\]\s*\[\/cat\]\s*x12/],
+  ['literal-wrapped branch alternatives', String.raw`pre((\d+)|(cat))end`, 'g', 'pre12end precatend prexend', '[$&/$1/$2/$3]', '[pre12end/12/12/] [precatend/cat//cat] prexend'],
+  ['distinct enclosing capture spans', String.raw`(pre((\d+)|(cat))end)`, 'g', 'pre12end precatend', '[$1/$2/$3/$4]', '[pre12end/12/12/] [precatend/cat//cat]'],
+  ['lazy line-end alternatives', String.raw`(\d{2,3}?)$|(ca+t)$`, 'gm', 'x123\nbobcat', '[$1/$2]', /x\[123\/\]\s*bob\[\/cat\]/],
+  ['line-anchored bracket alternatives', String.raw`^([^\n!]+!)$|^([0-9\]]+)$`, 'gm', 'one!\n123\n]]]', '[$1/$2]', /\[one!\/\]\s*\[\/123\]\s*\[\/\]\]\]\]/],
+  ['caseless Unicode alternatives', 'k(a)|ſ(b)', 'giu', 'Ka ſb ka Sb', '[$&/$1/$2]', '[Ka/a/] [ſb//b] [ka/a/] [Sb//b]'],
+]) {
+  test(`String Template regex preserves captures in ${description}`, async ({ loggedInPage: page, board }) => {
+    const format = '$' + JSON.stringify({ regex, flags, replace: replacement });
+    const { card, id } = seedField(board, format, [input]);
+    try {
+      await openBoard(page, board.boardId, board.slug);
+      const mini = page.locator(`.js-minicard[data-card-id="${card._id}"]`);
+      await expect(mini).toContainText(expected);
+      await mini.locator('.minicard-title').click();
+      const detail = page.locator('.js-card-details .card-details-item-customfield').filter({ hasText: 'Context template' });
+      await expect(detail).toContainText(expected);
+    } finally { db.deleteMany('customFields', { _id: id }); }
+  });
+}
+
 test('String Template URLs encode parameters, retain regex formatting and leave unknown fields visible', async ({ loggedInPage: page, board }) => {
   const { card, id } = seedField(board,
     '[Print](https://example.org/?v=%{value|urlencode}&c=%{card.title|urlencode}) REGEX=${"regex":"a{2}","replace":"X"} UNKNOWN=%{card.secret}', ['aa & ö']);

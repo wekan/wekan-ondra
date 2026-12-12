@@ -3984,7 +3984,7 @@ test('OpenProject List Sync writes and clears mapped dropdown fields by source r
     ] } });
   db.insertOne('customFields', { _id: reviewers, boardIds: [board.boardId], type: 'dropdownMultiSelect', name: 'Reviewers',
     settings: { dropdownItems: [
-      { _id: 'user', name: 'Reviewer', openProjectHref: user }, { _id: 'team', name: 'Team', openProjectHref: group },
+      { _id: 'user', name: 'Reviewer', openProjectHref: user }, { _id: 'team', name: 'Reviewer', openProjectHref: group },
     ] } });
   openProjectListChoice = copper;
   openProjectPrincipalChoices = [{ href: group, title: 'Team' }];
@@ -4032,6 +4032,14 @@ test('OpenProject List Sync writes and clears mapped dropdown fields by source r
     })).toMatchObject({ resolved: true });
     const silver = db.findOne('customFields', { _id: material }).settings.dropdownItems.find(option => option.name === 'Silver');
     expect(card().customFields).toContainEqual({ _id: material, value: silver._id });
+    setLocal(silver._id, ['team']);
+    openProjectPrincipalChoices = [{ href: user, title: 'Reviewer' }];
+    const [reviewerConflict] = (await call(page, 'previewListSync', listId)).conflicts;
+    expect(reviewerConflict).toMatchObject({ fieldName: 'Reviewers', local: 'Reviewer (#2)', incoming: 'Reviewer (#1)' });
+    expect(await call(page, 'resolveListSyncConflict', listId, {
+      cardId: card()._id, field: reviewerConflict.field, fingerprint: reviewerConflict.fingerprint, choice: 'source',
+    })).toMatchObject({ resolved: true });
+    expect(card().customFields).toContainEqual({ _id: reviewers, value: ['user'] });
   } finally {
     openProjectListChoice = undefined;
     openProjectPrincipalChoices = undefined;
@@ -5221,9 +5229,9 @@ test('scoped Sync uses linked providers on a different-provider list and a list 
 test('List Sync prefills Jira and OpenProject API import sources', async ({ page, user }) => {
   await loginWithToken(page, user.id, user.token);
   const cases = [
-    ['jira', 'DEMO', { issues: [{ key: 'DEMO-1', fields: { summary: 'First issue' } }] }],
+    ['jira', 'DEMO', { issues: [{ key: 'DEMO-1', fields: { summary: 'First issue', status: { id: '17', name: 'Ready' } } }] }],
     ['openproject', '10', { _embedded: {
-      elements: [{ id: 1, subject: 'First work package' }],
+      elements: [{ id: 1, subject: 'First work package', _links: { status: { href: '/api/v3/statuses/17', title: 'Ready' } } }],
       versions: [{ id: 71, name: 'Locked version', status: 'locked', sharing: 'tree' }],
     } }],
   ];
@@ -5244,6 +5252,7 @@ test('List Sync prefills Jira and OpenProject API import sources', async ({ page
         });
       }
       expect(list.syncSource).toBeUndefined();
+      expect(db.findOne('cards', { boardId, listId: list._id }).syncExternalId).toBe(type === 'jira' ? 'DEMO-1' : '1');
       expect(await call(page, 'hasListSyncCredential', list._id)).toBe(false);
       await openBoard(page, boardId, board.slug);
       await openSync(page, list._id);
@@ -5251,6 +5260,7 @@ test('List Sync prefills Jira and OpenProject API import sources', async ({ page
       await expect(page.locator('.js-list-sync-url')).toHaveValue(base);
       await expect(page.locator('.js-list-sync-project-key')).toHaveValue(projectKey);
       await expect(page.locator('.js-list-sync-token')).toHaveValue('');
+      await expect(page.locator('.js-list-sync-status-id')).toHaveValue('17');
       await page.locator('.js-list-sync-find').click();
       await expect(page.locator('.js-list-sync-found option').filter({ hasText: 'Imported demo' })).toHaveCount(1);
       await page.locator('.js-list-sync-save').click();
@@ -5755,9 +5765,11 @@ test('Jira List Sync maps visible assignee emails to verified board members', as
     db.updateOne('users', { _id: user.id }, { $set: { emails: [{ address, verified: true }] } });
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ jiraPeopleUpdated: 1 });
     expect(card()).toMatchObject({ members: [user.id], jiraSyncedMemberIds: [user.id] });
-    writableJiraIssue.fields.assignee = { name: 'dev' };
-    await call(page, 'syncListNow', listId);
-    expect(card().members).toEqual([user.id]);
+    for (const hidden of [{ name: 'dev' }, { name: 'dev', emailAddress: 'redacted' }]) {
+      writableJiraIssue.fields.assignee = hidden;
+      await call(page, 'syncListNow', listId);
+      expect(card()).toMatchObject({ members: [user.id], jiraSyncedMemberIds: [user.id] });
+    }
     writableJiraIssue.fields.assignee = null;
     expect(await call(page, 'syncListNow', listId)).toMatchObject({ jiraPeopleUpdated: 1 });
     expect(card()).toMatchObject({ members: [], jiraSyncedMemberIds: [] });

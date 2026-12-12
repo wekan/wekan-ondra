@@ -22,7 +22,7 @@ import ScrumSprints from '/models/scrumSprints';
 import { cardReleaseIds } from '/models/lib/scrum';
 import { externalExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled, rewriteMentionsInText } from '/models/lib/importExportSecurity';
-import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportClearableSourceFields, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, openProjectExportRelationSource, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
+import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportWorkSourceFields, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, openProjectExportRelationSource, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
 import { openProjectActivity } from '/models/lib/externalExportFormatters';
 import { createPlannerTasks, MAX_PLANNER_EXPORT_CARDS } from '/models/lib/plannerApiExport';
 import { createJiraIssues, jiraExportCustomFields } from '/models/lib/jiraApiExport';
@@ -45,6 +45,8 @@ import * as businessmapapi from '/models/lib/apiImport/businessmapapi';
 import * as fizzyapi from '/models/lib/apiImport/fizzyapi';
 import * as quireapi from '/models/lib/apiImport/quireapi';
 import * as googletasks from '/models/lib/apiImport/googletasks';
+import * as azuredevopsapi from '/models/lib/apiImport/azuredevopsapi';
+import * as ticktickapi from '/models/lib/apiImport/ticktickapi';
 import * as googlekeep from '/models/lib/apiImport/googlekeep';
 import * as trellolist from '/models/lib/apiImport/trellolist';
 import * as jira from '/models/lib/apiImport/jira';
@@ -62,7 +64,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { azuredevopsapi, planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, ticktickapi, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -369,8 +371,8 @@ Meteor.methods({
       ? await ReactiveCache.getCustomFields({ boardIds: boardId, type: { $in: definitionTypes } })
       : [];
     const workMappings = openProjectExportWorkFields(definitions, { dates: includeDates, customFields: includeWorkFields });
-    const clearableWorkFields = openProjectExportClearableSourceFields(workMappings);
-    const clearableSourceFields = Object.fromEntries(clearableWorkFields.flatMap(field => [
+    const workSourceFields = openProjectExportWorkSourceFields(workMappings);
+    const workSourceProjection = Object.fromEntries(workSourceFields.flatMap(field => [
       [`syncLastSource.${field}`, 1], [`syncLastSource.${field}Mapping`, 1],
     ]));
     const peopleMappings = new Map();
@@ -390,7 +392,7 @@ Meteor.methods({
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
         ...(includeDependencies && includeWorkFields ? { syncSourceType: 1, syncSourceKey: 1, syncExternalId: 1 } : {}),
         ...(includeWorkFields || workMappings.size || peopleMappings.size ? { customFields: 1 } : {}),
-        ...(clearableWorkFields.length ? { syncSourceType: 1, ...clearableSourceFields } : {}),
+        ...(workSourceFields.length ? { syncSourceType: 1, syncSourceKey: 1, ...workSourceProjection } : {}),
         ...(includeLabels ? { labelIds: 1 } : {}), ...(includePeople ? { assignees: 1, watchers: 1 } : {}),
         ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
@@ -408,21 +410,24 @@ Meteor.methods({
       return [_id, sameServer && /^[1-9]\d{0,15}$/.test(recordId)
         ? { href: `/api/v3/versions/${recordId}` } : name];
     }));
-    const records = cards.map(card => ({
-      cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt, dueComplete: card.dueComplete,
-      spentTime: card.spentTime, parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
-      ...(includeReleases && card.scrum?.sprintId ? { sprint: sprintReferences.get(card.scrum.sprintId) || {} } : {}),
-      ...(includeDependencies && includeWorkFields ? { relationSource: openProjectExportRelationSource(card, definitions) } : {}),
-      ...(includeWorkFields ? { scalarFields: openProjectExportScalarFields(card, definitions),
-        choiceFields: openProjectExportChoiceFields(card, definitions) } : {}),
-      ...(workMappings.size || includeLabels || releaseVersions.size ? { workFields: {
-        ...openProjectExportLabelValues(card.labelIds?.map(id => labelsById.get(id))),
-        ...openProjectExportWorkValues(card, workMappings),
-        ...(includeReleases && cardReleaseIds(card.scrum).length ? {
-          targetVersions: [...new Set(cardReleaseIds(card.scrum).map(id => releaseVersions.get(id)).filter(Boolean))],
-        } : {}),
-      } } : {}),
-    }));
+    const records = cards.map(card => {
+      const labels = openProjectExportLabelValues(card.labelIds?.map(id => labelsById.get(id)));
+      return {
+        cardId: card._id, title: card.title, description: card.description, startAt: card.startAt, dueAt: card.dueAt, dueComplete: card.dueComplete,
+        spentTime: card.spentTime, parentId: card.parentId, parentIds: card.parentIds, cardDependencies: card.cardDependencies,
+        ...(includeReleases && card.scrum?.sprintId ? { sprint: sprintReferences.get(card.scrum.sprintId) || {} } : {}),
+        ...(includeDependencies && includeWorkFields ? { relationSource: openProjectExportRelationSource(card, definitions) } : {}),
+        ...(includeWorkFields ? { scalarFields: openProjectExportScalarFields(card, definitions),
+          choiceFields: openProjectExportChoiceFields(card, definitions) } : {}),
+        ...(workMappings.size || includeLabels || releaseVersions.size ? { workFields: {
+          ...labels,
+          ...openProjectExportWorkValues(card, workMappings, clean.url, includeLabels ? labels : undefined),
+          ...(includeReleases && cardReleaseIds(card.scrum).length ? {
+            targetVersions: [...new Set(cardReleaseIds(card.scrum).map(id => releaseVersions.get(id)).filter(Boolean))],
+          } : {}),
+        } } : {}),
+      };
+    });
     if (fields?.includes('dates')) await prepareExportTimeEntries(boardId, records);
     const readAttachment = await prepareExportAttachments(boardId, records, fields?.includes('attachments'));
     const anonymized = await prepareExportComments(boardId, records, user, includeComments,

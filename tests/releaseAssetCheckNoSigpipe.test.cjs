@@ -30,9 +30,63 @@ test('the old shape can report a present asset missing; the new one cannot', () 
 });
 
 test('every release-asset check reads the list before matching', () => {
-  for (const file of ['mac.yml', 'windows.yml', 'release-all.yml']) {
+  for (const file of ['mac.yml', 'release-all.yml']) {
     const src = fs.readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8');
     assert.match(src, /assets="\$\(gh release view [^)]*--jq '\.assets\[\]\.name'[^)]*\)"\n(?:\s+zip="[^"]+"\n)?\s+if (?:! )?grep -(?:qxF?|Fqx) "[^"]+" <<< "\$assets"(?: && grep -(?:qxF?|Fqx) "[^"]+" <<< "\$assets")*; then/, file);
+  }
+});
+
+test('release scan counts only missing files in a large asset inventory', () => {
+  for (const [missing, expected] of [['', ''], ['wekan-13.52-amd64.zip.sha256sum', '13.52 1'],
+    ['wekan-13.52-win64-single-file.exe.sha256sum', '13.52 1'], ['wekan-13.52-win64-single-file.exe', '13.52 1']]) {
+    const result = bash(`
+      asset_names() {
+        awk '{ print $3; if ($4 == "sums") print $3 ".sha256sum" }'
+      }
+      base=$(bash releases/expected-assets.sh 13.52 | asset_names)
+      inventory=$(bash releases/expected-assets.sh 13.52 --published-assets <<< "$base" | asset_names)
+      inventory="$inventory
+wekan-13.52-win64-single-file.exe
+wekan-13.52-win64-single-file.exe.sha256sum"
+      inventory=$(grep -vxF "${missing}" <<< "$inventory")
+      export inventory
+      gh() {
+        if [ "$2" = list ]; then
+          echo v13.52
+        else
+          printf '%s\n' "$inventory"
+          seq 20001 50000
+        fi
+      }
+      export -f gh
+      bash releases/release-missing-scan.sh wekan/wekan
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});
+
+test('Windows recovery retries a transient release inventory failure', () => {
+  const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/windows.yml'), 'utf8');
+  const lookup = workflow.match(/      - id: find\n[\s\S]*?        run: \|\n([\s\S]*?)\n  build:/)[1];
+  for (const [mode, status, available] of [['retry', 0, 'true'], ['no-checksum', 0, 'false'], ['offline', 1, undefined]]) {
+    const result = bash(`
+      GITHUB_OUTPUT=/dev/stdout
+      INPUT_TAG=v13.51
+      GITHUB_CTX_REPOSITORY=wekan/wekan
+      gh() {
+        if [ "${mode}" = offline ] || { [ "${mode}" = retry ] && [ "$attempt" = 1 ]; }; then
+          echo 'HTTP 502' >&2
+          return 1
+        fi
+        echo 'wekan-13.51-win64.zip'
+        if [ "${mode}" != no-checksum ]; then echo 'wekan-13.51-win64.zip.sha256sum'; fi
+      }
+      sleep() { :; }
+      ${lookup}
+    `);
+    assert.equal(result.status, status, mode);
+    assert.equal(/^available=(true|false)$/m.exec(result.stdout)?.[1], available, mode);
   }
 });
 

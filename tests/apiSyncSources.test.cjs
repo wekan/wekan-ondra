@@ -64,6 +64,14 @@ const documents = {
       { id: '902', name: 'Post a letter', group: { id: 'todo' } }] },
   teamworkapi: { project: { id: 70, name: 'Errands' }, tasklists: [{ id: 71, name: 'Milestones' }],
     tasks: [{ id: 72, tasklistId: 71, name: 'Buy milk' }, { id: 73, tasklistId: 71, name: 'Post a letter' }] },
+  azuredevopsapi: { project: { id: '00000000-0000-4000-8000-000000000001', name: 'Errands' }, workItems: [
+    { id: 1, fields: { 'System.Title': 'Buy milk', 'System.TeamProject': 'Errands' } },
+    { id: 2, fields: { 'System.Title': 'Post a letter', 'System.TeamProject': 'Errands' } },
+  ] },
+  ticktickapi: { project: { id: 'list-1', name: 'Errands' }, tasks: [
+    { id: 'task-1', projectId: 'list-1', title: 'Buy milk' },
+    { id: 'task-2', projectId: 'list-1', title: 'Post a letter' },
+  ] },
   googlekeep: { googlekeep: true, notes: [{ name: 'notes/N1', title: 'First note' },
     { name: 'notes/N2', title: 'Second note' }] },
   teams: { teams: true, chats: [{ id: 'C1', topic: 'First chat', messages: [] },
@@ -316,7 +324,7 @@ test('Sync provider capabilities reuse API import lookup and keep directions con
 });
 
 test('Deck API retrieves the selected board and refuses incomplete or mixed snapshots', async () => {
-  const { list, fetch } = await import('../models/lib/apiImport/deck.js');
+  const { list, fetch, fetchForSync, listSyncStacks } = await import('../models/lib/apiImport/deck.js');
   const { parseNextcloudDeck } = await import('../models/lib/externalParsers.js');
   const url = 'https://cloud.example/nextcloud';
   const base = url + '/index.php/apps/deck/api/v1.0/boards';
@@ -340,6 +348,18 @@ test('Deck API retrieves the selected board and refuses incomplete or mixed snap
   assert.deepEqual(tasks.map(({ externalId, dueDate, dueComplete }) => [externalId, dueDate, dueComplete]),
     [['101', '2026-12-01T08:00:00.000Z', true], ['102', '', false]]);
   await assert.rejects(fetch(credentials, '../7', request), /Choose a Nextcloud Deck board/);
+  responses[base + '/7/stacks'] = [stack, {
+    ...stack, id: 13, title: 'Done', cards: [{ ...stack.cards[0], id: 103, stackId: 13 }],
+  }, { ...stack, id: 14, deletedAt: 123, cards: [] }];
+  assert.deepEqual(await listSyncStacks(credentials, '7', request), [
+    { id: '7/12', name: 'Doing' }, { id: '7/13', name: 'Done' },
+  ]);
+  assert.deepEqual(parseNextcloudDeck(await fetchForSync(credentials, '7/13', request)).tasks.map(task => task.externalId),
+    ['103']);
+  for (const id of ['7/14', '7/99']) {
+    await assert.rejects(fetchForSync(credentials, id, request), /selected active stack/);
+  }
+  await assert.throws(() => fetchForSync(credentials, '7/12/13', request), /board and stack/);
   for (const invalid of [{ ...stack, cards: undefined }, { ...stack, boardId: 8 },
     { ...stack, cards: [{ ...stack.cards[0], stackId: 13 }] },
     { ...stack, cards: [stack.cards[0], stack.cards[0]] }]) {
@@ -415,4 +435,68 @@ test('Kanboard write-back checks the remote snapshot and local fence before upda
   await assert.rejects(updateTask(sign, '7', task, async (_target, { body }) =>
     ({ jsonrpc: '2.0', id: body.id, result: body.method === 'updateTask' ? true : task }), changes, async () => true),
   /did not confirm/);
+});
+
+test('imported status hints require one exact status per list and one list per status', () => {
+  const { statusIdsByList, importedStatusHint, importedSyncCard } = require('../models/lib/importSyncMappings');
+  const statusIds = statusIdsByList([
+    ['Ready', 7], ['Ready', '7'], ['Unknown', 8], ['Unknown', undefined],
+    ['Mixed', 9], ['Mixed', 10], ['Duplicate name 1', '11'], ['Duplicate name 2', '11'],
+    ['Invalid', '12x'], ['Unsafe', Number.MAX_SAFE_INTEGER + 2],
+  ]);
+  assert.deepEqual([...statusIds], [['Ready', '7']]);
+  const source = { type: 'jira', projectKey: 'TEAM', url: 'https://tracker.example' };
+  const key = JSON.stringify(['jira', 'https://tracker.example', 'TEAM']);
+  assert.deepEqual(importedStatusHint(source, statusIds.get('Ready')),
+    { importSyncStatus: { sourceKey: key, statusId: '7' } });
+  assert.deepEqual(importedSyncCard(source, 'TEAM-1'),
+    { syncSourceType: 'jira', syncSourceKey: key, syncExternalId: 'TEAM-1' });
+  assert.deepEqual(importedSyncCard(source, {}), {});
+  assert.deepEqual(importedSyncCard(undefined, 'TEAM-1'), {});
+});
+
+test('board setup only selects unconfigured lists with an unoccupied imported status', () => {
+  const { importedStatusHint, importedSyncCandidates } = require('../models/lib/importSyncMappings');
+  const source = { type: 'jira', projectKey: 'TEAM', url: 'https://tracker.example' };
+  const same = (name, id) => ({ name, ...importedStatusHint(source, id) });
+  const retained = same('Ready', '1');
+  const result = importedSyncCandidates(source, [
+    retained,
+    { ...same('Archived', '1'), archived: true },
+    same('Duplicate A', '2'),
+    same('Duplicate B', '2'),
+    same('Occupied', '3'),
+    { name: 'Existing', syncSource: { ...source, statusId: '3', enabled: false } },
+    { ...same('Already configured', '4'), syncSource: { ...source, statusId: '4' } },
+    { name: 'Other project', ...importedStatusHint({ ...source, projectKey: 'OTHER' }, '5') },
+    { name: 'Manual list' },
+  ]);
+  assert.deepEqual(result, [retained]);
+});
+
+test('Kanboard maps columns across swimlanes and skips write-back after a task moves', async () => {
+  const { fetchForSync, listSyncKanboardColumns, updateTask } = await import('../models/lib/apiImport/kanboard.js');
+  const credentials = { url: 'https://kanboard.example/tools', username: 'operator', token: 'fixture' };
+  const task = { id: '30', project_id: '8', column_id: '20', swimlane_id: '1', title: 'Review', is_active: '1' };
+  const request = async (url, { body }) => {
+    assert.equal(url, credentials.url + '/jsonrpc.php');
+    const result = {
+      getProjectById: { id: '8', name: 'Project' },
+      getColumns: [{ id: '20', project_id: '8', title: 'Review' }, { id: 21, project_id: 8, title: 'Ready' }],
+      getAllSwimlanes: [],
+      getAllTasks: body.params?.status_id === 1
+        ? [task, { ...task, id: '31', column_id: '21' }]
+        : [{ ...task, id: '32', swimlane_id: '2', is_active: '0' }],
+      getTask: { ...task, column_id: '21' },
+    };
+    assert.ok(Object.hasOwn(result, body.method), body.method);
+    return { jsonrpc: '2.0', id: body.id, result: result[body.method] };
+  };
+  assert.deepEqual(await listSyncKanboardColumns(credentials, '8', request),
+    [{ id: '8/20', name: 'Review' }, { id: '8/21', name: 'Ready' }]);
+  assert.deepEqual((await fetchForSync(credentials, '8/20', request)).tasks.map(row => row.id), ['30', '32']);
+  assert.deepEqual((await fetchForSync(credentials, '8/21', request)).tasks.map(row => row.id), ['31']);
+  assert.equal((await fetchForSync(credentials, '8', request)).tasks.length, 3);
+  await assert.rejects(() => fetchForSync(credentials, '8/22', request), /did not confirm the selected column/);
+  assert.equal(await updateTask(credentials, '8/20', task, request, { title: 'New' }, () => true), false);
 });

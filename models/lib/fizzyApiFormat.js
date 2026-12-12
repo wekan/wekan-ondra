@@ -11,12 +11,35 @@ function plainDescription(text) {
 }
 
 export function parseFizzyApi({ board, columns, tasks: source }, fields) {
-  const byId = new Map(columns.map(column => [column.id, column.name]));
+  const namesTaken = new Set([FIZZY_TRIAGE, FIZZY_NOT_NOW, FIZZY_DONE]);
+  const listedIds = new Set(columns.map(column => column.id));
+  const unlisted = new Map();
+  for (const { column, closed, postponed } of source) {
+    if (closed === true || postponed === true || !column?.id || !column.name || listedIds.has(column.id)) continue;
+    const previous = unlisted.get(column.id);
+    unlisted.set(column.id, previous === undefined || previous === column.name ? column.name : null);
+  }
+  const knownColumns = [...columns, ...[...unlisted].flatMap(([id, name]) => name ? [{ id, name }] : [])];
+  const sourceNames = new Set(knownColumns.map(column => column.name));
+  const nextSuffix = new Map();
+  const byId = new Map(knownColumns.map(({ id, name }) => {
+    let title = name;
+    if (namesTaken.has(title)) {
+      let suffix = nextSuffix.get(name) || 2;
+      do {
+        title = name + ' (' + suffix + ')';
+        suffix += 1;
+      } while (namesTaken.has(title) || sourceNames.has(title));
+      nextSuffix.set(name, suffix);
+    }
+    namesTaken.add(title);
+    return [id, title];
+  }));
   const used = new Set();
   const includeSteps = !fields?.length || fields.includes('checklists');
   const tasks = source.map(card => {
     const column = card.closed === true ? FIZZY_DONE : card.postponed === true ? FIZZY_NOT_NOW
-      : byId.get(card.column?.id) || card.column?.name || FIZZY_TRIAGE;
+      : byId.get(card.column?.id) || FIZZY_TRIAGE;
     used.add(column);
     const steps = includeSteps && Array.isArray(card.steps) ? card.steps.map((step, sort) => ({
       externalId: step.id, title: step.content, sort, isFinished: step.completed,

@@ -1,3 +1,4 @@
+import { distinctTaskListTitles } from '../taskListTitles.js';
 import { calculateObjectSize } from 'bson';
 import { isNotionId, MAX_NOTION_IMPORT_MARKDOWN_BYTES } from '../notionApiFormat.js';
 
@@ -375,20 +376,60 @@ async function pagePeople(get, page, name, state, isRollup) {
   return { emails: [...emails], complete };
 }
 
-export function fetchForSync(credentials, id, request, fields = ['title', 'description'], after = '', resume, rollupResume) {
-  return fetch(credentials, id, request, fields, { forSync: true, after, resume, rollupResume });
-}
-
-export async function fetch(credentials, id, request, fields, { forSync = false, after, resume, rollupResume, importBodyAfter } = {}) {
+async function readDataSource(get, id) {
   if (!isNotionId(id)) throw new Error('Choose a Notion data source');
-  const get = notionRequest(credentials, request);
   const source = await get(`data_sources/${id}`);
   if (source?.object !== 'data_source' || source.id !== id || !source.properties || source.in_trash) {
     throw new Error('Invalid Notion data source');
   }
+  return source;
+}
+
+function statusProperty(properties) {
+  return propertyName(properties, 'status', ['status']) ||
+    Object.keys(properties).find(name => properties[name]?.type === 'select' && name.toLowerCase() === 'status');
+}
+
+const optionKeyPattern = /^(?:[A-Za-z0-9_.~!*'()-]|%[A-F0-9]{2}){1,384}$/;
+const statusOptionKey = value => encodeURIComponent(value);
+
+function statusOptions(property) {
+  const options = property?.[property.type]?.options;
+  if (!Array.isArray(options)) return [];
+  return options.filter(option => typeof option?.id === 'string' && option.id.length > 0 && option.id.length <= 128 &&
+    !['.', '..'].includes(option.id) && statusOptionKey(option.id).length <= 384 && typeof option.name === 'string' && option.name.trim());
+}
+
+function statusTitles(options) {
+  const names = new Map(options.map(option => [option.id, option.name.trim()]));
+  if (names.size !== options.length) throw new Error('Repeated Notion status ID');
+  return distinctTaskListTitles(names);
+}
+
+export async function listSyncNotionStatuses(credentials, id, request) {
+  const { properties } = await readDataSource(notionRequest(credentials, request), id);
+  const options = statusOptions(properties[statusProperty(properties)]);
+  return [...statusTitles(options)].map(([key, name]) => ({ id: id + '/' + statusOptionKey(key), name }));
+}
+
+export async function fetchForSync(credentials, target, request, fields = ['title', 'description'], after = '', resume, rollupResume) {
+  const [id, statusId, extra] = String(target || '').split('/');
+  if (extra !== undefined || (statusId !== undefined && !optionKeyPattern.test(statusId))) {
+    throw new Error('Choose a Notion data source or data-source/status');
+  }
+  return fetch(credentials, id, request, fields, { forSync: true, after, resume, rollupResume, statusId });
+}
+
+export async function fetch(credentials, id, request, fields, { forSync = false, after, resume, rollupResume, importBodyAfter, statusId } = {}) {
+  const get = notionRequest(credentials, request);
+  const source = await readDataSource(get, id);
   const title = propertyName(source.properties, 'title', ['name', 'title']);
-  const status = propertyName(source.properties, 'status', ['status']) ||
-    Object.keys(source.properties).find(name => source.properties[name]?.type === 'select' && name.toLowerCase() === 'status');
+  const status = statusProperty(source.properties);
+  const statusType = source.properties[status]?.type;
+  const options = statusOptions(source.properties[status]);
+  const titlesByStatus = statusTitles(options);
+  const selectedStatus = statusId ? options.filter(option => statusOptionKey(option.id) === statusId) : [];
+  if (statusId && selectedStatus.length !== 1) throw new Error('Notion did not confirm the selected status');
   const dateNames = Object.keys(source.properties).filter(name => source.properties[name]?.type === 'date');
   const formulaNames = Object.keys(source.properties).filter(name => source.properties[name]?.type === 'formula');
   const rollupNames = Object.keys(source.properties).filter(name => source.properties[name]?.type === 'rollup');
@@ -473,7 +514,6 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
   let rollupLookups = 0;
   let rollupDeferred = false;
   const rollupReads = { rateLimited: false, nextRequestAt: 0 };
-  const statusType = source.properties[status]?.type;
   const seen = new Set();
   const normalized = [];
   for (const row of rows) {
@@ -482,6 +522,7 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
     seen.add(row.id);
     if (row.in_trash || row.archived) continue;
     const props = row.properties;
+    if (statusId && props[status]?.[statusType]?.id !== selectedStatus[0].id) continue;
     const tagValues = labelProperties.map(([name, { type }]) => {
       if (type === 'rollup') return rollupLabelOptions(props[name]);
       const value = props[name]?.[type];
@@ -569,7 +610,7 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
       description: typeof descriptionText === 'string' ? descriptionText : '',
       ...(forSync && formulaDescription && descriptionText !== null && typeof descriptionText !== 'string'
         ? { descriptionUnavailable: true } : {}),
-      status: props[status]?.[statusType]?.name,
+      status: titlesByStatus.get(props[status]?.[statusType]?.id) || props[status]?.[statusType]?.name,
       ...(!forSync || completeLabels ? { tags: [...new Set(labels)] } : {}),
       ...(typeof complete === 'boolean' ? { complete } : {}),
       ...(estimate === null || (Number.isFinite(estimate) && estimate >= 0 && estimate <= 1e12) ? { estimate } : {}),
@@ -594,7 +635,7 @@ export async function fetch(credentials, id, request, fields, { forSync = false,
     source: {
       name: textOf(source.title).trim() || 'Untitled',
       statuses: (source.properties[status]?.[statusType]?.options || [])
-        .map(option => option?.name).filter(name => typeof name === 'string' && name),
+        .map(option => titlesByStatus.get(option?.id) || option?.name).filter(name => typeof name === 'string' && name),
     },
     pages: normalized,
   };
