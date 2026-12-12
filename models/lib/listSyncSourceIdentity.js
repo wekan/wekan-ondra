@@ -2,6 +2,10 @@
 
 const { azureOrganizationUrl, azureProjectId } = require('./azureDevOpsApiFormat');
 
+function validYouTrackSyncTarget(key) {
+  return typeof key === 'string' && /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/.test(key);
+}
+
 function validMeisterTaskTarget(key) {
   return typeof key === 'string' && /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/.test(key) &&
     key.split('/').every(id => Number.isSafeInteger(Number(id)));
@@ -113,6 +117,9 @@ function normalizeSyncSource(source) {
   // A hosted service of models/lib/apiSyncSources.js: its own address only.
   const fixed = require('./apiSyncSources').apiSyncFixedUrl(source.type);
   if (fixed) url = fixed;
+  if (source.type === 'zenkit' && !/^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}\/(?:[1-9]\d{0,15}|~))?$/.test(projectKey)) {
+    throw new Error('Choose a Zenkit collection or stage.');
+  }
   if (source.type === 'basecamp') {
     require('./apiSyncSources').basecampSyncAccount(url);
     if (!/^[1-9]\d{0,19}(?:\/(?:todos\/)?[1-9]\d{0,19})?$/.test(projectKey)) {
@@ -169,13 +176,23 @@ function normalizeSyncSource(source) {
     }
     baseUrl = baseUrl.replace(/\/jsonrpc\.php$/, '');
   }
+  if (source.type === 'youtrackapi') {
+    if (!validYouTrackSyncTarget(projectKey)) throw new Error('Choose a YouTrack project or workflow state by its database IDs.');
+    baseUrl = baseUrl.replace(/\/api$/, '');
+  }
+  if (source.type === 'focalboardapi') {
+    if (!/^[A-Za-z0-9_-]{1,100}(?:\/[A-Za-z0-9_-]{1,100}\/(?:[A-Za-z0-9_-]{1,100}|~))?$/.test(projectKey)) {
+      throw new Error('Choose a Focalboard board or column.');
+    }
+    baseUrl = baseUrl.replace(/\/api\/v2$/, '');
+  }
   return { ...rest, url: baseUrl, projectKey,
     ...(statusId ? { statusId } : {}), ...(filterId ? { filterId } : {}) };
 }
 
 function syncSourceKey(source) {
   const normalized = normalizeSyncSource(source);
-  const projectKey = normalized.type === 'ticktickapi' ? normalized.projectKey.split('/')[0] : normalized.projectKey;
+  const projectKey = ['ticktickapi', 'youtrackapi'].includes(normalized.type) ? normalized.projectKey.split('/')[0] : normalized.projectKey;
   return JSON.stringify([normalized.type, normalized.url, projectKey]);
 }
 
@@ -194,12 +211,20 @@ function linkedSyncSource(sourceKey, type) {
   }
 }
 
+function zenkitCollectionStageKeyPattern(sourceKey) {
+  const source = linkedSyncSource(sourceKey, 'zenkit');
+  if (!source?.projectKey.includes('/')) return undefined;
+  const collection = source.projectKey.split('/')[0];
+  const prefix = syncSourceKey({ ...source, projectKey: collection }).slice(0, -2);
+  return '^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/[A-Za-z0-9_-]{1,64}/(?:[1-9]\\d{0,15}|~)"\\]$';
+}
+
 function plannedApiImportSource(type, url, projectKey) {
   if (type === 'ticktickapi') {
     return typeof projectKey === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(projectKey)
       ? normalizeSyncSource({ type, projectKey }) : undefined;
   }
-  if (type === 'azuredevopsapi') {
+  if (['youtrackapi', 'azuredevopsapi'].includes(type)) {
     try { return normalizeSyncSource({ type, url, projectKey }); }
     catch (_) { return undefined; }
   }
@@ -210,4 +235,4 @@ function plannedApiImportSource(type, url, projectKey) {
   catch (_) { return undefined; }
 }
 
-module.exports = { validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource };
+module.exports = { validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, zenkitCollectionStageKeyPattern };

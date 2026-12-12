@@ -273,7 +273,7 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
   if (color) card.color = color;
   const email = importedEmail(task.email);
   if (email) card.email = email;
-  if (['azuredevopsapi', 'openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source) && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
+  if (['youtrackapi', 'azuredevopsapi', 'openproject', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source) && typeof task.due_complete === 'boolean') card.dueComplete = task.due_complete;
   else if (task.due_complete === true && card.dueAt) card.dueComplete = true;
   // Blocked, with its reason: the card's Blocked flow field.
   const blockedFlow = importedBlockedFlow(task.blocked, task.blocked_reason);
@@ -311,7 +311,14 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
     unwatchedCount: watcherKeys.length - watcherKeys.filter(key => watcherIds.includes(members[key])).length,
     checklists: importedChecklists(task.checklists, members),
     comments: threadImportedComments((Array.isArray(task.comments) ? task.comments : [])
-      .map(comment => importedComment(comment, members))
+      .map(comment => {
+        const imported = importedComment(comment, members);
+        if (imported && source === 'youtrackapi' && typeof comment.externalId === 'string' &&
+            /^youtrack:\d{1,15}-\d{1,15}$/.test(comment.externalId)) {
+          imported.syncCommentId = comment.externalId;
+        }
+        return imported;
+      })
       .filter(Boolean)),
   };
 }

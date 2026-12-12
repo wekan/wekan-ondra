@@ -1048,6 +1048,19 @@ export function jiraAdfMediaBlock(node) {
     node.content.every(child => child?.type === 'media' && typeof child.attrs?.id === 'string');
 }
 
+export function jiraAdfEmbeddedLink(node) {
+  const attrs = node?.attrs;
+  return node?.type === 'embedCard' && attrs && !node.marks && !node.content &&
+    Boolean(jiraAdfUrlCardAttributes({ url: attrs.url })) &&
+    ['wide', 'full-width', 'center', 'wrap-right', 'wrap-left', 'align-end', 'align-start'].includes(attrs.layout) &&
+    Object.keys(attrs).every(key => {
+      if (key === 'url' || key === 'layout') return true;
+      if (key === 'localId') return validJiraAdfLocalId(attrs.localId);
+      if (key === 'width') return Number.isFinite(attrs.width) && attrs.width >= 0 && attrs.width <= 100;
+      return ['originalHeight', 'originalWidth'].includes(key) && Number.isFinite(attrs[key]) && attrs[key] > 0;
+    });
+}
+
 export function jiraAdfInlineMedia(node) {
   return node?.type === 'mediaInline' && typeof node.attrs?.id === 'string' && Boolean(node.attrs.id.trim()) &&
     typeof node.attrs.collection === 'string' && (node.marks === undefined || Array.isArray(node.marks)) &&
@@ -1088,6 +1101,11 @@ function jiraAdfPanelOpenTag(attrs) {
   const metadata = overrides && Object.keys(overrides).length
     ? ` data-jira-panel-overrides="${encodeURIComponent(JSON.stringify(overrides))}"` : '';
   return `<div data-jira-panel="${attrs.panelType}"${localId}${metadata}>`;
+}
+
+function embeddedLinkMarkdown(node, scope, index) {
+  const { url } = node.attrs;
+  return markdownLink(escapeAdfSpanText(url), { href: url, title: `jira-embedded-link:${scope}:${index}` });
 }
 
 const mediaMarker = Symbol();
@@ -1174,8 +1192,10 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   }
   let mediaIndex = 0;
   const children = ['doc', 'expand'].includes(node.type) ? node.content.map(child => {
-    if (!jiraAdfMediaBlock(child)) return child;
-    const marker = '\x60[Jira media ' + (++mediaIndex) + ']\x60';
+    const embed = node.type === 'doc' && jiraAdfEmbeddedLink(child);
+    if (!embed && !jiraAdfMediaBlock(child)) return child;
+    mediaIndex += 1;
+    const marker = embed ? embeddedLinkMarkdown(child, 'root', mediaIndex) : '\x60[Jira media ' + mediaIndex + ']\x60';
     return { [mediaMarker]: node.type === 'doc' ? `\n${marker}\n\n` : marker };
   }) : node.content || [];
   const content = adfMarkdownContent(children, readText);
@@ -1231,10 +1251,14 @@ export function jiraTextToMarkdown(value, adfPlainText, { markdown = false, base
       : node.type === 'panel' ? (inCell ? 'table panel' : 'panel')
       : node.type === 'nestedExpand' ? 'disclosure' : node.type === 'listItem' ? (inCell ? 'table list' : 'list')
       : isCell ? 'table' : undefined;
-    return { ...node, content: node.content.map(child =>
-      container && (node.type !== 'listItem' || child?.type === 'mediaSingle') && jiraAdfMediaBlock(child)
-        ? { [mediaMarker]: '\x60[Jira ' + container + ' media ' + (++mediaNumbers[container]) + ']\x60' }
-        : containerMediaReferences(child, inCell || isCell)) };
+    return { ...node, content: node.content.map(child => {
+      const embed = isCell && jiraAdfEmbeddedLink(child);
+      const media = container && (node.type !== 'listItem' || child?.type === 'mediaSingle') && jiraAdfMediaBlock(child);
+      if (!embed && !media) return containerMediaReferences(child, inCell || isCell);
+      const index = ++mediaNumbers[container];
+      return { [mediaMarker]: embed ? embeddedLinkMarkdown(child, 'table', index)
+        : '\x60[Jira ' + container + ' media ' + index + ']\x60' };
+    }) };
   };
   return adfPlainText(adfWithMarkdown(containerMediaReferences(withReferences), adfPlainText)).replace(/^\n+/, '');
 }

@@ -1068,10 +1068,11 @@ test('OpenProject status write-back uses a unique transition from the versioned 
       { name: 'Done', _links: { self: { href: choice.href } } },
     ] } },
   } } } });
-  const { context, calls } = harness([form([choice]), { body: { id: 41, _links: { status: choice } } }]);
+  const { context, calls } = harness([form([choice]), { body: workPackage }, { body: { id: 41, _links: { status: choice } } }]);
   await context.updateOpenProjectWorkPackage(config, credential, workPackage, { status: 'Done' });
-  assert.deepEqual(calls.map(call => [new URL(call.url).pathname, call.options.method, JSON.parse(call.options.body)]), [
+  assert.deepEqual(calls.map(call => [new URL(call.url).pathname, call.options.method || 'GET', call.options.body ? JSON.parse(call.options.body) : undefined]), [
     ['/api/v3/work_packages/41/form', 'POST', { lockVersion: 7 }],
+    ['/api/v3/work_packages/41', 'GET', undefined],
     ['/api/v3/work_packages/41', 'PATCH', { lockVersion: 7, _links: { status: { href: choice.href } } }],
   ]);
   const ambiguous = harness([form([{ ...choice, href: '/api/v3/statuses/7' }])]);
@@ -1087,7 +1088,7 @@ test('OpenProject status write-back uses a unique transition from the versioned 
   assert.equal(stale.calls.length, 1);
   await assert.rejects(context.updateOpenProjectWorkPackage({ ...config, statusId: '4' }, credential, workPackage,
     { status: 'Done' }), /unfiltered list/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test('OpenProject read-only work packages allow status edits without sending other changes', async () => {
@@ -1098,6 +1099,7 @@ test('OpenProject read-only work packages allow status edits without sending oth
     { body: { _embedded: { schema: { status: { writable: true, _links: {
       allowedValues: [{ ...status, title: 'Done' }],
     } } } } } },
+    { body: workPackage },
     { body: { id: 41, _links: { status } } },
   ]);
   assert.match(await context.updateOpenProjectWorkPackage(config, credential, workPackage,
@@ -1105,7 +1107,7 @@ test('OpenProject read-only work packages allow status edits without sending oth
   assert.equal(calls.length, 0);
   assert.match(await context.updateOpenProjectWorkPackage(config, credential, workPackage,
     { title: 'Local edit', status: 'Done' }), /only allows status changes/);
-  assert.deepEqual(calls.map(call => JSON.parse(call.options.body)), [
+  assert.deepEqual(calls.filter(call => call.options.body).map(call => JSON.parse(call.options.body)), [
     { lockVersion: 7 }, { lockVersion: 7, _links: { status } },
   ]);
 });
@@ -1123,13 +1125,13 @@ test('OpenProject confirms a linked status collection choice through the version
     const confirmed = allowed ? { body: { _type: 'Form', _embedded: {
       validationErrors: {}, payload: { _links: { status } },
     } } } : { status: 422 };
-    const { context, calls } = harness([initial, catalog, confirmed, {
+    const { context, calls } = harness([initial, catalog, confirmed, ...(allowed ? [{ body: { id: 41 } }] : []), {
       body: { id: 41, subject: 'Independent edit', ...(allowed ? { _links: { status } } : {}) },
     }], { openProjectWorkspaceResourceChoices });
     const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { id: 41, lockVersion: 7 },
       { status: 'Ready', title: 'Independent edit' });
-    assert.deepEqual(calls.map(call => call.options.method || 'GET'), ['POST', 'GET', 'POST', 'PATCH']);
-    assert.deepEqual(JSON.parse(calls[3].options.body), {
+    assert.deepEqual(calls.map(call => call.options.method || 'GET'), ['POST', 'GET', 'POST', ...(allowed ? ['GET'] : []), 'PATCH']);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
       lockVersion: 7, subject: 'Independent edit', ...(allowed ? { _links: { status } } : {}),
     });
     if (allowed) assert.equal(warning, undefined);
@@ -1150,6 +1152,7 @@ test('OpenProject priority write-back ignores choices outside the priority resou
 
 test('OpenProject priority write-back uses the advertised collection and skips inactive choices', async () => {
   const { openProjectPriorityChoices } = await import('../models/lib/apiImport/openproject.js');
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
   const credential = { token: 'fixture' };
   const workPackage = { id: 41, lockVersion: 7 };
   const href = '/api/v3/priorities/4';
@@ -1159,11 +1162,11 @@ test('OpenProject priority write-back uses the advertised collection and skips i
   const catalog = isActive => ({ body: { _type: 'Collection', count: 1, total: 1, _embedded: { elements: [
     { _type: 'Priority', id: 4, name: 'High', isActive, _links: { self: { href } } },
   ] } } });
-  const valid = harness([form, catalog(true), { body: { id: 41, _links: { priority: { href } } } }],
-    { openProjectPriorityChoices });
+  const valid = harness([form, catalog(true), { body: workPackage }, { body: { id: 41, _links: { priority: { href } } } }],
+    { openProjectPriorityChoices, sameCustomChoice });
   assert.equal(await valid.context.updateOpenProjectWorkPackage(config, credential, workPackage, { priority: 'High' }), undefined);
   assert.equal(new URL(valid.calls[1].url).pathname, '/api/v3/priorities');
-  assert.deepEqual(JSON.parse(valid.calls[2].options.body), { lockVersion: 7, _links: { priority: { href } } });
+  assert.deepEqual(JSON.parse(valid.calls[3].options.body), { lockVersion: 7, _links: { priority: { href } } });
   const inactive = harness([form, catalog(false)], { openProjectPriorityChoices });
   assert.match(await inactive.context.updateOpenProjectWorkPackage(config, credential, workPackage, { priority: 'High' }),
     /unique allowed value/);
@@ -1651,8 +1654,8 @@ test('OpenProject phase write-back requires a unique allowed phase on the versio
   }
 });
 
-test('OpenProject keeps concurrent budget and phase changes while sending independent edits', async () => {
-  for (const [field, resource, label] of [['budget', 'budgets', 'budget'], ['projectPhase', 'project_phases', 'project phase']]) {
+test('OpenProject keeps concurrent budget, phase, priority and status changes while sending independent edits', async () => {
+  for (const [field, resource, label] of [['budget', 'budgets', 'budget'], ['projectPhase', 'project_phases', 'project phase'], ['priority', 'priorities', 'priority'], ['status', 'statuses', 'status']]) {
     const item = { id: 41, lockVersion: 7, _links: { [field]: { href: '/api/v3/' + resource + '/1' } } };
     const current = { ...item, _links: { [field]: { href: '/api/v3/' + resource + '/3' } } };
     const { context, calls } = harness([
@@ -1667,6 +1670,22 @@ test('OpenProject keeps concurrent budget and phase changes while sending indepe
     assert.match(result, new RegExp(label + ' changed before write-back'));
     assert.deepEqual(JSON.parse(calls.at(-1).options.body), { lockVersion: 7, subject: 'Independent' });
   }
+});
+
+test('OpenProject preserves a concurrent status when the source reports names without links', async () => {
+  const item = { id: 41, lockVersion: 7, status: 'Open' };
+  const status = { href: '/api/v3/statuses/6' };
+  const { context, calls } = harness([
+    { body: { _embedded: { schema: { status: {
+      writable: true, _links: { allowedValues: [{ ...status, title: 'Done' }] },
+    } } } } },
+    { body: { ...item, _links: { status: { title: 'In progress' } } } },
+    { body: { id: 41, subject: 'Independent' } },
+  ]);
+  const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, item,
+    { status: 'Done', title: 'Independent' });
+  assert.match(warning, /status changed before write-back/);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { lockVersion: 7, subject: 'Independent' });
 });
 
 test('OpenProject completion Sync reads closed status by ID and leaves unknown statuses alone', async () => {
@@ -1741,11 +1760,11 @@ test('OpenProject completion writes a unique confirmed workflow status in either
     const statusLink = selected._links.self;
     const result = { _links: { status: statusLink } };
     const { context, calls } = harness([form([ready, done]), collection,
-      { body: { _type: 'Form', _embedded: { payload: result } } }, { body: { id: 41, ...result } },
+      { body: { _type: 'Form', _embedded: { payload: result } } }, { body: item }, { body: { id: 41, ...result } },
     ], { openProjectWorkspaceResourceChoices, openProjectCompletionStatus });
     assert.equal(await context.updateOpenProjectWorkPackage(config, credential, item, { dueComplete }), undefined);
-    assert.deepEqual(calls.map(call => call.options.method || 'GET'), ['POST', 'GET', 'POST', 'PATCH']);
-    assert.deepEqual(JSON.parse(calls[3].options.body), { lockVersion: 7, ...result });
+    assert.deepEqual(calls.map(call => call.options.method || 'GET'), ['POST', 'GET', 'POST', 'GET', 'PATCH']);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), { lockVersion: 7, ...result });
   }
   for (const [options, fields, rejected] of [
     [[ready, done, duplicate], {}, []],
@@ -2314,6 +2333,7 @@ test('Jira sprint write-back rechecks identity, date range and scope before send
 });
 
 test('OpenProject resolves bare priority choices before applying versioned write-back', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
   const credential = { token: 'fixture' };
   const workPackage = { id: 41, lockVersion: 7 };
   const first = '/api/v3/priorities/4';
@@ -2333,11 +2353,13 @@ test('OpenProject resolves bare priority choices before applying versioned write
   ]) {
     const confirmed = { id: 41, subject: 'Independent edit',
       ...(mode === 'unique' ? { _links: { priority } } : {}) };
-    const { context, calls } = harness([form, choice(4, 'High'), response, { body: confirmed }]);
+    const { context, calls } = harness([form, choice(4, 'High'), response,
+      ...(mode === 'unique' ? [{ body: workPackage }] : []), { body: confirmed }], { sameCustomChoice });
     const warning = await context.updateOpenProjectWorkPackage(config, credential, workPackage,
       { priority: 'High', title: 'Independent edit' });
     assert.deepEqual(calls.map(call => new URL(call.url).pathname), [
       '/api/v3/work_packages/41/form', first, second, '/api/v3/work_packages/41',
+      ...(mode === 'unique' ? ['/api/v3/work_packages/41'] : []),
     ]);
     assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
       lockVersion: 7, subject: confirmed.subject, ...(confirmed._links ? { _links: confirmed._links } : {}),

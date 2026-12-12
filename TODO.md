@@ -59,12 +59,14 @@ details; WeKan's are below.
   while setting up the source repository. Its log contains no submitted
   build URL. The locally recovered WeKan and Ondra ARMHF Snaps are staged
   in `.tools/recovery/v13.51-armhf/`. Attach both to the GitHub release
-  while keeping v13.52 in the ARMHF Store channels.
+  while keeping v13.53 in the ARMHF Store channels.
   The
   [s390x Launchpad build](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-4aeeb24d906f0a1a7a80b3aeb0dcef36/+build/3381578)
   succeeded. Its original Snap and a locally repacked Ondra Snap are
   staged in `.tools/recovery/v13.51-s390x/`. Attach both to the GitHub
-  release while keeping v13.52 in the s390x Snap Store channels.
+  release while keeping v13.53 in the s390x Snap Store channels.
+  All four staged v13.51 ARMHF and s390x Snaps matched their SHA-256
+  checksum files on December 12.
   The v13.51
   [RISC-V Launchpad build](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-fff919ba874d8cb00b34d633aa5d8664/+build/3381574)
   was still queued on December 12. Recover it after Launchpad finishes. The current workflow's Launchpad
@@ -77,14 +79,20 @@ details; WeKan's are below.
   ended without a Snap and skipped Store and GitHub publishing. Rerun
   the job after Launchpad finishes to recover and publish that build.
   Attach the two staged v13.52 Flatpaks and their checksum files from
-  `.tools/recovery/v13.52-flatpak/` to the GitHub release. The new
-  Flatpak job in Release All still needs a hosted run. Both staged
+  `.tools/recovery/v13.52-flatpak/` to the GitHub release. Both staged
   Flatpaks and the ARMHF AppImage passed SHA-256 and MD5 verification
   on December 12.
   The
   [Windows x64 job](https://github.com/wekan/wekan/actions/runs/48802125238/job/150049576684)
   verified the WinSW and Caddy checksums, then exited 127 because `unzip`
-  was unavailable. The single EXE job was skipped. An x64 ZIP and
+  was unavailable. The single EXE job was skipped. The corrected staging step
+  passed on the [v13.53 x64 job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150530478922)
+  and [ARM64 job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150530478953).
+  The [v13.53 release](https://github.com/wekan/wekan/releases/tag/v13.53)
+  has both ZIPs and checksums. Its
+  [x64 single EXE job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150533133786)
+  started the EXE twice on Windows and published it with its checksum.
+  For v13.52, an x64 ZIP and
   single-file EXE with the tagged Node.js version are staged in
   `.tools/recovery/v13.52-windows-x64/node-26.15.0/`. Attach the ZIP and
   its checksum. Both staged SHA-256 files passed, the ZIP passed its CRC
@@ -92,21 +100,21 @@ details; WeKan's are below.
   needs a native Windows run before publication.
   Attach the staged v13.52 ARMHF AppImage and its two checksum files
   from `.tools/recovery/v13.52-armhf-appimage/` to the GitHub release.
-  Verify the native ARM64 packer and QEMU AppImage smoke check in a
-  hosted run. Use Release All Missing to run the Windows Bun single-file
-  jobs for x64 and ARM64 with the Python verification fix. Both input ZIPs passed
-  local verification, but the
-  [hosted x64 job](https://github.com/wekan/wekan/actions/runs/48802125238/job/150078298698)
-  and
-  [hosted ARM64 job](https://github.com/wekan/wekan/actions/runs/48802125238/job/150078298635)
-  exited 127 during staging and did not publish the executables.
-  Build and verify the Android ARMv7 release ZIP on the
-  updated x86-64 runner. The local x86-64 reproduction stopped after
-  Docker disconnected, before it produced a ZIP. The verified local
+  Use Release All Missing to recover the v13.52 Windows Bun single-file
+  executables for x64 and ARM64. Both v13.52 input ZIPs passed local
+  verification. The original jobs exited 127 during staging and the
+  executables still need to be attached to v13.52.
+  The staged v13.52 Android
   ARMv7 recovery ZIP with native Sharp
   and its checksum are in `.tools/recovery/v13.52-android-armv7-native/`.
   The ZIP passed CRC and SHA-256 verification again on December 12.
   Attach both to the GitHub release.
+- Finish the v13.53 RISC-V WeKan and Ondra Snaps. Both stable Store
+  channels reported 13.37 and neither v13.53 RISC-V Snap was listed in
+  the [GitHub assets](https://github.com/wekan/wekan/releases/expanded_assets/v13.53)
+  on December 12. The [RISC-V release job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150534327365)
+  was still waiting for Launchpad. Publish both packages when the build
+  is available.
 - Confirm the status of the SAML browser binding and comment reaction
   advisories in the GitHub security dashboard. The December 11 snapshot
   still listed both as open. The v13.52 changelog records both fixes,
@@ -167,10 +175,11 @@ details; WeKan's are below.
   a setting and see changes from the other without a reload. The reporter's
   failure still needs their Chrome version, affected popup, board role,
   and any console error. With that browser executable available, run
-  `WEKAN_PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome ./build.sh --playwright-spec minicard-spacing-6943 chromium`
-  to repeat the checks against that version. On Windows, set the same
-  variable to the path to `chrome.exe` before starting `build.bat`, then
-  choose Tests, Playwright single spec, and Chromium.
+  `WEKAN_PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome ./build.sh --playwright-spec minicard-controls-6943 chromium`
+  to exercise saving and reloading the settings against that version.
+  On Windows, set the same variable to the path to `chrome.exe` before
+  starting `build.bat`, then choose Tests, Playwright single spec, and
+  Chromium, and select `minicard-controls-6943`.
 
 ## Feature requests: Import, Export and Sync with other programs
 
@@ -184,12 +193,35 @@ Completed import, export and sync changes are recorded in the
   Import, Export and Sync with any program that can, choosing the program and
   typing its API key, token or password in the popup. Extend board-wide
   mapping to additional provider-specific filters.
+  - **Zenkit** needs a live API import and List Sync check with a
+    collection containing more than one page of entries. Use the
+    `zenkit-import` [live check](releases/live-tests/README.md#zenkit-import-and-sync). Verify a rename
+    updates the existing card and reduced source visibility keeps it.
+    Check mappings across multiple category fields, including same-name
+    categories and explicitly empty values. Check dates, labels,
+    and links between cards in separate stage mappings in a
+    [live synced list](docs/Features/Board-Sidebar/Board-Settings/Import-Export/ZenKit/README.md#sync-a-collection-with-a-wekan-list).
+  - **Focalboard** still needs live API import and List Sync verification
+    against a standalone server and the Mattermost Boards plugin. Run the
+    `focalboardapi-import` [live check](releases/live-tests/README.md#focalboard-import-and-sync)
+    and verify that a source rename updates the existing card and that
+    a source comment edit updates the existing comment in WeKan. Verify
+    column discovery, separate mappings for columns with the same name,
+    mapping cards with no column value, and filtering by a secondary
+    select or multi-select property.
+  - **YouTrack** needs live verification of project discovery, issue
+    pagination, label updates, resolved and reopened issues, issue renames,
+    comment import and updates, and workflow mappings for same-name states
+    and explicitly empty state fields on an account with limited visibility.
+    Use the [read-only YouTrack check](releases/live-tests/README.md#youtrack-import-and-sync).
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
   - **Jira Cloud and Data Center** still need additional rich formatting
     in write-back. Verify that a live Jira Cloud project accepts edits to
-    descriptions containing inline media or Jira-managed links with metadata.
+    descriptions containing inline media, embedded links, Jira-managed
+    links with metadata, or a block link card inside an expandable section. Use the [read-only Jira Cloud description check](releases/live-tests/README.md#jira-cloud-description)
+    to verify the outgoing document before testing the write.
     For Data Center,
     [Atlassian documents multiline quotes and complex markup](https://confluence.atlassian.com/spaces/JIRA042/pages/231932484/Editing%2BRich-Text%2BFields).
     Nested multiline quote macros still need a Data Center renderer test
@@ -227,11 +259,11 @@ Completed import, export and sync changes are recorded in the
 - **Sync more than a list**: extend card and swimlane write-back to
   remaining operations and support more custom field types.
 - **Two-way sync** for remaining Jira and OpenProject fields.
-- **The rest of their data shown in WeKan**: other OpenProject work package
-  fields in Sync and custom field types without a WeKan equivalent remain open.
-  Preserve each remaining record in import, card or board display, JSON
-  export, and Sync. Add API export and write-back for fields the source
-  permits clients to set.
+- **The rest of their data shown in WeKan**: preserve the remaining
+  OpenProject work package fields across import, card or board display,
+  JSON export, and Sync. Verify the read-only custom-field object mapping
+  against a live OpenProject workspace using the [List Sync verification steps](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#openproject-source-custom-field-objects). Add typed API export and write-back
+  for remaining fields whose destination forms permit edits.
 
 ## Need accounts on the tools, or a running copy of one
 
@@ -282,6 +314,7 @@ not have:
 - Verify Quire API import and List Sync against a live project with multiple
   task pages, nested subtasks, and custom completion statuses. Verify
   separate mappings for completed statuses with different numeric values.
+  Use the [Quire live check](releases/live-tests/README.md#quire-import-and-sync).
 - Verify Microsoft Planner API import and List Sync against a live basic
   plan shared with a work or school account. Check paginated buckets and
   tasks, details permissions, due-date clears, completed tasks, label changes
@@ -364,6 +397,9 @@ not have:
 - Verify hierarchy and weighted dropdown write-back against a live
   OpenProject workspace, including destination option restrictions and
   optional clears.
+- Verify reviewer and other principal custom-field export against a live
+  OpenProject form whose allowed choices span multiple pages or are
+  embedded in the form schema.
 - Verify hierarchy choice export on a live OpenProject workspace with duplicate
   leaf labels in different branches and destination IDs that differ from the
   source. The local API fixture confirmed that the selected branch is retained.

@@ -14,6 +14,9 @@ import Swimlanes from '/models/swimlanes';
 import Cards from '/models/cards';
 import { assertExportEnabled } from '/models/lib/importExportSecurity';
 import { businessmapOrigin, listSyncBusinessmapColumns } from '/models/lib/apiImport/businessmapapi';
+import { listSyncYouTrackStates } from '/models/lib/apiImport/youtrackapi';
+import { listSyncZenkitStages } from '/models/lib/apiImport/zenkit';
+import { listSyncFocalboardColumns } from '/models/lib/apiImport/focalboardapi';
 import { listSyncProjectTargets } from '/models/lib/apiImport/basecamp';
 import { listPlannerBuckets, validPlannerId } from '/models/lib/apiImport/plannerapi';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
@@ -252,6 +255,9 @@ const boardSyncTargetPatterns = {
   clickupapi: /^\d{1,32}(?:\/[A-Za-z0-9_-]{1,128})?$/,
   asana: /^\d{1,32}(?:\/\d{1,32})?$/,
   googlekeep: /^all$/,
+  youtrackapi: /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/,
+  zenkit: /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}\/(?:[1-9]\d{0,15}|~))?$/,
+  focalboardapi: /^[A-Za-z0-9_-]{1,100}(?:\/[A-Za-z0-9_-]{1,100}\/(?:[A-Za-z0-9_-]{1,100}|~))?$/,
   azuredevopsapi: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
   ticktickapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
   onenote: /^[A-Za-z0-9!_.+@=:-]{1,256}(?:\/[A-Za-z0-9!_.+@=:-]{1,256})?$/,
@@ -293,7 +299,7 @@ function boardSyncTargetKey(type, projectKey) {
   return boardSyncCaseInsensitiveTargets.includes(type) ? projectKey?.toLowerCase() : projectKey;
 }
 
-const boardSyncTargetLengths = { onenote: 513, wrikeapi: 273, plannerapi: 257, ticktickapi: 257 };
+const boardSyncTargetLengths = { focalboardapi: 302, onenote: 513, wrikeapi: 273, plannerapi: 257, ticktickapi: 257 };
 
 function validBoardSyncTarget(type, projectKey) {
   if (boardSyncTaskListAliases[type]?.includes(projectKey)) return false;
@@ -306,7 +312,7 @@ function validBoardSyncTarget(type, projectKey) {
     boardSyncTargetPatterns[type].test(projectKey);
 }
 
-const boardSyncWholeOrPart = ['plannerapi', 'basecamp', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
+const boardSyncWholeOrPart = ['youtrackapi', 'zenkit', 'focalboardapi', 'plannerapi', 'basecamp', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
 
 function boardSyncTargetOverlaps(first, second, separator = '/') {
   return typeof first === 'string' &&
@@ -702,7 +708,7 @@ const listSyncMethods = {
 
   async configureBoardSync(boardId, config, mappings) {
     check(boardId, String);
-    check(config, { type: Match.OneOf('jira', 'openproject', 'github', 'gitlab', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'deck', 'planka', 'kanbanflow', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'gitea', 'forgejo', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'), url: String, projectKey: String,
+    check(config, { type: Match.OneOf('jira', 'openproject', 'github', 'gitlab', 'youtrackapi', 'focalboardapi', 'zenkit', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'deck', 'planka', 'kanbanflow', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'gitea', 'forgejo', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'), url: String, projectKey: String,
       token: String, username: String });
     check(mappings, [{ listId: String, statusId: Match.Optional(String), filterId: Match.Optional(String),
       projectKey: Match.Optional(String) }]);
@@ -910,7 +916,7 @@ const listSyncMethods = {
 
   async listBoardSyncColumns(boardId, type, projectId, credentials) {
     check(boardId, String);
-    check(type, Match.OneOf('deck', 'planka', 'kanbanflow', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'));
+    check(type, Match.OneOf('youtrackapi', 'zenkit', 'focalboardapi', 'deck', 'planka', 'kanbanflow', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'));
     check(projectId, String);
     check(credentials, Object);
     const board = await assertWriteAccess(this.userId, boardId);
@@ -919,7 +925,10 @@ const listSyncMethods = {
     let targets;
     try {
       const clean = cleanApiImportCredentials(type, credentials);
-      if (type === 'deck') targets = await listSyncStacks(clean, projectId, apiImportRequest);
+      if (type === 'youtrackapi') targets = await listSyncYouTrackStates(clean, projectId, apiImportRequest);
+      else if (type === 'zenkit') targets = await listSyncZenkitStages(clean, projectId, apiImportRequest);
+      else if (type === 'focalboardapi') targets = await listSyncFocalboardColumns(clean, projectId, apiImportRequest);
+      else if (type === 'deck') targets = await listSyncStacks(clean, projectId, apiImportRequest);
       else if (type === 'planka') targets = await listSyncLists(clean, projectId, apiImportRequest);
       else if (type === 'ticktickapi') targets = await listSyncTickTickColumns(clean, projectId, apiImportRequest);
       else if (type === 'meistertaskapi') targets = await listSyncMeisterTaskSections(clean, projectId, apiImportRequest);

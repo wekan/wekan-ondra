@@ -24,6 +24,9 @@ const SYNC_PROVIDERS = {
   forgejo: { name: 'Forgejo' },
   openproject: { writeBack: ['title', 'description', 'card-start', 'due-date', 'due-complete',
     'sync-original-time', 'sync-remaining-time', 'scrum-estimate', 'type', 'billing-budget', 'scrum-releases', 'scrum-sprint'] },
+  youtrackapi: { url: null, sign: 'urltoken', archiveMissing: false },
+  focalboardapi: { url: null, sign: 'urltoken', archiveMissing: false },
+  zenkit: { url: 'https://zenkit.com', sign: 'token', archiveMissing: false },
   plannerapi: { url: 'https://graph.microsoft.com', sign: 'token', archiveMissing: false,
     writeBack: ['title', 'description', 'due-complete', 'card-start', 'due-date'] },
   mstodo: { url: 'https://graph.microsoft.com', sign: 'token', writeBack: ['title', 'description', 'due-date', 'card-start'] },
@@ -76,8 +79,8 @@ const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => 
 const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
 const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'basecamp', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'azuredevopsapi'];
 const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi', 'basecamp', 'teamworkapi', 'azuredevopsapi'];
-const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi', 'ticktickapi'];
-const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'ticktickapi'];
+const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi', 'ticktickapi'];
+const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'ticktickapi'];
 
 const API_SYNC_TYPES = Object.keys(API_SYNC_SOURCES);
 
@@ -125,6 +128,9 @@ function apiSyncItemCount(type, raw) {
     return (Array.isArray(raw.lists) ? raw.lists : [])
       .reduce((n, list) => n + (list && Array.isArray(list.tasks) ? list.tasks.length : 0), 0);
   }
+  if (type === 'focalboardapi') return Array.isArray(raw.blocks) ? raw.blocks.filter(block =>
+    block?.type === 'card' && typeof block.id === 'string' && !(Number(block.deleteAt) > 0) && block.fields?.isTemplate !== true).length : 0;
+  if (type === 'zenkit') return Array.isArray(raw.entries) ? raw.entries.length : 0;
   if (type === 'googlekeep') return Array.isArray(raw.notes) ? raw.notes.length : 0;
   if (type === 'teams') return Array.isArray(raw.chats) ? raw.chats.length : 0;
   if (type === 'onenote') return (raw.notebooks || []).reduce((total, notebook) =>
@@ -146,7 +152,7 @@ function apiSyncItemCount(type, raw) {
   if (type === 'mondayapi') return Array.isArray(raw.items) ? raw.items.reduce((sum, item) =>
     sum + 1 + (Array.isArray(item?.subitems) ? item.subitems.length : 0), 0) : 0;
   if (type === 'asana') return Array.isArray(raw.data) ? raw.data.length : 0;
-  if (type === 'linearapi') return Array.isArray(raw.issues) ? raw.issues.length : 0;
+  if (['linearapi', 'youtrackapi'].includes(type)) return Array.isArray(raw.issues) ? raw.issues.length : 0;
   if (type === 'redmineapi') return Array.isArray(raw.issues) ? raw.issues.length : 0;
   if (type === 'notionapi') return Array.isArray(raw.pages) ? raw.pages.length : 0;
   if (type === 'taiga') {
@@ -163,11 +169,11 @@ function apiSyncItemCount(type, raw) {
   return 0;
 }
 
-const DEPENDENCY_SYNC_SOURCES = ['vikunjaapi', 'linearapi', 'redmineapi', 'openproject', 'jira', 'notionapi', 'quireapi', 'businessmapapi'];
+const DEPENDENCY_SYNC_SOURCES = ['zenkit', 'vikunjaapi', 'linearapi', 'redmineapi', 'openproject', 'jira', 'notionapi', 'quireapi', 'businessmapapi'];
 
-const LABEL_SYNC_SOURCES = ['azuredevopsapi', 'planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
-const COMMENT_SYNC_SOURCES = ['basecamp', 'fizzyapi', 'businessmapapi', 'quireapi', 'meistertaskapi', 'teams', 'vikunjaapi', 'planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
-const SUBTASK_SYNC_SOURCES = ['azuredevopsapi', 'onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
+const LABEL_SYNC_SOURCES = ['youtrackapi', 'focalboardapi', 'zenkit', 'azuredevopsapi', 'planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
+const COMMENT_SYNC_SOURCES = ['youtrackapi', 'focalboardapi', 'basecamp', 'fizzyapi', 'businessmapapi', 'quireapi', 'meistertaskapi', 'teams', 'vikunjaapi', 'planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
+const SUBTASK_SYNC_SOURCES = ['zenkit', 'azuredevopsapi', 'onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
 
 const SOURCE_PLANNING = {
   jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'], openproject: ['sprint', 'releases'],
@@ -214,7 +220,7 @@ function listSyncFields(type) {
       ...(DUE_DATE_SYNC_SOURCES.includes(type) ? ['dueDate'] : []),
       ...(START_DATE_SYNC_SOURCES.includes(type) ? ['startDate'] : []),
     ]),
-    ...(['planka', 'notionapi', 'wrikeapi', 'mondayapi', 'redmineapi', 'basecamp'].includes(type) ? ['dueComplete'] : []),
+    ...(['youtrackapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'redmineapi', 'basecamp'].includes(type) ? ['dueComplete'] : []),
     ...(type === 'notionapi' ? ['notionPeople'] : []),
     ...(type === 'asana' ? ['asanaPeople'] : []),
     ...(type === 'clickupapi' ? ['clickupPeople'] : []),
@@ -224,6 +230,7 @@ function listSyncFields(type) {
     ...(['github', 'gitlab', 'gitea', 'forgejo'].includes(type) ? ['repositoryPeople'] : []),
     ...(['planka', 'notionapi'].includes(type) ? ['spentTime'] : []),
     ...(type === 'planka' ? ['checklists', 'plankaPeople'] : []),
+    ...(type === 'focalboardapi' ? ['checklists'] : []),
     ...(type === 'mstodo' ? ['reminderDate'] : []),
     ...(type === 'googletasks' ? ['taskOrder'] : []),
   ];

@@ -56,19 +56,35 @@ function readLines(text) {
   return rows;
 }
 
-const iso = ms => (Number.isFinite(Number(ms)) && Number(ms) > 0 ? new Date(Number(ms)).toISOString() : undefined);
+function iso(value) {
+  const ms = Number(value);
+  return ms > 0 && ms <= 8640000000000000 ? new Date(ms).toISOString() : undefined;
+}
 // A date property's value: '{"from":ms,"to":ms}' (a JSON string).
-function dateRange(value) {
+function dateRange(value, { strict = false } = {}) {
   let range = value;
   if (typeof value === 'string') { try { range = JSON.parse(value); } catch (error) { return null; } }
   if (!range || typeof range !== 'object') return null;
   const from = iso(range.from), to = iso(range.to);
+  if (strict && range.to != null && range.to !== '' && range.to !== 0 && range.to !== '0' && !to) return null;
   return from ? { from, ...(to ? { to } : {}) } : null;
 }
 const flat = order => (Array.isArray(order) ? order.flatMap(item => (Array.isArray(item) ? flat(item) : [item])) : []);
 
 export function parseFocalboard(text) {
-  const rows = readLines(text);
+  return parseFocalboardRows(readLines(text));
+}
+
+export function parseFocalboardApi(data, { syncFields = [], includeColumnChoices = false } = {}) {
+  if (!data?.board || typeof data.board.title !== 'string' || !Array.isArray(data.blocks) ||
+      data.blocks.length >= MAX_FOCALBOARD_BLOCKS) throw new Error('Invalid Focalboard API document.');
+  return parseFocalboardRows([
+    { type: 'board', data: data.board, line: 1 },
+    ...data.blocks.map((block, index) => ({ type: 'block', data: block, line: index + 2 })),
+  ], syncFields, data.columnTarget, includeColumnChoices);
+}
+
+function parseFocalboardRows(rows, syncFields = [], columnTarget, includeColumnChoices = false) {
   const unsupported = [];
   let board = null;
   const blocks = [];
@@ -88,11 +104,41 @@ export function parseFocalboard(text) {
   const properties = (Array.isArray(board.cardProperties) ? board.cardProperties : [])
     .filter(property => property && typeof property.id === 'string' && typeof property.name === 'string');
   const byId = new Map(properties.map(property => [property.id, property]));
+  const syncDateProperty = syncFields.some(field => field === 'startDate' || field === 'dueDate')
+    ? properties.find(property => property.type === 'date') : undefined;
   const live = blocks.filter(block => block && typeof block.id === 'string' && !(Number(block.deleteAt) > 0));
   const view = live.find(block => block.type === 'view' && block.fields?.viewType === 'board' &&
     byId.get(block.fields.groupById)?.type === 'select');
   const groupBy = view ? byId.get(view.fields.groupById) : properties.find(property => property.type === 'select');
-  const option = (property, id) => (property.options || []).find(item => item && item.id === id);
+  const option = (property, id) => Array.isArray(property.options) && property.options.find(item => item && item.id === id);
+  const [propertyId, columnId] = columnTarget || [];
+  const selectProperties = [...byId.values()].filter(property => ['select', 'multiSelect'].includes(property.type));
+  const targetProperty = byId.get(propertyId);
+  if (columnTarget && (!selectProperties.includes(targetProperty) ||
+      (columnId !== '~' && !option(targetProperty, columnId)))) {
+    throw new Error('The Focalboard column or select option is no longer available.');
+  }
+  if (includeColumnChoices) {
+    const targets = groupBy ? [groupBy, ...selectProperties.filter(property => property !== groupBy)] : selectProperties;
+    const choices = targets.flatMap(property => {
+      const prefix = property === groupBy ? '' : property.name + ' · ';
+      const choices = (Array.isArray(property.options) ? property.options : []).filter(item =>
+        typeof item?.id === 'string' && typeof item.value === 'string' && item.value.trim()).map(item => ({
+        id: [board.id, property.id, item.id].join('/'), name: prefix + item.value,
+      }));
+      choices.push({ id: [board.id, property.id, '~'].join('/'), name: 'No ' + property.name });
+      return choices;
+    });
+    const counts = new Map();
+    for (const { name } of choices) counts.set(name, (counts.get(name) || 0) + 1);
+    return choices.map(choice => ({
+      ...choice,
+      name: counts.get(choice.name) > 1 ? choice.name + ' (' + choice.id.slice(board.id.length + 1) + ')' : choice.name,
+    }));
+  }
+  const labelProperties = syncFields.includes('labels')
+    ? selectProperties.filter(property => property !== groupBy) : [];
+
   const children = new Map();
   for (const block of live) {
     if (!children.has(block.parentId)) children.set(block.parentId, []);
@@ -106,6 +152,13 @@ export function parseFocalboard(text) {
       return;
     }
     const values = card.fields?.properties && typeof card.fields.properties === 'object' ? card.fields.properties : {};
+    if (columnTarget) {
+      const value = values[propertyId];
+      const multiple = targetProperty.type === 'multiSelect' && Array.isArray(value);
+      const selected = columnId === '~' ? value == null || value === '' || (multiple && !value.length)
+        : multiple ? value.includes(columnId) : value === columnId;
+      if (!selected) return;
+    }
     const tags = [], custom = {};
     let column = groupBy ? `No ${groupBy.name}` : 'Cards';
     let dates = null;
@@ -139,26 +192,60 @@ export function parseFocalboard(text) {
       unsupported.push({ path: `${at}/properties/${property.name}`,
         reason: `Focalboard ${property.type} property ${property.name} has no WeKan field` });
     }
+    const completeLabels = labelProperties.length > 0 && labelProperties.every(property => {
+      const value = values[property.id];
+      if (value === null || value === '') return true;
+      const ids = property.type === 'select' ? [value] : value;
+      return Array.isArray(ids) && ids.every(id => {
+        const name = typeof id === 'string' && option(property, id)?.value;
+        return typeof name === 'string' && Boolean(name.trim());
+      });
+    });
     // Content, in the card's own order, then anything it does not list.
     const own = children.get(card.id) || [];
     const order = flat(card.fields?.contentOrder);
     const sorted = [...order.map(id => own.find(block => block.id === id)).filter(Boolean),
       ...own.filter(block => !order.includes(block.id)).sort((a, b) => Number(a.createAt) - Number(b.createAt))];
     const description = [], items = [], comments = [];
+    const checkboxBlocks = new Map(sorted.filter(block => block.type === 'checkbox').map(block => [block.id, block]));
+    const sourceChecklist = syncFields.includes('checklists') && order.every(id => own.some(block => block.id === id)) &&
+      [...checkboxBlocks.values()].every(block => block.id.trim() && typeof block.title === 'string' &&
+        (!block.title.trim() || typeof block.fields?.value === 'boolean'))
+      ? [...checkboxBlocks.values()].filter(block => block.title.trim()).map((block, sort) => ({
+        externalId: block.id, title: block.title, sort, isFinished: block.fields.value,
+      })) : undefined;
+
     for (const block of sorted) {
       const content = typeof block.title === 'string' ? block.title : '';
       if (block.type === 'text') { if (content) description.push(content); }
       else if (/^h[1-3]$/.test(block.type)) { if (content) description.push(`${'#'.repeat(Number(block.type[1]))} ${content}`); }
       else if (block.type === 'divider') description.push('---');
       else if (block.type === 'checkbox') { if (content) items.push({ title: content, done: block.fields?.value === true }); }
-      else if (block.type === 'comment') { if (content) comments.push({ text: content, date: iso(block.createAt) }); }
+      else if (block.type === 'comment') {
+        if (content) comments.push({
+          text: content,
+          date: iso(block.createAt),
+          ...(syncFields.includes('comments') && { externalId: 'focalboard:' + block.id }),
+        });
+      }
       else if (['image', 'attachment'].includes(block.type)) {
         unsupported.push({ path: `${at}/${block.id}`, reason: `a Focalboard ${block.type}: the file is in the archive, not in board.jsonl` });
       } else unsupported.push({ path: `${at}/${block.id}`, reason: `Focalboard ${block.type} block has no WeKan field` });
     }
+    const dateValue = syncDateProperty && values[syncDateProperty.id];
+    const syncRange = dateRange(dateValue, { strict: true });
+    const dateCleared = dateValue === null || dateValue === '';
+    const syncDates = {};
+    if (syncRange || dateCleared) {
+      if (syncFields.includes('startDate')) syncDates.startDate = syncRange?.to ? syncRange.from : '';
+      if (syncFields.includes('dueDate')) syncDates.dueDate = syncRange?.to || syncRange?.from || '';
+    }
     // Comments are children of the card too.
     tasks.push({
       ref: card.id,
+      ...syncDates,
+      ...(completeLabels ? { focalboardLabels: [...new Set(tags)] } : {}),
+      ...(card.id.trim() ? { externalId: card.id } : {}),
       title: typeof card.title === 'string' && card.title.trim() ? card.title.trim() : 'Imported card',
       description: description.join('\n\n'),
       column_name: column,
@@ -167,6 +254,7 @@ export function parseFocalboard(text) {
       ...(dates ? (dates.to ? { date_started: dates.from, date_due: dates.to } : { date_due: dates.from }) : {}),
       ...(iso(card.createAt) ? { date_creation: iso(card.createAt) } : {}),
       ...(items.length ? { checklists: [{ title: 'Checklist', items }] } : {}),
+      ...(sourceChecklist ? { focalboardChecklist: sourceChecklist } : {}),
       ...(comments.length ? { comments } : {}),
       ...(Object.keys(custom).length ? { custom_fields: custom } : {}),
     });

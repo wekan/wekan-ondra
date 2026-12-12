@@ -30,7 +30,7 @@ test('the old shape can report a present asset missing; the new one cannot', () 
 });
 
 test('every release-asset check reads the list before matching', () => {
-  for (const file of ['mac.yml', 'release-all.yml']) {
+  for (const file of ['release-all.yml']) {
     const src = fs.readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8');
     assert.match(src, /assets="\$\(gh release view [^)]*--jq '\.assets\[\]\.name'[^)]*\)"\n(?:\s+zip="[^"]+"\n)?\s+if (?:! )?grep -(?:qxF?|Fqx) "[^"]+" <<< "\$assets"(?: && grep -(?:qxF?|Fqx) "[^"]+" <<< "\$assets")*; then/, file);
   }
@@ -38,10 +38,11 @@ test('every release-asset check reads the list before matching', () => {
 
 test('release scan counts only missing files in a large asset inventory', () => {
   for (const [missing, expected] of [['', ''], ['wekan-13.52-amd64.zip.sha256sum', '13.52 1'],
+    ['WeKan-13.52-armhf.AppImage.md5sum', '13.52 1'],
     ['wekan-13.52-win64-single-file.exe.sha256sum', '13.52 1'], ['wekan-13.52-win64-single-file.exe', '13.52 1']]) {
     const result = bash(`
       asset_names() {
-        awk '{ print $3; if ($4 == "sums") print $3 ".sha256sum" }'
+        awk '{ print $3; if ($4 != "nosums") print $3 ".sha256sum"; if ($4 == "bothsums") print $3 ".md5sum" }'
       }
       base=$(bash releases/expected-assets.sh 13.52 | asset_names)
       inventory=$(bash releases/expected-assets.sh 13.52 --published-assets <<< "$base" | asset_names)
@@ -170,4 +171,110 @@ test('nothing pipes gh or curl output into grep -q (negative)', () => {
     });
   }
   assert.deepEqual(offenders, []);
+});
+
+test('release bundle staging requires both files from the same download attempt', () => {
+  for (const complete of [true, false]) {
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || path.join(ROOT, '.tools/tmp'), 'asset-pair-'));
+    try {
+      const result = bash(`
+        . "${ROOT}/releases/list-release-assets.sh"
+        cd "${dir}"
+        echo old > bundle.zip
+        echo old > bundle.zip.sha256sum
+        gh() {
+          if [ "$2" = view ]; then
+            printf '%s\\n' bundle.zip bundle.zip.sha256sum
+            return
+          fi
+          local dest
+          while [ "$1" != --dir ]; do shift; done
+          dest="$2"
+          case "$attempt" in
+            1) echo partial > "$dest/bundle.zip"; return 1 ;;
+            2) echo partial > "$dest/bundle.zip.sha256sum" ;;
+            3)
+              echo new > "$dest/bundle.zip"
+              if [ "${complete}" = true ]; then echo new > "$dest/bundle.zip.sha256sum"; fi ;;
+          esac
+        }
+        sleep() { :; }
+        download_release_asset_pair wekan/wekan v13.53 bundle.zip
+      `);
+      assert.equal(result.status, complete ? 0 : 1, result.stderr);
+      for (const name of ['bundle.zip', 'bundle.zip.sha256sum']) {
+        assert.equal(fs.readFileSync(path.join(dir, name), 'utf8').trim(), complete ? 'new' : 'old');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AppImage and Flatpak stage retryable release pairs before verifying and unpacking', () => {
+  for (const name of ['AppImage', 'Flatpak']) {
+    const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows', name + '.yml'), 'utf8');
+    const start = workflow.indexOf('      - name: Fetch the release bundle for this architecture');
+    assert.ok(start >= 0);
+    const unzip = workflow.indexOf('          unzip -q "$zip"', start);
+    const step = workflow.slice(start, unzip).split('        run: |\n')[1].replace(/^ {10}/gm, '');
+    for (const [mode, tries, status] of [['retry', 2, 0], ['corrupt', 1, 1], ['offline', 3, 1]]) {
+      const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || path.join(ROOT, '.tools/tmp'), 'image-bundle-'));
+      try {
+        const result = bash(`
+          cd "${dir}"
+          GITHUB_CTX_REPOSITORY=wekan/wekan NEEDS_RELEASE_TAG=v13.53
+          NEEDS_RELEASE_VERSION=13.53 MATRIX_BUNDLE_ARCH=arm64
+          gh() {
+            if [ "$2" = view ]; then
+              printf '%s\\n' wekan-13.53-arm64.zip wekan-13.53-arm64.zip.sha256sum
+              return
+            fi
+            echo attempt >&2
+            if [ "${mode}" = offline ] || { [ "${mode}" = retry ] && [ "$attempt" -eq 1 ]; }; then return 1; fi
+            while [ "$1" != --dir ]; do shift; done
+            echo payload > "$2/$zip"
+            if [ "${mode}" = corrupt ]; then
+              printf 'wrong checksum\\n' > "$2/$zip.sha256sum"
+            else
+              printf 'expected %s\\n' "$zip" > "$2/$zip.sha256sum"
+            fi
+          }
+          sha256sum() { printf 'expected %s\\n' "$1"; }
+          sleep() { :; }
+          ${step.replace('. releases/list-release-assets.sh', `. "${ROOT}/releases/list-release-assets.sh"`)}
+        `);
+        assert.equal(result.status, status, `${name}/${mode}: ${result.stdout}${result.stderr}`);
+        assert.equal((result.stderr.match(/^attempt$/gm) || []).length, tries);
+        if (mode === 'corrupt') assert.match(result.stdout, /does not match its published SHA-256 checksum/);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('Mac and Windows use the shared release transfer with distinct missing-bundle handling', () => {
+  const mac = fs.readFileSync(path.join(ROOT, '.github/workflows/mac.yml'), 'utf8');
+  const windows = fs.readFileSync(path.join(ROOT, '.github/workflows/windows.yml'), 'utf8');
+  const macStage = mac.slice(mac.indexOf('          zip="wekan-${VERSION}-${BUNDLE_ARCH}.zip"'),
+    mac.indexOf('          shasum -a 256 -c'));
+  const winStage = windows.slice(windows.indexOf('          zip="wekan-${NEEDS_RELEASE_VERSION}-win64.zip"'),
+    windows.indexOf('      - name: Verify the published win64 bundle'));
+  assert.match(windows, /Get-FileHash \$zip -Algorithm SHA256/);
+  for (const [platform, step] of [['mac', macStage], ['windows', winStage]]) {
+    assert.match(step, /download_release_asset_pair/);
+    const stub = `
+      download_release_asset_pair() { return "${'$'}TRANSFER_STATUS"; }
+      TAG=v13.53 GITHUB_REPOSITORY=wekan/wekan VERSION=13.53 BUNDLE_ARCH=mac-arm64
+      NEEDS_RELEASE_TAG=v13.53 GITHUB_CTX_REPOSITORY=wekan/wekan NEEDS_RELEASE_VERSION=13.53
+      GITHUB_OUTPUT=/dev/stdout
+    `;
+    for (const transfer of [0, 1, 3]) {
+      const result = bash(`TRANSFER_STATUS=${transfer}\n${stub}\n${step.replace(/^ *\. releases\/list-release-assets\.sh$/m, '')}`);
+      assert.equal(result.status, transfer === 0 || (platform === 'mac' && transfer === 3) ? 0 : 1,
+        `${platform}/${transfer}: ${result.stdout}${result.stderr}`);
+      assert.equal(result.stdout.includes('available=false'), platform === 'mac' && transfer === 3);
+    }
+  }
 });

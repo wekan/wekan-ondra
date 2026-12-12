@@ -31,11 +31,146 @@ const archive = [
   line('boardMember', { boardId: 'b1', userId: 'u9' }),
 ].join('\n');
 
+test('the Focalboard API import discovers boards and reads their complete block collection', async () => {
+  const { list, fetch, fetchForSync, listSyncFocalboardColumns } = await import('../models/lib/apiImport/focalboardapi.js');
+  const { parseFocalboardApi } = await import('../models/lib/focalboardFormat.js');
+  const rows = archive.split('\n').map(line => JSON.parse(line));
+  const board = { ...rows.find(row => row.type === 'board').data, teamId: 'team1' };
+  const blocks = rows.filter(row => row.type === 'block').map(row => row.data);
+  const responses = new Map([
+    ['/plugin/api/v2/teams', [{ id: 'team1' }]],
+    ['/plugin/api/v2/teams/team1/boards', [board, { ...board, id: 'template', isTemplate: true }]],
+    ['/plugin/api/v2/boards/b1', board],
+    ['/plugin/api/v2/boards/b1/blocks?all=true', blocks],
+  ]);
+  const credentials = { url: 'https://boards.example.test/plugin', token: 'fixture' };
+  const request = async (target, options) => {
+    const url = new URL(target);
+    assert.equal(url.origin, 'https://boards.example.test');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest');
+    assert.ok(responses.has(url.pathname + url.search));
+    return responses.get(url.pathname + url.search);
+  };
+  assert.deepEqual(await list(credentials, request), [{ id: 'b1', name: 'Plant' }]);
+  assert.deepEqual(parseFocalboardApi(await fetch(credentials, 'b1', request)).tasks, parseFocalboard(archive).tasks);
+  const { planListSyncReconcile } = await import('../models/lib/listSyncReconcile.js');
+  const synced = parseFocalboardApi({ board, blocks: [{ ...blocks.find(block => block.id === 'c1'), title: 'Renamed' }] });
+  const result = planListSyncReconcile({
+    externalTasks: synced.tasks,
+    existingCards: [{ _id: 'same-card', syncExternalId: 'c1', title: 'Original' }],
+  });
+  assert.equal(result.toCreate.length, 0);
+  assert.equal(result.toUpdate[0].cardId, 'same-card');
+
+  assert.deepEqual(await listSyncFocalboardColumns(credentials, 'b1', request), [
+    { id: 'b1/pStatus/o1', name: 'Not started' }, { id: 'b1/pStatus/o2', name: 'Done' },
+    { id: 'b1/pStatus/~', name: 'No Status' },
+    { id: 'b1/pPri/h', name: 'Priority · High' }, { id: 'b1/pPri/~', name: 'No Priority' },
+    { id: 'b1/pTags/t1', name: 'Tags · shop' }, { id: 'b1/pTags/t2', name: 'Tags · urgent' },
+    { id: 'b1/pTags/~', name: 'No Tags' },
+  ]);
+  board.cardProperties[0].options[0].value = 'Done';
+  const scoped = await fetchForSync(credentials, 'b1/pStatus/o1', request);
+  assert.deepEqual(parseFocalboardApi(scoped).tasks.map(task => task.externalId), ['c1']);
+  const tagged = await fetchForSync(credentials, 'b1/pTags/t2', request);
+  assert.deepEqual(parseFocalboardApi(tagged).tasks.map(task => task.externalId), ['c1']);
+  const priority = await fetchForSync(credentials, 'b1/pPri/h', request);
+  board.cardProperties[1].name = 'Renamed priority';
+  assert.deepEqual(parseFocalboardApi(priority).tasks.map(task => task.externalId), ['c1']);
+  assert.throws(() => parseFocalboardApi({ ...scoped, columnTarget: ['pDate', 'h'] }), /no longer available/);
+  await assert.rejects(fetchForSync(credentials, 'b1/o1', request), /column target/);
+  const unassigned = { id: 'c5', boardId: 'b1', parentId: 'b1', type: 'card', title: 'Unassigned' };
+  const unknownOption = { ...unassigned, id: 'c6', fields: { properties: { pStatus: 'unknown' } } };
+  responses.set('/plugin/api/v2/boards/b1/blocks?all=true', [...blocks, unassigned, unknownOption]);
+  const namesakes = (await listSyncFocalboardColumns(credentials, 'b1', request))
+    .filter(({ id }) => /^b1\/pStatus\/o[12]$/.test(id));
+  assert.deepEqual(namesakes, [
+    { id: 'b1/pStatus/o1', name: 'Done (pStatus/o1)' }, { id: 'b1/pStatus/o2', name: 'Done (pStatus/o2)' },
+  ]);
+
+  const { default: liveCheck } = await import('../releases/live-tests/focalboardapi-import.mjs');
+  const env = { WEKAN_LIVE_FOCALBOARD_URL: credentials.url, WEKAN_LIVE_FOCALBOARD_TOKEN: credentials.token,
+    WEKAN_LIVE_FOCALBOARD_BOARD: 'b1' };
+  assert.equal(await liveCheck({ env, readRequest: request, log() {} }), 'passed');
+
+  const emptyColumn = await fetchForSync(credentials, 'b1/pStatus/~', request);
+  assert.deepEqual(parseFocalboardApi(emptyColumn).tasks.map(task => task.externalId), ['c5']);
+
+  await assert.rejects(fetch(credentials, '../outside', request), /board ID/);
+  responses.set('/plugin/api/v2/boards/b1/blocks?all=true', [{ ...blocks[0], boardId: 'other' }]);
+  await assert.rejects(fetch(credentials, 'b1', request), /Focalboard block/);
+});
+
+test('Focalboard Sync uses the primary date property and distinguishes clears from omissions', async () => {
+  const { parseFocalboardApi } = await import('../models/lib/focalboardFormat.js');
+  const board = { title: 'Board', cardProperties: [
+    { id: 'due', name: 'Schedule', type: 'date' },
+    { id: 'other', name: 'Review', type: 'date' },
+  ] };
+  const from = Date.UTC(2026, 8, 1);
+  const to = Date.UTC(2026, 8, 4);
+  const read = properties => {
+    const [task] = parseFocalboardApi({
+      board, blocks: [{ id: 'card', title: 'Card', type: 'card', fields: { properties } }],
+    }, { syncFields: ['dueDate', 'startDate'] }).tasks;
+    return [task.startDate, task.dueDate];
+  };
+  assert.deepEqual(read({ due: { from, to } }), ['2026-09-01T00:00:00.000Z', '2026-09-04T00:00:00.000Z']);
+  assert.deepEqual(read({ due: { from } }), ['', '2026-09-01T00:00:00.000Z']);
+  assert.deepEqual(read({ due: null, other: { from } }), ['', '']);
+  assert.deepEqual(read({ other: { from } }), [undefined, undefined]);
+  assert.deepEqual(read({ due: { from, to: 'invalid' } }), [undefined, undefined]);
+  assert.deepEqual(read({ due: { from: 8640000000000001 } }), [undefined, undefined]);
+});
+
+test('Focalboard Sync mirrors complete label options without changing local ownership', async () => {
+  const { parseFocalboardApi } = await import('../models/lib/focalboardFormat.js');
+  const { selectedIssueLabelNames, planIssueLabels } = require('../models/lib/listSyncIssueDetails.js');
+  const board = { title: 'Board', cardProperties: [
+    { id: 'status', name: 'Status', type: 'select', options: statusOptions },
+    { id: 'labels', name: 'Labels', type: 'multiSelect', options: [{ id: 'remote', value: 'Remote' }] },
+  ] };
+  const labels = value => {
+    const [task] = parseFocalboardApi({
+      board, blocks: [{ id: 'card', title: 'Card', type: 'card', fields: { properties: { status: 'o1', labels: value } } }],
+    }, { syncFields: ['labels'] }).tasks;
+    return selectedIssueLabelNames(task, 'focalboardapi');
+  };
+  assert.deepEqual(labels(['remote']), ['Remote']);
+  assert.equal(labels(['unknown']), undefined);
+  assert.equal(labels(undefined), undefined);
+  assert.deepEqual(labels([]), []);
+  assert.deepEqual(planIssueLabels({ labelIds: ['source', 'local'], syncLabelIds: ['source'] }, labels([]), new Map(), true),
+    { labelIds: ['local'], syncLabelIds: [] });
+});
+
+test('Focalboard checklist Sync uses stable checkbox IDs and skips incomplete content', async () => {
+  const { parseFocalboardApi } = await import('../models/lib/focalboardFormat.js');
+  const board = { title: 'Board' };
+  const read = (contentOrder, blocks) => parseFocalboardApi({
+    board, blocks: [{ id: 'card', title: 'Card', type: 'card', fields: { contentOrder } }, ...blocks],
+  }, { syncFields: ['checklists'] }).tasks[0].focalboardChecklist;
+  const checkbox = { id: 'checkbox', parentId: 'card', type: 'checkbox', title: 'Work', fields: { value: false } };
+  assert.deepEqual(read(['checkbox', 'checkbox'], [checkbox]),
+    [{ externalId: 'checkbox', title: 'Work', sort: 0, isFinished: false }]);
+  assert.deepEqual(read(['checkbox'], [{ ...checkbox, title: 'Renamed', fields: { value: true } }]),
+    [{ externalId: 'checkbox', title: 'Renamed', sort: 0, isFinished: true }]);
+  assert.equal(read(['checkbox'], []), undefined);
+  assert.equal(read(['checkbox'], [{ ...checkbox, fields: {} }]), undefined);
+  assert.deepEqual(read([], []), []);
+});
+
 test('a board.jsonl maps to lists, labels, dates, description, checklist and comments', () => {
   const parsed = parseFocalboard(archive);
   assert.deepEqual([parsed.board.name, parsed.columns.map(c => c.title)], ['Plant', ['Not started', 'Done']]);
   const [card, done] = parsed.tasks;
   assert.equal(parsed.tasks.length, 2, 'deleted cards and templates are not imported');
+  assert.deepEqual(parsed.tasks.map(task => task.externalId), ['c1', 'c2']);
+  const [renamed] = parseFocalboard(archive.replace('Order valves', 'Order replacement valves')).tasks;
+  assert.equal(renamed.externalId, card.externalId);
+
   assert.deepEqual([card.title, card.column_name, card.description], ['Order valves', 'Not started', 'Two of them']);
   assert.deepEqual(card.tags, ['Priority:High', 'Tags:shop', 'Tags:urgent']);
   assert.deepEqual([card.date_started.slice(0, 10), card.date_due.slice(0, 10)], ['2026-10-01', '2026-10-10']);
@@ -82,4 +217,27 @@ test('export writes what the import reads back', () => {
   assert.equal(shipped.column_name, 'Done');
   assert.equal(formatFocalboard({ board: { _id: 'w' }, items: [] }, { now: 1 }),
     formatFocalboard({ board: { _id: 'w' }, items: [] }, { now: 1 }), 'deterministic');
+});
+
+test('Focalboard Sync updates a comment by block ID and preserves local and missing comments', async () => {
+  const { parseFocalboardApi } = await import('../models/lib/focalboardFormat.js');
+  const { planIssueComments } = require('../models/lib/listSyncIssueDetails.js');
+  const data = {
+    board: { id: 'board', title: 'Board' },
+    blocks: [
+      { id: 'card', type: 'card', title: 'Card' },
+      { id: 'remote', type: 'comment', parentId: 'card', title: 'Revised' },
+    ],
+  };
+  const existing = [
+    { _id: 'stored', syncCommentId: 'focalboard:remote', text: 'Original' },
+    { _id: 'missing', syncCommentId: 'focalboard:missing', text: 'Earlier' },
+    { _id: 'local', text: 'Original' },
+  ];
+  const [task] = parseFocalboardApi(data, { syncFields: ['comments'] }).tasks;
+  assert.equal(parseFocalboardApi(data).tasks[0].comments[0].externalId, undefined);
+  assert.equal(planIssueComments(task).insertComments[0].syncCommentId, 'focalboard:remote');
+  assert.deepEqual(planIssueComments(task, existing), {
+    insertComments: [], updateComments: [{ _id: 'stored', text: 'Revised' }], removeComments: [],
+  });
 });

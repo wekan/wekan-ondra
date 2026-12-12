@@ -986,6 +986,51 @@ test('exports the mapped OpenProject phase instead of its older label', async ()
   }
 });
 
+test('OpenProject API export maps one priority label and gives a mapped field precedence', async () => {
+  const { createOpenProjectWorkPackages, openProjectExportLabelValues, openProjectExportWorkFields, openProjectExportWorkValues } =
+    await import('../models/lib/openProjectApiExport.js');
+  const labelValues = openProjectExportLabelValues(['priority:High', 'priority:High', 'Unrelated']);
+  assert.deepEqual(labelValues, { priority: 'High' });
+  assert.deepEqual(openProjectExportLabelValues(['priority:High', 'priority:Low']), {});
+  const mappings = openProjectExportWorkFields([{ _id: 'p', type: 'text', name: 'OpenProject work package priority' }]);
+  const mapped = openProjectExportWorkValues({ customFields: [{ _id: 'p', value: 'Low' }] }, mappings);
+  const choices = [
+    { href: '/api/v3/priorities/1', title: 'High' }, { href: '/api/v3/priorities/2', title: 'Low' },
+  ];
+  for (const [workFields, href] of [[labelValues, choices[0].href], [{ ...labelValues, ...mapped }, choices[1].href]]) {
+    const result = await createOpenProjectWorkPackages(credentials, '5', [{ cardId: 'one', title: 'One', workFields }],
+      async (url, { body }) => {
+        if (url.endsWith('/form')) return { _type: 'Form', _embedded: { schema: {
+          priority: { writable: true, _links: { allowedValues: choices } },
+        } } };
+        assert.deepEqual(body._links, { priority: { href } });
+        return { ...packageResponse(1), _links: body._links };
+      });
+    assert.equal(result.skippedWorkFields, undefined);
+  }
+});
+
+test('OpenProject API export respects changed, removed and ambiguous priority labels', async () => {
+  const { openProjectExportLabelValues, openProjectExportWorkFields, openProjectExportWorkValues } =
+    await import('../models/lib/openProjectApiExport.js');
+  const mappings = openProjectExportWorkFields([{ _id: 'p', type: 'text', name: 'OpenProject source priority path' }]);
+  const href = '/api/v3/priorities/2';
+  const card = { syncSourceType: 'openproject', syncSourceKey: JSON.stringify(['openproject', credentials.url, '8']),
+    customFields: [{ _id: 'p', value: href }],
+    syncLastSource: { priority: 'High', priorityReference: href,
+      priorityReferenceMapping: JSON.stringify(['p', 'priorityReference', 'text']) },
+  };
+  const exportWithLabels = labels => {
+    const values = openProjectExportLabelValues(labels);
+    return { ...values, ...openProjectExportWorkValues(card, mappings, credentials.url, values) };
+  };
+  assert.deepEqual(exportWithLabels(['priority:High']), { priority: { href } });
+  assert.deepEqual(exportWithLabels(['priority:Low']), { priority: 'Low' });
+  assert.deepEqual(exportWithLabels([]), {});
+  assert.deepEqual(exportWithLabels(['priority:High', 'priority:Low']), {});
+  assert.deepEqual(openProjectExportWorkValues(card, mappings, credentials.url), { priority: { href } });
+});
+
 test('OpenProject API export reuses a verified same-server phase without overriding label edits', async () => {
   const { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues } =
     await import('../models/lib/openProjectApiExport.js');
@@ -1833,20 +1878,25 @@ test('exports the source OpenProject author only when one user matches and the c
   const path = '/api/v3/workspaces/5/available_assignees';
   const self = { href: '/api/v3/users/11' };
   const author = { _type: 'User', name: 'Original Author', _links: { self } };
-  for (const mode of ['accepted', 'ambiguous', 'denied', 'different author']) {
+  for (const mode of ['accepted', 'embedded title', 'ambiguous', 'denied', 'different author']) {
     const saved = [];
     let triedAuthor = false;
     const result = await createOpenProjectWorkPackages(credentials, '5', [
       { cardId: 'item', title: 'Source author', authorName: author.name },
     ], async (url, { method, body }) => {
       if (method === 'GET') {
+        assert.notEqual(mode, 'embedded title');
         assert.equal(new URL(url).pathname, '/subpath' + path);
         const elements = mode === 'ambiguous' ? [author, { ...author, _links: { self: { href: '/api/v3/users/12' } } }] : [author];
         return { _type: 'Collection', count: elements.length, total: elements.length, _embedded: { elements } };
       }
       if (url.endsWith('/form')) {
         if (!body._links?.author) return { _type: 'Form', _embedded: { schema: {
-          author: { type: 'User', location: '_links', writable: false },
+          author: { type: 'User', location: '_links', writable: false,
+            ...(mode === 'embedded title' ? { _embedded: { allowedValues: [{
+              _type: 'User', _links: { self: { ...self, title: author.name } },
+            }] } } : {}),
+          },
           assignee: { _links: { allowedValues: { href: path } } },
         } } };
         triedAuthor = true;
@@ -1859,10 +1909,10 @@ test('exports the source OpenProject author only when one user matches and the c
         author: mode === 'different author' ? { href: '/api/v3/users/99' } : body._links?.author,
       } };
     });
-    const writeAuthor = mode === 'accepted' || mode === 'different author';
+    const writeAuthor = ['accepted', 'embedded title', 'different author'].includes(mode);
     assert.deepEqual(saved, [{ subject: 'Source author', ...(writeAuthor ? { _links: { author: self } } : {}) }]);
     assert.equal(triedAuthor, mode !== 'ambiguous');
-    assert.equal(result.skippedWorkFields, mode === 'accepted' ? undefined : 1);
+    assert.equal(result.skippedWorkFields, ['accepted', 'embedded title'].includes(mode) ? undefined : 1);
   }
 });
 
@@ -2391,5 +2441,66 @@ test('OpenProject API export uses verified same-server IDs for same-title versio
         return { _type: 'WorkPackage', id: 1, _links: body._links };
       });
     assert.equal(result.skippedWorkFields, skipped);
+  }
+});
+
+test('exports principal choices from later pages and skips incomplete catalogs', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const principals = '/api/v3/principals?filters=%5B%5D&pageSize=-1';
+  const schema = {
+    customField40: { name: 'Reviewer', type: 'User', writable: true, _links: { allowedValues: { href: principals } } },
+  };
+  const principalFields = [{ name: 'Reviewer', multi: false, complete: true, choices: [{ title: 'Sam', kind: 'users' }] }];
+  const first = { _links: { self: { href: '/api/v3/users/11', title: 'Alex' } } };
+  const second = { _links: { self: { href: '/api/v3/users/12', title: 'Sam' } } };
+  for (const complete of [true, false]) {
+    const offsets = [];
+    let submitted;
+    const result = await createOpenProjectWorkPackages(credentials, '5', [{ ...cards[0], principalFields }],
+      async (address, options) => {
+        const url = new URL(address);
+        if (url.pathname === '/subpath/api/v3/principals') {
+          assert.equal(url.searchParams.get('filters'), '[]');
+          const offset = Number(url.searchParams.get('offset')) || 1;
+          offsets.push(offset);
+          const elements = offset === 1 ? [first] : complete ? [second] : [];
+          return { _type: 'Collection', total: 2, count: elements.length, offset, _embedded: { elements } };
+        }
+        if (url.pathname.endsWith('/form')) {
+          return { _type: 'Form', _embedded: { schema, payload: options.body, validationErrors: {} } };
+        }
+        submitted = options.body._links?.customField40;
+        const created = packageResponse(1);
+        return { ...created, _links: { ...created._links, customField40: submitted } };
+      });
+    assert.deepEqual(offsets, [1, 1, 2]);
+    assert.deepEqual(submitted, complete ? { href: '/api/v3/users/12' } : undefined);
+    assert.equal(result.skippedWorkFields, complete ? undefined : 1);
+  }
+});
+
+test('exports principal choices embedded in the destination form', async () => {
+  const { createOpenProjectWorkPackages } = await import('../models/lib/openProjectApiExport.js');
+  const principalFields = [{ name: 'Reviewer', multi: false, complete: true, choices: [{ title: 'Sam Lee', kind: 'users' }] }];
+  const user = id => ({ firstName: 'Sam', lastName: 'Lee', _links: { self: { href: '/api/v3/users/' + id } } });
+  for (const ambiguous of [false, true]) {
+    const schema = {
+      customField40: { name: 'Reviewer', type: 'User', writable: true, _embedded: {
+        allowedValues: ambiguous ? [user(16), user(17)] : [user(16)],
+      } },
+    };
+    let submitted;
+    const result = await createOpenProjectWorkPackages(credentials, '5', [{ ...cards[0], principalFields }],
+      async (address, options) => {
+        assert.equal(options.method, 'POST');
+        if (address.endsWith('/form')) {
+          return { _type: 'Form', _embedded: { schema, payload: options.body, validationErrors: {} } };
+        }
+        submitted = options.body._links?.customField40;
+        const created = packageResponse(1);
+        return { ...created, _links: { ...created._links, customField40: submitted } };
+      });
+    assert.deepEqual(submitted, ambiguous ? undefined : { href: '/api/v3/users/16' });
+    assert.equal(result.skippedWorkFields, ambiguous ? 1 : undefined);
   }
 });

@@ -466,6 +466,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     parsed = source.type === 'todoistapi'
       ? parser(raw, undefined, { forSync: true, includeEmptyDiscussion: source.writeBack === true })
       : source.type === 'openproject' ? parser(raw, undefined, { forSync: true })
+        : source.type === 'zenkit' ? parser(raw, { syncFields: source.fields || [], stageTarget: raw.stageTarget })
+        : source.type === 'focalboardapi' ? parser(raw, { syncFields: source.fields || [] })
         : source.type === 'googletasks' ? parser(raw, {
         syncSubtasks: source.fields?.includes('subtasks'), syncOrder: source.fields?.includes('taskOrder'),
       }) : ['jira', 'onenote', 'teams', 'googlekeep'].includes(source.type) ? parser(raw, { forSync: true }) : parser(raw);
@@ -652,7 +654,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
-    ...(['azuredevopsapi', 'ticktickapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(['youtrackapi', 'azuredevopsapi', 'ticktickapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
     ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
       dueAt: c.dueAt,
       dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
@@ -687,7 +689,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
 
   const scopedSubtasks = Boolean(scoped && SUBTASK_SYNC_SOURCES.includes(source.type) && source.fields?.includes('subtasks'));
   const scopedDependencies = Boolean(scoped && DEPENDENCY_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dependencies'));
-  const requireCompleteDependencies = ['notionapi', 'businessmapapi'].includes(source.type) ||
+  const requireCompleteDependencies = ['notionapi', 'businessmapapi', 'zenkit'].includes(source.type) ||
     (scopedDependencies && ['jira', 'openproject', 'vikunjaapi'].includes(source.type));
   const scopedGoogleOrder = Boolean(scoped && source.type === 'googletasks' && source.fields?.includes('taskOrder'));
   const structureTasks = scopedSubtasks || scopedDependencies || scopedGoogleOrder ? parsed.tasks : undefined;

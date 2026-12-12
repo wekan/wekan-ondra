@@ -951,6 +951,8 @@ require('node:test').test('Jira Cloud expandable sections keep their title and e
         { type: 'paragraph', content: [{ type: 'text', text: 'Review panel' }] },
       ] },
       { type: 'blockquote', attrs: { localId: 'expand-quote' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Review quote' }] }] },
+      { type: 'blockCard', attrs: { url: 'https://example.test/guide?build=4&mode=preview',
+        localId: 'docs card' } },
     ] },
     { type: 'expand', attrs: { localId: '部署-24' }, content: [{ type: 'paragraph' }] },
     { type: 'paragraph', content: [{ type: 'text', text: 'After' }] },
@@ -969,6 +971,8 @@ require('node:test').test('Jira Cloud expandable sections keep their title and e
   expected.content[1].content[3].content[0].content[0].text = 'Edited quote';
   assert.deepEqual(updated, expected);
   assertEquivalentDescription(edited, jiraTextToMarkdown(updated, adfPlainText));
+  assert.match(markdown, /jira-block-card:docs%20card/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('jira-block-card:docs%20card', 'jira-block-card'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('</details>', ''), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('</div>', ''), doc), /formatting/);
   const unsupportedPanel = structuredClone(doc);
@@ -2466,4 +2470,59 @@ require('node:test').test('Jira multiline custom fields keep their type and Mark
   assert.deepEqual(doc.issues.map(issue => jiraIssueExtras(issue, doc).custom_fields), tasks.map(task => task.custom_fields));
   const malformed = jiraIssueExtras({ key: 'PROJ-10', fields: { customfield_10: { value: 'Not ADF' } } }, metadata);
   assert.equal(malformed.custom_fields.Notes, undefined);
+});
+
+require('node:test').test('editing Jira Cloud prose preserves a top-level embedded link and its layout', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const embed = { type: 'embedCard', attrs: {
+    url: 'https://example.test/guide', layout: 'wide', width: 75, originalWidth: 850, originalHeight: 450, localId: 'guide',
+  } };
+  const doc = { version: 1, type: 'doc', content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Read this first.' }] }, embed,
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /jira-embedded-link:root:1/);
+  const updated = jiraCloudDescription(markdown.replace('Read', 'Review'), doc);
+  assert.deepEqual(updated.content[1], embed);
+  assert.equal(updated.content[0].content[0].text, 'Review this first.');
+  const legacy = 'Review this first.\n\n`[Jira embedded link 1]`';
+  const restored = jiraCloudDescription(legacy, doc);
+  assert.deepEqual(restored.content[1], embed);
+  assert.doesNotThrow(() => assertEquivalentDescription(legacy, jiraTextToMarkdown(restored, adfPlainText)));
+  assert.throws(() => assertEquivalentDescription(legacy.replace('link 1', 'link 2'),
+    jiraTextToMarkdown(restored, adfPlainText)), /formatting/);
+  const portable = jiraCloudDescription(markdown, null, { mediaReferencesAsText: true });
+  assert.deepEqual(portable.content[1].content[0].marks, [{ type: 'link', attrs: { href: embed.attrs.url } }]);
+  assert.throws(() => jiraCloudDescription(markdown.replace('jira-embedded-link:root:1', 'jira-embedded-link:root:2'), doc), /does not support/);
+  assert.throws(() => jiraCloudDescription(markdown, null), /does not support/);
+  assert.throws(() => jiraCloudDescription(markdown.replaceAll('/guide', '/different'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription('Review this first.', doc), /does not support/);
+});
+
+require('node:test').test('editing a Jira Cloud table preserves a cell embedded link and nearby media', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const embed = { type: 'embedCard', attrs: { url: 'https://example.test/guide', layout: 'center', localId: 'guide' } };
+  const media = { type: 'mediaSingle', attrs: { layout: 'center' }, content: [
+    { type: 'media', attrs: { id: 'existing-id', type: 'file', collection: 'existing' } },
+  ] };
+  const doc = { version: 1, type: 'doc', content: [{ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableCell', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Read this first.' }] }, embed, media,
+    ] }] },
+  ] }] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /jira-embedded-link:table:1/);
+  assert.match(markdown, /\[Jira table media 2\]/);
+  const updated = jiraCloudDescription(markdown.replace('Read', 'Review'), doc);
+  const blocks = updated.content[0].content[0].content[0].content;
+  assert.equal(blocks[0].content[0].text, 'Review this first.');
+  assert.deepEqual(blocks.slice(1), [embed, media]);
+  const legacy = markdown.replace(/\[[^\]]+\]\([^\n]+jira-embedded-link:table:1[^\n]*?\)/, '`[Jira table embedded link 1]`');
+  assert.doesNotThrow(() => assertEquivalentDescription(legacy, jiraTextToMarkdown(jiraCloudDescription(legacy, doc), adfPlainText)));
+  assert.throws(() => jiraCloudDescription(markdown.replace('jira-embedded-link:table:1', 'jira-embedded-link:table:2'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace(/\[[^\]]+\]\([^\n]+jira-embedded-link:table:1[^\n]*?\)/, ''), doc), /formatting/);
 });

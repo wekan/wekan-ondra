@@ -1,3 +1,5 @@
+const { stableStringify } = require('./cardsLoading');
+
 const OPENPROJECT_TIME_FIELDS = {
   originalEstimate: { remote: 'estimatedTime', name: 'Estimated time (hours)' },
   remainingEstimate: { remote: 'remainingTime', name: 'Remaining time (hours)' },
@@ -507,6 +509,7 @@ const OPENPROJECT_TEXT_FIELDS = {
   relationRecords: { name: 'OpenProject source relation records', valid: value => Boolean(readOpenProjectRelationRecords(value)) },
   ...Object.fromEntries(Object.entries(OPENPROJECT_REPOSITORY_FIELDS).map(([field, { name }]) =>
     [field, { name, valid: value => Boolean(readOpenProjectRepositoryRecords(value, field)) }])),
+  customFieldObjects: { name: 'OpenProject source custom field objects', valid: validOpenProjectCustomFieldObjects },
   fileLinkRecords: { name: 'OpenProject source file link records', valid: value => Boolean(readOpenProjectFileLinks(value)) },
   fileLinks: { name: 'OpenProject source file links path', linked: true, sourceHrefProperty: 'wekanSourceFileLinks', sameWorkPackage: true,
     valid: value => typeof value === 'string' && /^\/api\/v3\/work_packages\/[1-9]\d{0,15}\/file_links$/.test(value) },
@@ -578,7 +581,34 @@ function openProjectHasClearedMappedValue(card, field, fieldId, remote, unit) {
     !(card.customFields || []).some(entry => entry._id === fieldId));
 }
 
+function isOpenProjectCustomFieldObject(value) {
+  if (Array.isArray(value)) return value.some(item => item && typeof item === 'object');
+  return Boolean(value && typeof value === 'object' && value.raw === undefined);
+}
+
+function validOpenProjectCustomFieldObjects(value) {
+  if (typeof value !== 'string' || value.length > OPENPROJECT_WORK_PACKAGE_LINK_TEXT_LIMIT) return false;
+  try {
+    const records = JSON.parse(value);
+    return Boolean(records && typeof records === 'object' && !Array.isArray(records) &&
+      Object.entries(records).every(([key, record]) => /^customField[1-9]\d{0,15}$/.test(key) &&
+        isOpenProjectCustomFieldObject(record)));
+  } catch {
+    return false;
+  }
+}
+
 function openProjectTextValue(workPackage, field, { allowSingleCategoryCollection = false, projectVersions } = {}) {
+  if (field === 'customFieldObjects') {
+    const records = Object.entries(workPackage || {}).filter(([key, value]) =>
+      /^customField[1-9]\d{0,15}$/.test(key) && isOpenProjectCustomFieldObject(value));
+    try {
+      const value = records.length ? JSON.stringify(Object.fromEntries(records)) : workPackage?.customFieldObjects;
+      return validOpenProjectCustomFieldObjects(value) ? stableStringify(JSON.parse(value)) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   if (Object.hasOwn(OPENPROJECT_VERSION_REFERENCE_FIELDS, field)) {
     const links = Object.hasOwn(workPackage || {}, field) ? readOpenProjectLinkCollection(workPackage[field], field)
       : openProjectLinks(openProjectVersionReferenceLinks(workPackage,
@@ -773,4 +803,4 @@ function openProjectBacklogPosition(workPackage) {
 }
 
 module.exports = { hasOpenProjectScalarType, isOpenProjectSourceTimestampField, openProjectScopedFieldIdentity, openProjectBacklogPosition, openProjectHasClearedMappedValue, importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS,
-  OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_METADATA_LINKS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_LINK_COLLECTION_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, readOpenProjectLinkCollection, readOpenProjectRevisionRecords, readOpenProjectCustomActionRecords, readOpenProjectFileLinks, readOpenProjectActivityReactions, OPENPROJECT_REPOSITORY_FIELDS, readOpenProjectRepositoryRecords, readOpenProjectRelationRecords, isKnownOpenProjectRelationType, openProjectRelationRows, openProjectHasClearedLink, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, validOpenProjectTimestamp, validOpenProjectWorkValue };
+  OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_METADATA_LINKS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_LINK_COLLECTION_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, readOpenProjectLinkCollection, readOpenProjectRevisionRecords, readOpenProjectCustomActionRecords, readOpenProjectFileLinks, readOpenProjectActivityReactions, OPENPROJECT_REPOSITORY_FIELDS, readOpenProjectRepositoryRecords, readOpenProjectRelationRecords, isKnownOpenProjectRelationType, openProjectRelationRows, openProjectHasClearedLink, isOpenProjectCustomFieldObject, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, validOpenProjectTimestamp, validOpenProjectWorkValue };

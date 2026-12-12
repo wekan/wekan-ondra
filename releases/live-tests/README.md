@@ -23,15 +23,83 @@ repository, for example in your shell's profile.
 | `azuredevopsapi-import` | discovers the configured project and parses its work items into workflow-state lists | `WEKAN_LIVE_AZURE_DEVOPS_URL`, `WEKAN_LIVE_AZURE_DEVOPS_TOKEN`, `WEKAN_LIVE_AZURE_DEVOPS_PROJECT` (project UUID) |
 | `ticktickapi-import` | checks Kanban column lookup, unassigned tasks and column-scoped reads | `WEKAN_LIVE_TICKTICK_TOKEN` (tasks:read), `WEKAN_LIVE_TICKTICK_PROJECT` (project ID) |
 | `fizzyapi-import` | checks card states, steps, comments, assignees and a column-scoped read | `WEKAN_LIVE_FIZZY_URL`, `WEKAN_LIVE_FIZZY_TOKEN`, `WEKAN_LIVE_FIZZY_BOARD` (board ID) |
+| `jira-cloud-description` | reads a real issue and checks an in-memory ADF edit around embedded links, inline media and managed link metadata | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME`, `WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE` |
 | `jira-project-metadata` | verifies the selected custom avatar, Cloud classification and JSON export | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME` (Cloud account email, optional for Data Center bearer authentication) |
 | `teamworkapi-import` | checks subtasks, assignee data and two same-name task-list mappings | `WEKAN_LIVE_TEAMWORK_URL`, `WEKAN_LIVE_TEAMWORK_TOKEN` (API key), `WEKAN_LIVE_TEAMWORK_PROJECT` (numeric project ID) |
 | `trello-members` | checks member Sync for assigned and unassigned cards | `WEKAN_LIVE_TRELLO_KEY`, `WEKAN_LIVE_TRELLO_TOKEN` (read and account scopes), `WEKAN_LIVE_TRELLO_LIST` (list ID) |
 | `basecamp-import` | lists your projects, fetches the first - read only | `WEKAN_LIVE_BASECAMP_ACCOUNT`, `WEKAN_LIVE_BASECAMP_TOKEN` |
 | `googletasks-import` | all task lists - read only | `WEKAN_LIVE_GOOGLE_TASKS_TOKEN` (tasks.readonly) |
+| `focalboardapi-import` | checks board discovery, imported fields and List Sync planning | `WEKAN_LIVE_FOCALBOARD_URL`, `WEKAN_LIVE_FOCALBOARD_TOKEN`, `WEKAN_LIVE_FOCALBOARD_BOARD` (board ID) |
+| `quireapi-import` | checks cursor pagination, nested subtasks and separate completed status mappings | `WEKAN_LIVE_QUIRE_TOKEN`, `WEKAN_LIVE_QUIRE_PROJECT` (project OID) |
+| `zenkit-import` | checks pagination, dates, labels, parent links and dependencies for more than 100 active entries | `WEKAN_LIVE_ZENKIT_TOKEN`, `WEKAN_LIVE_ZENKIT_COLLECTION` (collection short ID) |
+| `youtrackapi-import` | checks issue pagination, labels, completion, comments, and limited visibility | `WEKAN_LIVE_YOUTRACK_URL`, `WEKAN_LIVE_YOUTRACK_TOKEN`, `WEKAN_LIVE_YOUTRACK_LIMITED_TOKEN`, `WEKAN_LIVE_YOUTRACK_PROJECT` (project database ID) |
 | `googlekeep-import` | all notes - read only | `WEKAN_LIVE_GOOGLE_KEEP_TOKEN` (keep.readonly, Google Workspace) |
 
 The import tests only read. The GitLab test writes, to the scratch issue it
 creates and removes.
+
+## YouTrack import and Sync
+
+Use a project that spans at least two issue pages and includes a resolved
+issue, an unresolved issue, a tagged issue, and an unrestricted comment.
+Include issues with the same state name in two workflow fields and an issue
+with an explicitly empty state field. The check compares the IDs returned
+by those mappings with the full project snapshot.
+Give the second token access to the project and only some of its issues.
+Keep the project stable during the check. Run
+`node releases/live-tests/run.mjs youtrackapi-import` with the variables
+listed above. The check reads from YouTrack and compares import and Sync
+plans locally.
+
+In WeKan, run List Sync on an imported list before and after renaming an
+issue, reopening it, changing a tag, and editing a comment. Confirm that
+the existing card and comment are updated. Run Sync with the limited token
+and confirm that WeKan keeps the cards the token cannot see.
+
+## Zenkit import and Sync
+
+Use a collection with more than 100 active entries, a child with an active
+parent, a dependency between active entries, and a card with a label and
+due date. Include two stages with the same name and at least one item in
+each, plus an item with an explicitly empty Stage field. Include a
+secondary category that matches only some active entries. The check
+compares each mapping with the full collection snapshot.
+Run `node releases/live-tests/run.mjs zenkit-import` with the
+collection short ID and read token. Then run List Sync in WeKan and confirm
+that renaming the source entry updates the existing card and that reduced
+source visibility preserves it.
+
+## Quire import and Sync
+
+Use a project that returns multiple task pages, a subtask under another
+subtask, and tasks in two statuses with distinct values of 100 or above.
+Run `node releases/live-tests/run.mjs quireapi-import` with the project OID
+and a read token. The check compares both status-scoped reads with the
+complete project snapshot. Keep the fixture stable during the check.
+
+## Focalboard import and Sync
+
+Run `node releases/live-tests/run.mjs focalboardapi-import` once with a
+standalone Focalboard server and once with a Mattermost Boards plugin URL,
+including the plugin prefix. Use a board with a card that has the first board
+date property set, a select label and a completed checkbox. Include two
+columns with the same name and at least one card in each, plus a card
+with no column value. Include a secondary select or multi-select option
+that matches only some cards.
+
+The read-only check exercises board discovery, fetch, parsing and Sync
+planning, then compares the mapped columns and secondary filter with the
+complete board.
+Keep the board stable during those reads. In WeKan, also import the board, configure a list mapping with date,
+label, checklist and comment fields enabled. Rename a source card, edit
+one of its comments and run Sync again. Check that the existing card and
+comment update, the card retains its mirrored fields and comments written
+in WeKan are preserved. In Board Settings, find the Focalboard board,
+then find its lists and map two source columns to separate WeKan lists.
+Use columns with the same name to verify that each mapping follows its
+source option ID. Also open Sync from a single list, find and select the
+Focalboard board, then use **Search · Lists** to choose a column. Verify that
+a secondary select or multi-select value can also scope the list.
 
 ## Azure DevOps Boards import and Sync
 
@@ -96,6 +164,15 @@ snapshot as incomplete.
 3. Repeat with published cards containing attachments on both disk-backed
    and CDN-backed Fizzy test installations. Check that the imported and
    synced files open in WeKan and match the original files.
+
+## Jira Cloud description
+
+Run `node releases/live-tests/run.mjs jira-cloud-description` with an issue
+key whose description contains an embedded link, inline media and a Jira
+link with managed metadata. The check reads the issue, prepares an edit
+locally, and confirms that WeKan preserves those nodes in its outgoing ADF.
+To verify Jira accepts the write, separately use a scratch issue and run
+the write-back from WeKan.
 
 ## Jira project metadata
 

@@ -370,6 +370,30 @@ test('OpenProject label coverage distinguishes converted, partial and cleared as
   assert.doesNotMatch(JSON.stringify(result), /Private|\/7[1-5]/);
 });
 
+test('OpenProject coverage counts preserved custom field objects without exposing values', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, customField1: { private: 'source-private' }, customField2: { raw: 'Notes' } },
+    { id: 2, customField1: { text: 'a'.repeat(10001) } },
+  ] } };
+  const path = '/_embedded/elements/*/customField1';
+  const mappings = { customFieldObjects: {} };
+  const result = report('openproject', raw, ['customFieldObjects'], null, mappings);
+  assert.equal(row(result, path, 'converted').count, 1);
+  assert.equal(row(result, path, 'unmapped').count, 1);
+  assert.equal(row(report('openproject', raw, [], null, mappings), path, 'excluded').count, 1);
+  assert.doesNotMatch(JSON.stringify(result), /source-private/);
+  const portablePath = '/_embedded/elements/*/customFieldObjects';
+  const mixed = { _embedded: { elements: [
+    { id: 1, customField1: { amount: 12 }, customFieldObjects: '{"customField2":{"amount":9}}' },
+    { id: 2, customField1: 'Normal text', customFieldObjects: '{"customField1":{"amount":9}}' },
+  ] } };
+  const mixedResult = report('openproject', mixed, ['customFieldObjects'], null, mappings);
+  assert.equal(row(mixedResult, portablePath, 'converted').count, 1);
+  assert.equal(row(mixedResult, portablePath, 'unmapped').count, 1);
+  assert.equal(row(mixedResult, path, 'converted').count, 1);
+  assert.equal(row(mixedResult, path, 'unmapped').count, 1);
+});
+
 test('OpenProject coverage reports complete and empty file link collections without exposing records', () => {
   const file = { id: 2, _type: 'FileLink', originData: { id: 'secret-id', name: 'Private report' } };
   const raw = { _embedded: { elements: [

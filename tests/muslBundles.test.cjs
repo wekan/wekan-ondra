@@ -58,8 +58,10 @@ test('negative: nothing is rebuilt from an unverified download', () => {
 
 test('the musl AppImages are named apart and started inside Alpine', () => {
   const wf = read('.github/workflows/AppImage.yml');
-  assert.match(wf, /name_arch: x86_64-musl\n\s+bundle_arch: linux-x64-musl/);
-  assert.match(wf, /name_arch: aarch64-musl\n\s+bundle_arch: linux-arm64-musl/);
+  const targets = JSON.parse(read('releases/appimage/targets.json'));
+  for (const [name, bundle] of [['x86_64-musl', 'linux-x64-musl'], ['aarch64-musl', 'linux-arm64-musl']]) {
+    assert.equal(targets.find(row => row.name_arch === name)?.bundle_arch, bundle);
+  }
   assert.match(wf, /name="WeKan-\$\{version\}-\$\{NAME_ARCH\}"/);
   // The matrix value reaches the script through env (template-injection
   // hardening, tests/workflowHardening.test.cjs).
@@ -115,12 +117,8 @@ test('every AppImage job has its own name, and each musl AppImage is built by ON
   // the run's log archive (files that ask to be overwritten when unpacked).
   const wf = read('.github/workflows/AppImage.yml');
   assert.match(wf, /\n    name: AppImage \$\{\{ matrix\.name_arch \|\| matrix\.appimage_arch \}\}\n/);
-  const include = wf.slice(wf.indexOf('include:'), wf.indexOf('env:', wf.indexOf('include:')));
-  const rows = include.split(/\n\s+- appimage_arch: /).slice(1).map(r => {
-    const arch = r.split('\n')[0].trim();
-    const named = /\n\s+name_arch: (\S+)/.exec(r);
-    return named ? named[1] : arch;
-  });
+  const rows = JSON.parse(read('releases/appimage/targets.json'))
+    .map(row => row.name_arch || row.appimage_arch);
   assert.deepEqual(rows, ['x86_64', 'aarch64', 'i686', 'armhf', 'x86_64-musl', 'aarch64-musl']);
   assert.equal(new Set(rows).size, rows.length, 'negative: no two matrix rows share a job name');
   const all = read('.github/workflows/release-all.yml');
@@ -131,13 +129,31 @@ test('every AppImage job has its own name, and each musl AppImage is built by ON
   assert.deepEqual([...built].sort(), [...rows].sort(), 'every row built, each exactly once');
 });
 
-test('the attached-files check asks only after what its own run builds', () => {
-  const wf = read('.github/workflows/AppImage.yml');
-  const pub = wf.slice(wf.indexOf('name: check what was attached'));
-  assert.match(pub, /INPUTS_ONLY: \$\{\{ inputs\.only \}\}/);
-  assert.match(pub, /if \[ -n "\$\{INPUTS_ONLY\}" \]; then\n\s+wants="\$\(python3 -c/);
-  assert.match(pub, /for want in \$wants; do/);
-  assert.doesNotMatch(pub, /for want in x86_64 aarch64/, 'negative: no fixed list of all six');
+test('AppImage publication checks only selected targets with published source bundles', () => {
+  const { spawnSync } = require('node:child_process');
+  const appimage = read('.github/workflows/AppImage.yml');
+  const step = appimage.slice(appimage.indexOf('      - name: Say what was built, and what was not'))
+    .split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const rows = JSON.parse(read('releases/appimage/targets.json'));
+  for (const [arch, published, cancelled, status, message] of [
+    ['x86_64-musl', ['wekan-13.53-amd64.zip'], false, 0, 'has no wekan-13.53-linux-x64-musl.zip'],
+    ['x86_64-musl', ['wekan-13.53-linux-x64-musl.zip', 'WeKan-13.53-x86_64.AppImage'], false, 1, '::error::'],
+    ['x86_64-musl', ['wekan-13.53-linux-x64-musl.zip', 'WeKan-13.53-x86_64-musl.AppImage',
+      'WeKan-13.53-x86_64-musl.AppImage.sha256sum', 'WeKan-13.53-x86_64-musl.AppImage.md5sum'],
+    false, 0, 'and its checksums are published'],
+    ['armhf', ['wekan-13.53-armhf.zip'], false, 0, '::warning::'],
+    ['x86_64-musl', ['wekan-13.53-linux-x64-musl.zip'], true, 0, '::warning::'],
+  ]) {
+    const include = rows.filter(row => (row.name_arch || row.appimage_arch) === arch);
+    const result = spawnSync('bash', ['-c', 'gh() { printf "%s\\n" "$ASSETS"; }\n' + step], {
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_CTX_REPOSITORY: 'wekan/wekan', NEEDS_RELEASE_TAG: 'v13.53',
+        NEEDS_RELEASE_VERSION: '13.53', NEEDS_BUILD_RESULT: cancelled ? 'cancelled' : 'success',
+        NEEDS_RELEASE_MATRIX: JSON.stringify({ include }), ASSETS: published.join('\n') },
+    });
+    assert.equal(result.status, status, result.stderr);
+    assert.ok(result.stdout.includes(message), result.stdout);
+  }
 });
 
 test('recovery plans missing musl ZIPs before rebuilding AppImages', () => {

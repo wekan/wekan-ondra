@@ -714,6 +714,25 @@ test('OpenProject Sync stores the source file links path and tolerates omission'
   assert.equal(read({}).fileLinks, undefined);
 });
 
+test('OpenProject Sync maps unknown custom field objects as read-only text', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['customFieldObjects'] }, [
+    { _id: 'objects', name: 'OpenProject source custom field objects', type: 'text' },
+  ]);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: '16' }], {
+    _embedded: { elements: [{ id: 16, ...fields }] },
+  }, mappings)[0];
+  const task = read({ customField1: { unit: 'USD', amount: 12 }, customField2: { raw: 'Notes' } });
+  assert.equal(task.customFieldObjects, '{"customField1":{"amount":12,"unit":"USD"}}');
+  assert.equal(read({ customField1: { amount: 12, unit: 'USD' } }).customFieldObjects, task.customFieldObjects);
+  assert.equal(read({ customFieldObjects: '{"customField1":{"unit":"USD","amount":12}}' }).customFieldObjects,
+    task.customFieldObjects);
+  assert.deepEqual(time.cardSyncTimes(time.syncValueChanges(task, null, null, mappings), mappings),
+    { customFieldObjects: task.customFieldObjects });
+  assert.equal(read({ customField1: [{ quantity: 3 }, { quantity: 1 }] }).customFieldObjects,
+    '{"customField1":[{"quantity":3},{"quantity":1}]}');
+
+});
+
 test('OpenProject Sync stores complete file link records and distinguishes omission from empty', () => {
   const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['fileLinkRecords'] }, [
     { _id: 'files', name: 'OpenProject source file link records', type: 'text' },

@@ -1948,7 +1948,33 @@ Jira's `fixVersions` as unmapped. Sprint goals and release notes are written
 only when a record is created; Jira's epic links, rank and closed-sprint history
 are not synced.
 
+### OpenProject source custom field objects
+
+Select **OpenProject source custom field objects** in List Sync and map it
+to a board text field with that name. OpenProject import stores unsupported
+objects and collections there as JSON keyed by their source custom field
+IDs. OpenProject JSON export preserves the same record. List Sync uses the
+field as a read-only source mapping.
+
+To verify on a live workspace, pick a work package whose API response
+includes an object-valued custom field without a supported WeKan
+representation. Compare that field's ID and value with the JSON on the
+imported card. Export the card as OpenProject JSON and re-import it into a
+test board, then compare the record again. On a synced test list, change
+the value in OpenProject and confirm that the next sync updates the record
+on the existing card. Check the Sync coverage report for the source path
+and the conversion count.
+
 ### Sync from the services WeKan imports from through their API
+
+For **YouTrack**, enter the installation URL and a permanent token. Choose
+a project by its database ID. Use the list lookup to map a WeKan list to a
+workflow state currently visible in that project's issues. The picker shows
+the field and state names and uses their database IDs for the mapping. The
+`∅` option selects issues where the state field explicitly has no value.
+You can also configure these mappings in **Board Settings → Sync**. A list
+can sync the whole project or one workflow target. When an issue leaves the
+selected state, List Sync keeps the existing WeKan card in place.
 
 For **Azure DevOps Boards**, enter the Azure DevOps Services organization URL
 (`https://dev.azure.com/your-organization`) and a personal access token that
@@ -2192,7 +2218,7 @@ From | Import | Export | Sync | In Progress
 [Trello](./Trello/trello/Migrating-from-Trello.md) | JSON, [Feedback](https://github.com/wekan/wekan/issues/1467), [File Upload](https://github.com/wekan/wekan/issues/529) | | | [Attachments](https://github.com/wekan/wekan/issues/4877), [Sandstorm Attachments](https://github.com/wekan/wekan/issues/2893), [CheckLists UserId](https://github.com/wekan/wekan/issues/4417)
 [Jira](./Jira/README.md) | | | |
 [Asana](./Asana/README.md) | | | |
-[Zenkit](./ZenKit/README.md) | | | |
+[Zenkit](./ZenKit/README.md) | API and JSON | JSON | [Zenkit → WeKan](./ZenKit/README.md#sync-a-collection-with-a-wekan-list) |
 
 ### Wishes
 

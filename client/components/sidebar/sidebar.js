@@ -1154,9 +1154,9 @@ async function runBoardSyncOperation(tpl, method, ...args) {
 
 const boardSyncRepositoryLookupTypes = ['github', 'gitlab', 'gitea', 'forgejo'];
 const boardSyncStatusTypes = ['jira', 'openproject'];
-const boardSyncColumnTypes = ['deck', 'planka', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
+const boardSyncColumnTypes = ['youtrackapi', 'zenkit', 'focalboardapi', 'deck', 'planka', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
 const boardSyncProjectTargetTypes = ['plannerapi', 'basecamp', ...boardSyncColumnTypes, ...boardSyncRepositoryLookupTypes];
-const boardSyncLookupTypes = ['trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'planka', 'kanbanflow', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'];
+const boardSyncLookupTypes = ['youtrackapi', 'focalboardapi', 'zenkit', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'planka', 'kanbanflow', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'];
 
 function clearBoardSyncMappings(form) {
   for (const field of form.querySelectorAll('input[data-list-id]')) field.value = '';
@@ -1191,7 +1191,7 @@ Template.boardSyncPopup.helpers({
   manualBoardSyncIsPlanka() { return Template.instance().boardSyncSource.get() === 'planka'; },
   manualBoardSyncIsKanbanFlow() { return Template.instance().boardSyncSource.get() === 'kanbanflow'; },
   manualBoardSyncLookupNeedsUrl() {
-    return ['azuredevopsapi', 'teamworkapi', 'basecamp', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'wrikeapi'].includes(Template.instance().boardSyncSource.get());
+    return ['youtrackapi', 'focalboardapi', 'azuredevopsapi', 'teamworkapi', 'basecamp', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'wrikeapi'].includes(Template.instance().boardSyncSource.get());
   },
   manualBoardSyncNeedsServerLogin() {
     return ['deck', 'planka', 'kanboard'].includes(Template.instance().boardSyncSource.get());
@@ -1209,6 +1209,7 @@ Template.boardSyncPopup.helpers({
     return boardSyncProjectTargetTypes.includes(Template.instance().boardSyncSource.get());
   },
   manualBoardSyncIsTickTick() { return Template.instance().boardSyncSource.get() === 'ticktickapi'; },
+  manualBoardSyncIsFocalboard() { return Template.instance().boardSyncSource.get() === 'focalboardapi'; },
   manualBoardSyncIsPlanner() { return Template.instance().boardSyncSource.get() === 'plannerapi'; },
   manualBoardSyncIsBasecamp() { return Template.instance().boardSyncSource.get() === 'basecamp'; },
   boardSyncLookupProjects() { return Template.instance().boardSyncLookupProjects.get(); },

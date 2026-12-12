@@ -163,3 +163,43 @@ test('board Sync offers Azure DevOps projects as list targets', async () => {
   assert.deepEqual(methods, ['apiImportList']);
   assert.equal(tpl.boardSyncTargetChoices.get()[0], project);
 });
+
+for (const [type, sign, selected, choice, credentials] of [
+  ['focalboardapi', 'urltoken', 'remote-board/property/column', 'remote-board/property/~',
+    { url: 'https://boards.example.test', token: 'fixture' }],
+  ['zenkit', 'token', 'remote-board/status/1', 'remote-board/status/2', { token: 'fixture' }],
+]) test('the list popup looks up scoped choices for ' + type, async () => {
+  const source = fs.readFileSync('client/components/lists/listHeader.js', 'utf8');
+  const start = source.indexOf('Template.listSyncPopup.events({');
+  const end = source.indexOf("  'change .js-list-sync-found'", start);
+  let handlers;
+  let call;
+  const results = [];
+  const input = { value: selected };
+  const tpl = {
+    data: { boardId: 'wekan-board' },
+    selectedSyncType: { get: () => type },
+    syncFinding: { get: () => false, set() {} },
+    syncFindMessage: { set() {} },
+    syncFoundItems: { set: items => results.push(JSON.parse(JSON.stringify(items))) },
+    view: {},
+    find: () => input,
+    $: selector => ({ val: () => ({ '.js-list-sync-token': 'fixture', '.js-list-sync-url': 'https://boards.example.test' })[selector] }),
+    importSyncSource: { get: () => undefined },
+  };
+  vm.runInNewContext(source.slice(start, end) + '});', {
+    Template: { listSyncPopup: { events: events => { handlers = events; } } },
+    Meteor: { callAsync: async (...args) => {
+      call = JSON.parse(JSON.stringify(args));
+      return [{ id: choice, name: 'Stage' }];
+    } },
+    API_SYNC_SOURCES: { [type]: { sign } },
+    supportsColumnLookup: value => value === type,
+    supportsProjectLookup: () => true,
+  });
+  const click = handlers['click .js-list-sync-find, click .js-list-sync-find-columns'];
+  await click({ preventDefault() {}, currentTarget: { classList: { contains: () => true } } }, tpl);
+  assert.deepEqual(call, ['listBoardSyncColumns', 'wekan-board', type, 'remote-board', credentials]);
+  assert.deepEqual(results[0].map(item => item.id), [selected, choice]);
+  assert.equal(input.value, selected);
+});

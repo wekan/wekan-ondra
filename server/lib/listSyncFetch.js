@@ -37,6 +37,9 @@ import { readJiraSyncVoters } from '/models/lib/jiraIssueVoters';
 import * as mstodoClient from '/models/lib/apiImport/mstodo';
 import * as onenoteClient from '/models/lib/apiImport/onenote';
 import * as ticktickapiClient from '/models/lib/apiImport/ticktickapi';
+import * as youtrackapiClient from '/models/lib/apiImport/youtrackapi';
+import * as focalboardapiClient from '/models/lib/apiImport/focalboardapi';
+import * as zenkitClient from '/models/lib/apiImport/zenkit';
 import * as googlekeepClient from '/models/lib/apiImport/googlekeep';
 import * as teamsClient from '/models/lib/apiImport/teams';
 import * as googletasksClient from '/models/lib/apiImport/googletasks';
@@ -1705,14 +1708,20 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       warnings.push(`OpenProject did not confirm the requested custom field ${key}.`);
     }
   }
+  const scalarAssignments = { budget: 'budget', projectPhase: 'project phase', priority: 'priority', status: 'status' };
   const assignmentNames = { labels: 'labels', observedInVersions: 'observed versions',
-    version: 'target versions', targetVersions: 'target versions', sprint: 'sprint',
-    budget: 'budget', projectPhase: 'project phase' };
+    version: 'target versions', targetVersions: 'target versions', sprint: 'sprint', ...scalarAssignments };
   if (Object.hasOwn(fields, 'categoryLabels') || Object.hasOwn(fields, 'category')) {
     assignmentNames.category = 'categories';
     assignmentNames.categories = 'categories';
   }
   const assignmentFields = Object.keys(assignmentNames).filter(field => Object.hasOwn(payload._links || {}, field));
+  const scalarAssignment = (item, field) => {
+    const link = item?._links?.[field];
+    if (link === null) return null;
+    if (link?.href !== undefined) return link.href;
+    return link?.title ?? item?.[field];
+  };
   if (assignmentFields.length) {
     // OpenProject may change assignments without incrementing the work
     // package's lock version. Recheck them just before sending the update.
@@ -1728,8 +1737,8 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         : field === 'version' || field === 'targetVersions'
           ? beforeVersions !== undefined && sameCustomChoice(openProjectVersionReferenceLinks(current), beforeVersions)
         : field === 'labels' ? sameOpenProjectLabels(actual, expected, true)
-        : field === 'budget' || field === 'projectPhase'
-          ? (actual === null ? null : actual?.href) === (expected === null ? null : expected?.href)
+        : Object.hasOwn(scalarAssignments, field)
+          ? scalarAssignment(current, field) === scalarAssignment(workPackage, field)
         : sameCustomChoice(actual, expected ?? { href: null });
       if (current?.id === id && matches) continue;
       delete payload._links[field];
@@ -1755,7 +1764,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         if (field === 'targetVersions' || field === 'version') return !sameVersions(updated);
         if (field === 'sprint') return !sameSprint(updated);
         if (field === 'labels') return !sameOpenProjectLabels(updated._links?.labels, link, true);
-        if (field === 'observedInVersions' || Object.hasOwn(assignmentNames, field)) {
+        if (Object.hasOwn(assignmentNames, field) && !Object.hasOwn(scalarAssignments, field)) {
           return !sameCustomChoice(updated._links?.[field], link);
         }
         if (/^customField[1-9]\d{0,15}$/.test(field)) return false; // Confirmed by the custom field matcher above.
@@ -1961,7 +1970,7 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
     const sign = cleanApiImportCredentials(type, apiSyncCredentials(type, syncSource, credential));
     try {
       const api = client();
-      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['todoistapi', 'notionapi', 'planka', 'kanboard', 'basecamp', 'deck', 'kanbanflow', 'trellolist', 'teams', 'businessmapapi', 'plannerapi', 'fizzyapi'].includes(type)
+      const fields = DEPENDENCY_SYNC_SOURCES.includes(type) || SUBTASK_SYNC_SOURCES.includes(type) || ['youtrackapi', 'todoistapi', 'notionapi', 'planka', 'kanboard', 'basecamp', 'deck', 'kanbanflow', 'trellolist', 'teams', 'businessmapapi', 'plannerapi', 'fizzyapi'].includes(type)
         ? [syncSource.fields] : [];
       if (type === 'notionapi') fields.push(syncSource.notionBodyAfter, notionBodyResume, notionRollupResume);
       return await (api.fetchForSync || api.fetch)(sign, String(syncSource.projectKey || ''), request(), ...fields);
@@ -1972,6 +1981,9 @@ function apiSyncFetcher(type, client, request = () => apiImportRequest) {
 }
 
 export const LIST_SYNC_FETCHERS = {
+  youtrackapi: apiSyncFetcher('youtrackapi', () => youtrackapiClient),
+  focalboardapi: apiSyncFetcher('focalboardapi', () => focalboardapiClient),
+  zenkit: apiSyncFetcher('zenkit', () => zenkitClient),
   mstodo: apiSyncFetcher('mstodo', () => mstodoClient),
   onenote: apiSyncFetcher('onenote', () => onenoteClient),
   ticktickapi: apiSyncFetcher('ticktickapi', () => ticktickapiClient),

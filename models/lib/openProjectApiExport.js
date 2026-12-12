@@ -126,6 +126,8 @@ export function openProjectExportWorkValues(card, mappings, destinationUrl, labe
     const href = values[reference];
     delete values[reference];
     const currentValue = values[field];
+    if (field === 'priority' && labelValues && !Object.hasOwn(values, field) &&
+        (!labelValues.priority || labelValues.priority !== baseline?.priority)) continue;
     if (field === 'projectPhase' && labelValues && !Object.hasOwn(values, field)) {
       const labels = labelValues.projectPhase ?? [];
       if (labels.length !== (baseline?.projectPhase ? 1 : 0) ||
@@ -352,11 +354,14 @@ const labelCollections = {
 
 export function openProjectExportLabelValues(labelNames) {
   const values = {};
+  const namesFor = prefix => [...new Set((labelNames || []).filter(name => typeof name === 'string' && name.startsWith(prefix))
+    .map(name => name.slice(prefix.length).trim()).filter(Boolean))];
   for (const [field, { prefix }] of Object.entries(labelCollections)) {
-    const names = [...new Set((labelNames || []).filter(name => typeof name === 'string' && name.startsWith(prefix))
-      .map(name => name.slice(prefix.length).trim()).filter(Boolean))];
+    const names = namesFor(prefix);
     if (names.length) values[field] = names;
   }
+  const priorities = namesFor(openProjectVersions.OPENPROJECT_PRIORITY_PREFIX);
+  if (priorities.length === 1) values.priority = priorities[0];
   return values;
 }
 
@@ -440,7 +445,10 @@ export function allowedWorkLink(value, property, path, titleField = 'name') {
   const embedded = property._embedded?.allowedValues;
   const candidates = [
     ...(Array.isArray(links) ? links : []),
-    ...(Array.isArray(embedded) ? embedded.map(item => ({ title: item?.[titleField], href: item?._links?.self?.href })) : []),
+    ...(Array.isArray(embedded) ? embedded.flatMap(item => {
+      const self = item?._links?.self;
+      return [{ title: item?.[titleField], href: self?.href }, { title: self?.title, href: self?.href }];
+    }) : []),
   ];
   const matched = new Set(candidates.filter(link => typeof link?.href === 'string' && path.test(link.href) &&
     (typeof value === 'string' ? link.title === value : link.href === value?.href)).map(link => link.href));
@@ -514,13 +522,15 @@ function applyWorkField(body, field, value, schema) {
   return true;
 }
 
-async function readWorkspaceChoices(request, base, path, headers, identify) {
+async function readWorkspaceChoices(request, base, path, headers, identify, initialQuery) {
   const elements = [];
   const pageSize = 100;
   const ids = new Set();
   let total;
   for (let offset = 1; offset <= 100; offset += 1) {
-    const query = new URLSearchParams({ offset, pageSize });
+    const query = new URLSearchParams(initialQuery);
+    query.set('offset', offset);
+    query.set('pageSize', pageSize);
     const page = await request(`${base}${path}?${query}`, { method: 'GET', headers });
     const rows = page?._embedded?.elements;
     if (page?._type !== 'Collection' || !Array.isArray(rows) ||
@@ -541,6 +551,15 @@ async function readWorkspaceChoices(request, base, path, headers, identify) {
     if (rows.length === 0) return undefined;
   }
   return undefined;
+}
+
+function principalChoicesFromResources(resources) {
+  return resources.flatMap(row => {
+    const self = row?._links?.self;
+    if (typeof self?.href !== 'string' || !principalPath.test(self.href)) return [];
+    const fullName = [row.firstName, row.lastName].filter(Boolean).join(' ');
+    return [{ href: self.href, titles: [self.title, row.name, fullName].filter(Boolean) }];
+  });
 }
 
 async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
@@ -564,7 +583,7 @@ async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
       continue;
     }
     if (!choices.length || (!multi && choices.length !== 1)) continue;
-    const remote = await loadPrincipals(property._links?.allowedValues, new Set(choices.map(choice => choice.kind)));
+    const remote = await loadPrincipals(property, new Set(choices.map(choice => choice.kind)));
     if (!remote) continue;
     const links = choices.map(({ title, kind }) => {
       const candidates = remote.filter(choice => principalPath.exec(choice.href)?.[1] === kind);
@@ -1133,25 +1152,31 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const loadPrincipalCollection = href => {
     if (typeof href !== 'string' || !/^\/api\/v3\/principals(?:\?[^#\s]*)?$/.test(href)) return undefined;
     if (!principalChoices.has(href)) {
-      principalChoices.set(href, request(credentials.url + href, { method: 'GET', headers }).then(page => {
-        const elements = page?._embedded?.elements;
-        if (page?._type !== 'Collection' || !Array.isArray(elements) || page.total !== elements.length) return undefined;
-        return elements.flatMap(row => {
-          const self = row?._links?.self;
-          if (typeof self?.href !== 'string' || !principalPath.test(self.href)) return [];
-          const fullName = [row.firstName, row.lastName].filter(Boolean).join(' ');
-          return [{ href: self.href, titles: [self.title, row.name, fullName].filter(Boolean) }];
-        });
+      principalChoices.set(href, request(credentials.url + href, { method: 'GET', headers }).then(async page => {
+        let elements = page?._embedded?.elements;
+        if (page?._type !== 'Collection' || !Array.isArray(elements) ||
+            !Number.isSafeInteger(page.total) || page.total < elements.length) return undefined;
+        if (page.total > elements.length) {
+          const query = new URL(credentials.url + href).search;
+          elements = await readWorkspaceChoices(request, credentials.url, '/api/v3/principals', headers, row => {
+            const self = row?._links?.self?.href;
+            return typeof self === 'string' && principalPath.test(self) ? self : undefined;
+          }, query);
+        }
+        return elements && principalChoicesFromResources(elements);
       }).catch(() => undefined));
     }
     return principalChoices.get(href);
   };
   const principalNames = new Map();
-  const loadPrincipals = async (allowed, kinds) => {
+  const loadPrincipals = async (property, kinds) => {
+    const allowed = property._links?.allowedValues;
+    const embedded = property._embedded?.allowedValues;
     const candidates = Array.isArray(allowed)
       ? allowed.filter(choice => typeof choice?.href === 'string')
         .map(({ href, title }) => ({ href, titles: [title] }))
-      : await loadPrincipalCollection(allowed?.href);
+      : allowed == null && Array.isArray(embedded) ? principalChoicesFromResources(embedded)
+        : await loadPrincipalCollection(allowed?.href);
     if (!candidates) return undefined;
     const eligible = candidates.filter(choice => kinds.has(principalPath.exec(choice.href)?.[1]));
     const named = new Set(eligible.filter(choice => choice.titles.some(title =>

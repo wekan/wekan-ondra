@@ -1,3 +1,5 @@
+import { parseYouTrackApi } from './apiImport/youtrackapi.js';
+import { zenkitStageElement } from './apiImport/zenkit.js';
 import { statusIdsByList } from './importSyncMappings.js';
 import { importedPortableAttachments } from './portableAttachments.js';
 import cardKinds from './cardKinds.js';
@@ -25,7 +27,7 @@ import { mstodoBodyText } from './mstodoApiFormat.js';
 import { kanboardRecurrence, KANBOARD_ESTIMATE_FIELD, KANBOARD_COLORS } from './kanboardFields.js';
 import { parseTodoTxt } from './todoTxtFormat.js';
 import { parseTaskwarrior } from './taskwarriorFormat.js';
-import { parseFocalboard } from './focalboardFormat.js';
+import { parseFocalboard, parseFocalboardApi } from './focalboardFormat.js';
 import { parseTodoistCsv } from './todoistCsvFormat.js';
 import { parsePlannerRows } from './plannerFormat.js';
 import { parseMeisterTaskCsv } from './meistertaskCsvFormat.js';
@@ -736,6 +738,11 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       if (references?.length) choiceLinks[name] = references;
       if (associatedFields.has(key) || /^customComment/.test(key)) commentKeysByName[name] = key;
     };
+    const objectSource = Object.fromEntries(Object.entries(wp)
+      .filter(([key]) => schema?.[key]?.type !== 'WeKan::StringTemplate'));
+    const portableObjects = !forSync && openProjectTextValue({ customFieldObjects: wp.customFieldObjects }, 'customFieldObjects');
+    const preservedObjects = portableObjects || openProjectTextValue(objectSource, 'customFieldObjects');
+    const preservedObjectFields = preservedObjects ? JSON.parse(preservedObjects) : {};
     customKeys(wp).forEach(key => {
       const value = wp[key];
       const property = schema?.[key];
@@ -757,7 +764,13 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
         return;
       }
       if (value && typeof value === 'object' && !Array.isArray(value)) {
-        addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
+        if (value.raw === undefined) {
+          if (!Object.hasOwn(preservedObjectFields, key)) {
+            unsupported.push({ path: `${at}/${key}`, reason: 'Unsupported OpenProject custom field object.' });
+          }
+        } else {
+          addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
+        }
       } else {
         addField(key, value);
       }
@@ -844,7 +857,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     }
     for (const [remote, { name, valid }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
       if (!includeLabelMetadata && labelMetadataFields.has(remote)) continue;
-      const value = openProjectTextValue(wp, remote, { projectVersions });
+      const value = remote === 'customFieldObjects' ? preservedObjects : openProjectTextValue(wp, remote, { projectVersions });
       if (valid(value)) {
         custom[name] = value;
         delete customTypes[name];
@@ -1576,12 +1589,22 @@ function zenkitChecklists(checklists) {
   }));
 }
 
-function parseZenkitApi(data) {
+function zenkitSyncDate(value) {
+  if (value === null || value === '' || value === 'null') return '';
+  if (typeof value !== 'string' || !isCalendarDate(value.slice(0, 10))) return undefined;
+  if (value.length === 10) return value + 'T00:00:00.000Z';
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/.test(value)) return undefined;
+  const instant = Date.parse(value);
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
+}
+
+function parseZenkitApi(data, syncFields, stageTarget) {
   const elements = data.elements.filter(e => e && typeof e.uuid === 'string');
   const kind = e => Number(e.elementcategory);
   const named = (category, pattern) => elements.find(e => kind(e) === category && pattern.test(e.name || ''));
   const categories = elements.filter(e => kind(e) === ZENKIT.categories);
-  const stage = named(ZENKIT.categories, /stage|status|state|column/i) || categories[0];
+  const stage = zenkitStageElement(elements);
+  const labelFields = categories.filter(element => element !== stage && !element.isPrimary);
   const descriptionField = elements.find(e => kind(e) === ZENKIT.text && !e.isPrimary && /description|notes?|details/i.test(e.name || ''));
   const due = named(ZENKIT.date, /due|deadline|end/i);
   const start = named(ZENKIT.date, /start|begin/i);
@@ -1592,6 +1615,9 @@ function parseZenkitApi(data) {
   const warnings = [];
   const entries = (data.entries || data.listEntries).filter(Boolean);
   const live = entries.filter(e => !e.deprecated_at);
+  const syncParents = syncFields.includes('subtasks');
+  const syncDependencies = syncFields.includes('dependencies');
+  const liveEntryIds = syncParents || syncDependencies ? new Set(live.map(entry => entry.uuid)) : null;
   if (live.length !== entries.length) warnings.push({ path: '/entries', reason: `${entries.length - live.length} deleted entr(ies) skipped` });
   live.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
   const reported = new Set();
@@ -1600,7 +1626,12 @@ function parseZenkitApi(data) {
     reported.add(element.uuid);
     unsupported.push({ path: `/elements/${elements.indexOf(element)}`, reason: `${element.name || element.uuid}: ${reason}` });
   };
-  const tasks = live.map((entry, index) => {
+  const selected = stageTarget ? live.filter(entry => {
+    const categories = entry[stageTarget.field + '_categories_sort'];
+    return Array.isArray(categories) && (stageTarget.categoryId === null
+      ? categories.length === 0 : categories.some(category => category?.id === stageTarget.categoryId));
+  }) : live;
+  const tasks = selected.map((entry, index) => {
     const value = (element, suffix) => entry[`${element.uuid}_${suffix}`];
     const custom = {};
     const tags = [];
@@ -1641,26 +1672,40 @@ function parseZenkitApi(data) {
           report(element, 'this field type has no documented value format');
       }
     });
+    const labelValues = syncFields.includes('labels') && labelFields.map(element => value(element, 'categories_sort'));
+    const completeLabels = labelValues?.length > 0 && labelValues.every(rows => Array.isArray(rows) &&
+      rows.every(row => typeof row?.name === 'string' && row.name.trim()));
     const persons = people.flatMap(p => zenkitNames(value(p, 'persons_sort'), 'displayname'));
-    const parent = hierarchy && zenkitNames(value(hierarchy, 'references_sort'), 'uuid')[0];
+    const parents = hierarchy && value(hierarchy, 'references_sort');
+    const parent = zenkitNames(parents, 'uuid')[0];
+    const syncParent = !syncParents ? parent : Array.isArray(parents) && parents.length === 0 ? null
+      : Array.isArray(parents) && parents.length === 1 && parent !== entry.uuid && liveEntryIds.has(parent) ? parent : undefined;
+    const dependencyValues = dependencies.map(element => value(element, 'references_sort'));
+    const dependencyRefs = uniq(dependencyValues.flatMap(rows => zenkitNames(rows, 'uuid')));
+    const completeDependencies = !syncDependencies || (dependencyValues.length > 0 && dependencyValues.every(rows =>
+      Array.isArray(rows) && rows.every(row => typeof row?.uuid === 'string' &&
+        row.uuid !== entry.uuid && liveEntryIds.has(row.uuid))));
     const comments = Number(entry.comment_count) || 0;
     if (comments) unsupported.push({ path: `/entries/${index}/comment_count`, reason: `${comments} comment(s) are fetched separately from Zenkit` });
     return {
       ref: entry.uuid,
-      parent_ref: parent,
-      dependencies: dependencies.flatMap(d => zenkitNames(value(d, 'references_sort'), 'uuid'))
-        .map(ref => ({ ref, type: 'related-to' })),
+      ...(typeof entry.uuid === 'string' && entry.uuid.trim() ? { externalId: entry.uuid } : {}),
+      parent_ref: syncParent,
+      ...(completeDependencies ? { dependencies: dependencyRefs.map(ref => ({ ref, type: 'related-to' })) } : {}),
       title: entry.displayString || 'Imported item',
       description: (descriptionField && value(descriptionField, 'text')) || '',
       column_name: (stage && zenkitNames(value(stage, 'categories_sort'), 'name')[0]) || 'Inbox',
       swimlane_name: 'Default',
       date_due: due && value(due, 'date'),
       date_started: start && value(start, 'date'),
+      ...(syncFields.includes('dueDate') && due ? { dueDate: zenkitSyncDate(value(due, 'date')) } : {}),
+      ...(syncFields.includes('startDate') && start ? { startDate: zenkitSyncDate(value(start, 'date')) } : {}),
       date_creation: entry.created_at,
       owner_username: persons[0],
       assignees: persons.slice(1),
       requested_by: entry.created_by_displayname || undefined,
       tags: uniq(tags),
+      ...(completeLabels ? { zenkitLabels: uniq(tags.map(tag => tag.trim())) } : {}),
       custom_fields: custom,
       checklists: zenkitChecklists(entry.checklists),
     };
@@ -1678,10 +1723,10 @@ function parseZenkitApi(data) {
   };
 }
 
-export function parseZenkit(data) {
+export function parseZenkit(data, { syncFields = [], stageTarget } = {}) {
   if (data && !Array.isArray(data) && Array.isArray(data.elements)
     && (Array.isArray(data.entries) || Array.isArray(data.listEntries))) {
-    return parseZenkitApi(data);
+    return parseZenkitApi(data, syncFields, stageTarget);
   }
   const items = Array.isArray(data) ? data : (data.items || []);
   const stages = data.stages || [];
@@ -1905,11 +1950,13 @@ export const EXTERNAL_PARSERS = {
   gitea: parseGitea,
   forgejo: parseGitea,
   asana: parseAsana,
+  youtrackapi: parseYouTrackApi,
   zenkit: parseZenkit,
   markdown: parseMarkdownKanban,
   todotxt: parseTodoTxt,
   taskwarrior: parseTaskwarrior,
   focalboard: parseFocalboard,
+  focalboardapi: parseFocalboardApi,
   todoist: parseTodoistCsv,
   // Microsoft Planner's Excel export, as rows of cells (server/lib/plannerWorkbook.js).
   planner: parsePlannerRows,
