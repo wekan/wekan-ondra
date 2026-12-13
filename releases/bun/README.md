@@ -64,6 +64,8 @@ unchanged to 3.6-rc.1 (`311f5cd2d26f74ce187dc2e639bd57aab81929e4`), to 3.6
 (`c1e0b2237244a248f85f45b939b543bd98bccdda`), and to 3.6.3
 (`d130dc4f43c1ce922ab0c452226f93d750b6d461`).
 
+The release build also applies the transport portion of the patch to WeKan's
+local DDP fork, which takes precedence over the Meteor checkout's package.
 The port preserves the 3.6 transport documentation and Rspack's await of the
 server bundle's exported promise. It does not downgrade package pins, change
 `.meteor/release`, or affect ordinary Node builds. Upstream test fixtures are
@@ -73,14 +75,21 @@ and fails explicitly until one exists.
 
 These builds are experimental. Publication requires native bcrypt/argon2
 positive and negative password checks, a sharp image operation, and a Bun
-startup check on every target. Native Linux also starts MongoDB and checks
-HTTP, DDP, Chromium signup, board creation and anonymous mutation rejection.
+startup check on every target. The shared ESM artifact drops ordinary source
+maps before distribution to target jobs. After rebuilding, each target drops
+the native build toolchain and foreign prebuilds when a matching prebuild
+exists. Bun defaults to Meteor's `bun` DDP transport and the archives omit the
+Node-only uWebSockets.js dependency. Use `bun` or `sockjs` for any explicit
+transport setting. Native Linux also starts MongoDB and checks browser
+script loading, DDP over WebSocket, Chromium signup, board creation and
+anonymous mutation rejection.
 Other targets deliberately use an unreachable database to check module/ABI
 loading; that does not establish full database or browser compatibility. Failed
 targets do not upload archives. A successful Linux build is not evidence that
 the Windows, FreeBSD or Android build succeeded.
 
 Sources: [Meteor discussion](https://forums.meteor.com/t/64775),
+[Meteor Bun follow-up](https://forums.meteor.com/t/meteor-in-the-ai-era/64547/39),
 [Bun runtime assets](https://github.com/oven-sh/bun/releases/latest),
 [FreeBSD VMs](https://github.com/vmactions/freebsd-vm),
 [Termux containers](https://github.com/termux/termux-docker).

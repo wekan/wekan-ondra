@@ -23,7 +23,34 @@ assert(workflow.includes('bun-version: ${{ needs.plan.outputs.bun_version }}'));
 assert(!workflow.includes('bun-version: ${{ needs.plan.outputs.bun_tag }}'));
 assert(workflow.includes('BUN_TAG: ${{ needs.plan.outputs.bun_tag }}'));
 assert(workflow.includes('BUN_SMOKE_BROWSER:'));
+const sharedTrim = workflow.indexOf('node ../build-tools/releases/bundle-trim.mjs ../esm-output/bundle --transport bun');
+assert(sharedTrim > workflow.indexOf('meteor build ../esm-output'));
+assert(sharedTrim < workflow.indexOf('tar -cf - -C ../esm-output bundle'));
+const buildTarget = read('releases/bun/build-target.sh');
+const targetSteps = [
+  'rebuild.mjs bundle',
+  'prune-build-only-modules.mjs bundle',
+  'bundle-trim.mjs bundle --keep-maps --trim-prebuilds --native-rebuilt',
+  'run-native-check.mjs',
+  'live-smoke.mjs bundle',
+  'assets.py package',
+];
+let lastTargetStep = -1;
+for (const step of targetSteps) {
+  const offset = buildTarget.indexOf(step);
+  assert(offset > lastTargetStep, `Missing or out-of-order Bun release step: ${step}`);
+  lastTargetStep = offset;
+}
+assert(buildTarget.includes('--platform "$TARGET_PLATFORM" --arch "$TARGET_ARCH"'));
 assert(read('releases/bun/live-smoke.mjs').includes('../../tests/bun-browser-smoke.cjs'));
+// The app-local fork takes priority over Meteor's patched core package.
+const forkSelection = '--include=packages/ddp-server/*';
+const patch = 'releases/bun/meteor-3.6.patch';
+assert(read('releases/bun/prepare-meteor.sh').includes(`git apply --include='packages/ddp-server/*' ${patch}`));
+if (fs.existsSync(path.join(root, 'packages/ddp-server/package.js'))) {
+  const applies = spawnSync('git', ['apply', '--check', forkSelection, patch], { cwd: root, encoding: 'utf8' });
+  assert.equal(applies.status, 0, applies.stderr);
+}
 assert(workflow.includes('ref: refs/tags/${{ needs.plan.outputs.tag }}'));
 assert(workflow.includes('termux/termux-docker:$TERMUX_ARCH'));
 // Pinned to a commit since the workflow hardening (tests/workflowHardening.test.cjs).
