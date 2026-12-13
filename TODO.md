@@ -115,13 +115,16 @@ details; WeKan's are below.
   on December 12. The [RISC-V release job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150534327365)
   was still waiting for Launchpad. Publish both packages when the build
   is available.
-- Confirm the status of the SAML browser binding and comment reaction
-  advisories in the GitHub security dashboard. The December 11 snapshot
-  still listed both as open. The v13.52 changelog records both fixes,
-  and the current checkout passed the SAML credential, login and route
-  checks plus the per-list reaction permission checks.
+- Verify v13.54 AppImage and LoongArch recovery on hosted runners. The
+  [v13.54 run](https://github.com/wekan/wekan/actions/runs/48997247304) stopped
+  both AppImage planners before scheduling jobs and hit a LoongArch SIGSEGV
+  during npm setup. AppImage selection passes locally. The LoongArch npm
+  bootstrap passes with jitless mode under the ARM64 and amd64 QEMU binaries
+  in Docker Desktop. In the LoongArch container, the v13.54 bundle rebuilt
+  bcrypt using verified local Node headers, and bcrypt hashed and verified a
+  password successfully.
 - Verify that a hosted CodeQL scan of the new caddy-wekan-plugin history
-  selector closes alerts 176, 177 and 178. The December 10 snapshot lists
+  selector closes alerts 176, 177 and 178. The December 12 snapshot lists
   all three as open. On December 11, the latest hosted main build was still
   [the December 10 Tests run](https://github.com/wekan/caddy-wekan-plugin/actions/runs/48481256898)
   on a revision that does not contain the fix. The local Go 1.27.4 tests
