@@ -665,6 +665,26 @@ test('Jira Agile project sprint import rejects repeated IDs and still reads lega
   await assert.rejects(() => readJiraProjectSprints(get(true), 'DEMO'), /repeated Jira Agile record ID/);
 });
 
+test('Jira reports an Agile catalog requiring sign-in as unavailable', async () => {
+  const { readJiraProjectSprints } = await import('../models/lib/apiImport/jira.js');
+  const unauthorized = () => { throw Object.assign(new Error('Sign-in required'), { status: 401 }); };
+  assert.deepEqual(await readJiraProjectSprints(unauthorized, 'DEMO'), {
+    jiraProjectSprintsUnavailable: true,
+  });
+  const partial = async value => {
+    const { pathname } = new URL(value, 'https://jira.example.test');
+    if (pathname.endsWith('/board')) {
+      return { startAt: 0, isLast: true, values: [{ id: 1 }, { id: 2 }] };
+    }
+    if (pathname.endsWith('/1/sprint')) unauthorized();
+    return { startAt: 0, isLast: true, values: [{ id: 14, originBoardId: 2 }] };
+  };
+  assert.deepEqual(await readJiraProjectSprints(partial, 'DEMO'), {
+    jiraProjectSprints: [{ id: 14, originBoardId: 2 }],
+    jiraProjectSprintsUnavailable: true,
+  });
+});
+
 test('Jira excludes sprints reported as owned by more than one board', async () => {
   const { readJiraProjectSprints } = await import('../models/lib/apiImport/jira.js');
   const get = async value => {
@@ -1209,7 +1229,7 @@ test('Jira project priority import preserves scoped Cloud pages and Data Center 
   for (const [cloud, mode] of [
     [true, 'match'], [true, 'partial'], [true, 'embedded'], [true, 'embedded-partial'],
     [false, 'match'], [false, 'catalog-denied'], [false, 'embedded'], [false, 'embedded-catalog-denied'],
-    [false, 'embedded-mismatch'],
+    [false, 'embedded-mismatch'], [false, 'default-outside-scheme'],
   ]) {
     const base = `/rest/api/${cloud ? 3 : 2}`;
     const credentials = { url: cloud ? 'https://jira.atlassian.net' : 'https://jira.example.test',
@@ -1237,15 +1257,17 @@ test('Jira project priority import preserves scoped Cloud pages and Data Center 
           startAt: offset, total: 2, isLast: offset === 1 };
       }
       if (url.pathname === base + '/project/84/priorityscheme') return {
-        id: 51, name: 'Engineering priorities', optionIds: ['2', '1'], defaultOptionId: '2',
+        id: 51, name: 'Engineering priorities', optionIds: ['2', '1'],
+        defaultOptionId: mode === 'default-outside-scheme' ? '3' : '2',
       };
       assert.equal(url.pathname, base + '/priority');
       if (['catalog-denied', 'embedded-catalog-denied'].includes(mode)) throw Object.assign(new Error('Forbidden'), { status: 403 });
-      return [urgency, normal, { id: '3', name: 'Other scheme' }];
+      return [{ ...urgency, isDefault: true }, normal, { id: '3', name: 'Other scheme' }];
     }, ['description', 'scrum']);
     const { priorities, priorityCatalogName, prioritySchemeId } = result.board.projectIdentity;
     assert.deepEqual(priorities, cloud ? (['partial', 'embedded-partial'].includes(mode) ? embedded : [urgency, { ...normal, isDefault: true }])
       : mode === 'embedded-mismatch' ? embedded
+        : mode === 'default-outside-scheme' ? [normal, urgency]
         : ['catalog-denied', 'embedded-catalog-denied'].includes(mode) ? [
           { ...(embedded?.[0] || { id: '2' }), isDefault: true }, { id: '1', isDefault: false },
         ] : [{ ...normal, isDefault: true }, { ...urgency, isDefault: false }]);
@@ -1821,4 +1843,64 @@ test('the live Jira metadata checker verifies avatars, Cloud classification and 
       delete process.env.WEKAN_LIVE_JIRA_FIELD_SCHEME;
     }
   }
+});
+
+test('Jira Cloud attachment visibility check requires anonymous public content and denies the restricted control', async () => {
+  const { default: run } = await import('../releases/live-tests/jira-cloud-attachment-visibility.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture-secret',
+    WEKAN_LIVE_JIRA_ATTACHMENT_ISSUE: 'APP-7',
+    WEKAN_LIVE_JIRA_PUBLIC_ATTACHMENT: '17',
+    WEKAN_LIVE_JIRA_RESTRICTED_ATTACHMENT: '18',
+  };
+  const log = [];
+  let anonymousRestricted = { status: 404 };
+  const readRequest = async (address, headers, json) => {
+    const url = new URL(address);
+    assert.equal(url.origin, env.WEKAN_LIVE_JIRA_URL);
+    if (json) {
+      assert.equal(url.pathname, '/rest/api/3/issue/APP-7');
+      assert.ok(headers.Authorization);
+      return { status: 200, data: { key: 'APP-7', fields: { attachment: [
+        { id: '17', size: 23 }, { id: '18', size: 25 },
+      ] } } };
+    }
+    assert.equal(url.searchParams.get('redirect'), 'false');
+    assert.equal(headers.Range, 'bytes=0-0');
+    if (url.pathname === '/rest/api/3/attachment/content/17') return { status: 206, range: 'bytes 0-0/23' };
+    assert.equal(url.pathname, '/rest/api/3/attachment/content/18');
+    return headers.Authorization ? { status: 206, range: 'bytes 0-0/25' } : anonymousRestricted;
+  };
+  const options = { env, readRequest, log: message => log.push(message) };
+  assert.equal(await run(options), 'passed');
+  anonymousRestricted = { status: 206, range: 'bytes 0-0/25' };
+  await assert.rejects(run(options), /deny an anonymous read/);
+  anonymousRestricted = { status: 303 };
+  await assert.rejects(run(options), /without redirecting/);
+  assert.doesNotMatch(log.join('\n'), /fixture|maintainer|APP-7/);
+});
+
+test('Jira List Sync plans public-only attachment downloads and retains existing copies', async () => {
+  const { parseJira } = await import('../models/lib/externalParsers.js');
+  const { jiraPublicSyncAttachments } = await import('../models/lib/apiImport/jira.js');
+  const { planMirroredAttachments } = require('../models/lib/listSyncIssueDetails');
+  const cloud = 'https://jira.atlassian.net';
+  const dc = 'https://jira.example.test/company';
+  const valid = { id: '84', filename: 'Example.png', size: 39, content: dc + '/secure/attachment/84/Example.png' };
+  const unrelated = { ...valid, id: '85', content: 'https://unrelated.example.test/secure/attachment/85/Example.png' };
+  const oversize = { ...valid, id: '86', size: 32 * 1024 * 1024 + 1 };
+  const attachments = jiraPublicSyncAttachments([valid, unrelated, oversize], dc);
+  assert.deepEqual(attachments.map(file => file.url), [valid.content]);
+  const raw = { jiraPublicAttachmentSource: cloud, issues: [{ key: 'DEMO-1', fields: { attachment: [valid] } }] };
+  assert.equal(parseJira(raw).tasks[0].attachments, undefined);
+  const [task] = parseJira(raw, { forSync: true }).tasks;
+  assert.equal(task.attachments[0].url, cloud + '/rest/api/3/attachment/content/84?redirect=false');
+  const first = planMirroredAttachments(task, [], 'source', 'jira');
+  assert.equal(first.transfers.length, 1);
+  assert.equal(first.removeStale, false);
+  const old = [{ _id: 'file', meta: { syncUrl: 'jira:84', jiraSyncSourceKey: 'source', jiraSyncRevision: first.transfers[0].revision } }];
+  assert.equal(planMirroredAttachments(task, old, 'source', 'jira').changed, false);
+  assert.equal(planMirroredAttachments({ attachments: [] }, old, 'source', 'jira').changed, false);
 });

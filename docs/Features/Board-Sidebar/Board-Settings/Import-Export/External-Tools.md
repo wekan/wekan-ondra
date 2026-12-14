@@ -91,12 +91,15 @@ sources of the format.
 | [TickTick](./TickTick/README.md) | Backup CSV | TickTick backup CSV |
 | [TickTick (API)](./TickTick/README.md#open-api-import-and-sync) | Project tasks, columns and checklists | — |
 | [Tasks.org](./Tasks-org/README.md) | Backup JSON | Tasks.org backup JSON |
+| [Tasks.org (CalDAV)](./Tasks-org/README.md#caldav-import-and-list-sync) | Live task collection | Create tasks through CalDAV |
 | [Super Productivity](./Super-Productivity/README.md) | Backup JSON | Super Productivity backup JSON |
 | [Vikunja](./Vikunja/README.md) | Data export `.zip` | Vikunja data export `.zip` |
 | [Vikunja (API)](./Sync.md) | Import or synchronize project tasks by API ID | — |
 | [Kanboard](./Kanboard/README.md) | Project JSON | Kanboard JSON |
 | [Nextcloud Deck](./Nextcloud-Deck/README.md) | Board with `stacks` | Deck board JSON |
 | [Focalboard](./Focalboard/README.md) | `board.jsonl` | Focalboard `.jsonl` |
+| [Focalboard (API)](./Focalboard/README.md#import-from-the-api) | Server or Mattermost Boards URL and session token | — |
+| [YouTrack](./YouTrack/README.md) | Installation URL and permanent token | — |
 | [Kanri](./Kanri/README.md) | Board or all-data JSON export | Kanri board JSON |
 | [Nullboard](./Nullboard/README.md) | `.nbx` board file | Nullboard `.nbx` |
 | [Obsidian Kanban](./Obsidian-Kanban/README.md) | The plugin's board Markdown file | Obsidian Kanban `.md` |
@@ -105,6 +108,7 @@ sources of the format.
 | [Microsoft To Do](./Microsoft-To-Do/README.md) | Fetched from Microsoft Graph with your access token | — |
 | [Azure DevOps Boards](./Azure-DevOps/README.md) and **Azure DevOps Boards (API)** | A query's *Export to CSV* or a project through the API | The CSV *Import from CSV* reads |
 | [Microsoft Lists](./Microsoft-Lists/README.md) | A list's *Export to CSV* | The CSV *New list → From CSV* reads |
+| [Microsoft Lists (API)](./Microsoft-Lists/README.md#api-import-and-list-sync) | Microsoft Graph import and List Sync | Export cards to a selected Microsoft List |
 | [Microsoft Project (XML)](./Microsoft-Project/README.md) | *Save As → XML Format* (MSPDI) | Project XML that *File → Open* reads |
 | [Microsoft OneNote](./Microsoft-OneNote/README.md) | Fetched from Microsoft Graph with your access token | OneNote pages `.zip` (Graph's create-page XHTML) |
 | [KanbanFlow](./KanbanFlow/README.md) | Fetched from its API with the board's API token | — |
@@ -280,10 +284,7 @@ These tools have no export file to read: only an API, which needs live
 credentials to build and verify against. Planka, Microsoft To Do, KanbanFlow,
 Basecamp, Google Tasks and Google Keep are imported now by reading their API
 (**Fetched from a service** on the import page); Taskcafe is not. Restyaboard's CSV export is a closed paid
-app with undocumented columns. YouTrack is available under **Fetched from a
-service** and in List Sync. Enter the installation URL and a permanent
-token, then select a project. WeKan links issues by database ID and preserves
-cards if an issue becomes unavailable to that token. Airtable and Leantime
+app with undocumented columns. Airtable and Leantime
 write CSV headers that are undocumented or in the user's language. Things 3 exports only
 its SQLite database. Wrike's automation rules have no export, import or API.
 [TODO.md](../../../../../TODO.md) keeps the reason for each (it was the TODO

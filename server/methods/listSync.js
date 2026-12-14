@@ -14,7 +14,9 @@ import Swimlanes from '/models/swimlanes';
 import Cards from '/models/cards';
 import { assertExportEnabled } from '/models/lib/importExportSecurity';
 import { businessmapOrigin, listSyncBusinessmapColumns } from '/models/lib/apiImport/businessmapapi';
+import { listSyncAzureStates } from '/models/lib/apiImport/azuredevopsapi';
 import { listSyncYouTrackStates } from '/models/lib/apiImport/youtrackapi';
+import { listSyncMsListsChoices } from '/models/lib/apiImport/mslistsapi';
 import { listSyncZenkitStages } from '/models/lib/apiImport/zenkit';
 import { listSyncFocalboardColumns } from '/models/lib/apiImport/focalboardapi';
 import { listSyncProjectTargets } from '/models/lib/apiImport/basecamp';
@@ -46,7 +48,7 @@ import { listSyncStatuses as listJiraSyncStatuses, listSyncSavedFilters as listJ
 import { listSyncStatuses as listOpenProjectSyncStatuses, listSyncSavedFilters as listOpenProjectSyncSavedFilters } from '/models/lib/apiImport/openproject';
 import CustomFields from '/models/customFields';
 const { canApplyScopedSync } = require('/models/lib/listSyncTextMerge');
-const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
+const { SCOPED_ARCHIVE_SOURCES, pendingScopedTaskArchive } = require('/models/lib/scopedTaskArchive');
 const { syncEstimateMapping } = require('/models/lib/listSyncEstimate');
 const { syncPlanningFields } = require('/models/lib/listSyncPlanning');
 const { MAPPED_FIELDS, syncTimeFieldSelector, syncTimeMappings, timeMappingIdentities } = require('/models/lib/listSyncTimeEstimates');
@@ -61,8 +63,8 @@ import { allowIsBoardMemberWithWriteAccess } from '/server/lib/utils';
 import { openProjectTimeEntriesByPackage } from '/models/lib/externalParsers';
 import { syncOneList } from '/server/listSync';
 import { withListSyncLease } from '/server/lib/listSyncLease';
-import { effectiveScopedSyncSource, linkedScopedSource, scopedSourcePolicy, readScopedSyncSettings, scopedSyncSettingsKey, writeScopedSyncSettings } from '/server/lib/scopedSyncSettings';
-const { validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey } = require('/models/lib/listSyncSourceIdentity');
+import { effectiveScopedSyncSource, linkedScopedSource, scopedSourcePolicy, scopedLabelWriteBackFields, readScopedSyncSettings, scopedSyncSettingsKey, writeScopedSyncSettings } from '/server/lib/scopedSyncSettings';
+const { taigaSyncSourceUrls, msListsSyncTargetPattern, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey } = require('/models/lib/listSyncSourceIdentity');
 const { basecampSyncAccount, SYNC_CAPABLE_SOURCES, WRITE_BACK_SOURCES, listSyncProvider, LIST_SYNC_FIELDS, listSyncFields } = require('/models/lib/apiSyncSources');
 const { ISSUE_DETAIL_SOURCES } = require('/models/lib/listSyncIssueDetails');
 // The credential of a Jira source in a Sandstorm grain: the sign-in is in the
@@ -154,7 +156,7 @@ async function readCardSyncTarget(userId, cardId, forSettings = false) {
   await authorize();
   const source = linkedScopedSource(card.syncSourceKey, card.syncSourceType);
   const effective = await effectiveScopedSyncSource(list, 'card', cardId);
-  if (card.archived && (forSettings || !pendingTodoistOccurrence(card, effective))) {
+  if (card.archived && (forSettings || !pendingScopedTaskArchive(card, effective))) {
     throw new Meteor.Error('not-authorized');
   }
   if (!source || (!forSettings && configuredSyncSourceKey(effective) !== card.syncSourceKey)) {
@@ -184,8 +186,8 @@ async function readSwimlaneSyncTargets(userId, swimlaneId) {
   if (assignedOnlyCardScope(board, userId)) throw new Meteor.Error('not-authorized');
   const cards = await Cards.find({ swimlaneId, boardId: swimlane.boardId,
     deletedAt: null, syncExternalId: { $type: 'string' },
-    $or: [{ archived: { $ne: true } }, { syncSourceType: 'todoistapi', syncTodoistOccurrence: { $exists: true } }] },
-  { fields: { listId: 1, syncSourceType: 1, syncSourceKey: 1, archived: 1,
+    $or: [{ archived: { $ne: true } }, { syncSourceType: { $in: SCOPED_ARCHIVE_SOURCES }, archivedAt: { $exists: true } }] },
+  { fields: { listId: 1, syncExternalId: 1, syncSourceType: 1, syncSourceKey: 1, archived: 1,
     archivedAt: 1, syncArchivedFromSourceAt: 1, syncTodoistOccurrence: 1 } }).fetchAsync();
   const lists = await Lists.find({ _id: { $in: [...new Set(cards.map(card => card.listId))] },
     boardId: swimlane.boardId, archived: { $ne: true } },
@@ -206,7 +208,7 @@ async function readSwimlaneSyncTargets(userId, swimlaneId) {
     const source = await effectiveScopedSyncSource(list, 'swimlane', swimlaneId);
     const sourceKey = configuredSyncSourceKey(source);
     if (sources.some(([key]) => key === sourceKey) && cards.some(card => card.listId === list._id &&
-        card.syncSourceKey === sourceKey && (!card.archived || pendingTodoistOccurrence(card, source)))) return { list, sourceKey };
+        card.syncSourceKey === sourceKey && (!card.archived || pendingScopedTaskArchive(card, source)))) return { list, sourceKey };
     return null;
   }))).filter(Boolean);
   const authorize = async list => {
@@ -248,6 +250,8 @@ async function scopedSettingsLists(userId, type, id) {
 }
 
 const boardSyncTargetPatterns = {
+  tasksorgcaldav: /^calendar$/,
+  mslistsapi: msListsSyncTargetPattern,
   github: /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}(?:\/[1-9]\d{0,15})?$/i,
   trellolist: /^[0-9a-f]{24}$/i,
   googletasks: /^[A-Za-z0-9_+=-]+$/,
@@ -258,7 +262,7 @@ const boardSyncTargetPatterns = {
   youtrackapi: /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/,
   zenkit: /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}\/(?:[1-9]\d{0,15}|~))?$/,
   focalboardapi: /^[A-Za-z0-9_-]{1,100}(?:\/[A-Za-z0-9_-]{1,100}\/(?:[A-Za-z0-9_-]{1,100}|~))?$/,
-  azuredevopsapi: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
+  azuredevopsapi: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\/[a-f0-9]{64})?$/i,
   ticktickapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
   onenote: /^[A-Za-z0-9!_.+@=:-]{1,256}(?:\/[A-Za-z0-9!_.+@=:-]{1,256})?$/,
   teams: /^(?:chat:[A-Za-z0-9!_.+@=:-]+|channel:[A-Za-z0-9_-]+:[A-Za-z0-9!_.+@=:-]+)$/,
@@ -292,7 +296,7 @@ const boardSyncTaskListAliases = {
   mstodo: ['all'],
 };
 
-const boardSyncCaseInsensitiveTargets = ['github', 'gitlab', 'gitea', 'forgejo', 'trellolist', 'azuredevopsapi', 'linearapi'];
+const boardSyncCaseInsensitiveTargets = ['github', 'gitlab', 'gitea', 'forgejo', 'trellolist', 'azuredevopsapi', 'linearapi', 'mslistsapi'];
 
 function boardSyncTargetKey(type, projectKey) {
   if (type === 'notionapi') return projectKey?.replace(/^[^/]+/, id => id.toLowerCase());
@@ -312,7 +316,7 @@ function validBoardSyncTarget(type, projectKey) {
     boardSyncTargetPatterns[type].test(projectKey);
 }
 
-const boardSyncWholeOrPart = ['youtrackapi', 'zenkit', 'focalboardapi', 'plannerapi', 'basecamp', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
+const boardSyncWholeOrPart = ['mslistsapi', 'azuredevopsapi', 'youtrackapi', 'zenkit', 'focalboardapi', 'plannerapi', 'basecamp', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'];
 
 function boardSyncTargetOverlaps(first, second, separator = '/') {
   return typeof first === 'string' &&
@@ -327,9 +331,7 @@ function notionBoardSyncOverlapPattern(projectKey) {
 }
 
 function boardSyncSourceUrls(source) {
-  if (source.type !== 'taiga') return [source.url];
-  const base = source.url.replace(/\/api\/v1$/, '');
-  return [base, base + '/api/v1'];
+  return source.type === 'taiga' ? taigaSyncSourceUrls(source.url) : [source.url];
 }
 
 async function saveBoardSyncMappings(invocation, boardId, source, mappings, token, username, imported) {
@@ -708,7 +710,7 @@ const listSyncMethods = {
 
   async configureBoardSync(boardId, config, mappings) {
     check(boardId, String);
-    check(config, { type: Match.OneOf('jira', 'openproject', 'github', 'gitlab', 'youtrackapi', 'focalboardapi', 'zenkit', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'deck', 'planka', 'kanbanflow', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'gitea', 'forgejo', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi'), url: String, projectKey: String,
+    check(config, { type: Match.OneOf('tasksorgcaldav', 'jira', 'openproject', 'github', 'gitlab', 'youtrackapi', 'focalboardapi', 'zenkit', 'trellolist', 'googletasks', 'mstodo', 'clickupapi', 'asana', 'deck', 'planka', 'kanbanflow', 'todoistapi', 'linearapi', 'teamworkapi', 'plannerapi', 'basecamp', 'quireapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'taiga', 'redmineapi', 'planeapi', 'vikunjaapi', 'kanboard', 'notionapi', 'wrikeapi', 'mondayapi', 'gitea', 'forgejo', 'onenote', 'teams', 'googlekeep', 'ticktickapi', 'azuredevopsapi', 'mslistsapi'), url: String, projectKey: String,
       token: String, username: String });
     check(mappings, [{ listId: String, statusId: Match.Optional(String), filterId: Match.Optional(String),
       projectKey: Match.Optional(String) }]);
@@ -716,11 +718,15 @@ const listSyncMethods = {
     if (assignedOnlyCardScope(board, this.userId)) throw new Meteor.Error('not-authorized');
     const targetMapping = Object.hasOwn(boardSyncTargetPatterns, config.type);
     const taskListAliases = boardSyncTaskListAliases[config.type];
-    if ((config.type !== 'github' && !config.token.trim()) || config.token.length > 16384 || config.username.length > 1024 ||
+    const token = config.type === 'tasksorgcaldav' ? config.token : config.token.trim();
+    if ((config.type !== 'github' && !token) || config.token.length > 16384 || config.username.length > 1024 ||
         !mappings.length || new Set(mappings.map(row => row.listId)).size !== mappings.length) {
       throw new Meteor.Error('invalid-sync-source');
     }
     if (config.type === 'trellolist' && (!config.username.trim() || /["\\\r\n]/.test(config.username + config.token))) {
+      throw new Meteor.Error('invalid-sync-source');
+    }
+    if (config.type === 'tasksorgcaldav' && (!config.username.trim() || /[:\x00-\x1f\x7f]/.test(config.username))) {
       throw new Meteor.Error('invalid-sync-source');
     }
     if ((['deck', 'kanboard'].includes(config.type) && (!config.username.trim() || config.username.includes(':'))) ||
@@ -800,7 +806,7 @@ const listSyncMethods = {
         : !syncSource.statusId || syncSource.statusId === row.statusId)))) {
       throw new Meteor.Error('invalid-sync-source');
     }
-    return saveBoardSyncMappings(this, boardId, source, selected, config.token.trim(), config.username.trim(), false);
+    return saveBoardSyncMappings(this, boardId, source, selected, token, config.username.trim(), false);
   },
 
   async listBoardSyncMilestones(boardId, type, url, token, projectKey) {
@@ -916,7 +922,7 @@ const listSyncMethods = {
 
   async listBoardSyncColumns(boardId, type, projectId, credentials) {
     check(boardId, String);
-    check(type, Match.OneOf('youtrackapi', 'zenkit', 'focalboardapi', 'deck', 'planka', 'kanbanflow', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'));
+    check(type, Match.OneOf('mslistsapi', 'azuredevopsapi', 'youtrackapi', 'zenkit', 'focalboardapi', 'deck', 'planka', 'kanbanflow', 'ticktickapi', 'meistertaskapi', 'fizzyapi', 'businessmapapi', 'kanboard', 'planeapi', 'taiga', 'redmineapi', 'asana', 'clickupapi', 'mondayapi', 'linearapi', 'quireapi', 'wrikeapi', 'notionapi', 'teamworkapi', 'onenote', 'vikunjaapi', 'todoistapi'));
     check(projectId, String);
     check(credentials, Object);
     const board = await assertWriteAccess(this.userId, boardId);
@@ -925,8 +931,10 @@ const listSyncMethods = {
     let targets;
     try {
       const clean = cleanApiImportCredentials(type, credentials);
-      if (type === 'youtrackapi') targets = await listSyncYouTrackStates(clean, projectId, apiImportRequest);
+      if (type === 'azuredevopsapi') targets = await listSyncAzureStates(clean, projectId, apiImportRequest);
+      else if (type === 'youtrackapi') targets = await listSyncYouTrackStates(clean, projectId, apiImportRequest);
       else if (type === 'zenkit') targets = await listSyncZenkitStages(clean, projectId, apiImportRequest);
+      else if (type === 'mslistsapi') targets = await listSyncMsListsChoices(clean, projectId, apiImportRequest);
       else if (type === 'focalboardapi') targets = await listSyncFocalboardColumns(clean, projectId, apiImportRequest);
       else if (type === 'deck') targets = await listSyncStacks(clean, projectId, apiImportRequest);
       else if (type === 'planka') targets = await listSyncLists(clean, projectId, apiImportRequest);
@@ -1058,6 +1066,15 @@ const listSyncMethods = {
         sourceKey,
       } : {}),
         estimateSettings: current?.estimateSettings || {},
+        ...(canSetCredential && current?.jiraServicePublicCommentsSince ? { jiraServicePublicComments: true } : {}),
+        ...(canSetCredential && current?.googleTaskWriteBack?.completionSince ? { googleTasksCompletionWriteBack: true } : {}),
+        ...(canSetCredential && current?.msTodoCompletionSince ? { msTodoCompletionWriteBack: true } : {}),
+        ...(canSetCredential && current?.trelloCompletionSince ? { trelloArchiveWriteBack: true } : {}),
+        ...(canSetCredential && current?.gitlabCompletionSince ? { gitlabArchiveWriteBack: true } : {}),
+        ...(canSetCredential && current?.todoistStateSince ? { todoistOccurrenceWriteBack: true } : {}),
+        ...(canSetCredential && current?.todoistCompletionSince ? { todoistCompletionWriteBack: true } : {}),
+        ...(canSetCredential && current?.openProjectTimeSettings?.activityId
+          ? { openProjectTimeActivityId: current.openProjectTimeSettings.activityId } : {}),
         listId: list._id, title: list.title, key: scopedSyncSettingsKey(list, type, id),
         version: current?.version || null, availableFields: policy.fields,
         fields: current ? policy.fields.filter(field => current.fields.includes(field)) : policy.fields,
@@ -1076,7 +1093,11 @@ const listSyncMethods = {
     check(settings, { key: String, version: Match.OneOf(String, null), fields: [String], archiveCards: Boolean,
       writeBack: Match.Optional(Boolean), token: Match.Optional(Match.OneOf(String, null)),
       username: Match.Optional(String), sourceKey: Match.Optional(String),
-      estimateCustomFieldId: Match.Optional(String),
+      estimateCustomFieldId: Match.Optional(String), openProjectTimeActivityId: Match.Optional(String),
+      todoistOccurrenceWriteBack: Match.Optional(Boolean), todoistCompletionWriteBack: Match.Optional(Boolean),
+      jiraServicePublicComments: Match.Optional(Boolean), googleTasksCompletionWriteBack: Match.Optional(Boolean),
+      msTodoCompletionWriteBack: Match.Optional(Boolean), trelloArchiveWriteBack: Match.Optional(Boolean),
+      gitlabArchiveWriteBack: Match.Optional(Boolean),
       estimateSourceField: Match.Optional(Match.OneOf('weight', 'time_estimate')) });
     const readList = async () => (await scopedSettingsLists(this.userId, type, id)).find(({ list }) => list._id === listId);
     if (!await readList()) throw new Meteor.Error('not-authorized');
@@ -1107,7 +1128,50 @@ const listSyncMethods = {
       let credential;
       const changingIndependentWrites = alternate && !policy.usesListPolicy &&
         ((settings.writeBack && !current?.writeBack) || (settings.archiveCards && !current?.archiveCards));
-      if (settings.token !== undefined || changingSource || changingIndependentWrites) {
+      const previousTime = changingSource ? undefined : current?.openProjectTimeSettings;
+      const activity = settings.openProjectTimeActivityId?.trim();
+      const activityId = activity === undefined ? previousTime?.activityId : activity ? Number(activity) : undefined;
+      const changingActivity = settings.openProjectTimeActivityId !== undefined && activityId !== previousTime?.activityId;
+      if (activity && (!policy.openProjectTimeActivity || !/^[1-9]\d{0,15}$/.test(activity) || !Number.isSafeInteger(activityId))) {
+        throw new Meteor.Error('invalid-sync-source', 'Enter a valid OpenProject time entry activity ID.');
+      }
+      const previousPublicComments = !changingSource && current?.jiraServicePublicCommentsSince instanceof Date;
+      if (settings.jiraServicePublicComments && (!policy.jiraServicePublicComments || !settings.fields.includes('comments'))) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose Comments on an independent Jira source.');
+      }
+      const publicComments = settings.jiraServicePublicComments ?? previousPublicComments;
+      const previousGoogleCompletion = !changingSource && current?.googleTaskWriteBack?.completionSince instanceof Date;
+      if (settings.googleTasksCompletionWriteBack && !policy.googleTasksCompletionWriteBack) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose an independent Google Tasks source.');
+      }
+      const googleCompletion = settings.googleTasksCompletionWriteBack ?? previousGoogleCompletion;
+      const previousMsTodoCompletion = !changingSource && current?.msTodoCompletionSince instanceof Date;
+      if (settings.msTodoCompletionWriteBack && !policy.msTodoCompletionWriteBack) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose an independent Microsoft To Do source.');
+      }
+      const msTodoCompletion = settings.msTodoCompletionWriteBack ?? previousMsTodoCompletion;
+      const previousTrelloArchive = !changingSource && current?.trelloCompletionSince instanceof Date;
+      if (settings.trelloArchiveWriteBack && !policy.trelloArchiveWriteBack) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose an independent Trello source.');
+      }
+      const trelloArchive = settings.trelloArchiveWriteBack ?? previousTrelloArchive;
+      const previousGitlabArchive = !changingSource && current?.gitlabCompletionSince instanceof Date;
+      if (settings.gitlabArchiveWriteBack && !policy.gitlabArchiveWriteBack) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose an independent GitLab source.');
+      }
+      const gitlabArchive = settings.gitlabArchiveWriteBack ?? previousGitlabArchive;
+      const previousOccurrenceWriteBack = !changingSource && Boolean(current?.todoistStateSince);
+      const previousCompletionWriteBack = !changingSource && Boolean(current?.todoistCompletionSince);
+      if ((settings.todoistOccurrenceWriteBack || settings.todoistCompletionWriteBack) && !policy.todoistOccurrenceWriteBack) {
+        throw new Meteor.Error('invalid-sync-source', 'Choose an independent Todoist source.');
+      }
+      const occurrenceWriteBack = settings.todoistOccurrenceWriteBack ?? previousOccurrenceWriteBack;
+      const completionWriteBack = settings.todoistCompletionWriteBack ?? previousCompletionWriteBack;
+      if (settings.token !== undefined || changingSource || changingIndependentWrites || changingActivity ||
+          publicComments !== previousPublicComments || occurrenceWriteBack !== previousOccurrenceWriteBack ||
+          completionWriteBack !== previousCompletionWriteBack || googleCompletion !== previousGoogleCompletion ||
+          msTodoCompletion !== previousMsTodoCompletion || trelloArchive !== previousTrelloArchive ||
+          gitlabArchive !== previousGitlabArchive) {
         const board = await assertListWriteAccess(this.userId, list);
         if (!board.hasAdmin(this.userId) || Meteor.settings?.public?.sandstorm) throw new Meteor.Error('not-authorized');
         if (changingSource && alternate) {
@@ -1133,6 +1197,39 @@ const listSyncMethods = {
       const writeBackSince = alternate && (writeBack ?? current?.writeBack)
         ? (!changingSource && current?.writeBackSince) || new Date() : null;
       const selectedFields = fields.filter(field => settings.fields.includes(field));
+      const openProjectTimeSettings = policy.openProjectTimeActivity && activityId &&
+        writeBackSince && selectedFields.includes('timeEntries') ? {
+          activityId,
+          since: previousTime?.activityId === activityId && previousTime.since ? previousTime.since : new Date(),
+        } : {};
+      const jiraServicePublicCommentsSince = policy.jiraServicePublicComments && publicComments &&
+        writeBackSince && selectedFields.includes('comments')
+        ? (previousPublicComments && current.jiraServicePublicCommentsSince) || new Date() : null;
+      const labelWriteBack = Object.fromEntries([...scopedLabelWriteBackFields].map(([provider, field]) => [
+        field, alternate?.type === provider && writeBackSince && selectedFields.includes('labels')
+          ? (!changingSource && current?.[field]) || new Date() : null,
+      ]));
+      const googleTaskWriteBack = alternate?.type === 'googletasks' && writeBackSince ? {
+        ...(googleCompletion ? {
+          completionSince: (previousGoogleCompletion && current.googleTaskWriteBack.completionSince) || new Date(),
+        } : {}),
+        ...(selectedFields.includes('subtasks') ? {
+          parentSince: (!changingSource && current?.googleTaskWriteBack?.parentSince) || new Date(),
+        } : {}),
+        ...(selectedFields.includes('taskOrder') ? {
+          orderSince: (!changingSource && current?.googleTaskWriteBack?.orderSince) || new Date(),
+        } : {}),
+      } : {};
+      const msTodoCompletionSince = policy.msTodoCompletionWriteBack && msTodoCompletion && writeBackSince
+        ? (previousMsTodoCompletion && current.msTodoCompletionSince) || new Date() : null;
+      const trelloCompletionSince = policy.trelloArchiveWriteBack && trelloArchive && writeBackSince
+        ? (previousTrelloArchive && current.trelloCompletionSince) || new Date() : null;
+      const gitlabCompletionSince = policy.gitlabArchiveWriteBack && gitlabArchive && writeBackSince
+        ? (previousGitlabArchive && current.gitlabCompletionSince) || new Date() : null;
+      const todoistStateSince = policy.todoistOccurrenceWriteBack && occurrenceWriteBack && writeBackSince
+        ? (previousOccurrenceWriteBack && current.todoistStateSince) || new Date() : null;
+      const todoistCompletionSince = policy.todoistCompletionWriteBack && completionWriteBack && writeBackSince
+        ? (previousCompletionWriteBack && current.todoistCompletionSince) || new Date() : null;
       let estimateSettings = {};
       let mappings = {};
       if (alternate) {
@@ -1154,7 +1251,8 @@ const listSyncMethods = {
       await assertCurrent();
       return writeScopedSyncSettings(key, {
         fields: selectedFields, archiveCards: settings.archiveCards, timeMappingIdentities: timeMappingIdentities(mappings), estimateSettings,
-        writeBack, writeBackSince, credential,
+        writeBack, writeBackSince, credential, openProjectTimeSettings, labelWriteBack, googleTaskWriteBack, todoistStateSince, todoistCompletionSince,
+        jiraServicePublicCommentsSince, msTodoCompletionSince, trelloCompletionSince, gitlabCompletionSince,
         sourceKey: changingSource ? nextSourceKey || null : undefined,
       });
     });
@@ -1210,6 +1308,17 @@ const listSyncMethods = {
     await assertExportEnabled('export:openproject-time-entries');
     return csvLine(['ID', 'Date', 'Hours', 'Author', 'Note']) +
       entries.map(entry => csvLine([entry.id, entry.date, entry.hours, entry.author, entry.note])).join('');
+  },
+
+  async canRunScopedSync(type, id) {
+    check(type, Match.OneOf('card', 'swimlane'));
+    check(id, String);
+    if (type === 'swimlane') {
+      const { targets } = await readSwimlaneSyncTargets(this.userId, id);
+      return targets.length > 0;
+    }
+    await readCardSyncTarget(this.userId, id);
+    return true;
   },
 
   async previewCardListSync(cardId) {
@@ -1274,6 +1383,9 @@ Meteor.methods(listSyncMethods);
 
 DDPRateLimiter.addRule({ type: 'method', name: name => ['listSyncRunReports', 'scopedSyncRunReports'].includes(name),
   connectionId: () => true }, 10, 10000);
+
+DDPRateLimiter.addRule({ type: 'method', name: 'canRunScopedSync',
+  connectionId: () => true }, 30, 10000);
 
 DDPRateLimiter.addRule({ type: 'method', name: 'syncRecoveryReport',
   connectionId: () => true }, 10, 10000);

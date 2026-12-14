@@ -20,11 +20,13 @@
 //   RELATED-TO (VTODO)               -> the parent card (a subtask)
 //   X-WR-CALNAME                     -> the board title
 // A time with TZID is read as written, in UTC: an .ics carries the zone's
-// rules in VTIMEZONE, which is not interpreted. RRULE repeats are not
+// rules in VTIMEZONE, which is not interpreted. CalDAV task imports use
+// the runtime's IANA zones for TZID values they recognize. RRULE repeats are not
 // expanded: a daily, weekly or monthly one makes the card repeat
 // (models/lib/recurrenceMap.js), any other is reported.
 
 import { recurrenceFromRRule } from './recurrenceMap.js';
+import { zonedWallTime } from './zonedWallTime.js';
 
 export const MAX_ICS_LENGTH = 64 * 1024 * 1024;
 export const MAX_ICS_COMPONENTS = 50000;
@@ -64,11 +66,43 @@ const unescape = text => String(text || '').replace(/\\([\\;,nN])/g, (m, c) => (
 const textList = value => String(value || '').split(/(?<!\\),/).map(unescape).map(s => s.trim()).filter(Boolean);
 
 // 20261110, 20261110T090000, 20261110T090000Z -> ISO (UTC).
-export function icalDate(value) {
-  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?Z?)?$/.exec(String(value || '').trim());
+export function icalDate(value, timeZone) {
+  const raw = String(value || '').trim();
+  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?Z?)?$/.exec(raw);
   if (!m) return undefined;
+  if (m[4] && timeZone && !raw.endsWith('Z')) {
+    const wall = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] || '00'}`;
+    return zonedWallTime(wall, timeZone, { resolveTransitions: true });
+  }
   const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)));
   return Number.isNaN(d.getTime()) || d.getUTCMonth() !== +m[2] - 1 ? undefined : d.toISOString();
+}
+
+// Nominal days follow the calendar across DST. Hours, minutes and seconds
+// are added as elapsed time after resolving the resulting local date.
+function calDavDueFromDuration(startProperty, duration, start) {
+  const match = /^\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?=[0-9])(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/i.exec(duration);
+  if (!start || !match) return undefined;
+  const [, weeks, days, hours, minutes, seconds] = match;
+  const startValue = startProperty.value.trim();
+  const allDay = !startValue.includes('T');
+  if ((allDay && /T/i.test(duration)) || (hours && seconds && !minutes)) return undefined;
+  const daysToAdd = Number(weeks || 0) * 7 + Number(days || 0);
+  const elapsed = (Number(hours || 0) * 3600 + Number(minutes || 0) * 60 + Number(seconds || 0)) * 1000;
+  if ((!daysToAdd && !elapsed) || !Number.isSafeInteger(daysToAdd) || !Number.isSafeInteger(elapsed)) return undefined;
+
+  let base = start;
+  if (daysToAdd) {
+    const wall = new Date(icalDate(startValue));
+    wall.setUTCDate(wall.getUTCDate() + daysToAdd);
+    if (!Number.isFinite(wall.getTime()) || wall.getUTCFullYear() > 9999) return undefined;
+    const shifted = wall.toISOString().slice(0, 19).replace(/[-:]/g, '');
+    base = startValue.endsWith('Z') || allDay
+      ? wall.toISOString()
+      : icalDate(shifted, startProperty.params.TZID);
+  }
+  const due = new Date(Date.parse(base) + elapsed);
+  return Number.isFinite(due.getTime()) && due.getUTCFullYear() <= 9999 ? due.toISOString() : undefined;
 }
 
 const priorityLabel = value => {
@@ -79,16 +113,28 @@ const priorityLabel = value => {
 
 // Each VTODO / VEVENT as { kind, props: { NAME: [{ params, value }] } }, and
 // the calendar's own properties.
-function components(lines) {
+function components(lines, strict = false) {
   const out = [];
   const calendar = {};
   const stack = [];
+  let calendars = 0;
   for (const line of lines) {
     const { name, params, value } = contentLine(line);
-    if (name === 'BEGIN') { stack.push({ kind: value.toUpperCase(), props: {} }); continue; }
+    if (name === 'BEGIN') {
+      const kind = value.toUpperCase();
+      if (strict && stack.length === 0 && (kind !== 'VCALENDAR' || ++calendars !== 1)) {
+        throw new Error('Invalid CalDAV calendar resource.');
+      }
+      stack.push({ kind, props: {} });
+      continue;
+    }
     if (name === 'END') {
       const done = stack.pop();
-      if (done && (done.kind === 'VTODO' || done.kind === 'VEVENT') && out.length < MAX_ICS_COMPONENTS) out.push(done);
+      if (strict && done?.kind !== value.toUpperCase()) throw new Error('Invalid CalDAV task component.');
+      if (done && (done.kind === 'VTODO' || done.kind === 'VEVENT')) {
+        if (strict && out.length >= MAX_ICS_COMPONENTS) throw new Error('Too many CalDAV tasks.');
+        if (out.length < MAX_ICS_COMPONENTS) out.push(done);
+      }
       continue;
     }
     const top = stack[stack.length - 1];
@@ -98,14 +144,34 @@ function components(lines) {
     if (top.kind !== 'VTODO' && top.kind !== 'VEVENT') continue;
     (top.props[name] = top.props[name] || []).push({ params, value });
   }
+  if (strict && stack.length) throw new Error('Incomplete CalDAV task component.');
   return { items: out, calendar };
 }
 
-export function parseICalendar(text, { name } = {}) {
-  const source = String(text == null ? '' : text);
-  if (source.length > MAX_ICS_LENGTH) throw new Error('iCalendar file is too large');
-  if (!/BEGIN:VCALENDAR/i.test(source)) throw new Error('Not an iCalendar file: no BEGIN:VCALENDAR');
-  const { items, calendar } = components(unfold(source));
+export function parseICalendar(text, { name, strictTodos = false } = {}) {
+  const documents = strictTodos ? text : [String(text == null ? '' : text)];
+  const items = [];
+  let calendar = {};
+  let length = 0;
+  const seriesWithOverrides = new Set();
+  for (const source of documents) {
+    length += source.length;
+    if (length > MAX_ICS_LENGTH) throw new Error('iCalendar file is too large');
+    if (!/BEGIN:VCALENDAR/i.test(source)) throw new Error('Not an iCalendar file: no BEGIN:VCALENDAR');
+    const decoded = components(unfold(source), strictTodos);
+    if (strictTodos) {
+      const masters = decoded.items.filter(item => !item.props['RECURRENCE-ID']);
+      const uid = masters[0]?.props.UID?.[0]?.value;
+      if (masters.length !== 1 || !uid || decoded.items.some(item =>
+        item.kind !== 'VTODO' || item.props.UID?.length !== 1 || item.props.UID[0].value !== uid)) {
+        throw new Error('CalDAV resource did not contain one task UID and its occurrences.');
+      }
+      if (items.length + decoded.items.length > MAX_ICS_COMPONENTS) throw new Error('Too many CalDAV tasks.');
+      if (decoded.items.length > 1) seriesWithOverrides.add(masters[0]);
+    }
+    calendar = decoded.calendar;
+    items.push(...decoded.items);
+  }
   const unsupported = [];
   const tasks = [];
   const byUid = new Map();
@@ -115,12 +181,18 @@ export function parseICalendar(text, { name } = {}) {
     const value = key => (one(key) ? one(key).value : '');
     const status = value('STATUS').toUpperCase();
     const isTodo = item.kind === 'VTODO';
+    if (strictTodos && one('RECURRENCE-ID')) continue;
     let column = 'Events';
     if (isTodo) {
       column = { 'IN-PROCESS': 'In Progress', COMPLETED: 'Done', CANCELLED: 'Cancelled' }[status] || 'To Do';
     } else if (status === 'CANCELLED') column = 'Cancelled';
-    const recurrence = one('RRULE') ? recurrenceFromRRule(value('RRULE')) : null;
-    if (one('RRULE') && !recurrence) repeats += 1;
+    const recurrenceExceptions = strictTodos && (seriesWithOverrides.has(item) || one('EXDATE') || one('RDATE'));
+    const rule = one('RRULE');
+    const recurrence = rule && !recurrenceExceptions ? recurrenceFromRRule(rule.value) : null;
+    if (recurrenceExceptions) {
+      unsupported.push({ path: `/VCALENDAR/VTODO/${index}/recurrence`,
+        reason: 'CalDAV recurrence exceptions require a calendar schedule. The series was imported as one card.' });
+    } else if (rule && !recurrence) repeats += 1;
     const tags = (item.props.CATEGORIES || []).flatMap(p => textList(p.value));
     const priority = priorityLabel(value('PRIORITY'));
     if (priority) tags.push(priority);
@@ -128,16 +200,33 @@ export function parseICalendar(text, { name } = {}) {
       .filter(Boolean);
     const description = [unescape(value('DESCRIPTION')).trim(), ...extra].filter(Boolean).join('\n\n');
     const uid = value('UID');
+    if (strictTodos && (!uid.trim() || uid.length > 255 || /[\x00-\x1f\x7f]/.test(uid) || byUid.has(uid))) {
+      throw new Error('CalDAV returned a task with a missing or duplicate UID.');
+    }
+    const date = key => icalDate(value(key), strictTodos ? one(key)?.params.TZID : undefined);
+    const start = date('DTSTART');
+    let due = date(isTodo ? 'DUE' : 'DTEND');
+    if (strictTodos && ((one('DTSTART') && !start) || (one('DUE') && !due))) {
+      throw new Error('CalDAV returned an invalid task date.');
+    }
+    if (strictTodos && one('DURATION')) {
+      if (one('DUE') || item.props.DURATION.length !== 1) {
+        throw new Error('CalDAV returned conflicting task due dates.');
+      }
+      due = calDavDueFromDuration(one('DTSTART'), value('DURATION'), start);
+      if (!due) throw new Error('CalDAV returned an invalid task duration.');
+    }
     const task = {
       ref: uid || `ics-${index}`,
+      ...(strictTodos ? { externalId: uid } : {}),
       title: unescape(value('SUMMARY')).trim() || (isTodo ? 'Untitled task' : 'Untitled event'),
       description,
       column_name: column,
       swimlane_name: 'Default',
-      date_started: icalDate(value('DTSTART')),
-      date_due: icalDate(value(isTodo ? 'DUE' : 'DTEND')) || (isTodo ? undefined : icalDate(value('DTSTART'))),
-      date_end: isTodo && status === 'COMPLETED' ? icalDate(value('COMPLETED')) || icalDate(value('LAST-MODIFIED')) : undefined,
-      date_creation: icalDate(value('CREATED')) || icalDate(value('DTSTAMP')),
+      date_started: start,
+      date_due: due || (isTodo ? undefined : start),
+      date_end: isTodo && status === 'COMPLETED' ? date('COMPLETED') || date('LAST-MODIFIED') : undefined,
+      date_creation: date('CREATED') || date('DTSTAMP'),
       due_complete: isTodo && status === 'COMPLETED' ? true : undefined,
       tags: [...new Set(tags)],
       ...(recurrence ? { recurrence } : {}),

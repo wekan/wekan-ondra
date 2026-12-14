@@ -60,6 +60,7 @@ export const IMPORT_SOURCES = [
   { key: 'orgmode', name: 'Org mode', ...TEXT, files: ['.org'] },
   { key: 'todotxt', name: 'todo.txt', ...TEXT, files: ['.txt'] },
   { key: 'taskwarrior', name: 'Taskwarrior', ...TEXT, files: ['.json'] },
+  { key: 'youtrackapi', name: 'YouTrack', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'focalboardapi', name: 'Focalboard (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'focalboard', name: 'Focalboard', ...TEXT, files: ['.jsonl', '.json'] },
   { key: 'todoist', name: 'Todoist', ...TEXT, files: ['.csv'] },
@@ -69,6 +70,7 @@ export const IMPORT_SOURCES = [
   // "Export to CSV" of a list.
   { key: 'azuredevopsapi', name: 'Azure DevOps Boards (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'azuredevops', name: 'Azure DevOps Boards', ...TEXT, files: ['.csv'] },
+  { key: 'mslistsapi', name: 'Microsoft Lists (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'mslists', name: 'Microsoft Lists', ...TEXT, files: ['.csv'] },
   // Microsoft Project's "XML Format (*.xml)" (MSPDI); the .mpp is not read.
   { key: 'msproject', name: 'Microsoft Project (XML)', ...TEXT, files: ['.xml'] },
@@ -94,6 +96,7 @@ export const IMPORT_SOURCES = [
   { key: 'redmineapi', name: 'Redmine (API)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'redmine', name: 'Redmine', ...TEXT, files: ['.csv'] },
   { key: 'tasksorg', name: 'Tasks.org', ...JSON_SOURCE },
+  { key: 'tasksorgcaldav', name: 'Tasks.org (CalDAV)', ...JSON_SOURCE, instructionKey: 'api-import-desc' },
   { key: 'monday', name: 'monday.com', ...EXCEL },
   { key: 'superproductivity', name: 'Super Productivity', ...TEXT, files: ['.json'] },
   { key: 'taiga', name: 'Taiga', ...JSON_SOURCE, instructionKey: 'api-import-desc' },

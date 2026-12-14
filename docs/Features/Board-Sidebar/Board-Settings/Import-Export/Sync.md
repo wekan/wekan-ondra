@@ -49,7 +49,11 @@ blank. Use a different status for each selected list.
 Use **List what can be imported** to find projects, then choose a
 project and run the lookup again to find status IDs by name. Jira
 shows statuses for the selected project. OpenProject shows its
-instance-wide status catalog.
+instance-wide status catalog. When an issue or work package moves between
+mapped statuses in the same project, Sync on the destination list moves the
+existing WeKan card and keeps its local data. The old list retains a missing
+card until a destination mapping confirms the move. Saved-query and
+whole-project lists keep their own cards.
 To map saved queries, select **Filter**, choose the project, and select
 **List what can be imported** again. Start typing the saved filter or query
 name in a list's mapping field and choose a suggestion. You can also enter
@@ -96,56 +100,83 @@ same lookup to choose an individual task list for each selected WeKan
 list. Enter the exact list ID when filling it in manually.
 For ClickUp or Asana, the lookup lists ClickUp lists or Asana projects.
 Choose a ClickUp list and look up its statuses to map WeKan lists by
-`list/status` ID. A whole-list mapping blocks status mappings for the
-same ClickUp list.
+`list/status` ID. Status mappings use the task's home list and move
+the existing card when the destination confirms the new status. Missing
+tasks stay in their current WeKan lists. Whole-list mappings include
+shared tasks and block status mappings for the same ClickUp list.
 Choose an Asana project and look up its sections to map individual
-WeKan lists by `project/section` ID. A whole-project mapping blocks
-section mappings for that project.
+WeKan lists by `project/section` ID. When the destination confirms the
+task's section, Sync moves the existing card within that project. Cards
+for the task's other project memberships stay in their own lists. A
+whole-project mapping blocks section mappings for that project.
 Enter one access token and assign a different list or project to each
 selected WeKan list. You can also paste its numeric ID directly.
 For Nextcloud Deck, enter the instance URL, username and app password.
 Use `boardID/stackID` beside each selected WeKan list, for example
 `7/12`. Each mapping reads one stack. Existing whole-board Sync for the
-same source board takes precedence over new stack mappings.
+same source board takes precedence over new stack mappings. After a card
+changes stacks in Deck, syncing the destination moves the same WeKan
+card, including across mapped swimlanes. Columns with identical titles
+remain distinct by stack ID.
 For Planka, enter the server URL, username and password. Use
 `boardID/listID` beside each selected WeKan list. Sync reads only the
-selected Planka list. If you enable write-back in List Sync settings,
-changes apply only to cards that are still in that source list.
+selected Planka list. When a Planka card changes lists on the same board,
+syncing the destination moves the existing WeKan card and keeps its
+checklist items. With the corresponding write-back fields enabled on the
+destination, pending edits and deletions follow the card. Sync checks
+the card’s current Planka list before sending each write.
 For KanbanFlow, enter one board's API token and use `boardID/columnID`
 beside each WeKan list. Each mapping reads one column across its
-swimlanes. A whole-board mapping for the same source blocks new column
-mappings.
+swimlanes. When a task changes to another mapped column, the destination
+sync moves the existing card and keeps its local checklist. A whole-board
+mapping for the same source blocks new column mappings.
 Use the lookup to find boards for Deck and Planka, then choose a board
 in **Project key** and run the lookup again to find its stacks or lists.
 For KanbanFlow, the lookup goes directly to the token's board columns.
 For Todoist, use an API token to look up projects. Choose a project and
 run lookup again to assign its active sections by `project/section` ID.
+Sync keeps the card when another mapped section confirms the move.
+With archiving enabled, section Sync archives missing tasks only when
+recent completion history confirms them and they have no active record.
 A whole-project mapping blocks section mappings for that project. For
 Linear, use an API token to look up teams. Choose a team and look up its
 workflow states to map lists by
 `team/state` ID. A whole-team mapping blocks state mappings for that
-team. For Teamwork,
+team. With two mapped states, Sync moves the same card when the destination
+confirms the issue's new state. A missing issue stays in its current list.
+For Teamwork,
 enter the site URL and API key to look up projects. Choose a project
 and look up its task lists before mapping WeKan lists by
-`project/task-list` ID. A whole-project mapping blocks task-list
+`project/task-list` ID. A confirmed move between mapped task lists keeps
+the same card and local data. The old list retains a missing task until a
+destination confirms the move. A whole-project mapping blocks task-list
 mappings for the same project.
 For Quire and MeisterTask, enter one access token to look up projects.
 Choose a Quire project and look up its task statuses to map lists by
-`project/status` value. A whole-project mapping blocks status
-mappings for that project.
+`project/status` value. Sync follows the exact status value when a task
+moves, including between two completed statuses. The same card keeps its
+local edits, discussion, and existing links. A whole-project mapping blocks
+status mappings for that project.
 For MeisterTask, choose a project in **Project key** and run the lookup
 again to find its sections. Assign each section to a separate WeKan list
-using its `project/section` ID. A whole-project mapping for the same
-source blocks section mappings on that board.
+using its `project/section` ID. Sync moves an existing task or subtask
+when the destination confirms its section. An existing parent link stays
+in place when the parent is outside the section. A whole-project mapping
+for the same source blocks section mappings on that board.
 For Fizzy, enter the account URL with its numeric account path and an
 access token. Look up boards, then choose a board in **Project key** and
-look up its columns. Assign a column using its `board/column` ID. A
-whole-board mapping for the same Fizzy board blocks column mappings.
+look up its columns. Assign a column using its `board/column` ID. Sync
+keeps the existing card, checklist steps, and copied files when Fizzy
+confirms the destination column. A card without a reported column stays
+in its current WeKan list. A whole-board mapping blocks column mappings
+for that Fizzy board.
 For Businessmap, enter the HTTPS address of your account
 on kanbanize.com and an API key. Look up boards, then look up the
 selected board's columns. Map each WeKan list to a `board/column` ID
-to sync cards from that column across swimlanes. A whole-board mapping
-for the same source blocks column mappings.
+to sync cards from that column across swimlanes. When the destination
+confirms the new column ID, Sync moves the same card into the mapped
+WeKan list and swimlane and keeps local edits and links. A whole-board
+mapping for the same source blocks column mappings.
 For Taiga and Redmine, enter the server URL and a Taiga access token or
 Redmine API key. Use the lookup to assign individual projects to WeKan
 lists. For Taiga, select a project and look up its statuses for user
@@ -162,33 +193,50 @@ that project's states. For Vikunja, enter
 the instance URL and API token. Choose a project and look up its Kanban
 buckets. Assign a bucket using the value offered by lookup. A whole-project
 mapping blocks bucket mappings for that project. Manual buckets use their
-`project/view/bucket` IDs. Filter-based buckets require the Vikunja v2
-task-list API and use a key derived from the query and search term.
+`project/view/bucket` IDs. A task move between mapped manual buckets of
+the same view keeps the WeKan card and its parent and dependency links.
+Subsequent write-back uses the destination mapping. Filter-based buckets
+can overlap. They require the Vikunja v2 task-list API and use a key
+derived from the query and search term.
 Renaming or reordering rules preserves a mapping. When a rule is edited,
 removed, or duplicated, select a unique rule again before syncing.
 For Kanboard, enter the URL, username and API token to look up
 projects. Choose a project and look up its columns, then map separate
 WeKan lists using the `project/column` IDs. A whole-project mapping
-blocks mappings for that project's columns. For Notion, enter an integration token to look up data
+blocks mappings for that project's columns. When a Kanboard task changes
+to another mapped column, the destination sync moves the existing card.
+It keeps local data and uses the new mapping for later write-back.
+
+For Notion, enter an integration token to look up data
 sources the integration can access, then assign them to selected
 WeKan lists. Choose a data source and look up its Status options to
-map lists by `data-source/status` ID. A whole-source mapping blocks
-status mappings for that source.
+map lists by `data-source/status` ID. When the destination confirms the
+new status, Sync moves the same card and keeps existing relation links.
+A page missing from the response stays in its current list. A whole-source
+mapping blocks status mappings for that source.
 For Wrike, enter the API server URL and access token to look up folders
 or projects. Choose a folder to look up account-wide workflow statuses
 and custom status IDs reported by tasks in that folder and its descendants.
 Map a WeKan list by its `folder/status` ID. Enter a space-specific custom
 status ID manually when no task in the folder tree reports it.
-A whole-folder mapping blocks its status mappings.
+When the destination confirms the new status, Sync moves the existing
+card within that folder mapping and preserves its parent link. A task
+missing from a status response stays in its current list. A whole-folder
+mapping blocks its status mappings.
 For monday.com, enter an API token to look up boards.
 Choose a board and look up its groups. Assign each group to a WeKan
 list using its `board/group` ID. A whole-board mapping blocks group
-mappings for the same monday.com board.
+mappings for the same monday.com board. When a destination confirms the
+new group, Sync moves the same card and any linked subitems with
+**Subtasks** enabled. Items missing from a group response stay in their
+current list.
 For OneNote or Teams, use one Microsoft Graph access token to look up
 notebooks or conversations and map them to selected WeKan lists.
 Choose a OneNote notebook and look up its sections, including those
-inside nested section groups. Map by `notebook/section` ID. A whole
-notebook mapping blocks its section mappings.
+inside nested section groups. Map by `notebook/section` ID. When Graph
+returns the same page ID in the destination section, Sync moves the
+existing card and keeps its local edits. A page with a new Graph ID gets
+its own card. A whole notebook mapping blocks its section mappings.
 Enable **Comments** in a Teams list's Sync settings to include messages.
 For Google Keep, enter an access token and choose the all-notes source
 for one WeKan list. Sync reads the notes visible to that token.
@@ -204,9 +252,10 @@ Choose a project in **Project key** and use **List what can be imported**
 again to look up that project's card-table columns and to-do lists.
 You can also enter `projectID/columnID` for one card-table column or
 `projectID/todos/listID` for one to-do list. Board setup rejects
-overlapping whole-project and scoped mappings. When write-back is
-enabled, Sync checks the card's current column or to-do list before
-sending an update.
+overlapping whole-project and scoped mappings. When the destination
+confirms a card-table move, Sync keeps the card, steps, and copied files.
+When write-back is enabled, Sync checks the card's current column or to-do
+list before sending an update.
 
 From **Board Settings → Sync**, **Sync now** runs the enabled Sync sources
 on writable, active lists in that board. Each list keeps its own source,
@@ -230,8 +279,8 @@ every 15 minutes, fetches each synced list's current items
 - a new external item creates a WeKan card;
 - upstream title/description changes update the card when local text still
   matches the last synchronized source value; local-only text edits are retained;
-- an external item that disappeared is **archived**, never deleted - "old
-  entries are at list history", per the request this implements.
+- whole-project Sync can **archive** missing items. Status mappings keep
+  missing cards in place while they wait for a confirmed destination.
 
 For Jira, select **Jira · History** to mirror the history of unrestricted
 issues. The card displays source events under **Jira · History**. WeKan's
@@ -352,6 +401,8 @@ removes the assignment made by Sync. Locally assigned members remain.
 Select **OpenProject responsible · Members** to include the responsible
 person, with or without the assignee. When both roles are selected, Sync
 keeps existing assignments until it can resolve both roles.
+Member and watcher Sync support servers installed under a URL prefix,
+such as `/openproject`. Enter the OpenProject URL including that prefix.
 
 For Jira, select **Members** to match an unrestricted issue's assignee
 to an active board member by verified email. If Jira hides the email or
@@ -390,8 +441,11 @@ remove an optional assignment.
 For Jira Service Management, select **Comments**, enable write-back, then
 enable **WeKan → Jira Service Management (Comments · Public)**. New
 top-level WeKan comments on eligible customer requests become public replies
-visible to the request participants. Comments written before activation stay
-in WeKan. If delivery is unconfirmed, check the Jira request before
+visible to the request participants. Board admins can also enable this
+option for an independent card or swimlane source, using that scope's
+credential and activation date. Comments written before activation stay in
+WeKan. Turning the option, Comments, or write-back off and on starts a new
+activation date. If delivery is unconfirmed, check the Jira request before
 sending the comment again.
 
 For Jira, select **Jira · Show who voted what** to display mapped active board
@@ -518,6 +572,11 @@ wiki markup on Data Center. Jira Service Management comments require
 a separate customer or internal visibility choice and are skipped.
 The export lists skipped comments and posts whose result is unknown.
 
+With **Attachments** selected in Jira List Sync, WeKan copies files that
+Jira serves directly without credentials. A download must match the size
+reported by Jira and be at most 32 MiB. Redirects and unavailable files are
+skipped. A later sync keeps existing copies if the source visibility changes.
+
 With **Attachments** selected in Jira API export, WeKan uploads files from
 the selected cards after creating their issues. It sends one file at a time,
 up to 32 MiB per file. The receipt counts files that were skipped or whose
@@ -580,12 +639,14 @@ Select **OpenProject source relations path**, **OpenProject source activities
 path**, **OpenProject source watchers path**, or **OpenProject source time
 entries path** in List Sync to refresh those fields. A missing path keeps
 the saved value. These fields retain the references without requesting the
-linked pages.
+linked pages. For servers installed under a URL prefix, WeKan stores the
+work-package paths relative to that installation.
 
 **OpenProject source target versions** and **OpenProject source observed
 versions** retain the source version paths and any supplied titles during
 import, JSON export, and List Sync. The paths distinguish versions that
-share a title. Sync saves a complete empty collection and keeps the previous
+share a title, including on OpenProject servers installed under a URL prefix.
+Sync saves a complete empty collection and keeps the previous
 value if the collection is missing or invalid. These fields are read-only
 in Sync. Version edits still use the destination's version choices.
 
@@ -617,6 +678,15 @@ the records visible to that credential, including an empty collection.
 Incomplete or oversized revision data leaves the saved records in place.
 Anonymized exports exclude revision records.
 [OpenProject work package revisions API](https://www.openproject.org/docs/api/endpoints/work-packages/#revisions).
+
+Select **OpenProject source repository merge requests** to mirror the
+read-only records linked to each work package. If OpenProject only
+advertises its legacy GitHub pull-request collection, WeKan uses that
+collection. The records include pull-request status, labels, review counts,
+and embedded check results when OpenProject provides them. JSON export
+preserves the records. An empty collection clears the field. An omitted or
+unreadable collection leaves the last saved value in place.
+[OpenProject GitHub integration](https://www.openproject.org/docs/system-admin-guide/integrations/github-integration/)
 
 Select **OpenProject custom action references** to copy the paths and
 titles of custom actions into a board-visible text field of the same name.
@@ -726,6 +796,10 @@ with the `OpenProject label: ` prefix then updates the linked work package
 when the source assignments still match the last Sync. WeKan checks the
 edit form and sends the current work package revision. Changes made in
 OpenProject take precedence when the source assignments have changed.
+Select **OpenProject source labels** as well to compare source assignments
+by ID. If several source labels share one name, keeping the board label
+keeps all matching source assignments, and removing it removes them together
+when their IDs still match the last Sync.
 If OpenProject refuses a removal and the source assignments stay the
 same, the card keeps the removal pending for the next Sync.
 List, card, and swimlane previews mark label edits that WeKan plans to send
@@ -739,6 +813,10 @@ to imported native labels with the `OpenProject label: ` prefix. If the
 form declines a request that mixes new and existing labels, export checks
 the existing labels on their own and keeps them when confirmed. The receipt
 reports a skipped label field if any requested assignment is missing.
+With **Labels** and **Custom Fields** selected, export can also reuse the
+source label IDs from the last Sync on the same OpenProject instance.
+The selected card labels must still match the saved names. The destination
+workspace catalog and create form must confirm all referenced IDs.
 [OpenProject work package API](https://www.openproject.org/docs/api/endpoints/work-packages/)
 For custom list fields, export resolves unlabeled options from the
 destination's allowed choices. It sends a selection only when the label
@@ -798,8 +876,12 @@ With **Comments** selected, new WeKan comments also go to the matching
 task or project. Todoist's command ID prevents duplicates if a reply is
 lost. An unconfirmed send older than 14 days is reported for review.
 The separate **WeKan → Todoist (Archive card, Restore)** option sends
-new local archive and restore actions. Run Sync with that option enabled
-before archiving a recurring task so WeKan records its current occurrence.
+new local archive and restore actions. An independent card or swimlane
+source has separate options for ordinary tasks and recurring occurrences.
+The ordinary task option sends archives made after it is enabled and
+reopens tasks that WeKan recorded closing from those archives.
+Run Sync with recurring completion enabled before archiving a recurring
+task so WeKan records its current occurrence.
 Archiving then completes that occurrence. When Todoist reports the next
 occurrence, WeKan restores the card. List, card, and swimlane Sync can
 send a recorded recurring completion. If the scheduled occurrence changed
@@ -848,8 +930,10 @@ precedence. Categories already seen on tasks can be assigned with
 defined in Outlook.
 The separate archive and restore option completes non-recurring tasks
 when their cards are archived in WeKan. Restoring a card returns a task
-that WeKan completed to its previous status. Select **Due date** to
-synchronize the timestamp in UTC, including changes and removals.
+that WeKan completed to its previous status. A board admin can also enable
+this option for an independent card or swimlane source. Those scopes use
+the task's ETag and send archive actions made after activation.
+Select **Due date** to synchronize the timestamp in UTC, including changes and removals.
 WeKan resolves IANA zones and the world-default CLDR mappings for
 Windows zones. An ambiguous or nonexistent local time needs an explicit
 UTC offset.
@@ -934,7 +1018,9 @@ write-back operation.
 Selecting **Description** sends supported Markdown back as ADF on
 Jira Cloud and as wiki markup on Data Center. The Data Center description
 field needs Jira’s wiki renderer to display formatting. WeKan supports
-paragraphs, headings, code blocks, nested lists, block quotes, horizontal rules and common inline formatting.
+paragraphs, headings, code blocks, nested lists, block quotes, horizontal
+rules and common inline formatting. Cloud paragraphs and headings retain
+center and end alignment and indentation, including text in table cells.
 Use `<u>text</u>` for inline underline in either format. On Data Center, use
 `<cite>title</cite>` for an inline citation. A fenced block with the info
 string `noformat` writes back as a literal `{noformat}` block. Explicit Markdown
@@ -1145,7 +1231,17 @@ revision returned by OpenProject for optimistic locking.
 Select **OpenProject author name** to mirror the displayed source author in
 a single board-visible text field of that name. A link without a title leaves
 the field intact, and an explicit clear removes it. JSON import and export
-carry the name with the work package.
+carry the name with the work package. **OpenProject source author path**
+and **OpenProject source reporter path** carry the original user references
+as read-only text. Import and export include those paths with **People**.
+The paths do not change the WeKan card's author or members.
+
+Select **OpenProject source labels** to mirror the original label paths and
+any supplied titles in a board-visible text field. An empty source label
+list replaces the saved references with an empty list. An omitted or
+invalid response leaves the saved references intact. OpenProject JSON
+keeps these references with custom fields, independently of editable card
+labels.
 
 Select **OpenProject source budget path** to mirror the original budget
 reference into a board text field. JSON import and export preserve this path
@@ -1229,6 +1325,13 @@ Select **Due complete** to mirror the open or closed flag for the issue's
 current Redmine status. Reopening an issue clears the WeKan completion
 flag. Missing or unavailable status information leaves it as it was.
 
+Map two statuses from the same Redmine project in **Board Settings → Sync**
+to follow an issue between them. The destination sync moves the existing
+card by issue ID. On a status mapping, Sync keeps a card if its issue leaves
+the filtered read before the destination is synced. With **Subtasks** and
+**Dependencies** selected, Sync can resolve the parent and dependency cards
+in other mapped statuses of the same project.
+
 For Jira, Linear and OpenProject, select **Due Date** to mirror the issue or work
 package's calendar date, including OpenProject milestone dates. WeKan stores
 these dates at midnight UTC. An explicitly cleared date clears the card's
@@ -1255,8 +1358,12 @@ For Trello, select **Start Date** or **Due Date** to sync dates and times
 in UTC. **WeKan → Trello** sends edits to selected titles, descriptions
 and dates, including date removals. Use a Trello API key and a token with read and write
 access. The separate archive and restore option updates the state of
-cards that members archive or restore in WeKan. Sync checks that each
-card still belongs to the selected list before writing.
+cards that members archive or restore in WeKan. A board admin can also
+enable this option for an independent card or swimlane source. Enter the
+Trello API key and a token for that scope. It sends archives made after
+activation and reopens cards that WeKan recorded closing from those
+archives. Sync checks that each card still belongs to the selected Trello
+list before writing.
 
 Scheduled runs use the account that last saved the Sync settings. The server
 stores that account ID only in the selected private credential version, alongside
@@ -1446,9 +1553,10 @@ the current work queue.
 
 **Preview changes** fetches the saved source and uses the same merge, operation
 selection and conflict checks as Sync now. It shows create/update/archive
-counts and up to 100 card summaries. A status-only difference is not counted as
-an update because automatic moves between lists are not implemented. Changed
-comparison baselines are included in the write plan and named in the preview.
+counts and up to 100 card summaries. When a provider supports moves between
+mapped lists, the preview shows the incoming card's move and field changes
+together. Changed comparison baselines are included in the write plan and
+named in the preview.
 Conflicts prevent a ready plan; existing conflict choices remain available.
 
 The preview does not change cards, configuration or the shared Sync status,
@@ -1497,7 +1605,23 @@ to use weight or time estimate. Save the scope again after replacing a
 mapped field.
 When the scope uses a different provider or the list has no saved source,
 a board admin can enable supported write-back and archival in the scope
-itself.
+itself. For an independent OpenProject source, select **Time by day**,
+enable write-back, and enter the time-entry activity ID in the card or
+swimlane Sync settings. Sync sends manual entries logged after activation
+under the scope's credential. Changing the activity ID starts a new window.
+For independent Jira, Microsoft To Do, and Planka sources, the first Sync
+with **Labels** and write-back enabled records the baseline. Later runs
+send edits using the scope's credential. Turning labels or write-back off
+and on starts a new baseline. For independent Google Tasks sources, **Subtasks** and
+**Task order** also establish a baseline before write-back. Ordering can
+move selected cards around unchanged siblings when the complete sibling
+group is linked in the same list and swimlane. An independent Google Tasks
+scope can also enable **WeKan → Google Tasks (Move Card to Archive, Restore)**.
+Sync uses the task's ETag to send archives made after activation and reopens
+tasks that WeKan recorded completing from those archives. With independent
+Todoist Sync, enable the recurring archive option and run Sync before archiving a
+linked recurring card. The next Sync completes that confirmed occurrence
+and restores the card when Todoist advances it to the next date.
 
 #### Recent Sync runs
 
@@ -1801,7 +1925,10 @@ read that follows finds both sides agreeing:
   nothing is written: it stays a [conflict to resolve](#resolve-field-conflicts).
 - **Archiving** a card closes its issue, if the issue is open. **Restoring**
   a card WeKan closed this way reopens it. An issue closed in GitLab is not
-  reopened by WeKan.
+  reopened by WeKan. For an independent card or swimlane source, a board
+  admin can enable **WeKan → GitLab (Move Card to Archive, Restore)**.
+  That scope sends archives made after activation and rechecks the issue
+  state before closing or reopening it.
 - **Comments** written on the card become notes on the issue, with the text
   as written. The note is written by the account of the Sync token. With
   **Comments, labels, state and files** on too, the note is recognised by its
@@ -1948,18 +2075,73 @@ Jira's `fixVersions` as unmapped. Sprint goals and release notes are written
 only when a record is created; Jira's epic links, rank and closed-sprint history
 are not synced.
 
-### OpenProject source custom field objects
+### OpenProject source status metadata
+
+Choose **OpenProject source status metadata** in List Sync with a board-visible
+text custom field of the same name. Import with Custom Fields selected and
+OpenProject JSON export also preserve this metadata. It describes the source
+workflow status and is only read from OpenProject. Test a categorized status
+and a status without a category, then change the source status and verify
+that Sync updates the existing card's field.
+
+## OpenProject meeting agenda items
+
+Select **OpenProject meeting agenda items** in List Sync and map it to a
+board-visible text custom field of the same name. Import with **Custom
+Fields** selected and OpenProject JSON export also preserve the records.
+The field keeps visible agenda items linked to the work package, including
+links through meeting outcomes. It includes the source item and meeting
+references, notes, and outcomes. Sync reads the agenda when the work package
+advertises its meetings tab. A complete empty response clears the field.
+A denied, missing, or incomplete response leaves the saved field in place.
+
+## OpenProject cost totals
+
+With **Custom Fields** selected, OpenProject import keeps the source's
+formatted overall, labor, and unit costs. To update the totals with List Sync,
+select **OpenProject overall costs**, **OpenProject labor costs**, and
+**OpenProject unit costs**. Each selection uses a board-visible text field
+with the same name. OpenProject controls which totals the credential can
+read. Sync keeps a saved total when the source omits it and accepts a
+formatted zero as an update. OpenProject JSON exports preserve the amounts
+and currency formatting.
+
+## OpenProject summarized costs by type
+
+Select **OpenProject summarized costs by type** in List Sync and map it
+to a text custom field. Each row keeps the source cost type and its spent
+units. When the report embeds the cost type, WeKan also keeps its name and
+singular and plural unit labels. OpenProject determines which rows the
+Sync credential can read.
+
+WeKan reads the work package's advertised cost report. If the read is
+denied or the report is incomplete, Sync keeps the saved value. A complete
+empty report updates the field to an empty list. OpenProject JSON exports
+preserve the field for reimport.
+
+## OpenProject source custom field objects
 
 Select **OpenProject source custom field objects** in List Sync and map it
 to a board text field with that name. OpenProject import stores unsupported
 objects and collections there as JSON keyed by their source custom field
 IDs. OpenProject JSON export preserves the same record. List Sync uses the
-field as a read-only source mapping.
+field as a read-only source mapping. Sync updates objects by field ID and
+keeps previously saved objects when the API omits those fields. An explicit
+null or empty collection clears that field's saved object. This mapping also
+preserves the error codes and messages returned for calculated custom fields.
+A numeric result without errors clears the previous errors for that field.
 
 To verify on a live workspace, pick a work package whose API response
 includes an object-valued custom field without a supported WeKan
-representation. Compare that field's ID and value with the JSON on the
-imported card. Export the card as OpenProject JSON and re-import it into a
+representation or a calculated field with an error. Set `WEKAN_LIVE_OPENPROJECT_URL`,
+`WEKAN_LIVE_OPENPROJECT_TOKEN` and `WEKAN_LIVE_OPENPROJECT_PROJECT`
+(the numeric project ID), then run
+`node releases/live-tests/run.mjs openproject-custom-field-objects`.
+The check reads the workspace and runs import, JSON round-trip, and Sync
+planning locally. The [calculation recovery check](../../../../../releases/live-tests/README.md#openproject-calculation-recovery)
+can compare the same work package before and after a correction. In the
+running app, compare the field's ID and value
+with the JSON on the imported card. Export the card as OpenProject JSON and re-import it into a
 test board, then compare the record again. On a synced test list, change
 the value in OpenProject and confirm that the next sync updates the record
 on the existing card. Check the Sync coverage report for the source path
@@ -1973,19 +2155,31 @@ workflow state currently visible in that project's issues. The picker shows
 the field and state names and uses their database IDs for the mapping. The
 `∅` option selects issues where the state field explicitly has no value.
 You can also configure these mappings in **Board Settings → Sync**. A list
-can sync the whole project or one workflow target. When an issue leaves the
-selected state, List Sync keeps the existing WeKan card in place.
+can sync the whole project or one workflow target. When another mapped
+list confirms a new value for the same field, Sync moves the existing card
+and keeps its ID and local data. The Sync actor needs write access to both
+lists. Different workflow fields have independent mappings because an
+issue can have a value in each. If the issue or its state field is missing
+from the response, its existing card stays in place.
 
 For **Azure DevOps Boards**, enter the Azure DevOps Services organization URL
 (`https://dev.azure.com/your-organization`) and a personal access token that
 can read projects and work items. In **Board Settings → Sync**, use the
-project lookup to assign a whole Azure DevOps project to a WeKan list.
-Import groups work items by state and carries their title, description text,
+project lookup to assign a whole Azure DevOps project or a work item state
+to a WeKan list. The lookup identifies states by work item type and name.
+Import groups work items by state and creates separate lists when different
+work item types share a state name. It carries titles, description text,
 tags, dates, completed work, and parent links within the import.
 
-List Sync links cards by work item ID. A work item missing from the response
-leaves its WeKan card in place. Completion follows the source work item type's
-state category when Azure DevOps makes that information available.
+List Sync links cards by work item ID. When a destination list's mapped
+state contains an item from another mapped list on the same board, Sync
+moves the existing card before applying field changes. The card keeps its
+ID, comments, and local data. The Sync actor needs write access to both
+lists. Archived cards and ambiguous mappings stay in place.
+A work item missing from the response leaves its WeKan card in place.
+State-scoped Sync requires a type and state for every returned work item
+before filtering the snapshot. Completion follows the state category for
+the source work item type when available.
 
 [Azure DevOps work item query API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/wiql/query-by-wiql)
 
@@ -2033,7 +2227,9 @@ work item UUIDs and can mirror titles, descriptions, start and target
 dates, completion, labels, and parent links. Select **Members** to match
 Plane assignees with verified WeKan board-member emails. Missing emails
 keep existing assignments. A confirmed unassignment removes only the
-assignments added by Sync.
+assignments added by Sync. When a destination state confirms a move, Sync
+keeps the existing card ID, local edits, and parent links. A work item
+missing from the state response stays in its current list.
 
 For **Vikunja**, enter the instance URL and an API token with permission
 to read projects and their tasks, then select a project. WeKan reads an
@@ -2069,6 +2265,12 @@ existing cards have attachment changes. A changed file replaces the previous
 synced copy after a successful download. Deleted copies can be recovered
 from card history.
 Files added directly in WeKan stay on the card. Changes flow from Taiga to WeKan.
+
+Map statuses for the same Taiga work-item type in **Board Settings → Sync**
+to follow an upstream move. Sync keeps the card, its local data, and its
+copied attachments. With **Subtasks** selected, Sync resolves an epic or
+user-story parent in another mapped list in that project. When the source
+read omits the parent record, the existing relationship stays in place.
 
 Since 2026-11-28 a list can be kept in step, one way, with a **Microsoft To
 Do** list, a **Google Tasks** task list, a **KanbanFlow** board, a
@@ -2113,10 +2315,15 @@ WeKan checklists from list notes.
 
 For **TickTick**, use an OAuth access token with the `tasks:read` scope.
 Select a project to import its visible tasks, columns, and checklists.
+Import keeps the completion status even when a task has no due date.
 In Board Settings Sync, choose a project or look up a column within it.
 Enter `project/column` to map a column by ID. Choose one mapping per
 column and use column mappings on boards imported with several columns.
-A scoped sync needs the API to provide task column assignments.
+A scoped sync needs the API to provide task column assignments. When the
+destination column reports a task linked to another mapped list on the same
+board, Sync moves the existing card and keeps its ID and local data. The
+Sync actor needs write access to both lists. Unassigned and missing tasks
+stay in place during column Sync.
 List Sync uses the task ID to mirror the title, description, start and due
 dates, and completion when TickTick returns it. The API can omit completed
 tasks, so a missing task leaves its WeKan card in place. Use the CSV backup

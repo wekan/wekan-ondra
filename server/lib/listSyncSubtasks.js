@@ -1,10 +1,11 @@
 import Cards from '/models/cards';
-import { zenkitCollectionStageKeyPattern } from '/models/lib/listSyncSourceIdentity';
+import { mappedListSourceKeyPattern, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern } from '/models/lib/listSyncSourceIdentity';
 const { cardParentIds, parentFields, collectAllAncestorIds, wouldCreateParentCycle } = require('/models/lib/cardParents');
 
 const { exactFieldSelector } = require('/models/lib/exactFieldSelector');
 
-export async function syncSubtasks({ list, sourceKey, tasks, assertCurrent, preserveMissing = false, googleTaskParentSince, cardScope, dryRun = false, markChanged }) {
+export async function syncSubtasks({ list, sourceKey, sourceType = list.syncSource?.type, tasks, assertCurrent,
+  preserveMissing = false, googleTaskParentSince, cardScope, dryRun = false, markChanged }) {
   const taskById = new Map(tasks.map(task => [String(task.externalId), task]));
   const listScope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, archived: { $ne: true } };
   const scope = { ...listScope, ...cardScope };
@@ -13,26 +14,30 @@ export async function syncSubtasks({ list, sourceKey, tasks, assertCurrent, pres
     transform: null, fields: { ...fields, syncExternalId: 1, syncParentId: 1,
       ...(googleTaskParentSince ? { googleTaskParentBaseline: 1 } : {}) },
   }).fetchAsync();
-  const zenkitStages = zenkitCollectionStageKeyPattern(sourceKey);
-  const referenceScope = zenkitStages
-    ? { boardId: list.boardId, archived: { $ne: true }, syncSourceKey: { $regex: zenkitStages } } : listScope;
-  const referenceIds = zenkitStages ? [...new Set(tasks.map(task => task.parent_ref).filter(Boolean))] : [...taskById.keys()];
-  const checkReferences = cardScope || zenkitStages;
-  const references = checkReferences ? await Cards.find({ ...referenceScope, deletedAt: null, syncSourceType: list.syncSource.type,
+  const mappedState = mappedListSourceKeyPattern(sourceKey);
+  const mappedReferenceKeys = zenkitCollectionStageKeyPattern(sourceKey) ||
+    (sourceType === 'taiga' ? taigaProjectStatusKeyPattern(sourceKey) : undefined) ||
+    (['redmineapi', 'vikunjaapi'].includes(sourceType) ? mappedState : undefined);
+  const referenceScope = mappedReferenceKeys
+    ? { boardId: list.boardId, archived: { $ne: true }, syncSourceKey: { $regex: mappedReferenceKeys } } : listScope;
+  const referenceIds = mappedReferenceKeys ? [...new Set(tasks.map(task => task.parent_ref).filter(Boolean))] : [...taskById.keys()];
+  const checkReferences = cardScope || mappedReferenceKeys;
+  const references = checkReferences ? await Cards.find({ ...referenceScope, deletedAt: null, syncSourceType: sourceType,
     syncExternalId: { $in: referenceIds },
   }, { transform: null, fields: { syncExternalId: 1 } }).fetchAsync() : cards;
   const ids = new Map();
   for (const card of references) {
     ids.set(card.syncExternalId, checkReferences && ids.has(card.syncExternalId) ? undefined : card._id);
   }
-  const hasMissingParent = parent => checkReferences && parent && !ids.get(parent);
+  // The parent may still be linked on a different mapped state list.
+  const hasMissingParent = parent => (checkReferences || sourceType === 'azuredevopsapi' || mappedState) && parent && !ids.get(parent);
   const updated = new Set();
 
   async function write(card, parents, owned) {
     if (!dryRun) {
       await assertCurrent();
       if (checkReferences && owned && !await Cards.findOneAsync({ ...referenceScope, _id: owned, deletedAt: null,
-        syncSourceType: list.syncSource.type, syncExternalId: taskById.get(card.syncExternalId).parent_ref },
+        syncSourceType: sourceType, syncExternalId: taskById.get(card.syncExternalId).parent_ref },
       { fields: { _id: 1 } })) throw new Error('The synced parent card moved.');
     }
     const selector = { ...scope, _id: card._id, syncExternalId: card.syncExternalId,

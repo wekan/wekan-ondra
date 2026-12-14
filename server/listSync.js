@@ -45,13 +45,14 @@ import { plankaMemberSnapshots } from '/models/lib/plankaApiFormat';
 import { LIST_SYNC_FETCHERS, recordSyncUrlBlocked, isJiraCloud } from '/server/lib/listSyncFetch';
 import { SyncedCron } from '/server/cron/syncedCron';
 import { withListSyncLease } from '/server/lib/listSyncLease';
+import { syncMappedListMoves, withMappedProjectSyncLease } from '/server/lib/listSyncMappedMoves';
 import { applyScopedSyncSettings, readScopedSyncSettings } from '/server/lib/scopedSyncSettings';
 import { ensureIndex } from '/server/lib/mongoStartup';
 import ListSyncTargets from '/server/lib/listSyncTargets';
 import ListSyncRunReports from '/server/lib/listSyncRunReports';
 const { withSyncRunReport } = require('/server/lib/syncRunReport');
 const { canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, setSyncDescriptionBaseline } = require('/models/lib/listSyncTextMerge');
-const { syncSourceKey, normalizeSyncSource } = require('/models/lib/listSyncSourceIdentity');
+const { syncSourceKey, normalizeSyncSource, mappedListSourceKeyPattern, syncDetailSourceKey, isProjectStatusMapping } = require('/models/lib/listSyncSourceIdentity');
 const { syncPlanningFields, sourcePlanning, resolvePlanningRecords, planningRecords, sourceProjectPlanning, localPlanning,
   planCardPlanning, planJiraCatalogSprintEdits } = require('/models/lib/listSyncPlanning');
 import { planningUnavailable, readBoardPlanningRecords, createPlanningRecords, recordPlanningHistory } from '/server/lib/listSyncPlanning';
@@ -68,9 +69,11 @@ import { jiraSyncVoterMembers } from '/models/lib/jiraSyncVoterMembers';
 import { syncIssueDetails } from '/server/lib/listSyncIssueDetails';
 import { sourceChecklistSync } from '/server/lib/listSyncChecklists';
 import { syncGoogleTaskOrder } from '/server/lib/listSyncGoogleTaskOrder';
-const { pendingTodoistOccurrence } = require('/models/lib/todoistScopedOccurrence');
+const { SCOPED_ARCHIVE_SOURCES, pendingScopedTaskArchive } = require('/models/lib/scopedTaskArchive');
+import { confirmedTodoistSectionCompletions } from '/models/lib/apiImport/todoistapi';
+import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { syncTodoistOccurrences } from '/server/lib/listSyncTodoistOccurrences';
-import { writeBackToBasecamp, writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToVikunja, writeBackToTeamwork, writeBackToMeisterTask, writeBackToPlanner, writeBackToKanboard, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
+import { writeBackToBasecamp, writeBackToGitlab, writeBackToTodoist, writeBackToGoogleTasks, writeBackToMicrosoftToDo, writeBackToTrello, writeBackToVikunja, writeBackToTeamwork, writeBackToMeisterTask, writeBackToMicrosoftLists, writeBackToPlanner, writeBackToKanboard, writeBackToOpenProject, writeBackToJira, writeBackToPlanka } from '/server/lib/listSyncWriteBack';
 // Empty/whitespace source text is a real comparison baseline. Keep schema
 // validation and hooks, but do not clean these values into missing/trimmed data.
 const SYNC_TEXT_WRITE_OPTIONS = { removeEmptyStrings: false, trimStrings: false };
@@ -82,6 +85,8 @@ export async function syncOneList(list, options = {}) {
     return await withListSyncLease(list._id, async lease => {
       const current = await Lists.findOneAsync({ _id: list._id, boardId: list.boardId });
       if (!current) return { skipped: true, reason: 'list moved or deleted' };
+      const run = (runOptions, heldLease) => withMappedProjectSyncLease(current, runOptions, heldLease,
+        guardedLease => reconcileList(current, runOptions, guardedLease));
       if (options.scheduled) {
         return withScheduledSyncActor({ list: current,
           credential: await readSyncCredential(ListSyncCredentials, current),
@@ -92,7 +97,7 @@ export async function syncOneList(list, options = {}) {
             listCan(board, currentList, userId, 'write'),
           assignedScope: assignedOnlyCardScope,
           withActor: (userId, fn) => DDP._CurrentMethodInvocation.withValue({ userId, isSimulation: false }, fn),
-          run: assertCurrent => reconcileList(current, { ...options, scheduled: true }, { assertCurrent }),
+          run: assertCurrent => run({ ...options, scheduled: true }, { assertCurrent }),
           assertCurrent: lease.assertCurrent,
         });
       }
@@ -102,9 +107,9 @@ export async function syncOneList(list, options = {}) {
           : { type: 'swimlane', id: options.targetSwimlane.swimlaneId };
         await lease.assertCurrent();
         return withSyncRunReport(ListSyncRunReports.rawCollection(), current,
-          () => reconcileList(current, options, lease), { target });
+          () => run(options, lease), { target });
       }
-      return reconcileList(current, options, lease);
+      return run(options, lease);
     });
   } catch (error) {
     if (['sync-actor-required', 'sync-actor-denied'].includes(error.code)) {
@@ -199,14 +204,14 @@ async function scopedWriteBackCards(list, source, sourceKey, targetCard, targetS
   }).fetchAsync();
   const counts = new Map();
   for (const card of existing) counts.set(card.syncExternalId, (counts.get(card.syncExternalId) || 0) + 1);
-  const selected = existing.filter(card => (!card.archived || pendingTodoistOccurrence(card, source)) && !card.deletedAt &&
+  const selected = existing.filter(card => (!card.archived || pendingScopedTaskArchive(card, source)) && !card.deletedAt &&
     (targetCard ? card._id === targetCard.cardId && card.syncExternalId === targetCard.externalId
       : card.swimlaneId === targetSwimlane.swimlaneId));
   if (selected.some(card => counts.get(card.syncExternalId) !== 1)) {
     throw new Error('Duplicate local Sync identity. Resolve duplicate card mappings before retrying.');
   }
   if (!selected.length) return null;
-  return { ...(source.type !== 'todoistapi' ? { archived: false } : {}), deletedAt: null, syncSourceType: source.type,
+  return { ...(!SCOPED_ARCHIVE_SOURCES.includes(source.type) ? { archived: false } : {}), deletedAt: null, syncSourceType: source.type,
     ...(targetSwimlane ? { swimlaneId: targetSwimlane.swimlaneId } : {}),
     $or: selected.map(card => ({ _id: card._id, syncExternalId: card.syncExternalId, archived: Boolean(card.archived) })) };
 }
@@ -298,6 +303,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       }
     };
   }
+  if (scoped) {
+    await assertCurrent();
+    await assertNoPendingListSyncOperation(list._id);
+  }
   let notionBodyAfter;
   let scopedWriteBackError;
   let peopleSnapshots, watcherSnapshots;
@@ -331,10 +340,6 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     // sync goes on; losing the reservation stops the run as everywhere.
     if ((recordCoverage || scopedRun) && !dryRun && !resolution && !conflictScope && source.writeBack === true) {
       try {
-        if (scopedRun) {
-          await assertCurrent();
-          await assertNoPendingListSyncOperation(list._id);
-        }
         const cardScope = scopedRun ? await scopedWriteBackCards(list, source, sourceKey, targetCard, targetSwimlane) : undefined;
         if (scopedRun && !cardScope) return { error: 'There are no active linked cards in this Sync scope.' };
         const options = { list, source, sourceKey, credential, assertCurrent, ...writeBackIo, cardScope,
@@ -349,6 +354,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
           ...options, estimateMapping,
           assertCurrent: async () => { await options.assertCurrent(); await assertEstimateMapping(); },
         });
+        else if (source.type === 'mslistsapi') await writeBackToMicrosoftLists(options);
         else if (source.type === 'plannerapi') await writeBackToPlanner(options);
         else if (source.type === 'meistertaskapi') await writeBackToMeisterTask(options);
         else if (source.type === 'basecamp') await writeBackToBasecamp(options);
@@ -467,11 +473,12 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       ? parser(raw, undefined, { forSync: true, includeEmptyDiscussion: source.writeBack === true })
       : source.type === 'openproject' ? parser(raw, undefined, { forSync: true })
         : source.type === 'zenkit' ? parser(raw, { syncFields: source.fields || [], stageTarget: raw.stageTarget })
+        : source.type === 'linearapi' ? parser(raw, undefined, { mappedState: source.projectKey.includes('/') })
         : source.type === 'focalboardapi' ? parser(raw, { syncFields: source.fields || [] })
         : source.type === 'googletasks' ? parser(raw, {
         syncSubtasks: source.fields?.includes('subtasks'), syncOrder: source.fields?.includes('taskOrder'),
-      }) : ['jira', 'onenote', 'teams', 'googlekeep'].includes(source.type) ? parser(raw, { forSync: true }) : parser(raw);
-    if (source.type === 'taiga' && source.fields?.includes('subtasks')) {
+      }) : ['jira', 'onenote', 'teams', 'googlekeep', 'mslistsapi', 'tasksorgcaldav'].includes(source.type) ? parser(raw, { forSync: true }) : parser(raw);
+    if (source.type === 'taiga' && !raw.syncResource && source.fields?.includes('subtasks')) {
       // The Taiga API reads the full project. An absent parent is a removal.
       parsed.tasks = parsed.tasks.map(task => ({ ...task, parent_ref: task.parent_ref ?? null }));
     }
@@ -623,6 +630,11 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   conflictScope = assertConflictAccess ? await assertConflictAccess() : null;
   if ((dryRun || scopedRun) && conflictScope) return { error: 'Full-list write access is required to preview Sync.' };
 
+  const projectStatusMapping = isProjectStatusMapping(source);
+  const mappedMoves = !scoped && !resolution && !conflictScope && (projectStatusMapping || ['azuredevopsapi', 'ticktickapi', 'youtrackapi', 'planeapi', 'linearapi', 'mondayapi', 'clickupapi', 'asana', 'wrikeapi', 'notionapi', 'onenote', 'teamworkapi', 'meistertaskapi', 'businessmapapi', 'quireapi', 'plannerapi', 'fizzyapi', 'todoistapi', 'basecamp', 'mslistsapi', 'zenkit', 'focalboardapi', 'redmineapi', 'taiga', 'kanboard', 'deck', 'planka', 'kanbanflow', 'vikunjaapi'].includes(source.type))
+    ? await syncMappedListMoves({ list, sourceKey, tasks: parsed.tasks, actor: currentSyncActor(), dryRun, assertCurrent })
+    : undefined;
+
   const jiraCollections = source.type === 'jira' ? [
     { field: 'jiraHistory', taskField: 'jiraHistory', cardField: 'jiraIssueHistory', resultField: 'jiraHistoryUpdated' },
     { field: 'jiraWebLinks', taskField: 'jiraRemoteLinks', cardField: 'jiraRemoteLinks', resultField: 'jiraWebLinksUpdated' },
@@ -636,11 +648,13 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   const discussionId = source.type === 'todoistapi' && !source.projectKey.includes('/')
     ? todoistDiscussionId(source.projectKey) : null;
   const discussionMissing = discussionId && !parsed.tasks.some(task => String(task.externalId) === discussionId);
-  let existingCards = (
-    await Cards.find({ boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
-      ...(targetCard ? { syncExternalId: targetCard.externalId } : {}),
-      ...(conflictScope || {}) }).fetchAsync()
-  ).filter(card => (!discussionMissing || card.syncExternalId !== discussionId) &&
+  const listCards = await Cards.find({
+    boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
+    ...(targetCard ? { syncExternalId: targetCard.externalId } : {}), ...(conflictScope || {}),
+  }).fetchAsync();
+  const localExternalIds = new Set(listCards.map(card => card.syncExternalId));
+  const incomingCards = (mappedMoves?.previewCards || []).filter(card => !localExternalIds.has(card.syncExternalId));
+  let existingCards = [...listCards, ...incomingCards].filter(card => (!discussionMissing || card.syncExternalId !== discussionId) &&
     !omittedSubtasks.has(card.syncExternalId)).map(c => ({
     _id: c._id,
     ...(scoped ? { swimlaneId: c.swimlaneId } : {}),
@@ -648,13 +662,14 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     ...(dryRun ? Object.fromEntries(jiraCollections.map(({ cardField }) => [cardField, c[cardField]])) : {}),
     syncSourceType: c.syncSourceType,
     syncSourceKey: c.syncSourceKey,
+    syncChecklistSourceKey: c.syncChecklistSourceKey,
     syncLastSource: c.syncLastSource,
     title: c.title,
     description: c.description,
     spentTime: c.spentTime,
     customFields: c.customFields,
     ...cardSyncTimes(c, timeMappings),
-    ...(['youtrackapi', 'azuredevopsapi', 'ticktickapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
+    ...(['tasksorgcaldav', 'youtrackapi', 'azuredevopsapi', 'ticktickapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'deck', 'kanboard', 'teamworkapi', 'openproject', 'planeapi', 'vikunjaapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'basecamp'].includes(source.type) && source.fields?.includes('dueComplete') ? { dueComplete: c.dueComplete } : {}),
     ...(DUE_DATE_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dueDate') ? {
       dueAt: c.dueAt,
       dueDate: c.dueAt instanceof Date ? c.dueAt.toISOString().slice(0, CALENDAR_DUE_DATE_SOURCES.includes(source.type) ? 10 : undefined) : '',
@@ -676,14 +691,14 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     ...(dryRun && jiraVoterSnapshots?.size ? { jiraSyncedVoterIds: c.jiraSyncedVoterIds } : {}),
     ...(dryRun && selectedSourceLabels ? { labelIds: c.labelIds, syncLabelIds: c.syncLabelIds } : {}),
     archived: c.archived,
-    ...(scoped && source.type === 'todoistapi' ? { archivedAt: c.archivedAt, syncArchivedFromSourceAt: c.syncArchivedFromSourceAt,
+    ...(scoped && SCOPED_ARCHIVE_SOURCES.includes(source.type) ? { archivedAt: c.archivedAt, syncArchivedFromSourceAt: c.syncArchivedFromSourceAt,
       syncTodoistOccurrence: c.syncTodoistOccurrence } : {}),
     deletedAt: c.deletedAt,
   }));
 
   if (targetCard && (existingCards.length !== 1 || existingCards[0]._id !== targetCard.cardId ||
       existingCards[0].syncSourceKey !== targetCard.sourceKey ||
-      (existingCards[0].archived && !pendingTodoistOccurrence(existingCards[0], source)) || existingCards[0].deletedAt)) {
+      (existingCards[0].archived && !pendingScopedTaskArchive(existingCards[0], source)) || existingCards[0].deletedAt)) {
     return { error: 'This card no longer has a unique active Sync mapping in the list.' };
   }
 
@@ -698,7 +713,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       const counts = new Map();
       for (const card of existingCards) counts.set(card.syncExternalId, (counts.get(card.syncExternalId) || 0) + 1);
       existingCards = existingCards.filter(card => card.swimlaneId === targetSwimlane.swimlaneId &&
-        (!card.archived || pendingTodoistOccurrence(card, source)) && !card.deletedAt);
+        (!card.archived || pendingScopedTaskArchive(card, source)) && !card.deletedAt);
       if (existingCards.some(card => counts.get(card.syncExternalId) !== 1)) {
         return { error: 'Duplicate local Sync identity. Resolve duplicate card mappings before retrying.' };
       }
@@ -746,8 +761,24 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   const creationTargets = new Map();
   if (plan) {
     if (source.createCards === false) plan.toCreate = [];
-    if (source.archiveCards === false || listSyncProvider(source.type)?.archiveMissing === false) plan.toArchive = [];
+    if (mappedMoves) {
+      const handled = new Set([...mappedMoves.retained, ...mappedMoves.previewCards.map(card => card.syncExternalId)]);
+      plan.toCreate = plan.toCreate.filter(task => !handled.has(String(task.externalId)));
+    }
     const byId = new Map(existingCards.map(card => [card._id, card]));
+    // An absent task may have moved. Todoist can independently confirm recent completions.
+    if (source.archiveCards === false || listSyncProvider(source.type)?.archiveMissing === false) {
+      plan.toArchive = [];
+    } else if (projectStatusMapping || mappedListSourceKeyPattern(sourceKey)) {
+      if (source.type === 'todoistapi' && plan.toArchive.length) {
+        const candidates = new Set(plan.toArchive.map(id => byId.get(id).syncExternalId));
+        const confirmed = await confirmedTodoistSectionCompletions(credential, source.projectKey,
+          writeBackIo.request || apiImportRequest, candidates);
+        plan.toArchive = plan.toArchive.filter(id => confirmed.has(byId.get(id).syncExternalId));
+      } else {
+        plan.toArchive = [];
+      }
+    }
     // Inspect before any writes, including for assigned-only review. Do not
     // reveal subtask identifiers/content: only the visible parent is returned.
     let deferArchives = false;
@@ -849,7 +880,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     const subtaskUpdates = new Set();
     const taskOrderUpdates = new Set();
     if (plan && scopedSubtasks) {
-      await syncSubtasks({ list, sourceKey, tasks: structureTasks, cardScope: scopedCards,
+      await syncSubtasks({ list, sourceKey, sourceType: source.type, tasks: structureTasks, cardScope: scopedCards,
         googleTaskParentSince: source.googleTaskParentWriteBackSince, preserveMissing: source.type !== 'asana', dryRun: true,
         markChanged: id => subtaskUpdates.add(id) });
     }
@@ -869,7 +900,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       for (const card of existingCards) {
         const remote = openProjectLabelPreviewPackages.get(card.syncExternalId);
         if (!plan.toArchive.includes(card._id) &&
-            (planOpenProjectLabelWriteBack(card, byId, remote) || planOpenProjectObservedVersionWriteBack(card, byId, remote) ||
+            (planOpenProjectLabelWriteBack(card, byId, remote, timeMappings.labelReferences?.identity) || planOpenProjectObservedVersionWriteBack(card, byId, remote) ||
               planOpenProjectCategoryLabelWriteBack(card, byId, remote) ||
               Object.keys(planOpenProjectSingleLabelWriteBack(card, byId, remote)).length)) {
           openProjectLabelWrites.add(card._id);
@@ -905,7 +936,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         markChanged: id => repositoryDetailUpdates.add(id), dryRun: true });
     }
     const attachmentUpdates = [];
-    if (plan && ['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && source.fields?.includes('attachments')) {
+    if (plan && ['taiga', 'fizzyapi', 'openproject', 'basecamp', 'jira'].includes(source.type) && source.fields?.includes('attachments')) {
       const { planMirroredAttachments } = require('/models/lib/listSyncIssueDetails');
       const { planFizzyAttachments } = require('/server/lib/fizzySyncAttachments');
       const tasks = new Map(parsed.tasks.map(task => [String(task.externalId), task]));
@@ -925,8 +956,10 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         const task = tasks.get(card.syncExternalId);
         const files = filesByCard.get(card._id) || [];
         const changed = source.type === 'fizzyapi'
-          ? planFizzyAttachments(task, files, sourceKey, source.url).length > 0
-          : planMirroredAttachments(task, files, sourceKey, source.type === 'openproject' ? 'openProject' : source.type).changed;
+          ? planFizzyAttachments(task, files, sourceKey, source.url, card.syncChecklistSourceKey).length > 0
+          : planMirroredAttachments(task, files,
+            source.type === 'basecamp' ? syncDetailSourceKey(sourceKey, card.syncChecklistSourceKey) : sourceKey,
+            source.type === 'openproject' ? 'openProject' : source.type).changed;
         if (changed) {
           attachmentUpdates.push(card._id);
         }
@@ -957,7 +990,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     }).countAsync()) return { error: 'Cards moved or changed. Run preview again.' };
     const cardsById = new Map(existingCards.map(card => [card._id, card]));
     const tasksById = new Map(externalTasks.map(task => [String(task.externalId), task]));
-    return { ...(scoped ? { canApply: Boolean(hierarchyAllowed && canApplyScopedSync(source)), writeBack: source.writeBack === true, writeBackProvider: listSyncProvider(source.type)?.name } : {}), preview: describeSyncPreview({ plan, cards: existingCards, openProjectEntries, issueLabels, openProjectLabelWrites, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates, subtaskUpdates, dependencyUpdates, taskOrderUpdates, voterUpdates, jiraCollectionUpdates, attachmentUpdates, repositoryDetailUpdates, hierarchy, releaseMetadataUpdates, sprintMetadataUpdates, sprintWriteBack,
+    return { ...(scoped ? { canApply: Boolean(hierarchyAllowed && canApplyScopedSync(source)), writeBack: source.writeBack === true, writeBackProvider: listSyncProvider(source.type)?.name } : {}), preview: describeSyncPreview({ plan, cards: existingCards, listMoves: incomingCards, openProjectEntries, issueLabels, openProjectLabelWrites, mirroredComments, mirroredMembers, mirroredWatchers, checklistUpdates, subtaskUpdates, dependencyUpdates, taskOrderUpdates, voterUpdates, jiraCollectionUpdates, attachmentUpdates, repositoryDetailUpdates, hierarchy, releaseMetadataUpdates, sprintMetadataUpdates, sprintWriteBack,
       coverage: scoped ? undefined : { ...syncCoverage(parsed, source), source: sourceCoverage }, blocked: conflicts.length > 0 }),
       conflicts: conflicts.slice(0, 50).map(conflict => {
         const card = cardsById.get(conflict.cardId);
@@ -1049,6 +1082,11 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   // after the run succeeded: its own step, so a failure in it is recorded and
   // retried next run, and never undoes the title / description sync.
   const withSourceDetails = async (result) => {
+    if (mappedMoves?.moved.size) {
+      const updatedIds = new Set(plan.toUpdate.map(row => row.cardId));
+      result.updated += [...mappedMoves.moved].filter(id => !updatedIds.has(id)).length;
+      result.moved = mappedMoves.moved.size;
+    }
     const scopedUpdates = scopedRun ? new Set(plan.toUpdate.map(row => row.cardId)) : null;
     const dependencies = DEPENDENCY_SYNC_SOURCES.includes(source.type) && source.fields?.includes('dependencies');
     const subtasks = syncSourceSubtasks;
@@ -1201,7 +1239,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
           markChanged: id => scopedUpdates.add(id) } : {}) }),
       'Dependencies did not finish; the next Sync tries again.']);
     if (subtasks && (!scopedRun || scopedSubtasks)) steps.push(['subtasksUpdated',
-      options => syncSubtasks({ ...options, googleTaskParentSince: source.googleTaskParentWriteBackSince,
+      options => syncSubtasks({ ...options, sourceType: source.type, googleTaskParentSince: source.googleTaskParentWriteBackSince,
         ...(scopedSubtasks ? { tasks: structureTasks, cardScope: scopedCards,
           markChanged: id => scopedUpdates.add(id) } : {}) }),
       'Subtasks did not finish; review the card hierarchy before retrying Sync.']);
@@ -1230,7 +1268,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       ...(scopedWriteBackError ? { error: scopedWriteBackError } : {}) };
     const selectedComments = COMMENT_SYNC_SOURCES.includes(source.type) && source.fields?.includes('comments');
     const selectedLabels = selectedSourceLabels;
-    const selectedAttachments = ['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && source.fields?.includes('attachments');
+    const selectedAttachments = ['taiga', 'fizzyapi', 'openproject', 'basecamp', 'jira'].includes(source.type) && source.fields?.includes('attachments');
     const selectedChecklists = Boolean(sourceChecklistSync[source.type]) && source.fields?.includes('checklists');
     if (!source.issueDetails && !selectedComments && !selectedLabels && !selectedAttachments && !selectedChecklists) return result;
     try {

@@ -404,6 +404,8 @@ Cards.attachSchema(
     // matches an already-imported card back to its external item on the next
     // run, instead of creating a duplicate.
     syncSourceKey: { type: String, optional: true },
+    // The original key identifies synced checklist items and attachments after a move.
+    syncChecklistSourceKey: { type: String, optional: true },
     // "Comments, labels, state and files" (models/lib/listSyncIssueDetails.js):
     // the labels sync put on the card - the only ones it ever takes off - and
     // the issue's state upstream, which Board View / Version Control shows.
@@ -605,6 +607,10 @@ Cards.attachSchema(
     'syncLastSource.authorMapping': { type: String, optional: true },
     'syncLastSource.reporter': { type: String, optional: true, max: 256 },
     'syncLastSource.reporterMapping': { type: String, optional: true },
+    'syncLastSource.authorReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.authorReferenceMapping': { type: String, optional: true },
+    'syncLastSource.reporterReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.reporterReferenceMapping': { type: String, optional: true },
     'syncLastSource.responsible': { type: String, optional: true, max: 256 },
     'syncLastSource.responsibleMapping': { type: String, optional: true },
     'syncLastSource.projectPhaseMapping': { type: String, optional: true },
@@ -620,6 +626,56 @@ Cards.attachSchema(
     'syncLastSource.priorityMapping': { type: String, optional: true },
     'syncLastSource.category': { type: String, optional: true, max: 256 },
     'syncLastSource.categoryMapping': { type: String, optional: true },
+    'syncLastSource.labelReferences': { type: String, optional: true, max: 10000 },
+    'syncLastSource.labelReferencesMapping': { type: String, optional: true },
+    'syncLastSource.categoryReferences': { type: String, optional: true, max: 10000 },
+    'syncLastSource.categoryReferencesMapping': { type: String, optional: true },
+    'syncLastSource.targetVersionReferences': { type: String, optional: true, max: 10000 },
+    'syncLastSource.targetVersionReferencesMapping': { type: String, optional: true },
+    'syncLastSource.observedVersionReferences': { type: String, optional: true, max: 10000 },
+    'syncLastSource.observedVersionReferencesMapping': { type: String, optional: true },
+    'syncLastSource.relationsReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.relationsReferenceMapping': { type: String, optional: true },
+    'syncLastSource.activitiesReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.activitiesReferenceMapping': { type: String, optional: true },
+    'syncLastSource.watchersReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.watchersReferenceMapping': { type: String, optional: true },
+    'syncLastSource.timeEntriesReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.timeEntriesReferenceMapping': { type: String, optional: true },
+    'syncLastSource.attachmentsReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.attachmentsReferenceMapping': { type: String, optional: true },
+    'syncLastSource.availableWatchersReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.availableWatchersReferenceMapping': { type: String, optional: true },
+    'syncLastSource.availableRelationCandidatesReference': { type: String, optional: true, max: 80 },
+    'syncLastSource.availableRelationCandidatesReferenceMapping': { type: String, optional: true },
+    'syncLastSource.costsByTypeReference': { type: String, optional: true, max: 80 },
+    'syncLastSource.costsByTypeReferenceMapping': { type: String, optional: true },
+    'syncLastSource.costSummaryRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.costSummaryRecordsMapping': { type: String, optional: true },
+    'syncLastSource.meetingAgendaRecords': { type: String, optional: true, max: 10000 },
+    'syncLastSource.meetingAgendaRecordsMapping': { type: String, optional: true },
+    'syncLastSource.overallCosts': { type: String, optional: true, max: 256 },
+    'syncLastSource.overallCostsMapping': { type: String, optional: true },
+    'syncLastSource.laborCosts': { type: String, optional: true, max: 256 },
+    'syncLastSource.laborCostsMapping': { type: String, optional: true },
+    'syncLastSource.materialCosts': { type: String, optional: true, max: 256 },
+    'syncLastSource.materialCostsMapping': { type: String, optional: true },
+    'syncLastSource.budgetReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.budgetReferenceMapping': { type: String, optional: true },
+    'syncLastSource.projectPhaseReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.projectPhaseReferenceMapping': { type: String, optional: true },
+    'syncLastSource.projectPhaseDefinitionReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.projectPhaseDefinitionReferenceMapping': { type: String, optional: true },
+    'syncLastSource.projectReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.projectReferenceMapping': { type: String, optional: true },
+    'syncLastSource.typeReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.typeReferenceMapping': { type: String, optional: true },
+    'syncLastSource.statusReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.statusReferenceMapping': { type: String, optional: true },
+    'syncLastSource.priorityReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.priorityReferenceMapping': { type: String, optional: true },
+    'syncLastSource.parentReference': { type: String, optional: true, max: 64 },
+    'syncLastSource.parentReferenceMapping': { type: String, optional: true },
     'syncLastSource.displayId': { type: String, optional: true, max: 128 },
     'syncLastSource.displayIdMapping': { type: String, optional: true },
     'syncLastSource.parentDisplayId': { type: String, optional: true, max: 128 },
@@ -656,6 +712,8 @@ Cards.attachSchema(
     'syncLastSource.customFieldObjectsMapping': { type: String, optional: true },
     'syncLastSource.fileLinkRecords': { type: String, optional: true, max: 10000 },
     'syncLastSource.fileLinkRecordsMapping': { type: String, optional: true },
+    'syncLastSource.statusMetadata': { type: String, optional: true, max: 512 },
+    'syncLastSource.statusMetadataMapping': { type: String, optional: true },
     'syncLastSource.activityReactionRecords': { type: String, optional: true, max: 10000 },
     'syncLastSource.activityReactionRecordsMapping': { type: String, optional: true },
     'syncLastSource.relationRecords': { type: String, optional: true, max: 10000 },
@@ -1579,6 +1637,7 @@ Cards.helpers({
     delete cardData.syncExternalId;
     delete cardData.syncSourceType;
     delete cardData.syncSourceKey;
+    delete cardData.syncChecklistSourceKey;
     delete cardData.syncLastSource;
     delete cardData.jiraLabelBaseline;
     delete cardData.plankaLabelBaseline;

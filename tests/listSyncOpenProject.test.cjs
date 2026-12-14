@@ -31,6 +31,10 @@ function harness(responses, extras = {}) {
       (await import('../models/lib/apiImport/openproject.js')).readOpenProjectProject(...args),
     readOpenProjectLinkTitles: async (...args) =>
       (await import('../models/lib/apiImport/openproject.js')).readOpenProjectLinkTitles(...args),
+    normalizeOpenProjectWorkPackagePaths: require('../models/lib/apiImport/openproject.js').normalizeOpenProjectWorkPackagePaths,
+    openProjectApiPath: require('../models/lib/apiImport/openproject.js').openProjectApiPath,
+    readOpenProjectWorkPackageDetails: async (...args) =>
+      (await import('../models/lib/apiImport/openproject.js')).readOpenProjectWorkPackageDetails(...args),
     readOpenProjectPlanning: async (...args) =>
       (await import('../models/lib/apiImport/openproject.js')).readOpenProjectPlanning(...args),
     ...require('../models/lib/openProjectVersions.js'), ...require('../models/lib/listSyncPlanning.js'), ...extras,
@@ -386,23 +390,27 @@ test('OpenProject List Sync resolves singleton category selections without readi
 
 test('OpenProject List Sync resolves a selected workspace name only from the matching resource', async () => {
   const { openProjectTextValue } = require('../models/lib/openProjectDurations.js');
-  const items = [7, 8].map(id => ({
-    ...wp(id, 'Task'), _links: { project: { href: '/api/v3/workspaces/' + id } },
+  const hrefs = ['/api/v3/workspaces/7', '/api/v3/workspaces/8', '/api/v3/programs/9', '/api/v3/portfolios/10'];
+  const items = hrefs.map((href, index) => ({
+    ...wp(index + 7, 'Task'), _links: { project: { href } },
   }));
   const { context } = harness([
-    { body: { total: 2, _embedded: { elements: items } } },
-    { body: { _type: 'Project', id: 7, name: 'Delivery', _links: { self: { href: '/api/v3/workspaces/7' } } } },
+    { body: { total: items.length, _embedded: { elements: items } } },
+    { body: { _type: 'Project', id: 7, name: 'Delivery', _links: { self: { href: hrefs[0] } } } },
     { body: { _type: 'Project', id: 8, name: 'Wrong workspace', _links: { self: { href: '/api/v3/workspaces/9' } } } },
+    { body: { _type: 'Program', id: 9, name: 'Research', _links: { self: { href: '/api/v3/workspaces/9' } } } },
+    { body: { _type: 'Portfolio', id: 10, name: 'Roadmap', _links: { self: { href: hrefs[3] } } } },
   ]);
   const raw = await context.fetchOpenProjectWorkPackages({ ...config, fields: ['project'] }, { token: 'KEY' });
-  assert.deepEqual(Array.from(raw._embedded.elements, row => openProjectTextValue(row, 'project')), ['Delivery', undefined]);
+  assert.deepEqual(Array.from(raw._embedded.elements, row => openProjectTextValue(row, 'project')),
+    ['Delivery', undefined, 'Research', 'Roadmap']);
 });
 
 test('OpenProject List Sync maps source paths from the work package without requesting them', async () => {
   const { OPENPROJECT_TEXT_FIELDS } = require('../models/lib/openProjectDurations.js');
   const { syncTimeMappings, addSyncTimeEstimates } = require('../models/lib/listSyncTimeEstimates.js');
   const fields = ['relationsReference', 'activitiesReference', 'watchersReference', 'timeEntriesReference',
-    'attachmentsReference', 'availableWatchersReference'];
+    'attachmentsReference', 'availableWatchersReference', 'availableRelationCandidatesReference', 'costsByTypeReference'];
   const links = {
     relations: { href: '/api/v3/work_packages/7/relations' },
     activities: { href: '/api/v3/work_packages/7/activities' },
@@ -410,12 +418,16 @@ test('OpenProject List Sync maps source paths from the work package without requ
     timeEntries: { href: '/work_packages/7/time_entries' },
     attachments: { href: '/api/v3/work_packages/7/attachments' },
     availableWatchers: { href: '/api/v3/work_packages/7/available_watchers' },
+    availableRelationCandidates: { href: '/api/v3/work_packages/7/available_relation_candidates' },
+    costsByType: { href: '/api/v3/work_packages/7/summarized_costs_by_type' },
   };
   const items = [7, 8, 9].map(id => ({
-    ...wp(id, 'Task'), _links: id === 9 ? {} : links,
+    ...wp(id, 'Task'), _links: id === 9 ? {} : {
+      ...links, costsByType: { href: '/op' + links.costsByType.href },
+    },
   }));
   const { context, calls } = harness([{ body: { total: 3, _embedded: { elements: items } } }]);
-  const source = { ...config, type: 'openproject', fields };
+  const source = { ...config, url: config.url + 'op', type: 'openproject', fields };
   const definitions = fields.map(field => ({ _id: field, name: OPENPROJECT_TEXT_FIELDS[field].name, type: 'text' }));
   const mappings = syncTimeMappings(source, definitions);
   assert.deepEqual(Object.keys(mappings), fields);
@@ -651,17 +663,21 @@ test('OpenProject Sync paginates a saved query and refuses a different project',
   const source = { ...config, type: 'openproject' };
   const querySource = normalizeSyncSource({ ...source, filterId: ' 21 ' });
   assert.equal(syncSourceKey(querySource), syncSourceKey(source));
-  const queryPage = (offset, owner) => ({ body: { id: 21, _links: { project: { href: '/api/v3/projects/' + owner } },
+  const queryPage = (offset, href) => ({ body: { id: 21, _links: { project: { href } },
     _embedded: { results: { offset, total: 2, _embedded: { elements: [wp(offset, 'Task')] } } } } });
-  const { context, calls } = harness([{ body: { id: 5 } }, queryPage(1, 5), queryPage(2, 5)]);
+  const workspaceLink = new URL('/api/v3/workspaces/5/', source.url).href;
+  const { context, calls } = harness([{ body: { id: 5 } }, queryPage(1, '/api/v3/projects/5'), queryPage(2, workspaceLink)]);
   const result = await context.fetchOpenProjectWorkPackages(querySource, { token: 'fixture' });
   assert.deepEqual(Array.from(result._embedded.elements, item => item.id), [1, 2]);
   assert.equal(new URL(calls[0].url).pathname, '/api/v3/projects/demo-project');
   assert.equal(new URL(calls[1].url).pathname, '/api/v3/queries/21');
   assert.equal(new URL(calls[2].url).searchParams.get('offset'), '2');
   assert.equal(new URL(calls[2].url).searchParams.has('filters'), false);
-  const foreign = harness([{ body: { id: 5 } }, queryPage(1, 6)]);
+  const foreign = harness([{ body: { id: 5 } }, queryPage(1, '/api/v3/projects/6')]);
   await assert.rejects(foreign.context.fetchOpenProjectWorkPackages(querySource, { token: 'fixture' }), /configured project/);
+  const anotherInstance = harness([{ body: { id: 5 } }, queryPage(1, 'https://other.example/api/v3/projects/5')]);
+  await assert.rejects(anotherInstance.context.fetchOpenProjectWorkPackages(querySource, { token: 'fixture' }),
+    /configured project/);
   assert.throws(() => normalizeSyncSource({ ...querySource, statusId: '2' }), /saved OpenProject query or a status ID/);
 });
 
@@ -997,6 +1013,44 @@ test('OpenProject sends and confirms whole-number story points including zero', 
 });
 
 
+test('OpenProject write-back excludes deleted cards and rechecks deletion before writing', async () => {
+  const source = fs.readFileSync(path.join(root, 'server/lib/listSyncWriteBack.js'), 'utf8');
+  const start = source.indexOf('export async function writeBackToOpenProject');
+  const end = source.indexOf('export async function writeBackToJira', start);
+  const card = { _id: 'card', syncExternalId: '41', title: 'Edited', syncLastSource: { title: 'Original' } };
+  const remote = { id: 41 };
+  for (const deletedBeforeRead of [true, false]) {
+    let deleted = deletedBeforeRead;
+    let writes = 0;
+    const context = {
+      ...require('../models/lib/listSyncWriteBack'),
+      ...require('../models/lib/exactFieldSelector'),
+      require: name => require(path.join(root, name)),
+      isSandstormServer: () => false,
+      parseOpenProject: () => ({ tasks: [{ externalId: '41', title: 'Original' }] }),
+      fieldReadContext: { exit: callback => callback() },
+      Cards: {
+        find: selector => ({ fetchAsync: async () => deleted && selector.deletedAt === null ? [] : [card] }),
+        findOneAsync: async selector => deleted && selector.deletedAt === null ? null : card,
+      },
+      addOpenProjectTimeEntry() {}, removeOpenProjectTimeEntry() {}, updateOpenProjectTimeEntry() {},
+    };
+    vm.runInNewContext(source.slice(start, end).replace(/^export /, ''), context);
+    await context.writeBackToOpenProject({
+      source: { type: 'openproject', writeBack: true, writeBackSince: new Date(), fields: ['title'] },
+      list: { _id: 'list', boardId: 'board' }, sourceKey: 'fixture', assertCurrent: async () => {},
+      readOpenProject: async () => ({ _embedded: { elements: [remote] } }),
+      writeOpenProject: async (config, credential, item, body, stillCurrent) => {
+        assert.equal(deletedBeforeRead, false);
+        assert.equal(body.title, 'Edited');
+        deleted = true;
+        if (await stillCurrent()) writes += 1;
+      },
+    });
+    assert.equal(writes, 0);
+  }
+});
+
 test('OpenProject reads work package independent planning from the selected project', async () => {
   const { readOpenProjectPlanningCatalog, readOpenProjectPlanning } = await import('../models/lib/apiImport/openproject.js');
   const planning = require('../models/lib/listSyncPlanning');
@@ -1139,6 +1193,64 @@ test('OpenProject confirms a linked status collection choice through the version
   }
 });
 
+test('OpenProject Sync confirms prefixed status and type choices', async () => {
+  const { openProjectWorkspaceResourceChoices, openProjectPriorityChoices } = await import('../models/lib/apiImport/openproject.js');
+  const prefix = '/tracker';
+  const source = { ...config, url: new URL(prefix, config.url).href };
+  const workPackage = { id: 41, lockVersion: 7, _links: { project: { href: prefix + '/api/v3/workspaces/10' } } };
+  for (const [field, resource, kind, path] of [
+    ['status', 'statuses', 'Status', '/api/v3/statuses'],
+    ['priority', 'priorities', 'Priority', '/api/v3/priorities'],
+    ['type', 'types', 'Type', '/api/v3/workspaces/10/types'],
+  ]) {
+    const href = '/api/v3/' + resource + '/4';
+    const links = { [field]: { href: prefix + href } };
+    const initial = { body: { _type: 'Form', _embedded: { schema: {
+      [field]: { writable: true, _links: { allowedValues: { href: prefix + path } } },
+    } } } };
+    const catalog = { body: { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [
+      { _type: kind, id: 4, name: 'Selected', isActive: true, _links: { self: links[field] } },
+    ] } } };
+    const preview = { body: { _type: 'Form', _embedded: {
+      schema: { dueDate: { type: 'Date' } }, payload: { _links: links }, validationErrors: {},
+    } } };
+    const { context, calls } = harness([initial, catalog, ...(field === 'priority' ? [] : [preview]),
+      ...(field === 'type' ? [] : [{ body: workPackage }]), { body: { id: 41, _links: links } }],
+    { openProjectWorkspaceResourceChoices, openProjectPriorityChoices });
+    assert.equal(await context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, workPackage,
+      { [field]: 'Selected' }), undefined, field);
+    assert.equal(new URL(calls[1].url).pathname, prefix + path);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), { lockVersion: 7, _links: { [field]: { href } } });
+  }
+});
+
+test('OpenProject Sync writes prefixed assignee and responsible choices only after confirmation', async () => {
+  const prefix = '/tracker';
+  const source = { ...config, url: new URL(prefix, config.url).href };
+  const assignee = { href: '/api/v3/users/9' };
+  const responsible = { href: '/api/v3/groups/10' };
+  const form = (field, href) => ({ body: { _type: 'Form', _embedded: {
+    schema: { [field]: { writable: true } }, payload: { _links: { [field]: { href } } },
+  } } });
+  for (const allowed of [true, false]) {
+    const saved = { assignee: { href: prefix + assignee.href } };
+    if (allowed) saved.responsible = { href: prefix + responsible.href };
+    const { context, calls } = harness([
+      form('assignee', prefix + assignee.href),
+      form('responsible', (allowed ? prefix : '/other') + responsible.href),
+      { body: { id: 41, _links: saved } },
+    ]);
+    const warning = await context.updateOpenProjectWorkPackage(source, { token: 'fixture' },
+      { id: 41, lockVersion: 7 }, { assignee: assignee.href, responsible: responsible.href });
+    assert.equal(calls.at(-1).options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
+      lockVersion: 7, _links: { assignee, ...(allowed ? { responsible } : {}) },
+    });
+    if (allowed) assert.equal(warning, undefined);
+    else assert.match(warning, /did not allow this responsible assignment/);
+  }
+});
+
 test('OpenProject priority write-back ignores choices outside the priority resource', async () => {
   const credential = { token: 'fixture' };
   const workPackage = { id: 41, lockVersion: 7 };
@@ -1254,6 +1366,18 @@ test('OpenProject writes a category from the current workspace edit form', async
   assert.equal(new URL(changed.calls[2].url).pathname, '/api/v3/work_packages/41');
   assert.equal(changed.calls[2].options.method ?? 'GET', 'GET');
 
+  const prefix = '/tracker';
+  const prefixed = harness([form(prefix + path), { body: { _type: 'Collection', total: 1, count: 1,
+    _embedded: { elements: [{ _type: 'Category', id: 12, name: 'Operations',
+      _links: { self: { href: prefix + href }, project: { href: prefix + '/api/v3/projects/10' } } }] },
+  } }, { body: workPackage }, { body: { id: 41, _links: { category: { href: prefix + href } } } }],
+  { openProjectCategoryLinks, sameCustomChoice });
+  const response = await prefixed.context.updateOpenProjectWorkPackage({ ...config, url: new URL(prefix, config.url).href },
+    { token: 'fixture' }, workPackage, { category: 'Operations' });
+  assert.equal(response, undefined);
+  assert.equal(new URL(prefixed.calls[1].url).pathname, prefix + path);
+  assert.deepEqual(JSON.parse(prefixed.calls[3].options.body), { lockVersion: 7, _links: { category: { href } } });
+
   const foreign = harness([form('/api/v3/workspaces/11/categories')]);
   assert.match(await foreign.context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
     { category: 'Operations' }), /not report this category/);
@@ -1303,6 +1427,18 @@ test('OpenProject writes or clears a budget through the current project edit for
   assert.equal(await valid.context.updateOpenProjectWorkPackage(config, credential, workPackage, { budget: 'Operations' }), undefined);
   assert.equal(new URL(valid.calls[1].url).pathname, budgetPath);
   assert.deepEqual(JSON.parse(valid.calls[3].options.body), { lockVersion: 7, _links: { budget: { href } } });
+  const prefix = '/tracker';
+  const prefixedConfig = { ...config, url: new URL(prefix, config.url).href };
+  const prefixedPackage = { ...workPackage, _links: { project: { href: prefix + workPackage._links.project.href } } };
+  const prefixedCatalog = { body: { ...catalog.body, _embedded: { elements: [
+    { ...catalog.body._embedded.elements[0], _links: { self: { href: prefix + href } } },
+  ] } } };
+  const prefixed = harness([form(prefix + budgetPath), prefixedCatalog, { body: prefixedPackage }, confirmed(prefix + href)],
+    { openProjectBudgetLinks, sameCustomChoice });
+  assert.equal(await prefixed.context.updateOpenProjectWorkPackage(prefixedConfig, credential, prefixedPackage,
+    { budget: 'Operations' }), undefined);
+  assert.equal(new URL(prefixed.calls[1].url).pathname, prefix + budgetPath);
+  assert.deepEqual(JSON.parse(prefixed.calls[3].options.body), { lockVersion: 7, _links: { budget: { href } } });
   const clear = harness([form(budgetPath), { body: workPackage }, confirmed(null)], { sameCustomChoice });
   await clear.context.updateOpenProjectWorkPackage(config, credential, workPackage, { budget: null });
   assert.deepEqual(JSON.parse(clear.calls[2].options.body), { lockVersion: 7, _links: { budget: { href: null } } });
@@ -1881,6 +2017,10 @@ test('OpenProject plans observed version label edits against the last synced nam
   const existing = { href: '/api/v3/versions/1', title: 'Old' };
   const remote = { _links: { observedInVersions: [existing] } };
   assert.deepEqual(planOpenProjectObservedVersionWriteBack(card, board, remote), ['New']);
+  assert.deepEqual(planOpenProjectObservedVersionWriteBack(card, board, {
+    _links: { observedInVersions: [{ title: 'Old' }] },
+    _embedded: { observedInVersions: [{ id: 1, name: 'Old' }] },
+  }), ['New']);
   assert.deepEqual(planOpenProjectObservedVersionWriteBack({ ...card, labelIds: ['local'] }, board, remote), []);
   for (const observedInVersions of [undefined, [], [existing, { href: '/api/v3/versions/2', title: 'Concurrent' }]]) {
     assert.equal(planOpenProjectObservedVersionWriteBack(card, board, { _links: { observedInVersions } }), undefined);
@@ -1888,43 +2028,96 @@ test('OpenProject plans observed version label edits against the last synced nam
   assert.equal(planOpenProjectObservedVersionWriteBack({ ...card, labelIds: ['old'] }, board, remote), undefined);
 });
 
+test('OpenProject keeps same-named observed versions only when their saved IDs match', () => {
+  const { planOpenProjectObservedVersionWriteBack } = require('../models/lib/openProjectVersions');
+  const board = new Map([['old', 'observed-in:Old'], ['new', 'observed-in:New']]);
+  const links = [1, 2].map(id => ({ href: '/api/v3/versions/' + id, title: 'Old' }));
+  const card = { syncLastSource: { observedVersionReferences: JSON.stringify(links) },
+    syncLabelIds: ['old'], labelIds: ['old', 'new'] };
+  const remote = { _links: { observedInVersions: links } };
+  assert.deepEqual(planOpenProjectObservedVersionWriteBack(card, board, remote),
+    [...links.map(({ href }) => ({ href })), 'New']);
+  assert.equal(planOpenProjectObservedVersionWriteBack({ ...card, syncLastSource: {} }, board, remote), undefined);
+  assert.equal(planOpenProjectObservedVersionWriteBack(card, board, {
+    _links: { observedInVersions: [links[0], { href: '/api/v3/versions/3', title: 'Old' }] },
+  }), undefined);
+});
+
+test('OpenProject observed version write-back accepts only existing and writable retained IDs', async () => {
+  const { allowedWorkLink, sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const old = [1, 2].map(id => ({ href: '/api/v3/versions/' + id, title: 'Old' }));
+  const added = { href: '/api/v3/versions/3', title: 'New' };
+  const workPackage = { id: 41, lockVersion: 7, _links: { observedInVersions: old } };
+  const desired = [...old, added].map(({ href }) => ({ href }));
+  const patch = { lockVersion: 7, _links: { observedInVersions: desired } };
+  for (const mode of ['accepted', 'not-offered', 'not-assigned']) {
+    const requested = mode === 'not-assigned' ? [{ href: added.href }] : [...desired.slice(0, 2), 'New'];
+    const { context, calls } = harness(mode === 'not-assigned' ? [] : [
+      { body: { _type: 'Form', _embedded: { schema: { observedInVersions: {
+        writable: true, _links: { allowedValues: mode === 'not-offered' ? [old[0], added] : [...old, added] },
+      } } } } },
+      ...(mode === 'accepted' ? [
+        { body: { _type: 'Form', _embedded: { payload: patch } } },
+        { body: workPackage },
+        { body: { id: 41, _links: patch._links } },
+      ] : []),
+    ], { allowedWorkLink, sameCustomChoice });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage,
+      { observedInVersions: requested });
+    if (mode === 'accepted') {
+      assert.equal(warning, undefined);
+      assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch);
+    } else {
+      assert.match(warning, /could not represent|could not resolve/);
+      assert.equal(calls.some(call => call.options.method === 'PATCH'), false);
+    }
+  }
+});
+
 test('OpenProject validates and confirms observed version write-back without discarding other edits', async () => {
   const { allowedWorkLink, sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
   const { readOpenProjectVersionChoices } = await import('../models/lib/apiImport/openproject.js');
-  const workPackage = { id: 41, lockVersion: 7, _links: {
-    project: { href: '/api/v3/workspaces/5' },
-    observedInVersions: [{ href: '/api/v3/versions/1', title: 'Old' }],
-  } };
-  for (const mode of ['add', 'catalog', 'clear', 'ambiguous', 'denied', 'foreign', 'unconfirmed', 'concurrent']) {
+  const embedded = (id, name) => ({
+    _links: { project: { href: '/api/v3/workspaces/5' }, observedInVersions: [{ title: name }] },
+    _embedded: { observedInVersions: [{ id, name }] },
+  });
+  for (const mode of ['add', 'catalog', 'prefixed-catalog', 'clear', 'ambiguous', 'denied', 'foreign', 'unconfirmed', 'concurrent', 'embedded', 'embedded-concurrent']) {
     const names = mode === 'clear' ? [] : ['New'];
     const links = mode === 'clear' ? [] : [{ href: '/api/v3/versions/2' }];
     const allowedValues = [{ href: '/api/v3/versions/2', title: 'New' }];
     if (mode === 'ambiguous') allowedValues.push({ href: '/api/v3/versions/3', title: 'New' });
-    const catalog = mode === 'catalog' || mode === 'foreign';
-    const choices = catalog ? { href: `/api/v3/workspaces/${mode === 'catalog' ? 5 : 6}/versions` } : allowedValues;
+    const prefix = mode === 'prefixed-catalog' ? '/tracker' : '';
+    const confirmedCatalog = ['catalog', 'prefixed-catalog'].includes(mode);
+    const catalog = confirmedCatalog || mode === 'foreign';
+    const choices = catalog ? { href: `${prefix}/api/v3/workspaces/${confirmedCatalog ? 5 : 6}/versions` } : allowedValues;
     const wroteVersions = !['ambiguous', 'denied', 'foreign'].includes(mode);
-    const concurrent = mode === 'concurrent';
+    const usesEmbedded = mode.startsWith('embedded');
+    const concurrent = ['concurrent', 'embedded-concurrent'].includes(mode);
+    const workPackage = { id: 41, lockVersion: 7, ...(usesEmbedded ? embedded(1, 'Old') : { _links: {
+      project: { href: '/api/v3/workspaces/5' },
+      observedInVersions: [{ href: '/api/v3/versions/1', title: 'Old' }],
+    } }) };
     const title = 'Independent edit';
     const patch = { lockVersion: 7, subject: title, ...(wroteVersions ? { _links: { observedInVersions: links } } : {}) };
     const responses = [
       mode === 'denied' ? { status: 403 } : { body: { _type: 'Form', _embedded: {
         schema: { observedInVersions: { writable: true, required: false, _links: { allowedValues: choices } } },
       } } },
-      ...(mode === 'catalog' ? [{ body: { _type: 'Collection', total: 1, count: 1, _embedded: {
-        elements: [{ id: 2, name: 'New', _links: { self: { href: '/api/v3/versions/2' } } }],
+      ...(confirmedCatalog ? [{ body: { _type: 'Collection', total: 1, count: 1, _embedded: {
+        elements: [{ id: 2, name: 'New', _links: { self: { href: prefix + '/api/v3/versions/2' } } }],
       } } }] : []),
-      ...(wroteVersions ? [{ body: { _type: 'Form', _embedded: { payload: patch } } },
-        { body: concurrent ? { ...workPackage, _links: { observedInVersions: [] } } : workPackage }] : []),
+      ...(wroteVersions ? [{ body: { _type: 'Form', _embedded: { payload: usesEmbedded ? embedded(2, 'New') : patch } } },
+        { body: concurrent ? { ...workPackage, ...embedded(3, 'Old') } : workPackage }] : []),
       { body: { id: 41, subject: title,
-        _links: { observedInVersions: mode === 'unconfirmed' ? [] : links } } },
+        ...(usesEmbedded ? embedded(2, 'New') : { _links: { observedInVersions: mode === 'unconfirmed' ? [] : links } }) } },
     ];
     const { context, calls } = harness(responses, { allowedWorkLink, sameCustomChoice, readOpenProjectVersionChoices });
-    const result = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage, { title, observedInVersions: names });
-    assert.equal(calls.length, (wroteVersions ? 4 : 2) + Number(mode === 'catalog'));
-    if (mode === 'catalog') assert.match(calls[1].url, /workspaces\/5\/versions$/);
+    const result = await context.updateOpenProjectWorkPackage({ ...config, url: new URL(prefix || '/', config.url).href }, { token: 'fixture' }, workPackage, { title, observedInVersions: names });
+    assert.equal(calls.length, (wroteVersions ? 4 : 2) + Number(confirmedCatalog));
+    if (confirmedCatalog) assert.equal(new URL(calls[1].url).pathname, prefix + '/api/v3/workspaces/5/versions');
     assert.deepEqual(JSON.parse(calls.at(-1).options.body), concurrent ? { lockVersion: 7, subject: title } : patch);
     if (concurrent) assert.match(result, /remote assignments were preserved/);
-    else if (['add', 'catalog', 'clear'].includes(mode)) assert.equal(result, undefined);
+    else if (['add', 'catalog', 'prefixed-catalog', 'clear', 'embedded'].includes(mode)) assert.equal(result, undefined);
     else assert.match(result, /could not resolve|did not confirm/);
   }
 });
@@ -2439,6 +2632,39 @@ test('OpenProject confirms linked custom changes and uses the form cardinality a
   }
 });
 
+test('OpenProject Sync confirms prefixed hierarchy writes and optional clears', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const key = 'customField9';
+  const prefix = '/tracker';
+  const source = { ...config, url: new URL(prefix, config.url).href };
+  const path = '/api/v3/custom_field_items/8';
+  const upstream = { id: 41, lockVersion: 7, _links: { [key]: { href: prefix + path } } };
+  const type = 'CustomField::Hierarchy::Item';
+  for (const [href, reviewed, saved, required] of [
+    [path, prefix + path, prefix + path, true],
+    [null, null, null, false],
+    [null, null, null, true],
+    [path, '/other' + path, prefix + path, true],
+    [path, prefix + path, '/other' + path, true],
+  ]) {
+    const form = { body: { _type: 'Form', _embedded: {
+      schema: { [key]: { type, location: '_links', writable: true, required } },
+      payload: { _links: { [key]: { href: reviewed } } },
+    } } };
+    const { context, calls } = harness([form, { body: { id: 41, _links: { [key]: { href: saved } } } }],
+      { sameCustomChoice });
+    const warning = await context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, upstream, {
+      openProjectCustomFields: [{ key, type, value: { href }, linked: true }],
+    });
+    const patch = !(href === null && required) && reviewed !== '/other' + path;
+    assert.equal(calls.length, patch ? 2 : 1);
+    if (patch) assert.deepEqual(JSON.parse(calls[1].options.body), { lockVersion: 7, _links: { [key]: { href } } });
+    if (!patch) assert.match(warning, /did not confirm the requested custom field/);
+    else if (saved === '/other' + path) assert.match(warning, /did not confirm the update/);
+    else assert.equal(warning, undefined);
+  }
+});
+
 test('OpenProject skips a custom choice that invalidates an already confirmed custom edit', async () => {
   const { sameCustomChoice, sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
   const upstream = { id: 41, lockVersion: 7, customField9: 5, _links: { customField14: { href: null } } };
@@ -2490,6 +2716,27 @@ test('OpenProject List Sync mirrors complete version references without resolvin
     [JSON.stringify([target]), JSON.stringify([{ ...observed, title: 'Release' }])],
     [JSON.stringify([target]), undefined],
   ]);
+});
+
+test('OpenProject Sync reads prefixed source paths without fetching linked collections', async () => {
+  const { openProjectTextValue } = require('../models/lib/openProjectDurations.js');
+  const { context, calls } = harness([{ body: { total: 1, _embedded: { elements: [{
+    ...wp(16, 'References'), _links: {
+      relations: { href: '/tracker/api/v3/work_packages/16/relations' },
+      activities: { href: '/tracker/api/v3/work_packages/16/activities' },
+      watchers: { href: '/tracker/api/v3/work_packages/16/watchers' },
+      timeEntries: { href: '/tracker/work_packages/16/time_entries' },
+    },
+  }] } } }]);
+  const fields = ['relationsReference', 'activitiesReference', 'watchersReference', 'timeEntriesReference'];
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config, url: 'https://example.test/tracker', fields }, { token: 'fixture' });
+  const [issue] = raw._embedded.elements;
+  assert.deepEqual(fields.map(field => openProjectTextValue(issue, field)), [
+    '/api/v3/work_packages/16/relations', '/api/v3/work_packages/16/activities',
+    '/api/v3/work_packages/16/watchers', '/work_packages/16/time_entries',
+  ]);
+  assert.equal(calls.length, 1);
+  assert.match(new URL(calls[0].url).pathname, /^\/tracker\/api\/v3\/projects\//);
 });
 
 test('OpenProject version references resolve display names by ID without selecting Labels', async () => {
@@ -2574,4 +2821,226 @@ test('OpenProject version write-back checks embedded identity when assignment li
   assert.match(await changed.context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, before,
     { targetVersions: desired }), /target versions changed before write-back/);
   assert.equal(changed.calls.length, 2);
+});
+
+test('OpenProject prefixed target version write-back still checks for concurrent edits', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const source = { ...config, url: 'https://openproject.example/tracker' };
+  const remote = (id, field = 'targetVersions') => {
+    const link = { href: `/tracker/api/v3/versions/${id}` };
+    return { id: 41, lockVersion: 5, _links: { [field]: field === 'version' ? link : [link] } };
+  };
+  const desired = ['/api/v3/versions/9'];
+  for (const field of ['targetVersions', 'version']) {
+    const before = remote(7, field);
+    const updated = remote(9, field);
+    const form = { body: { _type: 'Form', _embedded: { payload: updated } } };
+    const accepted = harness([form, { body: before }, { body: updated }], { sameCustomChoice });
+    assert.equal(await accepted.context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, before,
+      { targetVersions: desired }), undefined);
+    const link = { href: desired[0] };
+    assert.deepEqual(JSON.parse(accepted.calls[2].options.body), {
+      lockVersion: 5, _links: { [field]: field === 'version' ? link : [link] },
+    });
+    const changed = harness([form, { body: remote(8, field) }], { sameCustomChoice });
+    assert.match(await changed.context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, before,
+      { targetVersions: desired }), /target versions changed before write-back/);
+    assert.equal(changed.calls.length, 2);
+  }
+});
+
+test('OpenProject source label references resolve title by ID with card labels disabled', async () => {
+  const { openProjectTextValue } = require('../models/lib/openProjectDurations.js');
+  const href = '/api/v3/labels/9';
+  const { context, calls } = harness([
+    { body: { total: 1, _embedded: { elements: [
+      { ...wp(1, 'Assigned'), _links: { labels: [{ href }] } },
+    ] } } },
+    { body: { id: 9, _type: 'Label', name: 'Source label', _links: { self: { href } } } },
+  ]);
+  const raw = await context.fetchOpenProjectWorkPackages({ ...config,
+    fields: ['labelReferences'] }, { token: 'fixture' });
+  assert.deepEqual(JSON.parse(openProjectTextValue(raw._embedded.elements[0], 'labelReferences')),
+    [{ href, title: 'Source label' }]);
+  assert.deepEqual(calls.slice(1).map(call => new URL(call.url).pathname), [href]);
+});
+
+test('OpenProject writes same-name native labels only when the mapped source IDs still match', async () => {
+  const { planOpenProjectLabelWriteBack } = require('../models/lib/openProjectVersions');
+  const board = new Map([['shared', 'OpenProject label: Shared'], ['new', 'OpenProject label: New']]);
+  const existing = [1, 2].map(id => ({ href: '/api/v3/labels/' + id, title: 'Shared' }));
+  const mapping = JSON.stringify(['ref', 'labelReferences', 'text']);
+  const card = { syncLabelIds: ['shared'], labelIds: ['shared', 'new'], syncLastSource: {
+    labelReferences: JSON.stringify(existing), labelReferencesMapping: mapping,
+  } };
+  const workPackage = { id: 41, lockVersion: 7, _links: { labels: existing } };
+  assert.equal(planOpenProjectLabelWriteBack(card, board, workPackage), undefined);
+  assert.equal(planOpenProjectLabelWriteBack(card, board, workPackage, 'different mapping'), undefined);
+  const replaced = { _links: { labels: [existing[0], { ...existing[1], href: '/api/v3/labels/3' }] } };
+  assert.equal(planOpenProjectLabelWriteBack(card, board, replaced, mapping), undefined);
+  assert.deepEqual(planOpenProjectLabelWriteBack({ ...card, labelIds: [] }, board, workPackage, mapping), []);
+  const labels = planOpenProjectLabelWriteBack(card, board, workPackage, mapping);
+  assert.deepEqual(labels, [{ href: existing[0].href }, { href: existing[1].href }, { href: null, title: 'New' }]);
+  const payload = { lockVersion: 7, _links: { labels } };
+  const { context, calls } = harness([
+    { body: { _type: 'Form', _embedded: { payload, validationErrors: {} } } },
+    { body: workPackage },
+    { body: { id: 41, _links: { labels: [...existing, { href: '/api/v3/labels/3', title: 'New' }] } } },
+  ]);
+  assert.equal(await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, workPackage, { labels }), undefined);
+  assert.deepEqual(calls.map(call => call.options.method || 'GET'), ['POST', 'GET', 'PATCH']);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), payload);
+});
+
+test('OpenProject imports agenda items linked directly or through meeting outcomes', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const { openProjectTextValue } = require('../models/lib/openProjectDurations');
+  const { syncTimeMappings, addSyncTimeEstimates } = require('../models/lib/listSyncTimeEstimates');
+  const owner = '/api/v3/work_packages/7';
+  const endpoint = owner + '/meeting_agenda_items';
+  const prefix = '/openproject';
+  const issue = { id: 7, subject: 'Agenda task', _links: { meetings: { href: prefix + '/work_packages/7/tabs/meetings' } } };
+  const agenda = { _type: 'MeetingAgendaItem', id: 10, itemType: 'work_package', durationInMinutes: 15,
+    notes: { format: 'markdown', raw: '**Agenda**', html: '<b>Agenda</b>' },
+    _links: { self: { href: prefix + '/api/v3/meeting_agenda_items/10' },
+      meeting: { href: prefix + '/api/v3/meetings/4', title: 'Planning' },
+      workPackage: { href: prefix + owner } } };
+  const outcome = { _type: 'MeetingOutcome', id: 11, kind: 'work_package', notes: { format: 'markdown', raw: 'Action' },
+    _links: { self: { href: prefix + '/api/v3/meeting_outcomes/11' }, workPackage: { href: prefix + owner },
+      agendaItem: { href: prefix + '/api/v3/meeting_agenda_items/12' } } };
+  const outcomeAgenda = { ...agenda, id: 12, itemType: 'simple', _links: {
+    meeting: agenda._links.meeting, self: outcome._links.agendaItem,
+  }, _embedded: { outcomes: [outcome] } };
+  const page = elements => ({ _type: 'Collection', total: elements.length, count: elements.length,
+    _links: { self: { href: prefix + endpoint } }, _embedded: { elements } });
+  let response = page([agenda, outcomeAgenda]);
+  const read = async (source = issue, requireComplete = true) => (await readOpenProjectWorkPackageDetails(async path => {
+    if (!requireComplete && path === owner + '/activities_emoji_reactions') return page([]);
+    assert.equal(path, endpoint);
+    if (!response) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    return response;
+  }, [source], [requireComplete ? 'meetingAgendaRecords' : 'custom-fields'], { requireComplete, servicePath: prefix }))[0];
+  const row = await read();
+  const saved = openProjectTextValue(row, 'meetingAgendaRecords');
+  const [direct, indirect] = JSON.parse(saved);
+  assert.deepEqual(direct.notes, { format: 'markdown', raw: '**Agenda**' });
+  assert.equal(direct._links.workPackage.href, owner);
+  assert.equal(indirect._embedded.outcomes[0]._links.workPackage.href, owner);
+  assert.equal(indirect._embedded.outcomes[0]._links.agendaItem.href, '/api/v3/meeting_agenda_items/12');
+  const name = 'OpenProject meeting agenda items';
+  assert.equal(parseOpenProject([await read(issue, false)]).tasks[0].custom_fields[name], saved);
+  assert.equal(parseOpenProject([row]).tasks[0].custom_fields[name], saved);
+  assert.equal(parseOpenProject([row], ['dates']).tasks[0].custom_fields[name], undefined);
+  const output = formatters.openproject({ items: [{ cardId: 'card', title: 'Agenda task', customFields: { [name]: saved } }] });
+  assert.equal(parseOpenProject(output).tasks[0].custom_fields[name], saved);
+  const mappings = syncTimeMappings({ type: 'openproject', fields: ['meetingAgendaRecords'] },
+    [{ _id: 'agenda-field', name, type: 'text' }]);
+  const value = row => addSyncTimeEstimates([{ externalId: '7' }], { _embedded: { elements: [row] } }, mappings)[0].meetingAgendaRecords;
+  assert.equal(value(row), saved);
+  const foreign = { ...agenda, _links: { ...agenda._links, workPackage: { href: '/api/v3/work_packages/8' } } };
+  for (const invalid of [null, { ...page([agenda]), total: 3 }, page([foreign]), page([agenda, agenda])]) {
+    response = invalid;
+    assert.equal(value(await read({ ...issue, meetingAgendaRecords: saved })), undefined);
+  }
+  response = page([]);
+  assert.equal(value(await read()), '[]');
+  assert.equal(value(await read({ id: 7, subject: 'Agenda task', meetingAgendaRecords: saved })), undefined);
+});
+
+test('OpenProject reads selected cost summaries without treating denied or incomplete reports as empty', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const { openProjectTextValue } = require('../models/lib/openProjectDurations.js');
+  const { addSyncTimeEstimates, syncTimeMappings } = require('../models/lib/listSyncTimeEstimates.js');
+  const { planListSyncReconcile } = require('../models/lib/listSyncReconcile.js');
+  const href = '/api/v3/work_packages/7/summarized_costs_by_type';
+  const issue = { id: 7, subject: 'Costs', _links: { costsByType: { href } } };
+  const costType = { _type: 'CostType', id: 8, name: 'Travel', unit: 'mile', unitPlural: 'miles', isDefault: false };
+  const entry = { _type: 'AggregatedCostEntry', spentUnits: 1.25, budgetId: 8,
+    _links: { costType: { href: '/api/v3/cost_types/8', title: 'Travel' }, staticPath: { href: '/budgets/8' } },
+    _embedded: { costType: { ...costType, unrelated: true } } };
+  const reads = [];
+  let state = 'complete';
+  const get = async path => {
+    reads.push(path);
+    if (state === 'denied') throw Object.assign(new Error('Forbidden'), { status: 403 });
+    const elements = state === 'empty' ? [] : [entry];
+    return { _type: 'Collection', total: state === 'incomplete' ? 2 : elements.length, count: elements.length,
+      _links: { self: { href } }, _embedded: { elements } };
+  };
+  const read = async source => (await readOpenProjectWorkPackageDetails(get, [source], ['costSummaryRecords'],
+    { requireComplete: true }))[0];
+  const result = await read(issue);
+  const field = 'OpenProject summarized costs by type';
+  const summary = openProjectTextValue(result, 'costSummaryRecords');
+  assert.deepEqual(JSON.parse(summary), [{ _type: entry._type, spentUnits: 1.25,
+    _links: { costType: entry._links.costType }, _embedded: { costType } }]);
+  const mismatchedType = { ...entry, _embedded: { costType: { ...costType, id: 9 } } };
+  const mismatched = openProjectTextValue({ _embedded: { costsByType: [mismatchedType] } }, 'costSummaryRecords');
+  assert.equal(JSON.parse(mismatched)[0]._embedded, undefined);
+  assert.equal(parseOpenProject([result]).tasks[0].custom_fields[field], summary);
+  const output = formatters.openproject({ items: [{ cardId: 'card', title: 'Costs', customFields: { [field]: summary } }] });
+  assert.equal(parseOpenProject(output).tasks[0].custom_fields[field], summary);
+
+  const mappings = syncTimeMappings({ type: 'openproject', fields: ['costSummaryRecords'] },
+    [{ _id: 'cost-field', name: field, type: 'text' }]);
+  assert.ok(mappings.costSummaryRecords);
+  const existingCards = [{ _id: 'card', syncExternalId: '7', title: 'Costs', costSummaryRecords: summary }];
+  const reconcile = current => planListSyncReconcile({ existingCards,
+    externalTasks: addSyncTimeEstimates([{ externalId: '7', title: 'Costs' }],
+      { _embedded: { elements: [current] } }, mappings),
+  });
+  for (state of ['denied', 'incomplete']) {
+    const stale = await read({ ...issue, costSummaryRecords: summary, _embedded: { costsByType: [entry] } });
+    assert.equal(openProjectTextValue(stale, 'costSummaryRecords'), undefined);
+    assert.ok(reconcile(stale).toUpdate.every(update => !Object.hasOwn(update.changes, 'costSummaryRecords')));
+  }
+  state = 'empty';
+  const empty = await read(issue);
+  assert.equal(openProjectTextValue(empty, 'costSummaryRecords'), '[]');
+  assert.equal(reconcile(empty).toUpdate[0].changes.costSummaryRecords, '[]');
+  const foreign = { ...issue, _links: { costsByType: { href: href.replace('/7/', '/8/') } } };
+  assert.equal(openProjectTextValue(await read(foreign), 'costSummaryRecords'), undefined);
+  assert.deepEqual(reads, [href, href, href, href]);
+});
+
+test('OpenProject live cost-summary check compares distinct permissions without logging cost values', async () => {
+  const { default: run } = await import('../releases/live-tests/openproject-cost-summary.mjs');
+  const endpoint = '/api/v3/work_packages/7';
+  const report = endpoint + '/summarized_costs_by_type';
+  const env = {
+    WEKAN_LIVE_OPENPROJECT_URL: 'https://openproject.example.test/op',
+    WEKAN_LIVE_OPENPROJECT_TOKEN: 'full-secret',
+    WEKAN_LIVE_OPENPROJECT_OWN_COST_TOKEN: 'own-secret',
+    WEKAN_LIVE_OPENPROJECT_COST_WORK_PACKAGE: '7',
+    WEKAN_LIVE_OPENPROJECT_EXPECTED_COSTS: '{"8":12.5,"9":6}',
+    WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS: '{"8":3}',
+  };
+  const log = [];
+  const readRequest = async (address, headers) => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'https://openproject.example.test');
+    assert.match(headers.Authorization, /^Basic /);
+    const auth = Buffer.from(headers.Authorization.slice(6), 'base64').toString();
+    if (url.pathname === '/op' + endpoint) {
+      return { id: 7, subject: 'Costs', _links: { costsByType: { href: '/op' + report } } };
+    }
+    assert.equal(url.pathname, '/op' + report);
+    const costs = auth === 'apikey:full-secret' ? { 8: 12.5, 9: 6 } : { 8: 3 };
+    const elements = Object.entries(costs).map(([id, spentUnits]) => ({
+      _type: 'AggregatedCostEntry', spentUnits, _links: { costType: { href: '/op/api/v3/cost_types/' + id } },
+      _embedded: { costType: { _type: 'CostType', id, unit: 'hour',
+        _links: { self: { href: '/op/api/v3/cost_types/' + id } } } },
+    }));
+    return { _type: 'Collection', total: elements.length, count: elements.length,
+      _links: { self: { href: '/op' + report } }, _embedded: { elements } };
+  };
+  const options = { env, readRequest, log: message => log.push(message) };
+  assert.equal(await run(options), 'passed');
+  assert.doesNotMatch(log.join('\n'), /secret|12\.5|example\.test/);
+  await assert.rejects(run({ ...options, env: { ...env, WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS: '{"8":5}' } }),
+    /differ from the expected amounts/);
 });

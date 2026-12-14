@@ -1,7 +1,7 @@
 'use strict';
 const { createHash } = require('node:crypto');
 const { MAPPED_FIELDS } = require('./listSyncTimeEstimates');
-const { sameOpenProjectDuration } = require('./openProjectDurations');
+const { mergeOpenProjectCustomFieldObjects, sameOpenProjectDuration } = require('./openProjectDurations');
 const { exactFieldSelector } = require('./exactFieldSelector');
 const { ISSUE_DETAIL_SOURCES } = require('./listSyncIssueDetails');
 const { DEPENDENCY_SYNC_SOURCES, SUBTASK_SYNC_SOURCES, SOURCE_PLANNING } = require('./apiSyncSources');
@@ -54,9 +54,16 @@ function planSyncTextMerge(tasks, cards, estimateMapping = null, timeMappings = 
         delete baseline[field]; baseline[`${field}Mapping`] = mapping.identity;
       }
     }
+    if (timeMappings.customFieldObjects) {
+      const updatedObjects = mergeOpenProjectCustomFieldObjects(
+        baseline.customFieldObjects ?? card.customFieldObjects,
+        task.customFieldObjects, task.clearedOpenProjectCustomFieldObjects);
+      if (updatedObjects === undefined) delete result.customFieldObjects;
+      else result.customFieldObjects = updatedObjects;
+    }
     for (const field of ['title', 'description', 'spentTime', 'estimate', ...MAPPED_FIELDS, 'dueDate', 'startDate', 'reminderDate', 'dueComplete']) {
-      if (task[field] === undefined) continue;
-      const incoming = task[field], local = card[field];
+      if (result[field] === undefined) continue;
+      const incoming = result[field], local = card[field];
       if (field === 'description' && card.syncSourceType === 'notionapi') {
         const previous = baseline.descriptionHash || descriptionDigest(baseline.description);
         if (local === incoming || (previous !== undefined && descriptionDigest(local) === previous)) {
@@ -99,7 +106,7 @@ const CORE_SYNC_FIELDS = ['title', 'description', 'spentTime', 'estimate', ...MA
 const SCOPED_DETAIL_FIELDS = ['notionPeople', 'teamworkPeople', 'asanaPeople', 'clickupPeople', 'linearPeople', 'plankaPeople', 'wrikePeople', 'mondayPeople', 'repositoryPeople', 'taigaPeople', 'kanboardPeople', 'redminePeople', 'meistertaskPeople', 'businessmapPeople', 'plannerPeople', 'fizzyPeople', 'basecampPeople', 'planePeople', 'deckPeople', 'todoistPeople', 'kanbanflowPeople', 'trelloPeople', 'jiraPeople', 'openProjectPeople',
   'openProjectResponsiblePeople', 'openProjectWatchers', 'timeEntries', 'comments', 'labels', 'checklists'];
 
-const SCOPED_WRITE_BACK_SOURCES = new Set(['jira', 'openproject', 'teamworkapi', 'meistertaskapi', 'plannerapi', 'kanboard', 'vikunjaapi', 'planka', 'trellolist', 'gitlab', 'mstodo', 'googletasks', 'todoistapi', 'basecamp']);
+const SCOPED_WRITE_BACK_SOURCES = new Set(['jira', 'openproject', 'teamworkapi', 'meistertaskapi', 'mslistsapi', 'plannerapi', 'kanboard', 'vikunjaapi', 'planka', 'trellolist', 'gitlab', 'mstodo', 'googletasks', 'todoistapi', 'basecamp']);
 
 function canApplyScopedSync(source) {
   return Boolean(source?.type && source.enabled !== false &&
@@ -109,7 +116,7 @@ function canApplyScopedSync(source) {
       (SOURCE_PLANNING[source.type] || []).includes(field) ||
       (field === 'subtasks' && SUBTASK_SYNC_SOURCES.includes(source.type)) ||
       (source.type === 'googletasks' && field === 'taskOrder') ||
-      (['taiga', 'fizzyapi', 'openproject', 'basecamp'].includes(source.type) && field === 'attachments') ||
+      (['taiga', 'fizzyapi', 'openproject', 'basecamp', 'jira'].includes(source.type) && field === 'attachments') ||
       (source.type === 'openproject' && field === 'openProjectHierarchy') ||
       (field === 'dependencies' && DEPENDENCY_SYNC_SOURCES.includes(source.type)) ||
       (source.type === 'jira' && ['jiraHistory', 'jiraVoterIdentities', 'jiraWebLinks'].includes(field))));

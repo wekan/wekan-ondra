@@ -83,6 +83,11 @@ sedi() {
 CHART_YAML="$CHARTS_DIR/wekan/Chart.yaml"
 CHART_VALUES="$CHARTS_DIR/wekan/values.yaml"
 
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  echo "Error: Helm chart publication needs PyYAML in the environment used by python3." >&2
+  exit 1
+fi
+
 echo "=== Helm chart release: WeKan v$VERSION (chart $CHART_VERSION) ==="
 
 # ── 0. Is there an image for this version to point AT? ───────────────────────
@@ -294,5 +299,8 @@ PYEOF
 
 # ── 4. Commit and push the gh-pages branch ───────────────────────────────────
 ( cd "$CHARTS_DIR" && ./release2.sh "$VERSION" )
+
+# The branch update triggers an independent Pages deployment.
+python3 "$REPO_DIR/releases/verify-published-chart.py" "$VERSION" --wait 720
 
 echo "=== Helm chart v$VERSION published ==="

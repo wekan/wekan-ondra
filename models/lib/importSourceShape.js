@@ -25,6 +25,7 @@ export function validateImportSourceShape(source, value, { uploadedFile } = {}) 
     case 'zenkit': valid = Array.isArray(value) || arrayAt(value, 'items')
       || (arrayAt(value, 'elements') && (arrayAt(value, 'entries') || arrayAt(value, 'listEntries'))); break;
     case 'tasksorg': valid = arrayAt(value?.data, 'tasks'); break;
+    case 'tasksorgcaldav': valid = typeof value?.name === 'string' && arrayAt(value, 'calendarData'); break;
     case 'csv': valid = Array.isArray(value) && value.length > 0 && value.every(Array.isArray); break;
     case 'notionapi': valid = typeof value?.source?.name === 'string' && arrayAt(value, 'pages'); break;
     case 'taiga': valid = arrayAt(value, 'user_stories'); break;
@@ -37,6 +38,7 @@ export function validateImportSourceShape(source, value, { uploadedFile } = {}) 
     case 'kanbanflow': valid = Boolean(value?.board) && arrayAt(value, 'tasks'); break;
     case 'basecamp': valid = Boolean(value?.project) && (arrayAt(value, 'cardTables') || arrayAt(value, 'todolists')); break;
     case 'meistertaskapi': valid = value?.meistertask === true && typeof value.project?.name === 'string' && arrayAt(value, 'sections') && arrayAt(value, 'tasks'); break;
+    case 'mslistsapi': valid = value?.msListsApi === true && typeof value.name === 'string' && arrayAt(value, 'columns') && arrayAt(value, 'items'); break;
     case 'plannerapi': valid = value?.plannerApi === true && typeof value.plan?.title === 'string' && arrayAt(value, 'buckets') && arrayAt(value, 'tasks'); break;
     case 'businessmapapi': valid = value?.businessmapApi === true && typeof value.board?.name === 'string' && arrayAt(value, 'tasks'); break;
     case 'fizzyapi': valid = value?.fizzyApi === true && typeof value.board?.name === 'string' && arrayAt(value, 'columns') && arrayAt(value, 'tasks'); break;

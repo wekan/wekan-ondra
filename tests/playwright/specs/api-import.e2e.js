@@ -14,6 +14,7 @@ const { navigateInApp, loginWithToken, openBoard } = require('../helpers/auth');
 const { waitForImportedBoard } = require('../helpers/import');
 
 const FIELDS = {
+  tasksorgcaldav: ['url', 'username', 'token'],
   planka: ['url', 'username', 'password'],
   mstodo: ['token'],
   kanbanflow: ['token'],
@@ -1686,10 +1687,11 @@ test('Jira Cloud import shows top-level, inline and disclosure media references'
 });
 
 test('Jira board and scoped imports reconnect comment attachments by filename', async ({ boardPage: page, board, request, user }) => {
-  const name = 'Kuva ää.png';
+  const name = 'Kuva ää.png'.normalize('NFD');
   const picture = '![Diagram](Kuva%20%C3%A4%C3%A4.png)';
   const example = '`' + picture + '`';
-  const documentName = 'Test results (2026).txt';
+  const documentName = 'Test results (2026) ää.txt';
+  const storedDocumentName = documentName.normalize('NFD');
   const reference = `[^${documentName}]`;
   const comment = `${picture} and ${example} with ${reference}`;
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXV0AAAAASUVORK5CYII=';
@@ -1698,7 +1700,7 @@ test('Jira board and scoped imports reconnect comment attachments by filename', 
     fields: { summary: 'Check the picture', status: { name: 'To do' },
       comment: { comments: [{ id: '1', body: comment }] } },
     wekanAttachments: [{ name, type: 'image/png', file: png },
-      { name: documentName, type: 'text/plain', file: Buffer.from('Test results').toString('base64') }],
+      { name: storedDocumentName, type: 'text/plain', file: Buffer.from('Test results').toString('base64') }],
   }] };
   const headers = { Authorization: `Bearer ${user.token}` };
   let importedBoardId;
@@ -1711,9 +1713,9 @@ test('Jira board and scoped imports reconnect comment attachments by filename', 
       Meteor.callAsync('importScoped', scope, source, ['comments', 'attachments']), { scope, source });
     expect(scoped).toMatchObject({ cards: 1, attachments: 2, comments: 1 });
     for (const boardId of [importedBoardId, board.boardId]) {
-      const file = db.findOne('attachments', { 'meta.boardId': boardId, name });
+      const file = db.findOne('attachments', { 'meta.boardId': boardId, type: 'image/png' });
       expect(file).toBeTruthy();
-      const report = db.findOne('attachments', { 'meta.cardId': file.meta.cardId, name: documentName });
+      const report = db.findOne('attachments', { 'meta.cardId': file.meta.cardId, type: 'text/plain' });
       expect(report).toBeTruthy();
       const saved = db.findOne('card_comments', { cardId: file.meta.cardId });
       expect(saved.text).toBe(`![Diagram](/cdn/storage/attachments/${file._id}) and ${example} with [${documentName}](/cdn/storage/attachments/${report._id})`);
@@ -1728,8 +1730,11 @@ for (const preserveSharing of [false, true]) test(`OpenProject API export can op
   const writes = [];
   let nextWorkPackageId = 21;
   const project = { href: '/api/v3/projects/7' };
+  const prefix = preserveSharing ? '/tracker' : '';
+  const wireProject = { href: prefix + project.href };
   const server = http.createServer((request, response) => {
-    const path = new URL(request.url, 'http://localhost').pathname;
+    const wirePath = new URL(request.url, 'http://localhost').pathname;
+    const path = wirePath.startsWith(prefix + '/api/v3/') ? wirePath.slice(prefix.length) : '';
     const json = (status, data) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
     if (path === '/api/v3/projects') return json(200, {
       total: 1, _embedded: { elements: [{ id: 7, name: 'Target project' }] },
@@ -1737,7 +1742,7 @@ for (const preserveSharing of [false, true]) test(`OpenProject API export can op
     if (request.method === 'GET' && path === '/api/v3/workspaces/7/versions') {
       return json(200, { _type: 'Collection', total: versions.length, _embedded: { elements: versions } });
     }
-    const versionIndex = versions.findIndex(version => version._links.self.href === path.replace(/\/form$/, ''));
+    const versionIndex = versions.findIndex(version => version._links.self.href === wirePath.replace(/\/form$/, ''));
     if (request.method === 'GET' && versionIndex >= 0) return json(200, versions[versionIndex]);
     let raw = '';
     request.on('data', chunk => { raw += chunk; });
@@ -1751,12 +1756,12 @@ for (const preserveSharing of [false, true]) test(`OpenProject API export can op
         versions[versionIndex] = { ...versions[versionIndex], ...body };
         return json(200, versions[versionIndex]);
       }
-      if (path === '/api/v3/versions/form') return json(200, { _type: 'Form', _embedded: { payload: body } });
+      if (path === '/api/v3/versions/form') return json(200, { _type: 'Form', _embedded: { payload: { ...body, _links: { definingProject: wireProject } } } });
       if (path === '/api/v3/versions') {
         writes.push(body);
         const id = 41 + versions.length;
         const version = { ...body, _type: 'Version', id,
-          _links: { ...body._links, self: { href: `/api/v3/versions/${id}` } } };
+          _links: { definingProject: wireProject, self: { href: `${prefix}/api/v3/versions/${id}` } } };
         versions.push(version);
         return json(201, version);
       }
@@ -1767,12 +1772,15 @@ for (const preserveSharing of [false, true]) test(`OpenProject API export can op
       } } });
       if (path === '/api/v3/projects/7/work_packages') {
         writes.push(body);
-        return json(201, { _type: 'WorkPackage', id: nextWorkPackageId++, _links: body._links });
+        return json(201, { _type: 'WorkPackage', id: nextWorkPackageId++, _links: {
+          project: wireProject, ...(body._links?.targetVersions ? { targetVersions: body._links.targetVersions
+            .map(({ href }) => ({ href: prefix + href })) } : {}),
+        } });
       }
       return json(404, { _type: 'Error' });
     });
   });
-  const url = await listenReachable(server);
+  const url = await listenReachable(server) + prefix;
   const releaseId = db.uid('openproject-release');
   const unassignedId = db.uid('openproject-unassigned');
   try {
@@ -1826,10 +1834,12 @@ test('OpenProject API exports target and observed versions from a paginated cata
   const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
   const labels = [
     { _id: db.uid('op-export-target'), name: 'version:Next', color: 'blue' },
+    { _id: db.uid('op-export-later'), name: 'version:Later', color: 'blue' },
     { _id: db.uid('op-export-observed'), name: 'observed-in:Previous', color: 'blue' },
   ];
   db.updateOne('boards', { _id: board.boardId }, { $push: { labels: { $each: labels } } });
   db.updateOne('cards', { _id: card._id }, { $set: { labelIds: labels.map(label => label._id) } });
+  const prefix = '/tracker';
   const catalog = '/api/v3/workspaces/7/versions';
   const create = '/api/v3/projects/7/work_packages';
   const offsets = [];
@@ -1837,35 +1847,39 @@ test('OpenProject API exports target and observed versions from a paginated cata
   const server = http.createServer(async (request, response) => {
     const reply = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
     const url = new URL(request.url, 'http://localhost');
-    if (url.pathname === catalog && request.method === 'GET') {
+    if (url.pathname === prefix + catalog && request.method === 'GET') {
       const offset = Number(url.searchParams.get('offset')) || 0;
       offsets.push(offset);
-      const id = offset === 2 ? 8 : 4;
-      return reply(200, { _type: 'Collection', offset: offset || 1, total: 2, count: 1, _embedded: { elements: [
-        { _type: 'Version', id, name: offset === 2 ? 'Previous' : 'Next', _links: { self: { href: '/api/v3/versions/' + id } } },
+      const [id, name] = { 2: [8, 'Previous'], 3: [9, 'Later'] }[offset] || [4, 'Next'];
+      return reply(200, { _type: 'Collection', offset: offset || 1, total: 3, count: 1, _embedded: { elements: [
+        { _type: 'Version', id, name, _links: { self: { href: prefix + '/api/v3/versions/' + id } } },
       ] } });
     }
-    if (url.pathname === create + '/form') {
-      const property = { writable: true, _links: { allowedValues: { href: catalog } } };
-      return reply(200, { _type: 'Form', _embedded: { schema: { targetVersions: property, observedInVersions: property } } });
-    }
-    if (url.pathname === create && request.method === 'POST') {
+    if ([prefix + create, prefix + create + '/form'].includes(url.pathname) && request.method === 'POST') {
       let raw = '';
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
+      const links = Object.fromEntries(Object.entries(body._links || {}).map(([field, values]) =>
+        [field, values.map(link => ({ href: prefix + link.href }))]));
+      if (url.pathname.endsWith('/form')) {
+        const property = { writable: true, _links: { allowedValues: { href: prefix + catalog } } };
+        return reply(200, { _type: 'Form', _embedded: { schema: { targetVersions: property, observedInVersions: property },
+          payload: { _links: links } } });
+      }
       sent.push(body._links);
-      return reply(201, { _type: 'WorkPackage', id: 21, _links: body._links });
+      return reply(201, { _type: 'WorkPackage', id: 21, _links: { ...links,
+        project: { href: prefix + '/api/v3/projects/7' } } });
     }
     return reply(404, { _type: 'Error' });
   });
-  const url = await listenReachable(server);
+  const url = await listenReachable(server) + prefix;
   try {
     const result = await page.evaluate(({ boardId, cardId, url }) => Meteor.callAsync('apiExportOpenProject',
       boardId, { cardId }, { url, token: 'fixture-token' }, '7', ['title', 'labels']), { boardId: board.boardId, cardId: card._id, url });
     expect(result.created).toEqual([{ cardId: card._id, id: 21 }]);
     expect(result.skippedWorkFields).toBeUndefined();
-    expect(offsets).toEqual([0, 1, 2]);
-    expect(sent).toEqual([{ targetVersions: [{ href: '/api/v3/versions/4' }], observedInVersions: [{ href: '/api/v3/versions/8' }] }]);
+    expect(offsets).toEqual([0, 1, 2, 3]);
+    expect(sent).toEqual([{ targetVersions: [{ href: '/api/v3/versions/4' }, { href: '/api/v3/versions/9' }], observedInVersions: [{ href: '/api/v3/versions/8' }] }]);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -2168,6 +2182,48 @@ for (const provider of ['OpenProject', 'Jira']) test(`${provider} API exports li
   }
 });
 
+test('Microsoft Lists API export submits the selected card and SharePoint list', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const listId = '12345678-1234-1234-1234-123456789abc';
+  await page.evaluate(({ source, listId }) => {
+    window.msListsExportCalls = [];
+    const call = Meteor.callAsync;
+    const apply = Meteor.applyAsync;
+    Meteor.callAsync = function (method, ...args) {
+      if (method !== 'apiExportListMicrosoftLists') return call.call(this, method, ...args);
+      window.msListsExportCalls.push([method, ...args]);
+      return Promise.resolve([{ id: listId, name: 'Release list' }]);
+    };
+    Meteor.applyAsync = function (method, args, options) {
+      if (method !== 'apiExportMicrosoftLists') return apply.call(this, method, args, options);
+      window.msListsExportCalls.push([method, ...args, options.noRetry]);
+      return Promise.resolve({ created: [{ id: '32' }], skippedDescriptions: 0, skippedDates: 2 });
+    };
+    Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, { source: card, listId });
+
+  const summary = page.getByText('Microsoft Lists API', { exact: true });
+  await summary.click();
+  const form = page.locator('details').filter({ has: summary }).locator('form');
+  const url = 'https://contoso.sharepoint.com/sites/Projects';
+  await form.locator('[name="url"]').fill(url);
+  await form.locator('[name="token"]').fill('fixture');
+  await form.locator('[value="list"]').click();
+  await form.locator('[name="project"]').selectOption(listId);
+  await form.locator('[value="export"]').click();
+  await expect(form.getByText('Completed 1')).toBeVisible();
+  await expect(form.getByText('Dates (Created, Received, Start, Due, End) — Skipped 2')).toBeVisible();
+  await expect(form.locator('[name="token"]')).toHaveValue('');
+  const scope = { cardId: card._id, listId: card.listId };
+  expect(await page.evaluate(() => window.msListsExportCalls)).toEqual([
+    ['apiExportListMicrosoftLists', board.boardId, scope, { url, token: 'fixture' }],
+    ['apiExportMicrosoftLists', board.boardId, scope, { url, token: 'fixture' }, listId,
+      expect.arrayContaining(['title', 'description', 'dates']), true],
+  ]);
+});
+
 test('Planner API export submits the selected card and destination bucket', async ({ boardPage: page, board }) => {
   const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
   await page.evaluate(source => {
@@ -2232,7 +2288,7 @@ test('Fizzy API imports a board and List Sync updates its cards by stable ID', a
     body: { plain_text: 'Ready to review' }, created_at: '2026-10-01T10:00:00Z' }];
   const server = http.createServer((req, res) => {
     if (req.url === attachmentPath) {
-      if (req.headers.authorization) return res.writeHead(400).end();
+      if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(302, { Location: '/session/new' }).end();
       return res.writeHead(302, { Location: diskPath }).end();
     }
     if (req.url === diskPath) {
@@ -2447,6 +2503,166 @@ test('OpenProject API exports the selected hierarchy branch when leaf labels rep
     expect(result.skippedWorkFields).toBeUndefined();
     expect(sent).toEqual([{ customField9: { href: itemPath(7) } }]);
   } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('OpenProject API export reads saved same-name label IDs from the card', async ({ boardPage: page, board }) => {
+  const workspace = '/api/v3/workspaces/7/labels';
+  const create = '/api/v3/projects/7/work_packages';
+  const labels = [8, 9].map(id => ({ id, href: '/api/v3/labels/' + id, title: 'Urgent' }));
+  const posted = [];
+  const server = http.createServer(async (request, response) => {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    const send = (status, data) => response.writeHead(status, { 'Content-Type': 'application/hal+json' }).end(JSON.stringify(data));
+    if (request.method === 'GET' && path === workspace) {
+      return send(200, { _type: 'Collection', offset: 1, total: labels.length, _embedded: {
+        elements: labels.map(({ id, href, title }) => ({ _type: 'Label', id, name: title, _links: { self: { href } } })),
+      } });
+    }
+    if (request.method !== 'POST' || ![create, create + '/form'].includes(path)) return send(404, {});
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const payload = JSON.parse(body);
+    if (path === create + '/form') {
+      return send(200, { _type: 'Form', _embedded: { payload, validationErrors: {}, schema: {
+        labels: { writable: true, _links: { allowedValues: { href: workspace } } },
+      } } });
+    }
+    posted.push(payload);
+    return send(201, { _type: 'WorkPackage', id: 21, ...payload });
+  });
+  const url = await listenReachable(server);
+  try {
+    const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+    const field = db.uid('source-labels');
+    const baseline = JSON.stringify(labels.map(({ href, title }) => ({ href, title })));
+    db.insertOne('customFields', { _id: field, boardIds: [board.boardId], name: 'OpenProject source labels', type: 'text' });
+    db.updateOne('boards', { _id: board.boardId }, { $set: { labels: [
+      { _id: 'urgent', name: 'OpenProject label: Urgent', color: 'red' },
+    ] } });
+    db.updateOne('cards', { _id: card._id }, { $set: {
+      labelIds: ['urgent'], customFields: [{ _id: field, value: baseline }],
+      syncSourceType: 'openproject', syncSourceKey: JSON.stringify(['openproject', url, '7']),
+      syncLastSource: { labelReferences: baseline, labelReferencesMapping: JSON.stringify([field, 'labelReferences', 'text']) },
+    } });
+    await page.evaluate(({ boardId, cardId, url }) => Meteor.callAsync('apiExportOpenProject', boardId, { cardId },
+      { url, token: 'fixture' }, '7', ['labels', 'custom-fields']), { boardId: board.boardId, cardId: card._id, url });
+    expect(posted).toEqual([{ subject: 'Alpha Card', _links: { labels: labels.map(({ href }) => ({ href })) } }]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Tasks.org CalDAV imports tasks and syncs changes by UID without archiving hidden tasks', async ({ page, user, board }) => {
+  const path = '/user/chores/';
+  const username = 'fixture-user', token = ' fixture-password ';
+  const headers = 'Basic ' + Buffer.from(username + ':' + token).toString('base64');
+  let title = 'Parent task', hidden = false, completed = false;
+  let duration = 'P1D';
+  const writes = new Map();
+  const task = (...properties) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO',
+    ...properties, 'END:VTODO', 'END:VCALENDAR'].join('\r\n');
+  const response = (name, ics) => `<D:response><D:href>${path}${name}.ics</D:href><D:propstat><D:prop><C:calendar-data><![CDATA[${ics}]]></C:calendar-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
+  const server = http.createServer(async (req, res) => {
+    if (req.headers.authorization !== headers) return res.writeHead(401).end();
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    if (req.method === 'PUT' && req.url.startsWith(path)) {
+      if (req.headers['if-none-match'] !== '*' || !req.headers['content-type']?.startsWith('text/calendar')) {
+        return res.writeHead(400).end();
+      }
+      if (writes.has(req.url)) return res.writeHead(412).end();
+      writes.set(req.url, body);
+      return res.writeHead(201).end();
+    }
+    if (req.url !== path || req.method !== 'REPORT' || req.headers.depth !== '1' ||
+        !body.startsWith('<C:calendar-query')) return res.writeHead(400).end();
+    const dates = completed ? ['STATUS:COMPLETED'] : [
+      'DTSTART;TZID=Europe/Helsinki:20261214T150000', 'DURATION:' + duration,
+      'RRULE:FREQ=WEEKLY', 'EXDATE;TZID=Europe/Helsinki:20261221T150000',
+    ];
+    const rows = [response('parent', task('UID:cal-parent', 'SUMMARY:' + title, ...dates))];
+    if (!hidden) rows.push(response('child', task('UID:cal-child', 'SUMMARY:Child task', 'RELATED-TO:cal-parent')));
+    res.writeHead(207, { 'Content-Type': 'application/xml' }).end(
+      '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">' + rows.join('') + '</D:multistatus>');
+  });
+  const url = await listenReachable(server) + path;
+  const listId = board.listIds[0];
+  const call = (name, ...args) => page.evaluate(async ({ name, args }) => {
+    try { return await Meteor.callAsync(name, ...args); }
+    catch (error) { throw new Error(error.reason || error.message); }
+  }, { name, args });
+  let importedBoardId;
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    const credentials = { url, username, token };
+    expect(await call('apiImportList', 'tasksorgcaldav', credentials)).toEqual([{ id: 'calendar', name: 'chores' }]);
+    const document = await call('apiImportFetch', 'tasksorgcaldav', credentials, 'calendar');
+    expect(JSON.stringify(document)).not.toContain(token);
+    importedBoardId = await call('importBoard', document, { membersMode: 'me' }, 'tasksorgcaldav');
+    const imported = db.findOne('cards', { boardId: importedBoardId, title });
+    expect(new Date(imported.dueAt).toISOString()).toBe('2026-12-15T13:00:00.000Z');
+    expect(imported.recurrenceInterval ?? 'none').toBe('none');
+
+    await new BoardPage(page).openSidebar();
+    await page.locator('.board-sidebar .js-open-board-menu').click();
+    await page.locator('.js-pop-over .js-open-board-sync').click();
+    const settings = page.locator('form.js-configure-board-sync');
+    await settings.locator('..').locator('summary').click();
+    await settings.locator('select[name="type"]').selectOption('tasksorgcaldav');
+    const login = settings.locator('[name="username"][required]');
+    await expect(login).toBeVisible();
+    await settings.locator('[name="url"]').fill(url);
+    await login.fill(username);
+    await settings.locator('[name="token"]').fill(token);
+    await expect(settings.locator('[name="url"]')).toHaveValue(url);
+    await expect(login).toHaveValue(username);
+    await settings.locator('.js-board-sync-find-lists').click();
+    await expect(settings.locator('#board-sync-source-lists option[value="calendar"]')).toHaveAttribute('label', 'chores');
+    await settings.locator('[data-list-id="' + listId + '"]').fill('calendar');
+    await settings.locator('[type="submit"]').click();
+    await expect.poll(() => db.findOne('lists', { _id: listId })?.syncSource?.type).toBe('tasksorgcaldav');
+    expect(db.findOne('lists', { _id: listId }).syncSource).toMatchObject({ projectKey: 'calendar' });
+    await call('setListSyncSource', listId, { url, type: 'tasksorgcaldav', projectKey: 'calendar',
+      fields: ['title', 'dueDate', 'dueComplete', 'subtasks'] });
+    expect(await call('syncListNow', listId)).toMatchObject({ created: 2 });
+    const parent = db.findOne('cards', { listId, syncExternalId: 'cal-parent' });
+    const child = db.findOne('cards', { listId, syncExternalId: 'cal-child' });
+    expect(new Date(parent.dueAt).toISOString()).toBe('2026-12-15T13:00:00.000Z');
+    expect(child.parentId).toBe(parent._id);
+    duration = 'P2D';
+    expect((await call('syncListNow', listId)).error).toBeFalsy();
+    const rescheduled = db.findOne('cards', { _id: parent._id });
+    expect(new Date(rescheduled.dueAt).toISOString()).toBe('2026-12-16T13:00:00.000Z');
+    duration = 'P0D';
+    expect((await call('syncListNow', listId)).error).toMatch(/invalid task duration/);
+    const unchanged = db.findOne('cards', { _id: parent._id });
+    expect(new Date(unchanged.dueAt).toISOString()).toBe('2026-12-16T13:00:00.000Z');
+    title = 'Renamed in CalDAV';
+    hidden = true;
+    completed = true;
+    expect((await call('syncListNow', listId)).error).toBeFalsy();
+    const updated = db.findOne('cards', { _id: parent._id });
+    expect(updated).toMatchObject({ title, dueComplete: true });
+    expect(updated.dueAt).toBeFalsy();
+    expect(db.findOne('cards', { _id: child._id })).toMatchObject({ archived: false, parentId: parent._id });
+
+    const scope = { cardId: parent._id };
+    expect(await call('apiExportListTasksOrgCalDav', board.boardId, scope, credentials)).toEqual([
+      { id: 'calendar', name: 'chores' },
+    ]);
+    const result = await call('apiExportTasksOrgCalDav', board.boardId, scope, credentials, 'calendar', ['title', 'dates']);
+    expect(result.created).toEqual([{ cardId: parent._id, id: expect.stringMatching(/^wekan-[a-f0-9]{64}@wekan$/) }]);
+    expect([...writes.values()]).toHaveLength(1);
+    expect([...writes.values()][0]).toContain('SUMMARY:Renamed in CalDAV\r\nSTATUS:COMPLETED');
+    const retry = await call('apiExportTasksOrgCalDav', board.boardId, scope, credentials, 'calendar', ['title', 'dates']);
+    expect(retry).toMatchObject({ created: [], stoppedAt: parent._id, status: 412, outcome: 'rejected' });
+    expect(writes.size).toBe(1);
+  } finally {
+    if (importedBoardId) db.deleteMany('boards', { _id: importedBoardId });
     await new Promise(resolve => server.close(resolve));
   }
 });

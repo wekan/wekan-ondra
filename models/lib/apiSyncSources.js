@@ -26,7 +26,10 @@ const SYNC_PROVIDERS = {
     'sync-original-time', 'sync-remaining-time', 'scrum-estimate', 'type', 'billing-budget', 'scrum-releases', 'scrum-sprint'] },
   youtrackapi: { url: null, sign: 'urltoken', archiveMissing: false },
   focalboardapi: { url: null, sign: 'urltoken', archiveMissing: false },
+  tasksorgcaldav: { url: null, sign: 'usertoken', archiveMissing: false },
   zenkit: { url: 'https://zenkit.com', sign: 'token', archiveMissing: false },
+  mslistsapi: { url: null, sign: 'urltoken', archiveMissing: false,
+    writeBack: ['title', 'description', 'card-start', 'due-date'] },
   plannerapi: { url: 'https://graph.microsoft.com', sign: 'token', archiveMissing: false,
     writeBack: ['title', 'description', 'due-complete', 'card-start', 'due-date'] },
   mstodo: { url: 'https://graph.microsoft.com', sign: 'token', writeBack: ['title', 'description', 'due-date', 'card-start'] },
@@ -79,8 +82,8 @@ const API_SYNC_SOURCES = Object.fromEntries(SYNC_CAPABLE_SOURCES.filter(type => 
 const ISSUE_CALENDAR_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'linearapi'];
 const CALENDAR_DUE_DATE_SOURCES = [...ISSUE_CALENDAR_DATE_SOURCES, 'basecamp', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'azuredevopsapi'];
 const CALENDAR_START_DATE_SOURCES = ['jira', 'openproject', 'redmineapi', 'wrikeapi', 'mondayapi', 'basecamp', 'teamworkapi', 'azuredevopsapi'];
-const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi', 'ticktickapi'];
-const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'ticktickapi'];
+const START_DATE_SYNC_SOURCES = [...CALENDAR_START_DATE_SOURCES, 'tasksorgcaldav', 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'trellolist', 'clickupapi', 'asana', 'todoistapi', 'mstodo', 'notionapi', 'quireapi', 'plannerapi', 'ticktickapi', 'mslistsapi'];
+const DUE_DATE_SYNC_SOURCES = [...CALENDAR_DUE_DATE_SOURCES, 'tasksorgcaldav', 'focalboardapi', 'zenkit', 'planeapi', 'vikunjaapi', 'kanboard', 'deck', 'mstodo', 'trellolist', 'planka', 'clickupapi', 'asana', 'todoistapi', 'notionapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi', 'ticktickapi', 'mslistsapi'];
 
 const API_SYNC_TYPES = Object.keys(API_SYNC_SOURCES);
 
@@ -130,11 +133,13 @@ function apiSyncItemCount(type, raw) {
   }
   if (type === 'focalboardapi') return Array.isArray(raw.blocks) ? raw.blocks.filter(block =>
     block?.type === 'card' && typeof block.id === 'string' && !(Number(block.deleteAt) > 0) && block.fields?.isTemplate !== true).length : 0;
+  if (type === 'tasksorgcaldav') return Array.isArray(raw.calendarData) ? raw.calendarData.length : 0;
   if (type === 'zenkit') return Array.isArray(raw.entries) ? raw.entries.length : 0;
   if (type === 'googlekeep') return Array.isArray(raw.notes) ? raw.notes.length : 0;
   if (type === 'teams') return Array.isArray(raw.chats) ? raw.chats.length : 0;
   if (type === 'onenote') return (raw.notebooks || []).reduce((total, notebook) =>
     total + (notebook.sections || []).reduce((count, section) => count + (section.pages || []).length, 0), 0);
+  if (type === 'mslistsapi') return Array.isArray(raw.items) ? raw.items.length : 0;
   if (type === 'teamworkapi') return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
   if (['kanboard', 'vikunjaapi', 'planeapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'].includes(type)) return Array.isArray(raw.tasks) ? raw.tasks.length : 0;
   if (type === 'azuredevopsapi') return Array.isArray(raw.workItems) ? raw.workItems.length : 0;
@@ -173,7 +178,7 @@ const DEPENDENCY_SYNC_SOURCES = ['zenkit', 'vikunjaapi', 'linearapi', 'redmineap
 
 const LABEL_SYNC_SOURCES = ['youtrackapi', 'focalboardapi', 'zenkit', 'azuredevopsapi', 'planeapi', 'vikunjaapi', 'jira', 'openproject', 'mstodo', 'planka', 'notionapi', 'teamworkapi', 'redmineapi', 'fizzyapi', 'quireapi', 'meistertaskapi', 'businessmapapi', 'plannerapi'];
 const COMMENT_SYNC_SOURCES = ['youtrackapi', 'focalboardapi', 'basecamp', 'fizzyapi', 'businessmapapi', 'quireapi', 'meistertaskapi', 'teams', 'vikunjaapi', 'planka', 'taiga', 'todoistapi', 'openproject', 'redmineapi', 'jira'];
-const SUBTASK_SYNC_SOURCES = ['zenkit', 'azuredevopsapi', 'onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
+const SUBTASK_SYNC_SOURCES = ['tasksorgcaldav', 'zenkit', 'azuredevopsapi', 'onenote', 'planeapi', 'vikunjaapi', 'taiga', 'asana', 'openproject', 'jira', 'clickupapi', 'linearapi', 'redmineapi', 'todoistapi', 'googletasks', 'wrikeapi', 'mondayapi', 'teamworkapi', 'quireapi', 'meistertaskapi', 'businessmapapi'];
 
 const SOURCE_PLANNING = {
   jira: ['sprint', 'releases'], gitlab: ['sprint', 'releases'], openproject: ['sprint', 'releases'],
@@ -187,6 +192,7 @@ function listSyncFields(type) {
   const planning = SOURCE_PLANNING[type] || [];
   if (type === 'onenote') return ['title', 'description', 'subtasks'];
   if (type === 'meistertaskapi') return ['title', 'description', 'dueDate', 'dueComplete', 'spentTime', 'subtasks', 'comments', 'labels', 'meistertaskPeople'];
+  if (type === 'mslistsapi') return ['title', 'description', 'startDate', 'dueDate'];
   if (type === 'plannerapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'plannerPeople', 'checklists'];
   if (type === 'businessmapapi') return ['title', 'description', 'dueDate', 'dueComplete', 'labels', 'comments', 'checklists', 'businessmapPeople', 'subtasks', 'dependencies'];
   if (type === 'fizzyapi') return ['title', 'description', 'dueComplete', 'labels', 'checklists', 'comments', 'fizzyPeople', 'attachments'];
@@ -199,7 +205,7 @@ function listSyncFields(type) {
   if (type === 'planeapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'planePeople'];
   if (type === 'vikunjaapi') return ['title', 'description', 'startDate', 'dueDate', 'dueComplete', 'labels', 'subtasks', 'dependencies', 'comments'];
   if (type === 'jira') return ['title', 'description', 'dueDate', 'startDate', 'spentTime', 'estimate',
-    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraWatchCount', ...Object.keys(JIRA_COMPUTED_TIME_FIELDS), 'jiraStatus', 'jiraStatusCategory', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraStatusCategoryChangedTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraCreator', 'jiraPeople', 'jiraVoterIdentities', 'jiraHistory', 'jiraWebLinks', ...planning, 'dependencies', 'subtasks', 'comments', 'labels'];
+    'originalEstimate', 'remainingEstimate', 'jiraVotes', 'jiraWatchCount', ...Object.keys(JIRA_COMPUTED_TIME_FIELDS), 'jiraStatus', 'jiraStatusCategory', 'jiraResolution', 'jiraResolutionTimestamp', 'jiraCreatedTimestamp', 'jiraUpdatedTimestamp', 'jiraStatusCategoryChangedTimestamp', 'jiraEnvironment', 'jiraIssueType', 'jiraAssignee', 'jiraReporter', 'jiraCreator', 'jiraPeople', 'jiraVoterIdentities', 'jiraHistory', 'jiraWebLinks', ...planning, 'dependencies', 'subtasks', 'comments', 'labels', 'attachments'];
   if (type === 'openproject') return ['title', 'description', 'dueDate', 'dueComplete', 'startDate', 'spentTime', ...planning,
     'dependencies', 'subtasks', 'comments', 'attachments', 'labels', 'timeEntries', 'openProjectPeople', 'openProjectResponsiblePeople', 'openProjectWatchers', 'openProjectHierarchy', 'originalEstimate', 'remainingEstimate', 'progress',
     ...Object.keys(OPENPROJECT_READ_ONLY_WORK_NAMES), ...Object.keys(OPENPROJECT_DERIVED_DATES), ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS), ...Object.keys(OPENPROJECT_TEXT_FIELDS), 'openProjectMilestone', 'position', 'estimate'];
@@ -220,7 +226,7 @@ function listSyncFields(type) {
       ...(DUE_DATE_SYNC_SOURCES.includes(type) ? ['dueDate'] : []),
       ...(START_DATE_SYNC_SOURCES.includes(type) ? ['startDate'] : []),
     ]),
-    ...(['youtrackapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'redmineapi', 'basecamp'].includes(type) ? ['dueComplete'] : []),
+    ...(['tasksorgcaldav', 'youtrackapi', 'planka', 'notionapi', 'wrikeapi', 'mondayapi', 'redmineapi', 'basecamp'].includes(type) ? ['dueComplete'] : []),
     ...(type === 'notionapi' ? ['notionPeople'] : []),
     ...(type === 'asana' ? ['asanaPeople'] : []),
     ...(type === 'clickupapi' ? ['clickupPeople'] : []),

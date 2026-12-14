@@ -1,6 +1,12 @@
 'use strict';
 
-const { azureOrganizationUrl, azureProjectId } = require('./azureDevOpsApiFormat');
+const { azureOrganizationUrl, azureSyncTarget } = require('./azureDevOpsApiFormat');
+
+const msListsSyncTargetPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/(?:[0-9a-f]{64}|~))?$/i;
+
+function validMsListsSyncTarget(key) {
+  return typeof key === 'string' && msListsSyncTargetPattern.test(key);
+}
 
 function validYouTrackSyncTarget(key) {
   return typeof key === 'string' && /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/.test(key);
@@ -28,11 +34,20 @@ function validNotionSyncTarget(key) {
 // A provider's item ID is meaningful only within its server and project.
 // Keep this tuple readable and deterministic; it contains no credential.
 function normalizeSyncSource(source) {
-  let projectKey = String(source.projectKey || '').trim();
+  let projectKey = source.type === 'tasksorgcaldav' ? 'calendar' : String(source.projectKey || '').trim();
   if (!projectKey) throw new Error('A Sync project is required.');
   if (source.type === 'azuredevopsapi') {
-    projectKey = azureProjectId(projectKey);
-    if (!projectKey) throw new Error('Choose an Azure DevOps project by ID.');
+    projectKey = azureSyncTarget(projectKey);
+    if (!projectKey) throw new Error('Choose an Azure DevOps project or work item state.');
+  }
+  if (source.type === 'mslistsapi') {
+    if (!validMsListsSyncTarget(projectKey)) {
+      throw new Error('Choose a Microsoft List by its ID.');
+    }
+    projectKey = projectKey.toLowerCase();
+  }
+  if (source.type === 'plannerapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/.test(projectKey)) {
+    throw new Error('Use a Microsoft Planner plan ID or plan/bucket.');
   }
   if (source.type === 'ticktickapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/.test(projectKey)) {
     throw new Error('Use a TickTick project ID or project/column.');
@@ -131,6 +146,10 @@ function normalizeSyncSource(source) {
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error('Use a Sync server URL without credentials, query parameters or fragments.');
   }
+  if (source.type === 'mslistsapi' && (parsed.protocol !== 'https:' ||
+      !parsed.hostname.endsWith('.sharepoint.com') || parsed.port)) {
+    throw new Error('Use the HTTPS address of a SharePoint site.');
+  }
   const { statusId: requestedStatus, filterId: requestedFilter, ...rest } = source;
   const statusId = ['jira', 'openproject'].includes(source.type) ? String(requestedStatus || '').trim() : '';
   if (statusId && !/^[1-9]\d{0,15}$/.test(statusId)) throw new Error('Invalid Sync status ID.');
@@ -192,7 +211,7 @@ function normalizeSyncSource(source) {
 
 function syncSourceKey(source) {
   const normalized = normalizeSyncSource(source);
-  const projectKey = ['ticktickapi', 'youtrackapi'].includes(normalized.type) ? normalized.projectKey.split('/')[0] : normalized.projectKey;
+  const projectKey = ['ticktickapi', 'youtrackapi', 'azuredevopsapi'].includes(normalized.type) ? normalized.projectKey.split('/')[0] : normalized.projectKey;
   return JSON.stringify([normalized.type, normalized.url, projectKey]);
 }
 
@@ -211,6 +230,54 @@ function linkedSyncSource(sourceKey, type) {
   }
 }
 
+const mappedListKeySuffixes = new Map([
+  ['planeapi', '[0-9a-f-]{36}'],
+  ['linearapi', '[0-9A-Fa-f-]{36}'],
+  ['mondayapi', '[A-Za-z0-9_-]{1,128}'],
+  ['plannerapi', '[A-Za-z0-9_-]{1,128}'],
+  ['fizzyapi', '[A-Za-z0-9]{1,64}'],
+  ['clickupapi', '[A-Za-z0-9_-]{1,128}'],
+  ['asana', '[0-9]{1,32}'],
+  ['quireapi', '(?:0|[1-9][0-9]{0,15})'],
+  ['todoistapi', '[A-Za-z0-9]+'],
+  ['teamworkapi', '[1-9][0-9]{0,15}'],
+  ['meistertaskapi', '[1-9][0-9]{0,15}'],
+  ['businessmapapi', '[1-9][0-9]{0,14}'],
+  ['basecamp', '[1-9][0-9]{0,19}'],
+  ['mslistsapi', '(?:[0-9a-f]{64}|~)'],
+  ['zenkit', '(?:[1-9][0-9]{0,15}|~)'],
+  ['focalboardapi', '(?:[A-Za-z0-9_-]{1,100}|~)'],
+  ['redmineapi', '[1-9][0-9]{0,14}'],
+  ['taiga', '[1-9][0-9]{0,15}'],
+  ['kanboard', '[1-9][0-9]{0,15}'],
+  ['deck', '[1-9][0-9]{0,15}'],
+  ['planka', '[A-Za-z0-9_-]{1,64}'],
+  ['kanbanflow', '[A-Za-z0-9_-]{1,64}'],
+  ['vikunjaapi', '[1-9][0-9]{0,14}'],
+  ['wrikeapi', '[A-Z0-9]{16}'],
+  ['onenote', '[A-Za-z0-9!_.+@=:-]{1,256}'],
+  ['notionapi', "(?:[A-Za-z0-9_.~!*'()-]|%[A-F0-9]{2}){1,384}"],
+]);
+
+function mappedListSourceKeyPattern(sourceKey) {
+  const source = linkedSyncSource(sourceKey);
+  if (!source || source.projectKey.split('/').length !== (['mslistsapi', 'zenkit', 'focalboardapi', 'taiga', 'vikunjaapi'].includes(source.type) ? 3 : 2)) return;
+  if (source.type === 'vikunjaapi' && source.projectKey.includes('/rule-')) return;
+  const suffix = mappedListKeySuffixes.get(source.type);
+  if (!suffix) return;
+  const keys = source.type === 'taiga' ? taigaSyncSourceUrls(source.url).map(url => syncSourceKey({ ...source, url })) : [sourceKey];
+  const alternatives = keys.map(key => {
+    const prefix = key.slice(0, key.lastIndexOf('/'));
+    return RegExp.escape(prefix) + '/' + suffix;
+  });
+  return '^(?:' + alternatives.join('|') + ')"\\]$';
+}
+
+function syncDetailSourceKey(sourceKey, originalKey) {
+  const pattern = originalKey && mappedListSourceKeyPattern(sourceKey);
+  return pattern && new RegExp(pattern).test(originalKey) ? originalKey : sourceKey;
+}
+
 function zenkitCollectionStageKeyPattern(sourceKey) {
   const source = linkedSyncSource(sourceKey, 'zenkit');
   if (!source?.projectKey.includes('/')) return undefined;
@@ -219,12 +286,26 @@ function zenkitCollectionStageKeyPattern(sourceKey) {
   return '^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/[A-Za-z0-9_-]{1,64}/(?:[1-9]\\d{0,15}|~)"\\]$';
 }
 
+function taigaSyncSourceUrls(url) {
+  const base = url.replace(/\/api\/v1$/, '');
+  return [base, base + '/api/v1'];
+}
+
+function taigaProjectStatusKeyPattern(sourceKey) {
+  const source = linkedSyncSource(sourceKey, 'taiga');
+  if (source?.projectKey.split('/').length !== 3) return;
+  const projectKey = source.projectKey.split('/')[0];
+  const prefixes = taigaSyncSourceUrls(source.url).map(url =>
+    RegExp.escape(syncSourceKey({ ...source, url, projectKey }).slice(0, -2)));
+  return '^(?:' + prefixes.join('|') + ')/(?:userstories|tasks|issues|epics)/[1-9][0-9]{0,15}"\\]$';
+}
+
 function plannedApiImportSource(type, url, projectKey) {
   if (type === 'ticktickapi') {
     return typeof projectKey === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(projectKey)
       ? normalizeSyncSource({ type, projectKey }) : undefined;
   }
-  if (['youtrackapi', 'azuredevopsapi'].includes(type)) {
+  if (['youtrackapi', 'azuredevopsapi', 'mslistsapi'].includes(type)) {
     try { return normalizeSyncSource({ type, url, projectKey }); }
     catch (_) { return undefined; }
   }
@@ -235,4 +316,8 @@ function plannedApiImportSource(type, url, projectKey) {
   catch (_) { return undefined; }
 }
 
-module.exports = { validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, zenkitCollectionStageKeyPattern };
+function isProjectStatusMapping(source) {
+  return ['jira', 'openproject'].includes(source?.type) && Boolean(source.statusId) && !source.filterId;
+}
+
+module.exports = { isProjectStatusMapping, msListsSyncTargetPattern, validMsListsSyncTarget, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, mappedListSourceKeyPattern, syncDetailSourceKey, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern, taigaSyncSourceUrls };

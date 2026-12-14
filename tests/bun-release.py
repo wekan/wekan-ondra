@@ -70,6 +70,13 @@ class BunReleaseTests(unittest.TestCase):
         self.release['assets'] = [{'name': name} for name in names]
         self.assertEqual(assets.plan_single_files(self.release, missing=True)['matrix'], {'include': []})
 
+    def test_single_file_selector_rejects_malformed_and_unsupported_targets(self):
+        for value in ('"windows-x64"', '[]', '{}', '4', 'null', '[4]', '["bogus"]', '["android-arm64"]'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                assets.plan_single_files(self.release, value)
+        planned = assets.plan_single_files(self.release, '["windows-x64","windows-arm64"]')
+        self.assertEqual({row['target'] for row in planned['matrix']['include']}, {'windows-x64', 'windows-arm64'})
+
     def test_old_tar_assets_do_not_skip_zip_builds(self):
         name = 'wekan-12.34-bun-linux-x64.tar.gz'
         self.release['assets'] = [{'name': name}, {'name': name + '.sha256sum'}]
@@ -101,6 +108,10 @@ class BunReleaseTests(unittest.TestCase):
                 Path('bundle/dependency/index.js').write_text('module.exports = 42;')
                 Path('bundle/linked-dependency').symlink_to('dependency', target_is_directory=True)
                 Path('bundle/linked-launcher').symlink_to('start-wekan.sh')
+                bin_dir = Path('bundle/node_modules/.bin')
+                bin_dir.mkdir(parents=True)
+                (bin_dir / 'uuid').symlink_to('../uuid/dist/bin/uuid')
+                (bin_dir / 'launcher').symlink_to('../../start-wekan.sh')
                 assets.package('v12.34', 'linux-x64')
                 name = assets.asset_name('v12.34', 'linux-x64')
                 archive = Path('dist') / name
@@ -111,9 +122,33 @@ class BunReleaseTests(unittest.TestCase):
                     self.assertEqual(zipped.read('bundle/linked-launcher'), launcher.read_bytes())
                     self.assertEqual(zipped.read('bundle/linked-dependency/index.js'), b'module.exports = 42;')
                     self.assertIn('bundle/empty/', zipped.namelist())
+                    self.assertEqual(zipped.read('bundle/node_modules/.bin/launcher'), launcher.read_bytes())
+                    self.assertNotIn('bundle/node_modules/.bin/uuid', zipped.namelist())
                     self.assertNotIn('bundle/.bun-smoke-ok', zipped.namelist())
                 self.assertEqual(Path(str(archive) + '.sha256sum').read_text(),
                                  hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + name + '\n')
+            finally:
+                os.chdir(previous)
+
+    def test_failed_zip_keeps_smoke_result_and_can_be_retried(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tools/tmp') as tmp:
+            previous = Path.cwd()
+            try:
+                os.chdir(tmp)
+                Path('bundle').mkdir()
+                marker = Path('bundle/.bun-smoke-ok')
+                marker.touch()
+                Path('bundle/main.js').write_text('app')
+                name = assets.asset_name('v13.56', 'linux-x64')
+                with patch.object(assets, 'sha256_file', side_effect=OSError('Read failed')):
+                    with self.assertRaisesRegex(OSError, 'Read failed'):
+                        assets.package('v13.56', 'linux-x64')
+                self.assertTrue(marker.exists())
+                self.assertEqual(list(Path('dist').iterdir()), [])
+                self.assertEqual(list(Path('.tools/tmp').iterdir()), [])
+                assets.package('v13.56', 'linux-x64')
+                self.assertFalse(marker.exists())
+                self.assertEqual({path.name for path in Path('dist').iterdir()}, {name, name + '.sha256sum'})
             finally:
                 os.chdir(previous)
 
@@ -137,7 +172,7 @@ class BunReleaseTests(unittest.TestCase):
         # open(newline=), not Path.write_text(newline=): the latter is Python
         # 3.10+, and macOS's python3 is 3.9, where it raised TypeError.
         source = (ROOT / 'releases/bun/assets.py').read_text()
-        self.assertIn(".sha256sum')).open('w', encoding='utf-8', newline='\\n')", source)
+        self.assertIn("staged_sum.open('w', encoding='utf-8', newline='\\n')", source)
         self.assertNotIn('write_text(', source.split('def package', 1)[1].split('.sha256sum', 1)[1][:200])
         self.assertNotIn('file_digest', source.replace('# hashlib.file_digest', ''))
 

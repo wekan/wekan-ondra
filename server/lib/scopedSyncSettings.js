@@ -18,6 +18,12 @@ export function scopedSyncSettingsKey(list, type, id) {
 
 const DEFAULT_FIELDS = ['title', 'description'];
 
+export const scopedLabelWriteBackFields = new Map([
+  ['jira', 'jiraLabelWriteBackSince'],
+  ['mstodo', 'msTodoLabelWriteBackSince'],
+  ['planka', 'plankaLabelWriteBackSince'],
+]);
+
 export function linkedScopedSource(sourceKey, type) {
   const source = linkedSyncSource(sourceKey, type);
   if (source && SYNC_CAPABLE_SOURCES.includes(source.type)) return source;
@@ -39,6 +45,13 @@ export function scopedSourcePolicy(parent, independent, definitions = [], savedM
     }
   }).map(({ _id, name }) => ({ _id, name })) : [];
   return {
+    ...(independent?.type === 'jira' && fields.includes('comments') ? { jiraServicePublicComments: true } : {}),
+    ...(independent?.type === 'openproject' && fields.includes('timeEntries') ? { openProjectTimeActivity: true } : {}),
+    ...(independent?.type === 'gitlab' ? { gitlabArchiveWriteBack: true } : {}),
+    ...(independent?.type === 'trellolist' ? { trelloArchiveWriteBack: true } : {}),
+    ...(independent?.type === 'mstodo' ? { msTodoCompletionWriteBack: true } : {}),
+    ...(independent?.type === 'googletasks' ? { googleTasksCompletionWriteBack: true } : {}),
+    ...(independent?.type === 'todoistapi' ? { todoistOccurrenceWriteBack: true, todoistCompletionWriteBack: true } : {}),
     ...(estimateFields.length ? { estimateFields, ...(type === 'gitlab' ? { gitlabEstimate: true } : {}) } : {}),
     fields: independent ? fields.filter(field => {
       if (!usesListPolicy && !canApplyScopedSync({ type, fields: [field] })) return false;
@@ -77,6 +90,52 @@ export function applyScopedSyncSettings(source, settings) {
   const base = independent ? { ...independent, ...(policy.usesListPolicy ? {
     enabled: source.enabled, issueDetails: source.issueDetails,
   } : {}), ...settings.estimateSettings, writeBackSince: settings.writeBackSince } : source;
+  const timeSettings = settings.openProjectTimeSettings;
+  if (independent?.type === 'openproject' && fields.includes('timeEntries') &&
+      Number.isSafeInteger(timeSettings?.activityId) && timeSettings.activityId > 0 && timeSettings.since instanceof Date) {
+    base.openProjectTimeActivityId = timeSettings.activityId;
+    base.openProjectTimeSince = policy.usesListPolicy && source.writeBackSince > timeSettings.since
+      ? source.writeBackSince : timeSettings.since;
+  }
+  const labelField = scopedLabelWriteBackFields.get(independent?.type);
+  if (labelField && fields.includes('labels') && settings[labelField] instanceof Date) {
+    base[labelField] = policy.usesListPolicy && source[labelField] > settings[labelField]
+      ? source[labelField] : settings[labelField];
+  }
+  const publicCommentsSince = settings.jiraServicePublicCommentsSince;
+  if (independent?.type === 'jira' && fields.includes('comments') && publicCommentsSince instanceof Date) {
+    base.jiraServicePublicCommentsSince = policy.usesListPolicy && source.writeBackSince > publicCommentsSince
+      ? source.writeBackSince : publicCommentsSince;
+  }
+  const completionField = { mstodo: 'msTodoCompletionSince', trellolist: 'trelloCompletionSince',
+    gitlab: 'gitlabCompletionSince' }[independent?.type];
+  const completionSince = settings[completionField];
+  if (completionSince instanceof Date) {
+    base[completionField] = policy.usesListPolicy && source.writeBackSince > completionSince
+      ? source.writeBackSince : completionSince;
+  }
+  if (independent?.type === 'googletasks') {
+    const completionSince = settings.googleTaskWriteBack?.completionSince;
+    if (completionSince instanceof Date) {
+      base.googleTasksCompletionSince = policy.usesListPolicy && source.writeBackSince > completionSince
+        ? source.writeBackSince : completionSince;
+    }
+    for (const [field, key, option] of [
+      ['subtasks', 'googleTaskParentWriteBackSince', 'parentSince'],
+      ['taskOrder', 'googleTaskOrderWriteBackSince', 'orderSince'],
+    ]) {
+      const since = settings.googleTaskWriteBack?.[option];
+      if (!fields.includes(field) || !(since instanceof Date)) continue;
+      base[key] = policy.usesListPolicy && source[key] > since ? source[key] : since;
+    }
+  }
+  if (independent?.type === 'todoistapi') {
+    for (const field of ['todoistStateSince', 'todoistCompletionSince']) {
+      const since = settings[field];
+      if (!(since instanceof Date)) continue;
+      base[field] = policy.usesListPolicy && source.writeBackSince > since ? source.writeBackSince : since;
+    }
+  }
   return { ...base, fields,
     writeBack: policy.canWriteBack && (independent ? settings.writeBack === true : settings.writeBack !== false),
     archiveCards: policy.canArchive && settings.archiveCards,
@@ -84,10 +143,11 @@ export function applyScopedSyncSettings(source, settings) {
       .filter(([field]) => fields.includes(field))) };
 }
 
-export async function writeScopedSyncSettings(key, { fields, archiveCards, writeBack, credential, sourceKey, writeBackSince, timeMappingIdentities, estimateSettings }) {
+export async function writeScopedSyncSettings(key, { fields, archiveCards, writeBack, credential, sourceKey,
+  writeBackSince, timeMappingIdentities, estimateSettings, openProjectTimeSettings, labelWriteBack, googleTaskWriteBack, todoistStateSince, todoistCompletionSince, jiraServicePublicCommentsSince, msTodoCompletionSince, trelloCompletionSince, gitlabCompletionSince }) {
   const version = randomUUID();
   await ScopedSyncSettings.upsertAsync(key, {
-    $set: { fields, archiveCards, version, timeMappingIdentities, estimateSettings, ...(writeBack === undefined ? {} : { writeBack }),
+    $set: { fields, archiveCards, version, timeMappingIdentities, estimateSettings, openProjectTimeSettings, ...labelWriteBack, googleTaskWriteBack, todoistStateSince, todoistCompletionSince, jiraServicePublicCommentsSince, msTodoCompletionSince, trelloCompletionSince, gitlabCompletionSince, ...(writeBack === undefined ? {} : { writeBack }),
       ...(credential ? { credential } : {}), ...(sourceKey ? { sourceKey } : {}),
       ...(writeBackSince ? { writeBackSince } : {}) },
     ...((credential === null || sourceKey === null || writeBackSince === null) ? { $unset: {

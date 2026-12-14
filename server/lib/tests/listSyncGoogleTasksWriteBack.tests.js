@@ -25,10 +25,20 @@ describe('List Sync Google Tasks write-back', function () {
     const remoteTasks = () => [...(task.deleted ? [] : [{ ...task }]), { ...other }];
     const writes = [];
     const moves = [];
+    let rejectCompletion = false;
     const request = async (url, options) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname.endsWith('/users/@me/lists/L1')) return { id: 'L1', title: 'Pumps' };
       if (pathname.endsWith('/lists/L1/tasks')) return { items: remoteTasks() };
+      if (pathname === '/tasks/v1/lists/L1/tasks/T2/move') {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers['If-Match'], '"version-1"');
+        assert.equal(searchParams.has('previous'), false);
+        moves.push(null);
+        other.position = '0001';
+        task.position = '0002';
+        return { ...other };
+      }
       if (pathname === '/tasks/v1/lists/L1/tasks/T1/move') {
         assert.equal(options.method, 'POST');
         assert.equal(options.headers['If-Match'], '"version-1"');
@@ -36,12 +46,16 @@ describe('List Sync Google Tasks write-back', function () {
         moves.push(parent);
         if (parent) task.parent = parent;
         else delete task.parent;
-        task.position = '0001';
+        task.position = searchParams.get('previous') === 'T2' ? '0003' : '0001';
         return { ...task };
       }
       assert.equal(pathname, '/tasks/v1/lists/L1/tasks/T1');
       assert.equal(options.method, 'PATCH');
       assert.equal(options.headers['If-Match'], '"version-1"');
+      if (rejectCompletion && options.body.status === 'completed') {
+        task.status = 'completed';
+        throw Object.assign(new Error('Google Tasks precondition failed'), { status: 412 });
+      }
       writes.push(options.body);
       Object.assign(task, options.body);
       return { ...task };
@@ -49,6 +63,7 @@ describe('List Sync Google Tasks write-back', function () {
     const fetchers = { googletasks: async () => ({ googletasks: true, lists: [{ id: 'L1', title: 'Pumps', tasks: remoteTasks() }] }) };
     const run = (options = {}) => as(async () => syncOneList(await Lists.findOneAsync(listId), { fetchers, writeBackIo: { request }, ...options }));
     const card = id => Cards.rawCollection().findOne({ boardId, syncExternalId: id });
+    const scopeKeys = [];
     try {
       await Meteor.users.rawCollection().insertOne({ _id: actor, username: `google-tasks-${actor}`, profile: {} });
       await Boards.rawCollection().insertOne({ _id: boardId, title: 'Pumps', permission: 'private', archived: false,
@@ -142,7 +157,124 @@ describe('List Sync Google Tasks write-back', function () {
       task.deleted = false;
       await run();
       assert.equal(writes.length, 3);
+
+      // Exercise the standalone scope with no parent list policy or sibling baselines.
+      await Lists.rawCollection().updateOne({ _id: listId }, { $unset: { syncSource: '' } });
+      await Cards.rawCollection().updateOne({ _id: local._id }, {
+        $set: { archived: false, sort: 1 }, $unset: { googleTaskOrderBaseline: '', googleTaskParentBaseline: '' },
+      });
+      await Cards.rawCollection().updateOne({ _id: unselected._id }, {
+        $set: { sort: 2 }, $unset: { googleTaskOrderBaseline: '', googleTaskParentBaseline: '' },
+      });
+      task.position = '0001';
+      const enableScope = async (type, id) => {
+        const [settings] = await as(() => Meteor.server.method_handlers.getScopedSyncSettings.apply(context, [type, id]));
+        scopeKeys.push(settings.key);
+        await as(() => Meteor.server.method_handlers.setScopedSyncSettings.apply(context, [type, id, listId, {
+          key: settings.key, version: settings.version, sourceKey: local.syncSourceKey, token: 'fixture',
+          fields: ['title', 'subtasks', 'taskOrder'], archiveCards: false, writeBack: true,
+        }]));
+      };
+      await enableScope('card', local._id);
+      assert.equal((await runCard()).error, undefined);
+      const scoped = await card('T1');
+      assert.ok(scoped.googleTaskOrderBaseline?.since);
+      assert.ok(scoped.googleTaskParentBaseline?.since);
+      assert.equal((await card('T2')).googleTaskOrderBaseline, undefined);
+      assert.equal(moves.length, 2);
+      await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { sort: 3 } });
+      assert.equal((await runCard()).error, undefined);
+      assert.equal(moves.length, 3);
+      assert.equal((await card('T2')).sort, 2);
+      await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { parentId: unselected._id, parentIds: [unselected._id] } });
+      assert.equal((await runCard()).error, undefined);
+      assert.equal(moves.at(-1), 'T2');
+      assert.equal((await card('T1')).googleTaskParentBaseline.parent, 'T2');
+
+      await enableScope('swimlane', swimlaneId);
+      const runSwimlane = () => run({
+        targetSwimlane: { swimlaneId, sourceKey: local.syncSourceKey },
+        assertConflictAccess: async () => null,
+      });
+      const confirmedMoves = moves.length;
+      assert.equal((await runSwimlane()).error, undefined);
+      assert.equal(moves.length, confirmedMoves);
+      assert.equal((await card('T1')).googleTaskParentBaseline.parent, 'T2');
+
+      await Cards.rawCollection().updateOne({ _id: local._id }, { $set: { parentId: '', parentIds: [] } });
+      assert.equal((await runSwimlane()).error, undefined);
+      assert.equal(moves.length, confirmedMoves + 1);
+      assert.equal(moves.at(-1), null);
+      assert.equal(task.parent, undefined);
+
+      const anchor = await card('T2');
+      assert.ok(anchor.googleTaskOrderBaseline?.since);
+      await Cards.rawCollection().updateOne({ _id: anchor._id }, { $set: { sort: (await card('T1')).sort - 1 } });
+      assert.equal((await runSwimlane()).error, undefined);
+      assert.equal(moves.length, confirmedMoves + 2);
+      assert.equal(other.position, '0001');
+
+      const setArchive = async (at, remote = false) => Cards.rawCollection().updateOne({ _id: local._id }, {
+        $set: { archived: true, archivedAt: at, ...(remote ? { syncArchivedFromSourceAt: at } : {}) },
+      });
+      const restore = async () => Cards.rawCollection().updateOne({ _id: local._id }, { $set: { archived: false } });
+      const originalArchive = new Date(Date.now() - 60000);
+      for (const [type, id, runScope] of [['card', local._id, runCard], ['swimlane', swimlaneId, runSwimlane]]) {
+        const canRun = () => as(() => Meteor.server.method_handlers.canRunScopedSync.call(context, type, id));
+        await setArchive(originalArchive);
+        await runScope();
+        assert.equal(writes.length, 3);
+
+        await restore();
+        const [settings] = await as(() => Meteor.server.method_handlers.getScopedSyncSettings.apply(context, [type, id]));
+        await as(() => Meteor.server.method_handlers.setScopedSyncSettings.apply(context, [type, id, listId, {
+          key: settings.key, version: settings.version, fields: ['title', 'subtasks', 'taskOrder'],
+          archiveCards: false, writeBack: true, googleTasksCompletionWriteBack: true,
+        }]));
+        await setArchive(originalArchive);
+        await runScope();
+        assert.equal(writes.length, 3);
+
+        await setArchive(new Date(), true);
+        await runScope();
+        assert.equal(writes.length, 3);
+        await Cards.rawCollection().updateOne({ _id: local._id }, { $unset: { syncArchivedFromSourceAt: '' } });
+        await setArchive(new Date());
+        assert.equal(await canRun(), true);
+        const etag = task.etag;
+        delete task.etag;
+        assert.equal((await runScope()).error, undefined);
+        assert.equal(writes.length, 3);
+        assert.equal((await card('T1')).syncClosedByWeKan, undefined);
+        task.etag = etag;
+        rejectCompletion = true;
+        assert.match((await runScope()).error, /precondition failed/);
+        rejectCompletion = false;
+        assert.equal((await card('T1')).syncClosedByWeKan, undefined);
+        await restore();
+        assert.equal((await runScope()).error, undefined);
+        assert.equal(task.status, 'completed');
+        assert.equal(writes.length, 3);
+
+        task.status = 'needsAction';
+        await setArchive(new Date());
+        assert.equal((await runScope()).error, undefined);
+        assert.equal((await runScope()).error, undefined);
+        assert.equal(writes.length, 4);
+        assert.deepEqual(writes.at(-1), { status: 'completed' });
+        assert.equal((await card('T1')).syncClosedByWeKan, true);
+        await restore();
+        assert.equal((await runScope()).error, undefined);
+        assert.equal((await runScope()).error, undefined);
+        assert.equal(writes.length, 5);
+        assert.deepEqual(writes.at(-1), { status: 'needsAction' });
+        assert.equal((await card('T1')).syncClosedByWeKan, undefined);
+        assert.equal(other.status, 'needsAction');
+        writes.splice(3);
+      }
+
     } finally {
+      await Cards.rawDatabase().collection('scopedSyncSettings').deleteMany({ _id: { $in: scopeKeys } });
       await ListSyncTargets.rawCollection().deleteMany({ listId });
       await ListSyncCredentials.rawCollection().deleteMany({ listId });
       await Cards.rawCollection().deleteMany({ boardId });

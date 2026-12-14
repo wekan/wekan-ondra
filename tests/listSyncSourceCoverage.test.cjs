@@ -130,6 +130,29 @@ test('OpenProject counts mirrored and skipped detail rows without their values',
 });
 
 
+test('OpenProject coverage attributes legacy pull requests to their normalized records', () => {
+  const field = 'repositoryMergeRequestRecords';
+  const issue = { id: 16, _links: { github_pull_requests: {
+    href: '/api/v3/work_packages/16/github_pull_requests',
+  } } };
+  const raw = { _embedded: { elements: [issue] } };
+  const linkPath = '/_embedded/elements/*/_links/github_pull_requests';
+  const recordsPath = '/_embedded/elements/*/_embedded/repositoryMergeRequests';
+  const mappings = { [field]: {} };
+  assert.ok(row(report('openproject', raw, [field], null, mappings), linkPath, 'unmapped'));
+  assert.equal(row(report('openproject', raw, [], null, mappings), linkPath, 'excluded').target, field);
+  issue._embedded = { repositoryMergeRequests: [] };
+  const empty = report('openproject', raw, [field], null, mappings);
+  assert.ok(row(empty, linkPath, 'fallback'));
+  assert.equal(row(empty, recordsPath, 'converted').target, field);
+  issue._embedded.repositoryMergeRequests.push({
+    _type: 'RepositoryMergeRequest', id: 7, displayId: '31', title: 'Private review note',
+  });
+  const populated = report('openproject', raw, [field], null, mappings);
+  assert.equal(row(populated, recordsPath, 'converted').target, field);
+  assert.doesNotMatch(JSON.stringify(populated), /Private review note/);
+});
+
 test('OpenProject Sync reports imported custom fields and their comments as unmapped targets', () => {
   const raw = { _embedded: { elements: [{
     id: 5, subject: 'Issue', customField8: 0, customComment8: 'private-field-comment',
@@ -372,7 +395,8 @@ test('OpenProject label coverage distinguishes converted, partial and cleared as
 
 test('OpenProject coverage counts preserved custom field objects without exposing values', () => {
   const raw = { _embedded: { elements: [
-    { id: 1, customField1: { private: 'source-private' }, customField2: { raw: 'Notes' } },
+    { id: 1, customField1: { private: 'source-private' }, customField2: { raw: 'Notes' },
+      customField3Errors: [{ code: 'ERROR_MATHEMATICAL', message: 'source-private' }] },
     { id: 2, customField1: { text: 'a'.repeat(10001) } },
   ] } };
   const path = '/_embedded/elements/*/customField1';
@@ -380,15 +404,17 @@ test('OpenProject coverage counts preserved custom field objects without exposin
   const result = report('openproject', raw, ['customFieldObjects'], null, mappings);
   assert.equal(row(result, path, 'converted').count, 1);
   assert.equal(row(result, path, 'unmapped').count, 1);
+  assert.equal(row(result, '/_embedded/elements/*/customField3Errors', 'converted').count, 1);
   assert.equal(row(report('openproject', raw, [], null, mappings), path, 'excluded').count, 1);
   assert.doesNotMatch(JSON.stringify(result), /source-private/);
   const portablePath = '/_embedded/elements/*/customFieldObjects';
   const mixed = { _embedded: { elements: [
     { id: 1, customField1: { amount: 12 }, customFieldObjects: '{"customField2":{"amount":9}}' },
     { id: 2, customField1: 'Normal text', customFieldObjects: '{"customField1":{"amount":9}}' },
+    { id: 3, customFieldObjects: '{"customField1":{"amount":9}}' },
   ] } };
   const mixedResult = report('openproject', mixed, ['customFieldObjects'], null, mappings);
-  assert.equal(row(mixedResult, portablePath, 'converted').count, 1);
+  assert.equal(row(mixedResult, portablePath, 'converted').count, 2);
   assert.equal(row(mixedResult, portablePath, 'unmapped').count, 1);
   assert.equal(row(mixedResult, path, 'converted').count, 1);
   assert.equal(row(mixedResult, path, 'unmapped').count, 1);
@@ -474,4 +500,31 @@ test('OpenProject coverage reports source version references independently of la
     path: path + 'observedInVersions', reason: 'unmapped', target: 'observedVersionReferences', count: 1,
   });
   assert.doesNotMatch(JSON.stringify(result), /without a path|api\/v3/);
+});
+
+test('OpenProject coverage attributes source person paths to the read-only reference mappings', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { author: { href: '/api/v3/users/4', title: 'Source name' } }, wekanSourceReporter: '/api/v3/users/5' },
+    { id: 2, _links: { author: { href: null } }, wekanSourceReporter: null },
+  ] } };
+  const mappings = { authorReference: {}, reporterReference: {} };
+  const result = report('openproject', raw, Object.keys(mappings), null, mappings);
+  assert.equal(row(result, '/_embedded/elements/*/_links/author/href', 'converted').target, 'authorReference');
+  assert.equal(row(result, '/_embedded/elements/*/wekanSourceReporter', 'converted').target, 'reporterReference');
+  assert.doesNotMatch(JSON.stringify(result), /users\/|Source name/);
+});
+
+test('OpenProject coverage reports label references independently of card labels', () => {
+  const raw = { _embedded: { elements: [
+    { id: 1, _links: { labels: [{ href: '/api/v3/labels/9', title: 'Source label' }] } },
+    { id: 2, _links: { labels: [] } },
+    { id: 3, _links: { labels: [{ title: 'Missing path' }] } },
+  ] } };
+  const path = '/_embedded/elements/*/_links/labels';
+  const result = report('openproject', raw, ['labelReferences'], null, { labelReferences: {} });
+  assert.equal(row(result, path, 'converted').target, 'labelReferences');
+  assert.equal(row(result, path, 'converted').count, 2);
+  assert.equal(result.rows.find(row => row.path === path && row.reason === 'unmapped' &&
+    row.target === 'labelReferences').count, 1);
+  assert.doesNotMatch(JSON.stringify(result), /Source label|Missing path|api\/v3/);
 });

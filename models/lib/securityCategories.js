@@ -34,6 +34,7 @@ const CATALOG = {
   'authz.board-copy-overrides': { category: 'authz', bleed: 'CopyIdentityBleed', severity: 'high', cwe: 'CWE-915' },
   'authz.admin-only-field': { category: 'authz', bleed: 'AdminFieldBleed', severity: 'high', cwe: 'CWE-863' },
   'authn.saml-replay': { category: 'authn', bleed: 'SamlReplayBleed', severity: 'high', cwe: 'CWE-294' },
+  'authn.saml-browser': { category: 'authn', bleed: 'SamlBrowserBleed', severity: 'high', blocksAccount: false },
   // ProxyBleed hardening: header login settings are environment-only, so a
   // site administrator's session alone cannot make a proxy sign in as anyone.
   'authn.header-login-env-only': { category: 'authn', bleed: 'ProxyBleed', severity: 'high', cwe: 'CWE-290' },
@@ -243,6 +244,7 @@ const CATALOG = {
   // caller's role (#4527). The web UI offers no such write, so it is the lock
   // being stepped round with a token. Medium: recorded, never disables.
   'authz.list-locked': { category: 'authz', bleed: 'ListLockBleed', severity: 'medium', cwe: 'CWE-863' },
+  'authz.list-reaction': { category: 'authz', bleed: 'ListReactionBleed', severity: 'medium', cwe: 'CWE-862', blocksAccount: false },
   // ListLockAttachBleed: the same list refusal, for the attachment API's
   // upload, delete, copy and move (server/lib/assignedOnlyAttachments.js). The
   // card's screen hides those in such a list, so it is an attempt. Medium.

@@ -155,7 +155,92 @@ const BSS = { offset: 0x2000, vaddr: 0x4000, filesz: 0x10, memsz: 0x100 };
     assert.equal(cmds.length, 2, 'LIEF never runs in the 32-bit Node.js');
   });
 
-  test('negative: 64-bit targets and win32 (PE) keep --build-sea, and nothing else', () => {
+  test('LoongArch appends the SEA note and preserves the original load header and entry point', () => {
+    assert.equal(seaSplit('loong64', elfFile), true);
+    const commands = seaCommands({
+      hostNode: '/h/node', python: 'python3', node: '/t/node', config: 'c.json',
+      blob: 'b.blob', out: 'o', split: true, target: 'loong64',
+    });
+    assert.deepEqual(commands[0], ['/h/node', ['--experimental-sea-config', 'c.json']]);
+    assert.match(commands[1][1][1], /sea-inject-loong64\.py$/);
+
+    const image = elf64({ type: 3, loads: [WHOLE, { offset: 0, vaddr: 0, filesz: 0x400, memsz: 0x1800 }] });
+    image[6] = 1;
+    image.writeUInt16LE(258, 18);
+    image.writeBigUInt64LE(0x140n, 24);
+    image.writeUInt32LE(6, 64);
+    image.writeBigUInt64LE(0x1000n, 64 + 56 + 48);
+    const fuse = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:';
+    const fuseOffset = 0x200;
+    image.write(fuse + '0', fuseOffset);
+    const source = path.join(work, 'loong64-node');
+    const blob = path.join(work, 'loong64.blob');
+    const output = path.join(work, 'loong64-sea');
+    fs.writeFileSync(source, image, { mode: 0o755 });
+    fs.writeFileSync(blob, 'sea');
+    const inject = () => spawnSync(commands[1][0], ['-I', commands[1][1][1], source, blob, output], { encoding: 'utf8' });
+    const run = inject();
+    assert.equal(run.status, 0, run.stderr);
+    const result = fs.readFileSync(output);
+    assert.equal(result.readBigUInt64LE(24), 0x140n, 'original entry point');
+    assert.equal(result.readUInt16LE(56), 4, 'one new load and one new note');
+    const table = Number(result.readBigUInt64LE(32));
+    assert.equal(table, 0x2000, 'new table follows the original load memory');
+    assert.deepEqual(result.subarray(table + 56, table + 112), image.subarray(120, 176), 'original load header');
+    assert.equal(result[fuseOffset + fuse.length], '1'.charCodeAt(0));
+    const note = Number(result.readBigUInt64LE(table + 3 * 56 + 8));
+    assert.equal(result.readUInt32LE(note + 4), 3);
+    assert.equal(result.toString('ascii', note + 12, note + 26), 'NODE_SEA_BLOB\0');
+    assert.equal(result.toString('ascii', note + 28, note + 31), 'sea');
+    assert.ok(fs.statSync(output).mode & 0o111);
+
+    image.writeUInt16LE(62, 18);
+    fs.writeFileSync(source, image);
+    assert.match(inject().stderr, /expected a little-endian 64-bit LoongArch PIE/);
+  });
+
+  test('FreeBSD ARM64 adds a read-only SEA load without moving the program table', () => {
+    assert.equal(seaSplit('freebsd-arm64', elfFile), true);
+    const commands = seaCommands({
+      hostNode: '/h/node', python: 'python3', node: '/t/node', config: 'c.json',
+      blob: 'b.blob', out: 'o', split: true, target: 'freebsd-arm64',
+    });
+    assert.deepEqual(commands[0], ['/h/node', ['--experimental-sea-config', 'c.json']]);
+    assert.match(commands[1][1][1], /sea-inject-freebsd\.py$/);
+
+    const image = elf64({ type: 3, loads: Array(4).fill({ offset: 0, vaddr: 0, filesz: 0x300, memsz: 0x300 }) });
+    image[7] = 9;
+    image.writeUInt16LE(183, 18);
+    image.writeBigUInt64LE(0x380n, 40);
+    image.writeUInt16LE(64, 58);
+    image.writeUInt16LE(2, 60);
+    for (const [index, type, begin, size] of [[0, 6, 64, 224], [2, 3, 288, 16], [3, 4, 304, 24]]) {
+      const header = 64 + index * 56;
+      image.writeUInt32LE(type, header);
+      for (const field of [8, 16, 24]) image.writeBigUInt64LE(BigInt(begin), header + field);
+      for (const field of [32, 40]) image.writeBigUInt64LE(BigInt(size), header + field);
+    }
+    image.writeBigUInt64LE(0x1000n, 64 + 56 + 48);
+    const fuse = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:';
+    image.write(fuse + '0', 0x200);
+    const source = path.join(work, 'freebsd-node');
+    const blob = path.join(work, 'freebsd.blob');
+    const output = path.join(work, 'freebsd-sea');
+    fs.writeFileSync(source, image, { mode: 0o755 });
+    fs.writeFileSync(blob, 'sea');
+    const run = spawnSync(commands[1][0], ['-I', commands[1][1][1], source, blob, output], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const result = fs.readFileSync(output);
+    assert.equal(result.readBigUInt64LE(32), 64n);
+    assert.equal(result.readUInt16LE(56), 5);
+    assert.deepEqual(result.subarray(120, 176), image.subarray(120, 176));
+    assert.equal(result.readUInt32LE(176), 1);
+    assert.equal(result.readUInt32LE(180), 4);
+    assert.equal(result[0x200 + fuse.length], '1'.charCodeAt(0));
+    assert.ok(result.includes(Buffer.from('NODE_SEA_BLOB\0\0\0sea')));
+  });
+
+  test('negative: other 64-bit targets and win32 (PE) keep --build-sea, and nothing else', () => {
     assert.equal(seaSplit('amd64', elfFile), false);
     assert.equal(seaSplit('arm64', elfFile), false);
     assert.equal(seaSplit('win32', peFile), false);

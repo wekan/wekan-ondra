@@ -7,11 +7,26 @@ const call = (page, name, ...args) => page.evaluate(async ({ name, args }) => {
   try { return await Meteor.callAsync(name, ...args); }
   catch (error) { throw new Error(error.reason || error.message); }
 }, { name, args });
-let server, base, fields, openProjectFields;
+let server, base, fields, openProjectFields, openProjectCostSummary;
+let openProjectAgenda;
+const agendaPath = '/api/v3/work_packages/14/meeting_agenda_items';
+const costsPath = '/api/v3/work_packages/14/summarized_costs_by_type';
+const costFixtureBase = '/openproject';
 test.beforeAll(async () => {
   server = http.createServer((req, res) => {
+    if (req.url === costFixtureBase + agendaPath && openProjectAgenda !== undefined) {
+      res.writeHead(openProjectAgenda ? 200 : 403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(openProjectAgenda || {}));
+      return;
+    }
+    if (req.url === costFixtureBase + costsPath) {
+      res.writeHead(openProjectCostSummary ? 200 : 403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(openProjectCostSummary || {}));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    if (req.url.startsWith('/api/v3/projects/time/work_packages?')) {
+    const workPackages = '/api/v3/projects/time/work_packages?';
+    if (req.url.startsWith(workPackages) || req.url.startsWith(costFixtureBase + workPackages)) {
       res.end(JSON.stringify({ total: 1, _embedded: { elements: [{ id: 14, subject: 'Planned work', ...openProjectFields }] } }));
       return;
     }
@@ -283,5 +298,133 @@ test('OpenProject syncs descendant totals and dates into board fields', async ({
     openProjectFields = undefined;
     db.deleteMany('customFields', { _id: { $in: Object.values(ids) } });
     db.deleteMany('listSyncCredentials', { listId });
+  }
+});
+
+test('OpenProject cost summaries survive denied reads and clear on a complete empty report', async ({ page, request, user, board }) => {
+  const listId = board.listIds[0], fieldId = db.uid('cost-summary');
+  const costs = { overallCosts: '16,50 €', laborCosts: '12,00 €', materialCosts: '4,50 €' };
+  const totalNames = { overallCosts: 'OpenProject overall costs', laborCosts: 'OpenProject labor costs',
+    materialCosts: 'OpenProject unit costs' };
+  const costIds = Object.fromEntries(Object.keys(costs).map(key => [key, db.uid(key)]));
+  for (const [key, name] of Object.entries(totalNames)) db.insertOne('customFields', {
+    _id: costIds[key], boardIds: [board.boardId], type: 'text', name,
+  });
+  const sourceRow = { _type: 'AggregatedCostEntry', spentUnits: 1.25,
+    _links: { costType: { href: '/api/v3/cost_types/8', title: 'Travel' } } };
+  const report = elements => ({ _type: 'Collection', total: elements.length, count: elements.length,
+    _embedded: { elements: elements.map(row => ({ ...row, _links: {
+      costType: { ...row._links.costType, href: costFixtureBase + row._links.costType.href },
+    } })) }, _links: { self: { href: costFixtureBase + costsPath } } });
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text',
+    name: 'OpenProject summarized costs by type' });
+  openProjectFields = { ...costs, _links: { costsByType: { href: costFixtureBase + costsPath } } };
+  openProjectCostSummary = report([sourceRow]);
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'openproject', url: base + costFixtureBase, projectKey: 'time',
+      token: 'local-test-token', fields: ['title', 'costSummaryRecords', ...Object.keys(costs)] });
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    const card = db.findOne('cards', { listId, syncExternalId: '14' });
+    const saved = () => db.findOne('cards', { _id: card._id }).customFields.find(item => item._id === fieldId).value;
+    expect(JSON.parse(saved())).toEqual([sourceRow]);
+    expect(card.syncLastSource.costSummaryRecords).toBe(saved());
+    expect(card.syncLastSource).toMatchObject(costs);
+    const savedTotals = () => Object.fromEntries(Object.entries(costIds).map(([field, id]) => [
+      field, db.findOne('cards', { _id: card._id }).customFields.find(item => item._id === id)?.value,
+    ]));
+    expect(savedTotals()).toEqual(costs);
+
+    const response = await request.get(`/api/boards/${board.boardId}/export/openproject?fields=custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.ok()).toBe(true);
+    const exported = (await response.json())._embedded.elements.find(item => item.subject === 'Planned work');
+    expect(JSON.parse(exported.costSummaryRecords)).toEqual([sourceRow]);
+    expect(exported).toMatchObject(costs);
+
+    delete openProjectFields.overallCosts;
+    openProjectFields.laborCosts = '0,00 €';
+    openProjectFields.materialCosts = null;
+    openProjectCostSummary = undefined;
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(JSON.parse(saved())).toEqual([sourceRow]);
+    expect(savedTotals()).toEqual({ ...costs, laborCosts: '0,00 €' });
+    openProjectCostSummary = report([]);
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(saved()).toBe('[]');
+  } finally {
+    openProjectFields = undefined;
+    openProjectCostSummary = undefined;
+    db.deleteMany('customFields', { _id: { $in: [fieldId, ...Object.values(costIds)] } });
+  }
+});
+
+test('OpenProject meeting agenda records sync and export from the same work package', async ({ page, request, user, board }) => {
+  const listId = board.listIds[0], fieldId = db.uid('meeting-agenda');
+  const row = { _type: 'MeetingAgendaItem', id: 7, itemType: 'work_package', title: 'Planning',
+    _links: { self: { href: '/api/v3/meeting_agenda_items/7' },
+      meeting: { href: '/api/v3/meetings/3' }, workPackage: { href: '/api/v3/work_packages/14' } } };
+  const report = rows => ({ _type: 'Collection', total: rows.length, count: rows.length,
+    _links: { self: { href: costFixtureBase + agendaPath } }, _embedded: { elements: rows } });
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text',
+    name: 'OpenProject meeting agenda items' });
+  openProjectFields = { _links: { meetings: { href: costFixtureBase + '/work_packages/14/tabs/meetings' } } };
+  openProjectAgenda = report([row]);
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'openproject', url: base + costFixtureBase, projectKey: 'time',
+      token: 'local-test-token', fields: ['title', 'meetingAgendaRecords'] });
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    const card = db.findOne('cards', { listId, syncExternalId: '14' });
+    const saved = () => db.findOne('cards', { _id: card._id }).customFields.find(item => item._id === fieldId).value;
+    expect(JSON.parse(saved())).toEqual([row]);
+    expect(card.syncLastSource.meetingAgendaRecords).toBe(saved());
+    const response = await request.get(`/api/boards/${board.boardId}/export/openproject?fields=custom-fields&authToken=${encodeURIComponent(user.token)}`);
+    expect(response.ok()).toBe(true);
+    const exported = (await response.json())._embedded.elements.find(item => item.subject === 'Planned work');
+    expect(JSON.parse(exported.meetingAgendaRecords)).toEqual([row]);
+    openProjectAgenda = null;
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(JSON.parse(saved())).toEqual([row]);
+    openProjectAgenda = report([]);
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(saved()).toBe('[]');
+  } finally {
+    openProjectFields = undefined;
+    openProjectAgenda = undefined;
+    db.deleteMany('customFields', { _id: fieldId });
+  }
+});
+
+test('OpenProject calculated-field recovery removes only the corrected error', async ({ page, user, board }) => {
+  const listId = board.listIds[0], fieldId = db.uid('openproject-objects');
+  const errors = [{ code: 'ERROR_MATHEMATICAL', message: 'Cannot calculate' }];
+  const other = { amount: 12, unit: 'EUR' };
+  db.insertOne('customFields', { _id: fieldId, boardIds: [board.boardId], type: 'text',
+    name: 'OpenProject source custom field objects' });
+  openProjectFields = { customField7: null, customField7Errors: errors, customField8: other };
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await call(page, 'setListSyncSource', listId, { type: 'openproject', url: base, projectKey: 'time',
+      token: 'local-test-token', fields: ['title', 'customFieldObjects'] });
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    const card = db.findOne('cards', { listId, syncExternalId: '14' });
+    const readCard = () => db.findOne('cards', { _id: card._id });
+    const saved = () => JSON.parse(readCard().customFields.find(item => item._id === fieldId).value);
+    expect(saved()).toEqual({ customField7Errors: errors, customField8: other });
+
+    openProjectFields = { customField7: null };
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(saved()).toEqual({ customField7Errors: errors, customField8: other });
+
+    openProjectFields = { customField7: 0 };
+    expect((await call(page, 'syncListNow', listId)).error).toBeFalsy();
+    expect(saved()).toEqual({ customField8: other });
+    expect(JSON.parse(readCard().syncLastSource.customFieldObjects)).toEqual({ customField8: other });
+  } finally {
+    openProjectFields = undefined;
+    db.deleteMany('customFields', { _id: fieldId });
   }
 });

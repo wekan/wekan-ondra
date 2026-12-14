@@ -929,7 +929,7 @@ Template.setListColorPopup.events({
 // server/methods/listSync.js. Authority and fresh comparison checks stay there.
 const supportsProjectLookup = type => !Meteor.settings.public?.sandstorm &&
   Boolean(listSyncProvider(type)?.projectLookup);
-const supportsColumnLookup = type => ['youtrackapi', 'focalboardapi', 'zenkit'].includes(type);
+const supportsColumnLookup = type => ['mslistsapi', 'youtrackapi', 'focalboardapi', 'zenkit'].includes(type);
 
 function clearProjectLookup(tpl) {
   tpl.projectLookup = null;
@@ -987,6 +987,66 @@ Template.scopedSyncSettingsPopup.helpers({
     const choice = scopedDraftChoice(Template.instance(), this);
     return (!choice || choice.key === this.sourceKey || choice.usesListPolicy) && this.writeBack;
   },
+  scopeJiraServicePublicComments() {
+    return scopedDraftChoice(Template.instance(), this)?.jiraServicePublicComments === true;
+  },
+  scopeJiraServicePublicCommentsSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.jiraServicePublicComments === true;
+  },
+  scopeGoogleTasksCompletionWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.googleTasksCompletionWriteBack === true;
+  },
+  scopeGoogleTasksCompletionSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.googleTasksCompletionWriteBack === true;
+  },
+  scopeMsTodoCompletionWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.msTodoCompletionWriteBack === true;
+  },
+  scopeMsTodoCompletionSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.msTodoCompletionWriteBack === true;
+  },
+  scopeTrelloArchiveWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.trelloArchiveWriteBack === true;
+  },
+  scopeTrelloArchiveSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.trelloArchiveWriteBack === true;
+  },
+  scopeUsernameLabel() {
+    return scopedDraftChoice(Template.instance(), this)?.trelloArchiveWriteBack
+      ? 'trello-api-key' : 'list-sync-username-placeholder';
+  },
+  scopeGitlabArchiveWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.gitlabArchiveWriteBack === true;
+  },
+  scopeGitlabArchiveSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.gitlabArchiveWriteBack === true;
+  },
+  scopeTodoistOccurrenceWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.todoistOccurrenceWriteBack === true;
+  },
+  scopeTodoistOccurrenceSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.todoistOccurrenceWriteBack === true;
+  },
+  scopeTodoistCompletionWriteBack() {
+    return scopedDraftChoice(Template.instance(), this)?.todoistCompletionWriteBack === true;
+  },
+  scopeTodoistCompletionSelected() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey && this.todoistCompletionWriteBack === true;
+  },
+  scopeOpenProjectTimeActivity() {
+    return scopedDraftChoice(Template.instance(), this)?.openProjectTimeActivity === true;
+  },
+  scopeOpenProjectTimeActivityId() {
+    const choice = scopedDraftChoice(Template.instance(), this);
+    return choice?.key === this.sourceKey ? this.openProjectTimeActivityId ?? '' : '';
+  },
   scopeEstimateFields() {
     const choice = scopedDraftChoice(Template.instance(), this);
     return choice?.estimateFields?.map(field => ({ ...field,
@@ -1025,6 +1085,14 @@ Template.scopedSyncSettingsPopup.events({
     const sourceKey = entries.get('sourceKey');
     const estimateCustomFieldId = entries.get('estimateCustomFieldId');
     const estimateSourceField = entries.get('estimateSourceField');
+    const openProjectTimeActivityId = entries.get('openProjectTimeActivityId');
+    const publicCommentsOption = form.elements.namedItem('jiraServicePublicComments');
+    const googleCompletionOption = form.elements.namedItem('googleTasksCompletionWriteBack');
+    const msTodoCompletionOption = form.elements.namedItem('msTodoCompletionWriteBack');
+    const trelloArchiveOption = form.elements.namedItem('trelloArchiveWriteBack');
+    const gitlabArchiveOption = form.elements.namedItem('gitlabArchiveWriteBack');
+    const occurrenceOption = form.elements.namedItem('todoistOccurrenceWriteBack');
+    const completionOption = form.elements.namedItem('todoistCompletionWriteBack');
     const archiveCards = entries.has('archiveCards');
     const writeBack = entries.has('writeBack');
     const token = entries.has('removeCredential') ? null : entries.get('token') || undefined;
@@ -1037,6 +1105,16 @@ Template.scopedSyncSettingsPopup.events({
         ...(sourceKey === null ? {} : { sourceKey }),
         ...(estimateCustomFieldId === null ? {} : { estimateCustomFieldId }),
         ...(estimateSourceField ? { estimateSourceField } : {}),
+        ...(openProjectTimeActivityId === null ? {} : { openProjectTimeActivityId }),
+        ...(publicCommentsOption ? {
+          jiraServicePublicComments: writeBack && fields.includes('comments') && publicCommentsOption.checked,
+        } : {}),
+        ...(googleCompletionOption ? { googleTasksCompletionWriteBack: writeBack && googleCompletionOption.checked } : {}),
+        ...(msTodoCompletionOption ? { msTodoCompletionWriteBack: writeBack && msTodoCompletionOption.checked } : {}),
+        ...(trelloArchiveOption ? { trelloArchiveWriteBack: writeBack && trelloArchiveOption.checked } : {}),
+        ...(gitlabArchiveOption ? { gitlabArchiveWriteBack: writeBack && gitlabArchiveOption.checked } : {}),
+        ...(occurrenceOption ? { todoistOccurrenceWriteBack: writeBack && occurrenceOption.checked } : {}),
+        ...(completionOption ? { todoistCompletionWriteBack: writeBack && completionOption.checked } : {}),
         ...(token === undefined ? {} : { token, ...(username ? { username } : {}) }),
       });
       if (tpl.view.isDestroyed) return;

@@ -8,17 +8,18 @@ const { JIRA_COMPUTED_TIME_FIELDS, readJiraComputedTime, validJiraCount } = requ
 const { JIRA_SYNC_TEXT_FIELDS, JIRA_SYNC_TIMESTAMPS } = require('../../models/lib/jiraSyncTextFields');
 const { jiraIssueHistory } = require('../../models/lib/jiraIssueHistory');
 const { openProjectSyncAttachmentSnapshot } = require('../../models/lib/apiImport/openproject.js');
-const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, isOpenProjectCustomFieldObject, openProjectTextValue } = require('../../models/lib/openProjectDurations');
+const { jiraPublicSyncAttachments } = require('../../models/lib/apiImport/jira.js');
+const { OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_COST_TOTAL_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, isOpenProjectCustomFieldObjectRecord, openProjectTextValue } = require('../../models/lib/openProjectDurations');
 const { validOpenProjectBacklogPosition } = require('../../models/lib/openProjectDurations');
 const openProjectLinkedText = Object.keys(OPENPROJECT_TEXT_FIELDS).filter(field => OPENPROJECT_TEXT_FIELDS[field].linked);
 const openProjectEmbeddedText = {
-  revisions: 'revisionRecords', fileLinks: 'fileLinkRecords', activityEmojiReactions: 'activityReactionRecords', customActions: 'customActionRecords',
+  meetingAgendaItems: 'meetingAgendaRecords', costsByType: 'costSummaryRecords', revisions: 'revisionRecords', fileLinks: 'fileLinkRecords', activityEmojiReactions: 'activityReactionRecords', customActions: 'customActionRecords',
   ...Object.fromEntries(Object.entries(OPENPROJECT_REPOSITORY_FIELDS).map(([field, { key }]) => [key, field])),
 };
 
 const WRITABLE_FIELDS = new Set(['title', 'description', 'spentTime', 'estimate', 'originalEstimate', 'remainingEstimate', 'progress',
   'derivedStartDate', 'derivedDueDate', 'derivedEstimatedTime', 'derivedRemainingTime', 'allocatedTime', 'derivedPercentageDone', 'position', 'lockVersion',
-  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', 'attachments', ...openProjectLinkedText, ...Object.values(openProjectEmbeddedText), ...Object.keys(OPENPROJECT_ORIGIN_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS),
+  'scheduleManually', 'ignoreNonWorkingDays', 'readonly', 'hasProjectAttributes', 'duration', 'createdAt', 'updatedAt', 'displayId', 'attachments', ...openProjectLinkedText, ...Object.values(openProjectEmbeddedText), ...Object.keys(OPENPROJECT_ORIGIN_FIELDS), ...Object.keys(OPENPROJECT_COST_TOTAL_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS),
   'customFieldObjects', 'sprint', 'releases', 'jiraHistory', 'jiraWebLinks', 'dueDate', 'dueComplete', 'startDate', 'dependencies', 'subtasks', 'labels', 'comments', 'jiraVotes', 'jiraWatchCount', 'repositoryPeople', 'parentDisplayId', ...Object.keys(JIRA_SYNC_TEXT_FIELDS), ...Object.keys(JIRA_COMPUTED_TIME_FIELDS), 'openProjectHierarchy']);
 const { jiraPlanningFields, jiraIssueSprintField, jiraIssueClosedSprints } = require('../../models/lib/jiraScrumPlanning');
 const { sourceProjectPlanning } = require('../../models/lib/listSyncPlanning');
@@ -55,6 +56,11 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
     const categoryCollection = timeMappings.category
       ? { ...(categories === undefined ? { reason: 'unmapped' } : link('category')), includeEmpty: true }
       : planning('labels', link('tags'));
+    const embeddedText = Object.fromEntries(Object.entries(openProjectEmbeddedText).map(([key, field]) => {
+      const value = openProjectTextValue(issue, field);
+      return [key, value === undefined ? { reason: 'unmapped' }
+        : { ...mapped(timeMappings[field] ? field : 'custom_fields', true), includeEmpty: value === '[]' }];
+    }));
     const customProperties = Object.fromEntries(Object.keys(issue)
       .filter(key => /^custom(?:Field|Comment)\d+$/.test(key))
       .map(key => [key, mapped('custom_fields')]));
@@ -71,10 +77,17 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
     }));
     const sourceReferences = Object.fromEntries(Object.entries(OPENPROJECT_TEXT_FIELDS)
       .filter(([, spec]) => spec.sourceHrefProperty)
-      .map(([field, { sourceHrefProperty, sourceLink, preferSourceHref, valid }]) => [sourceHrefProperty,
-        !preferSourceHref && valid(issue._links?.[sourceLink || field]?.href) ? unusedFallback : !valid(openProjectTextValue(issue, field)) ? { reason: 'unmapped' }
-          : link(timeMappings[field] ? field : 'custom_fields')]));
-    const phaseReferences = Object.fromEntries(['projectPhase', 'projectPhaseDefinition'].flatMap(field => {
+      .map(([field, { sourceHrefProperty, sourceLink, preferSourceHref, nullableSourceLink, valid }]) => {
+        const value = openProjectTextValue(issue, field);
+        const live = issue._links?.[sourceLink || field];
+        const cleared = nullableSourceLink && value === null;
+        const liveClear = nullableSourceLink && (live === null || live?.href === null);
+        const rule = !preferSourceHref && (valid(live?.href) || liveClear) ? unusedFallback
+          : cleared || valid(value) ? { ...link(timeMappings[field] ? field : 'custom_fields'), includeEmpty: cleared }
+            : { reason: 'unmapped' };
+        return [sourceHrefProperty, rule];
+      }));
+    const metadataReferences = Object.fromEntries(['projectPhase', 'projectPhaseDefinition', 'author', 'reporter'].flatMap(field => {
       const reference = field + 'Reference';
       const value = issue._links?.[field];
       const href = value?.href;
@@ -98,6 +111,7 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
         ? parentDisplayId : { reason: 'unmapped' },
       ...sourceReferences,
       openProjectStatusClosed: mapped('dueComplete', true),
+      statusMetadata: mapped(timeMappings.statusMetadata ? 'statusMetadata' : 'custom_fields'),
       ...Object.fromEntries(['status', 'type'].map(field => {
         const { valid } = OPENPROJECT_TEXT_FIELDS[field];
         const link = issue._links?.[field];
@@ -120,6 +134,10 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
         if (issue[field] === null && timeMappings[field]) return [field, { ...mapped(target), includeEmpty: true }];
         return [field, valid(issue[field]) ? mapped(target) : { reason: 'unmapped' }];
       })),
+      ...Object.fromEntries(Object.keys(OPENPROJECT_COST_TOTAL_FIELDS).map(field => [
+        field, openProjectTextValue(issue, field) !== undefined
+          ? mapped(timeMappings[field] ? field : 'custom_fields') : { reason: 'unmapped' },
+      ])),
       duration: { ...mapped(timeMappings.duration ? 'duration' : 'custom_fields'),
         includeEmpty: Boolean(timeMappings.duration && issue.duration === null) },
       readonly: mapped(timeMappings.readonly ? 'readonly' : 'custom_fields'),
@@ -146,22 +164,25 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
       } : undefined,
       storyPoints: { ...mapped(estimateMapping?.provider === 'openproject' ? 'estimate' : 'custom_fields'),
         includeEmpty: estimateMapping?.provider === 'openproject' && issue.storyPoints === null },
+      costSummaryRecords: openProjectTextValue(issue, 'costSummaryRecords') === undefined ? { reason: 'unmapped' }
+        : { ...mapped(timeMappings.costSummaryRecords ? 'costSummaryRecords' : 'custom_fields', true), includeEmpty: true },
       relationRecords: timeMappings.relationRecords ? mapped('relationRecords', true) : mapped('custom_fields'),
       _embedded: {
         revisionsUnavailable: unusedFallback,
+        costsByTypeUnavailable: unusedFallback,
+        meetingAgendaItemsUnavailable: unusedFallback,
         relationsUnavailable: unusedFallback,
         attachments: openProjectSyncAttachmentSnapshot(issue._embedded?.attachments, issue.id) === undefined
           ? { reason: 'unmapped' } : { ...mapped('attachments', true), includeEmpty: true },
         relations: timeMappings.relationRecords && selected.has('relationRecords') &&
             !selected.has('dependencies') && openProjectTextValue(issue, 'relationRecords') !== undefined
           ? { ...mapped('relationRecords', true), includeEmpty: true } : mapped('dependencies', true),
-        ...Object.fromEntries(Object.entries(openProjectEmbeddedText).map(([key, field]) => {
-          const value = openProjectTextValue(issue, field);
-          return [key, value === undefined ? { reason: 'unmapped' }
-            : { ...mapped(timeMappings[field] ? field : 'custom_fields', true), includeEmpty: value === '[]' }];
-        })),
+        ...embeddedText,
       },
       _links: { ...customLinks, ...linkedText,
+        github_pull_requests: Object.hasOwn(issue._links || {}, 'repositoryMergeRequests') ||
+            embeddedText.repositoryMergeRequests.reason !== 'unmapped'
+          ? unusedFallback : !selected.has('repositoryMergeRequestRecords') ? link('repositoryMergeRequestRecords') : undefined,
         ...(timeMappings.projectReference && OPENPROJECT_TEXT_FIELDS.projectReference.valid(issue._links?.project?.href)
           ? { project: { href: link('projectReference'), title: linkedText.project } } : {}),
         assignee: linkedText.assignee?.reason === 'unmapped' ? link('owner_username') : linkedText.assignee,
@@ -171,7 +192,7 @@ function issueRules(type, issue, estimateMapping, timeMappings, selected = new S
         version: hasTargets ? unusedFallback : versions,
         ...(Array.isArray(issue._links?.targetVersions) ? { targetVersions: versions } : {}),
         projectPhase: timeMappings.projectPhase ? linkedText.projectPhase : planning('labels', link('tags')), observedInVersions: planning('labels', link('tags')), labels: planning('labels', link('tags')), categories: categoryCollection,
-        ...phaseReferences, sprint: planning('sprint', undefined), parent: Object.hasOwn(issue._links?.parent || {}, 'displayId') ? {
+        ...metadataReferences, sprint: planning('sprint', undefined), parent: Object.hasOwn(issue._links?.parent || {}, 'displayId') ? {
           href: parentHref,
           displayId: Object.hasOwn(issue, 'parentDisplayId') ? unusedFallback
             : OPENPROJECT_TEXT_FIELDS.parentDisplayId.valid(parentIdentifier) ? parentDisplayId : { reason: 'unmapped' },
@@ -337,6 +358,13 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
     }
     const rules = issueRules(type, issue, estimateMapping, timeMappings, selected, sprintField, markdown, raw.jiraStartDateFieldId);
     if (type === 'jira') {
+      const attachmentRows = issue.fields?.attachment;
+      if (Array.isArray(attachmentRows) && raw.jiraPublicAttachmentSource) {
+        const candidates = jiraPublicSyncAttachments(attachmentRows, raw.jiraPublicAttachmentSource);
+        if (!attachmentRows.length || candidates?.length) {
+          rules.fields.attachment = { ...mapped('attachments', true), includeEmpty: true };
+        }
+      }
       if (selected.has('jiraWebLinks') && !Array.isArray(issue.jiraRemoteLinks)) {
         add(issuePath + '/jiraRemoteLinks', 'unmapped', 'jiraWebLinks');
       }
@@ -392,14 +420,17 @@ function describeSyncSourceCoverage(type, raw, fields, estimateMapping = null, t
       if (timeMappings.customFieldObjects) {
         const records = openProjectTextValue(issue, 'customFieldObjects');
         if (records !== undefined) {
-          const sourceKeys = Object.keys(JSON.parse(records)).filter(key => isOpenProjectCustomFieldObject(issue[key]));
+          const recordKeys = Object.keys(JSON.parse(records));
+          const sourceKeys = recordKeys.filter(key => isOpenProjectCustomFieldObjectRecord(key, issue[key]));
           for (const key of sourceKeys) rules[key] = mapped('customFieldObjects', true);
-          if (!sourceKeys.length && Object.hasOwn(issue, 'customFieldObjects')) {
+          if (Object.hasOwn(issue, 'customFieldObjects') && (!recordKeys.length || sourceKeys.length < recordKeys.length)) {
             rules.customFieldObjects = mapped('customFieldObjects', true);
           }
         }
       }
-      for (const [field, { link }] of Object.entries(OPENPROJECT_VERSION_REFERENCE_FIELDS)) {
+      for (const [field, { link }] of Object.entries({ ...OPENPROJECT_VERSION_REFERENCE_FIELDS,
+        labelReferences: { link: 'labels' },
+      })) {
         const value = openProjectTextValue(issue, field);
         if (Object.hasOwn(issue, field)) {
           rules[field] = value === undefined ? { reason: 'unmapped' }

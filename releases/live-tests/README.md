@@ -16,14 +16,19 @@ repository, for example in your shell's profile.
 | --- | --- | --- |
 | `gitlab-write-back` | List Sync's write-back ([#2698](https://github.com/wekan/wekan/issues/2698)): edits, a comment, close and reopen on one scratch issue in a private `wekan-live-test` project of your account, deleted at the end | the `glab` login `releases/mirror.sh` uses, or `GITLAB_TOKEN`; `WEKAN_LIVE_GITLAB_PROJECT`, `WEKAN_LIVE_GITLAB_URL` optional |
 | `planka-import` | lists your boards, fetches the first, parses it - read only | `WEKAN_LIVE_PLANKA_URL`, `WEKAN_LIVE_PLANKA_USERNAME`, `WEKAN_LIVE_PLANKA_PASSWORD` |
+| `mslistsapi-import` | discovers the list, reads multiple pages, and compares import and Sync item IDs | `WEKAN_LIVE_MSLISTS_URL`, `WEKAN_LIVE_MSLISTS_TOKEN` (Microsoft Graph, Sites.Read.All), `WEKAN_LIVE_MSLISTS_LIST` (list UUID) |
 | `mstodo-import` | Microsoft To Do: all lists - read only | `WEKAN_LIVE_MSTODO_TOKEN` (Microsoft Graph, Tasks.Read) |
 | `onenote-import` | Microsoft OneNote: the first notebook - read only | `WEKAN_LIVE_ONENOTE_TOKEN` (Microsoft Graph, Notes.Read) |
 | `teams-import` | Microsoft Teams: the first chat or channel - read only | `WEKAN_LIVE_TEAMS_TOKEN` (Microsoft Graph, Chat.Read; channels also ChannelMessage.Read.All) |
-| `kanbanflow-import` | the token's board, with optional member Sync verification | `WEKAN_LIVE_KANBANFLOW_TOKEN`, optionally `WEKAN_LIVE_KANBANFLOW_VERIFY_MEMBERS=1` |
+| `kanbanflow-import` | the token's board, with optional member and mapped column checks | `WEKAN_LIVE_KANBANFLOW_TOKEN`, optionally `WEKAN_LIVE_KANBANFLOW_VERIFY_MEMBERS=1` or `WEKAN_LIVE_KANBANFLOW_COLUMN` |
 | `azuredevopsapi-import` | discovers the configured project and parses its work items into workflow-state lists | `WEKAN_LIVE_AZURE_DEVOPS_URL`, `WEKAN_LIVE_AZURE_DEVOPS_TOKEN`, `WEKAN_LIVE_AZURE_DEVOPS_PROJECT` (project UUID) |
 | `ticktickapi-import` | checks Kanban column lookup, unassigned tasks and column-scoped reads | `WEKAN_LIVE_TICKTICK_TOKEN` (tasks:read), `WEKAN_LIVE_TICKTICK_PROJECT` (project ID) |
 | `fizzyapi-import` | checks card states, steps, comments, assignees and a column-scoped read | `WEKAN_LIVE_FIZZY_URL`, `WEKAN_LIVE_FIZZY_TOKEN`, `WEKAN_LIVE_FIZZY_BOARD` (board ID) |
-| `jira-cloud-description` | reads a real issue and checks an in-memory ADF edit around embedded links, inline media and managed link metadata | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME`, `WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE` |
+| `jira-cloud-attachment-visibility` | compares authenticated and anonymous one-byte reads of public and restricted Jira Cloud attachment controls | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_USERNAME`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_ATTACHMENT_ISSUE`, `WEKAN_LIVE_JIRA_PUBLIC_ATTACHMENT`, `WEKAN_LIVE_JIRA_RESTRICTED_ATTACHMENT` |
+| `jira-cloud-description` | reads a real issue and checks an in-memory ADF edit around embedded links, inline media, managed link metadata and block links in expandable sections and tables | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME`, `WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE` |
+| `jira-data-center-description` | checks a linked image in Jira’s rendered table and preserves its wiki markup in a local edit | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN` (Data Center personal access token), `WEKAN_LIVE_JIRA_DC_DESCRIPTION_ISSUE` |
+| `openproject-custom-field-objects` | checks object-valued custom fields through API import, JSON reimport and Sync planning, with an optional [calculation recovery check](#openproject-calculation-recovery) | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_PROJECT` (numeric project ID) |
+| `openproject-cost-summary` | compares project-wide and own cost units on one work package and verifies JSON reimport | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_OWN_COST_TOKEN`, `WEKAN_LIVE_OPENPROJECT_COST_WORK_PACKAGE`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_COSTS`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS` |
 | `jira-project-metadata` | verifies the selected custom avatar, Cloud classification and JSON export | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME` (Cloud account email, optional for Data Center bearer authentication) |
 | `teamworkapi-import` | checks subtasks, assignee data and two same-name task-list mappings | `WEKAN_LIVE_TEAMWORK_URL`, `WEKAN_LIVE_TEAMWORK_TOKEN` (API key), `WEKAN_LIVE_TEAMWORK_PROJECT` (numeric project ID) |
 | `trello-members` | checks member Sync for assigned and unassigned cards | `WEKAN_LIVE_TRELLO_KEY`, `WEKAN_LIVE_TRELLO_TOKEN` (read and account scopes), `WEKAN_LIVE_TRELLO_LIST` (list ID) |
@@ -37,6 +42,33 @@ repository, for example in your shell's profile.
 
 The import tests only read. The GitLab test writes, to the scratch issue it
 creates and removes.
+
+## Jira Cloud attachment visibility
+
+Use an existing issue that anonymous visitors can read. The issue should
+have two nonempty attachments. Put one on the issue where anonymous
+visitors can download it and one on a restricted comment. Use a test
+account that can read both files. Set the variables in the table and run
+`node releases/live-tests/run.mjs jira-cloud-attachment-visibility`.
+The check asks for one byte from each attachment with and without the
+credential. It discards the response bodies and rejects redirects.
+This verifies the controls for anonymous access. A denial alone cannot
+distinguish a private project from a private comment.
+
+## OpenProject calculation recovery
+
+Use a test work package whose calculated field returns an error. Add
+`WEKAN_LIVE_OPENPROJECT_CALCULATION_WORK_PACKAGE` (numeric work package ID)
+and `WEKAN_LIVE_OPENPROJECT_CALCULATED_FIELD` (for example `customField7`)
+to the variables for `openproject-custom-field-objects`. Run the check and
+wait for its prompt before correcting the calculation in OpenProject.
+
+The check reads that work package every five seconds, up to 300 seconds by
+default. Set `WEKAN_LIVE_OPENPROJECT_CALCULATION_WAIT_SECONDS` to an integer
+from 1 to 900 to change the wait. When OpenProject returns a numeric value
+without a calculation error, the check verifies that List Sync planning
+clears the saved error on the same WeKan card and keeps unrelated records
+the response still omits.
 
 ## YouTrack import and Sync
 
@@ -53,8 +85,13 @@ plans locally.
 
 In WeKan, run List Sync on an imported list before and after renaming an
 issue, reopening it, changing a tag, and editing a comment. Confirm that
-the existing card and comment are updated. Run Sync with the limited token
-and confirm that WeKan keeps the cards the token cannot see.
+the existing card and comment are updated. Map two values of the same
+state field, including an explicit empty value, to separate lists. Change
+the issue's value and Sync the destination list. Check that the card moves
+with the same ID and that its comments stay attached. Check that a card
+mapped through a different state field stays in its own list. Run Sync
+with the limited token and confirm that WeKan keeps the cards the token
+cannot see.
 
 ## Zenkit import and Sync
 
@@ -76,6 +113,12 @@ subtask, and tasks in two statuses with distinct values of 100 or above.
 Run `node releases/live-tests/run.mjs quireapi-import` with the project OID
 and a read token. The check compares both status-scoped reads with the
 complete project snapshot. Keep the fixture stable during the check.
+
+Map two completed statuses and one open status in WeKan. Move a linked
+subtask between completed statuses in Quire, then sync the old status
+first. Verify the destination keeps its card ID, parent, dependency and
+comment history. Reopen the subtask and check that Sync moves the same
+card to the mapped open status and clears its completion flag.
 
 ## Focalboard import and Sync
 
@@ -104,11 +147,18 @@ a secondary select or multi-select value can also scope the list.
 ## Azure DevOps Boards import and Sync
 
 Use a test project containing work items in custom states, including one in a
-completed category. Run `node releases/live-tests/run.mjs azuredevopsapi-import`
+completed category. Include work items from two types with the same state name
+to check both mappings. Run `node releases/live-tests/run.mjs azuredevopsapi-import`
 with a personal access token that can read the project and its work items.
+Keep the source project unchanged during the check so the full and filtered
+reads can be compared. Set `WEKAN_LIVE_AZURE_DEVOPS_REQUIRE_SHARED_STATE=1`
+to require two populated mappings with the same state name. The scoped
+reads also compare dates, completion and tags with the full project.
 
 1. Import the project through the WeKan import wizard and check that each
    work item lands in its state list with the expected completion flag.
+   The read-only check also verifies that distinct type and state pairs
+   use separate imported list names.
 2. On a separate WeKan test board, map the whole project to a single list
    through Board Settings → Sync. Select Dates and Labels in List Sync and
    run Sync to create the cards. Record the ID of one card to verify it
@@ -122,12 +172,26 @@ with a personal access token that can read the project and its work items.
    service refuses the snapshot, check that Sync reports the error and the
    previously synced cards remain in place.
 
+On a separate board, choose a project in Board Settings → Sync and look up its
+work item states. Map two work item types that share a state name to different
+lists. Run List Sync and verify each list only receives the work items of its
+selected type and state. If an Azure DevOps administrator renames a work item
+type or state, choose the new target for that list. On this test board,
+also map a second state for one of the work item types. Record a linked
+card's ID and add a local comment. Change the work item's state in Azure
+DevOps, then run Sync for the destination list. Check that the card moves
+with the same ID and comment, and that running Sync for either list again
+does not create another card. Repeat with a token that cannot read the
+item and check that its card stays in place.
+
 ## TickTick import and Sync
 
 Use a test Kanban project with tasks in at least two columns and an unassigned
 task. Run `node releases/live-tests/run.mjs ticktickapi-import` with a
 `tasks:read` OAuth token. Leave the project unchanged while the script compares
-the project and column reads.
+the project and column reads. Set `WEKAN_LIVE_TICKTICK_UNDATED_COMPLETED_TASK`
+to a completed task without a due date in a mapped column to verify that
+both reads produce an undated, completed card.
 
 1. Import the project and check that assigned tasks land in their columns and
    the unassigned task lands in **Tasks**.
@@ -138,9 +202,43 @@ the project and column reads.
    check the completion flag on the same card. If the task disappears from the
    API response, check that the card stays in place. Reopen the task and
    verify that the same card reflects the open state when TickTick returns it.
-4. Move a task to the other column and repeat the scoped reads. Verify that
-   its ID is returned only under the destination column. Check both WeKan
-   lists and record how the existing card is handled.
+4. Move a task to the other column and Sync the WeKan destination list.
+   Verify that the task is returned only under the destination column,
+   that its card keeps the recorded ID and local data, and that running
+   Sync for either list again does not create another card. Remove the
+   task's column and verify that column Sync leaves its card in place.
+
+## Plane import and Sync
+
+Use a test API v2 project with two workflow states. Choose a work item with
+a parent and a second token that can see other items in both states but
+cannot see the selected work item. Set these environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `WEKAN_LIVE_PLANE_URL` | HTTPS API server URL followed by the workspace slug |
+| `WEKAN_LIVE_PLANE_TOKEN` | API key with access to the project and selected work item |
+| `WEKAN_LIVE_PLANE_LIMITED_TOKEN` | API key with the restricted view |
+| `WEKAN_LIVE_PLANE_PROJECT` | Project UUID |
+| `WEKAN_LIVE_PLANE_WORK_ITEM` | Selected work item UUID |
+| `WEKAN_LIVE_PLANE_STATE` | UUID of the work item's current state |
+| `WEKAN_LIVE_PLANE_OTHER_STATE` | UUID of the other state |
+
+Run `node releases/live-tests/run.mjs planeapi-import`. The read-only check
+compares both state reads with the project import and verifies that the
+restricted read can see an item in the current state without seeing the
+selected work item. Keep the project stable during each run.
+
+1. In WeKan, map two lists to the two states and enable **Subtasks**.
+   Start the work item and its parent in the same state so the first Sync
+   links them. Record the card URL and add a local edit.
+2. Rename the destination state and move the work item there in Plane. Swap
+   the two environment state values and rerun the read-only check. Confirm
+   WeKan still offers the renamed state under its original UUID.
+3. Sync the old list first and confirm the card stays in place. Sync the
+   destination with the limited token and check again. Restore the full
+   token and sync the destination. Verify the same card URL, local edit,
+   and parent link. Sync both lists again and check for duplicates.
 
 ## Fizzy import and Sync
 
@@ -162,17 +260,96 @@ snapshot as incomplete.
    reports the new name for the same ID and that the scoped API reads report
    the moved card only in the destination.
 3. Repeat with published cards containing attachments on both disk-backed
-   and CDN-backed Fizzy test installations. Check that the imported and
-   synced files open in WeKan and match the original files.
+   and CDN-backed Fizzy test installations. Set
+   `WEKAN_LIVE_FIZZY_ATTACHMENT_CARD` to a Fizzy card ID to verify the board
+   and mapped column reads return the same attachment inventory. Run it
+   before and after the move. Check in WeKan that the original card ID and
+   steps survive, and that the copied files open and match the originals.
+
+## Microsoft Lists import and Sync
+
+Run `node releases/live-tests/run.mjs mslistsapi-import` with a SharePoint
+list spanning at least two pages. Set `WEKAN_LIVE_MSLISTS_CHOICE_COLUMN`
+to a choice column UUID to compare the item IDs in two case-sensitive
+choice mappings and an empty mapping with the full-list read. Populate
+both choices, such as `Review` and `review`, and include an item whose
+field Graph returns as null. Keep the fixture stable during these reads.
+To verify card movement, separately change an item’s choice in SharePoint
+and run Sync on the destination WeKan list.
 
 ## Jira Cloud description
 
 Run `node releases/live-tests/run.mjs jira-cloud-description` with an issue
-key whose description contains an embedded link, inline media and a Jira
-link with managed metadata. The check reads the issue, prepares an edit
+key whose description contains an embedded link, inline media, a Jira
+link with managed metadata, and block link cards inside an expandable
+section and a table cell. The check reads the issue, prepares an edit
 locally, and confirms that WeKan preserves those nodes in its outgoing ADF.
+Include an embedded link inside an expandable section to verify that its
+layout and position are preserved alongside other media in the section.
+To check alignment separately, set `WEKAN_LIVE_JIRA_ALIGNMENT_ISSUE`
+to an issue with centered and end-aligned text, including a heading,
+a paragraph and text in a table cell. With this variable set, the check
+uses the alignment issue and verifies the marks at their original
+positions after preparing a local edit.
+
+Set `WEKAN_LIVE_JIRA_INDENTATION_ISSUE` to check indentation separately.
+Use at least two indentation levels, including an indented heading,
+paragraph and table cell. The indentation issue takes precedence when
+both optional issue keys are set.
+
+Set `WEKAN_LIVE_JIRA_PANEL_ISSUE` to check panels separately. Include a
+code block, divider, and block link card in panels both inside and outside
+a table. Include a divider in a table cell’s expandable section. The panel
+issue takes precedence over the alignment, indentation, and main description keys.
+
+Set `WEKAN_LIVE_JIRA_EXTERNAL_MEDIA_ISSUE` to check external media separately.
+Use an issue with an external media block inside an expandable section and
+another inside a table cell. The check compares the original media blocks
+and their positions after preparing the edit. The external media issue takes
+precedence over the other issue keys.
+
 To verify Jira accepts the write, separately use a scratch issue and run
 the write-back from WeKan.
+
+## Jira Data Center description
+
+Run `node releases/live-tests/run.mjs jira-data-center-description` with an
+issue containing a linked thumbnail in a wiki table. Use an attached image
+with spaces and Unicode in its filename, a colored border, and a hover title.
+The check reads Jira’s rendered description, verifies that a table cell
+contains a linked image, and prepares a local edit that preserves the source
+markup. Use a scratch issue to confirm live write-back separately.
+
+To check comments too, set `WEKAN_LIVE_JIRA_DC_ATTACHMENT_ISSUE` to an issue
+with two attachments sharing a filename, a uniquely named file, and a
+uniquely named preview image.
+Include a comment with an inline image named by the duplicate filename, a
+wiki file reference to the unique filename, and a link to one duplicate
+attachment’s exact download URL. Include a wiki table in a comment with a
+site-relative link to an attachment’s download URL and a clickable preview
+using `[!Preview.png|thumbnail!|/path/to/attachment]`. The check uses
+placeholder WeKan links to verify how the importer resolves those
+references, including both destinations in the clickable thumbnail.
+
+To test whether Jira renders nested multiline quotes, set
+`WEKAN_LIVE_JIRA_DC_NESTED_QUOTE_ISSUE` to a separate issue whose wiki
+description is exactly this fixture:
+
+```text
+{quote}
+Outer before
+{quote}
+Inner first
+
+Inner second
+{quote}
+Outer after
+{quote}
+```
+
+The check reads the raw description and rendered HTML and verifies that the
+inner paragraphs and surrounding outer text are inside their respective
+blockquotes. This checks the renderer on the selected instance.
 
 ## Jira project metadata
 
@@ -205,9 +382,25 @@ lists. Run `node releases/live-tests/run.mjs teamworkapi-import`.
 3. Edit a linked test card's title and completion state in WeKan with
    write-back enabled. Verify the edits in Teamwork and run Sync again
    to check that the state stays consistent.
-4. Move the source task to the other Teamwork list, rerun the read-only
-   check, and verify that the old mapping skips write-back for the moved
-   task. Keep at least one task in each list for the read-only check.
+4. Record the card URL and move the source task to the other Teamwork list.
+   Sync the old list first and confirm that the card stays in place. Sync
+   the destination and check the same card URL, subtask links, and local
+   edits. Edit its title and verify that write-back uses the destination.
+   Keep at least one task in each list for the read-only check.
+
+## KanbanFlow mapped columns
+
+On a scratch board, put tasks in at least two swimlanes of the destination
+column and enough tasks in one swimlane to require another page.
+Set `WEKAN_LIVE_KANBANFLOW_COLUMN` to the destination column ID and run
+`node releases/live-tests/run.mjs kanbanflow-import`. Keep the board unchanged
+during this read-only check, which compares stable task IDs and swimlanes in
+the mapped read with the whole-board read.
+
+In WeKan, map the two columns to different lists. Sync the origin, add a
+local checklist, and record the card URL. Move the source task, then Sync
+the origin before the destination. Verify that the card still opens at
+the same URL and retains the checklist in the destination list.
 
 ## KanbanFlow member Sync
 

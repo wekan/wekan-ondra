@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { Meteor } from 'meteor/meteor';
 import { DDP } from 'meteor/ddp';
+import { MongoInternals } from 'meteor/mongo';
 import { Random } from 'meteor/random';
 import Boards from '/models/boards';
 import Lists from '/models/lists';
@@ -26,6 +27,14 @@ describe('List Sync GitLab write-back', function () {
     let writes = [];
     let refuse = null;
     let noteId = 100;
+    let stateBeforeWrite;
+    const scopeKeys = [];
+    const readIssue = async (source, credential, iid) => {
+      assert.equal(source.projectKey, 'team/app');
+      assert.equal(credential.token, 'scope-token');
+      const issue = issues.find(row => row.iid === iid);
+      return { ...issue, ...(stateBeforeWrite ? { state: stateBeforeWrite } : {}) };
+    };
     const fetch = async () => issues.map(issue => ({ ...issue }));
     const write = async (source, credential, method, path, body) => {
       if (refuse) { const error = new Error(refuse); error.status = 403; throw error; }
@@ -39,7 +48,7 @@ describe('List Sync GitLab write-back', function () {
       return { ...issue };
     };
     const run = (options = {}) => as(async () => syncOneList(await Lists.findOneAsync(listId),
-      { fetchers: { gitlab: fetch }, writeBackIo: { readIssues: fetch, write }, ...options }));
+      { fetchers: { gitlab: fetch }, writeBackIo: { readIssues: fetch, readIssue, write }, ...options }));
     const card = () => Cards.rawCollection().findOne({ boardId, syncExternalId: '7' });
     const save = writeBack => as(() => Meteor.server.method_handlers.setListSyncSource.apply(context, [listId,
       { type: 'gitlab', url: 'https://gitlab.example.org', projectKey: 'team/app', token: 'token', fields: ['title', 'description'], writeBack }]));
@@ -82,10 +91,27 @@ describe('List Sync GitLab write-back', function () {
       await CardComments.rawCollection().insertOne({ _id: otherCommentId, boardId, cardId: other._id, userId: actor,
         text: 'Unselected comment', createdAt: new Date(Date.now() + 1000), modifiedAt: new Date() });
       const selected = await card();
-      const result = await run({
-        targetCard: { cardId: selected._id, externalId: selected.syncExternalId, sourceKey: selected.syncSourceKey },
-        assertConflictAccess: async () => null,
-      });
+      const targetCard = { cardId: selected._id, externalId: selected.syncExternalId, sourceKey: selected.syncSourceKey };
+      const targetSwimlane = { swimlaneId: laneId, sourceKey: selected.syncSourceKey };
+      const assertConflictAccess = async () => null;
+      const operations = MongoInternals.defaultRemoteCollectionDriver().mongo.db.collection('listSyncOperations');
+      await operations.insertOne({ _id: listId, state: 'preparing' });
+      let fetches = 0;
+      try {
+        for (const scope of [{ targetCard }, { targetSwimlane }]) {
+          for (const dryRun of [true, false]) {
+            const blocked = await run({ ...scope, dryRun, assertConflictAccess, fetchers: {
+              gitlab: async () => { fetches += 1; return fetch(); },
+            } });
+            assert.match(blocked.error, /stored list Sync is pending/);
+          }
+        }
+        assert.equal(fetches, 0);
+        assert.deepEqual(writes, []);
+      } finally {
+        await operations.deleteOne({ _id: listId });
+      }
+      const result = await run({ targetCard, assertConflictAccess });
       assert.equal(result.error, undefined, JSON.stringify(result));
       assert.equal(issues[1].title, 'Valve');
       assert.equal((await CardComments.rawCollection().findOne({ _id: otherCommentId })).syncCommentId, undefined);
@@ -147,7 +173,55 @@ describe('List Sync GitLab write-back', function () {
       await run();
       assert.equal((await Lists.findOneAsync(listId)).syncWriteBackError, undefined, 'cleared once it works');
       assert.equal(issues[0].title, 'Pump v3');
+
+      await Lists.rawCollection().updateOne({ _id: listId }, { $unset: { syncSource: '' } });
+      const archive = (at, upstream = false) => Cards.rawCollection().updateOne({ _id: selected._id }, {
+        $set: { archived: true, archivedAt: at, ...(upstream ? { syncArchivedFromSourceAt: at } : {}) },
+      });
+      const restore = () => Cards.rawCollection().updateOne({ _id: selected._id }, { $set: { archived: false } });
+      const oldArchive = new Date(Date.now() - 60000);
+      for (const [type, id] of [['card', selected._id], ['swimlane', laneId]]) {
+        const [settings] = await as(() => Meteor.server.method_handlers.getScopedSyncSettings.apply(context, [type, id]));
+        scopeKeys.push(settings.key);
+        await as(() => Meteor.server.method_handlers.setScopedSyncSettings.apply(context, [type, id, listId, {
+          key: settings.key, version: settings.version, sourceKey: selected.syncSourceKey, token: 'scope-token',
+          fields: ['title'], archiveCards: false, writeBack: true, gitlabArchiveWriteBack: true,
+        }]));
+        const runScope = () => run({
+          ...(type === 'card' ? { targetCard: { cardId: id, externalId: selected.syncExternalId, sourceKey: selected.syncSourceKey } }
+            : { targetSwimlane: { swimlaneId: id, sourceKey: selected.syncSourceKey } }),
+          assertConflictAccess: async () => null,
+        });
+        const before = writes.length;
+        await archive(oldArchive);
+        await runScope();
+        await archive(new Date(), true);
+        await runScope();
+        assert.equal(writes.length, before);
+
+        await Cards.rawCollection().updateOne({ _id: selected._id }, { $unset: { syncArchivedFromSourceAt: '' } });
+        await archive(new Date());
+        assert.equal(await as(() => Meteor.server.method_handlers.canRunScopedSync.call(context, type, id)), true);
+        stateBeforeWrite = 'closed';
+        assert.match((await runScope()).error, /GitLab issue changed/);
+        stateBeforeWrite = undefined;
+        assert.equal(writes.length, before);
+        assert.equal((await card()).syncClosedByWeKan, undefined);
+
+        assert.equal((await runScope()).error, undefined);
+        assert.equal((await runScope()).error, undefined);
+        assert.equal((await card()).syncClosedByWeKan, true);
+        await restore();
+        assert.equal((await runScope()).error, undefined);
+        assert.equal((await runScope()).error, undefined);
+        assert.deepEqual(writes.slice(before), [
+          ['PUT', 'issues/7', { state_event: 'close' }], ['PUT', 'issues/7', { state_event: 'reopen' }],
+        ]);
+        assert.equal((await card()).syncClosedByWeKan, undefined);
+        assert.equal(issues[1].state, 'opened');
+      }
     } finally {
+      await Cards.rawDatabase().collection('scopedSyncSettings').deleteMany({ _id: { $in: scopeKeys } });
       for (const model of [Cards, CardComments, Lists, Swimlanes, Activities, ChangeHistory]) {
         await model.rawCollection().deleteMany({ boardId });
       }

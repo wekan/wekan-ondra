@@ -17,13 +17,14 @@
 // undefined array is a crash where an empty one is "there were none".
 
 import { JIRA_COMPUTED_TIME_FIELDS } from './jiraVotes.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_COST_TOTAL_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, openProjectTextValue } from './openProjectDurations.js';
 const OPENPROJECT_CUSTOM_PROPERTIES = [
   ...OPENPROJECT_WORK_FIELDS.map(({ remote }) => remote),
   ...Object.keys(OPENPROJECT_DERIVED_DATES),
   ...Object.keys(OPENPROJECT_BOOLEAN_FIELDS),
   ...Object.keys(OPENPROJECT_ORIGIN_FIELDS),
-  'storyPoints', 'duration', 'displayId', 'parentDisplayId', 'position', 'wekanSourceBacklogPosition',
+  ...Object.keys(OPENPROJECT_COST_TOTAL_FIELDS),
+  'storyPoints', 'duration', 'statusMetadata', 'customFieldObjects', 'displayId', 'parentDisplayId', 'position', 'wekanSourceBacklogPosition',
 ];
 
 // selection key -> the arrays it covers, whatever the source calls them
@@ -77,6 +78,8 @@ function pruneOpenProject(doc, wanted) {
       delete row.relationRecords;
     }
     if (!wanted.has('people')) {
+      delete row.wekanSourceAuthor;
+      delete row.wekanSourceReporter;
       if (details) delete details.watchers;
       if (wanted.has('custom-fields')) {
         const path = openProjectTextValue(row, 'watchersReference');
@@ -95,6 +98,10 @@ function pruneOpenProject(doc, wanted) {
         delete details.schema;
         delete details.revisions;
         delete details.revisionsUnavailable;
+        delete details.costsByType;
+        delete details.costsByTypeUnavailable;
+        delete details.meetingAgendaItems;
+        delete details.meetingAgendaItemsUnavailable;
         delete details.activityEmojiReactions;
         delete details.activityEmojiReactionsUnavailable;
         delete details.fileLinks;
@@ -105,7 +112,7 @@ function pruneOpenProject(doc, wanted) {
         }
       }
       for (const values of [row, row._links]) {
-        for (const key of Object.keys(values || {})) if (/^custom(?:Field|Comment)\d+$/.test(key)) delete values[key];
+        for (const key of Object.keys(values || {})) if (/^custom(?:Field\d+(?:Errors)?|Comment\d+)$/.test(key)) delete values[key];
       }
       for (const key of OPENPROJECT_CUSTOM_PROPERTIES) delete row[key];
       delete row.wekanSourceSchema;
@@ -113,6 +120,7 @@ function pruneOpenProject(doc, wanted) {
       delete row.wekanSourceMarkdown;
       delete row.wekanSourceFileLinks;
       delete row.categoryReferences;
+      delete row.labelReferences;
       delete row.targetVersionReferences;
       delete row.observedVersionReferences;
       delete row.wekanSourceRelations;
@@ -121,6 +129,10 @@ function pruneOpenProject(doc, wanted) {
       delete row.wekanSourceTimeEntries;
       delete row.wekanSourceAttachments;
       delete row.wekanSourceAvailableWatchers;
+      delete row.wekanSourceAvailableRelationCandidates;
+      delete row.wekanSourceCostsByType;
+      delete row.costSummaryRecords;
+      delete row.meetingAgendaRecords;
       delete row.wekanSourceRevisions;
       delete row.wekanSourceWorkspace;
       delete row.wekanSourceType;
@@ -154,6 +166,8 @@ function pruneOpenProject(doc, wanted) {
         delete row._links.timeEntries;
         delete row._links.attachments;
         delete row._links.availableWatchers;
+        delete row._links.availableRelationCandidates;
+        delete row._links.costsByType;
         delete row._links.revisions;
         delete row._links.ancestors;
         delete row._links.children;

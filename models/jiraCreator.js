@@ -4,7 +4,7 @@ import { LIST_COLORS, SWIMLANE_COLORS } from '/models/metadata/colors';
 import { jiraIssueHistory } from '/models/lib/jiraIssueHistory';
 import { membersMode, membersMappingFor } from '/models/lib/importMembersMode';
 import { adfPlainText } from './lib/externalParsers';
-import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown, linkImportedJiraAttachments, jiraWikiAttachmentName } from './lib/jiraWikiMarkup';
+import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown, linkImportedJiraAttachments, jiraWikiAttachmentNameKey } from './lib/jiraWikiMarkup';
 import { Meteor } from 'meteor/meteor';
 import { ReactiveCache } from '/imports/reactiveCache';
 import Activities from '/models/activities';
@@ -433,17 +433,18 @@ export class JiraCreator {
       // !name.png! of the markup: the imported file of that name.
       const { generateUniversalAttachmentUrl } = require('/models/lib/universalUrlGenerator');
       const urls = Object.fromEntries(Object.entries(files).flatMap(([name, id]) => id ? [[name, generateUniversalAttachmentUrl(id)]] : []));
+      const linkOptions = { baseUrl: jiraWikiBaseUrl(issue) };
       if (this.includeComments) {
         const comments = extra.comments.map(c => importedComment(c, this.members)).filter(Boolean)
           .map(comment => {
             const restored = restorePortableAttachmentComment(comment, urls);
-            return { ...restored, text: linkImportedJiraAttachments(restored.text, urls) };
+            return { ...restored, text: linkImportedJiraAttachments(restored.text, urls, linkOptions) };
           });
         await insertImportedComments(threadImportedComments(comments), { boardId, cardId, now: this._now(), importerId: this._user() });
       }
       if (this.includeDates) await this.createTimeEntries(extra.worklogs, { boardId, cardId, spentTime: cardToCreate.spentTime });
       if (Object.keys(urls).length) {
-        const description = linkImportedJiraAttachments(restorePortableAttachmentLinks(cardToCreate.description, urls), urls);
+        const description = linkImportedJiraAttachments(restorePortableAttachmentLinks(cardToCreate.description, urls), urls, linkOptions);
         if (description !== cardToCreate.description) {
           await Cards.direct.updateAsync(cardId, { $set: { description } }, { getAutoValues: false });
         }
@@ -535,6 +536,15 @@ export class JiraCreator {
     if (!Meteor.isServer || !Array.isArray(attachments) || !attachments.length) return files;
     const Attachments = require('/models/attachments').default;
     const { downloadImportAttachment } = require('/models/lib/importAttachmentDownload');
+    // Count source filenames before downloads so a partial import cannot make
+    // an ambiguous wiki reference appear to identify the surviving copy.
+    const names = new Map();
+    const urls = new Map();
+    for (const { name, ambiguousName, url } of attachments) {
+      const filename = jiraWikiAttachmentNameKey(name);
+      if (filename) names.set(filename, (names.get(filename) || 0) + (ambiguousName ? 2 : 1));
+      if (url) urls.set(url, (urls.get(url) || 0) + 1);
+    }
     for (const att of attachments) {
       const lost = reason => this.attachmentLosses.push({ path: `/issues/${key}/attachment`, reason: `${att.name}: ${reason}` });
       try {
@@ -551,7 +561,9 @@ export class JiraCreator {
         }, true);
         if (!fileRef?._id) continue;
         if (att.reference) files[att.reference] = fileRef._id;
-        if (jiraWikiAttachmentName(att.name)) files[att.name] = Object.hasOwn(files, att.name) ? null : fileRef._id;
+        if (urls.get(att.url) === 1) files[att.url] = fileRef._id;
+        const filename = jiraWikiAttachmentNameKey(att.name);
+        if (names.get(filename) === 1) files[att.name] = fileRef._id;
       } catch (error) {
         lost(`download failed (${(error && error.message) || error})`);
       }

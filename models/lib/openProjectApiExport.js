@@ -1,6 +1,6 @@
 import { exportCardAttachments, rewriteAttachmentComments, sourceAttachmentLinkExporter } from './apiAttachmentExport.js';
 import { wekanAttachmentLinkExporter } from './portableAttachments.js';
-import { openProjectApiHeaders, readOpenProjectAssignableSprints, openProjectCompletionStatus, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, readOpenProjectCustomOption, readOpenProjectCustomPrincipal, readOpenProjectCustomVersion, openProjectWorkspaceResourceChoices, openProjectVersionChoicePath, readOpenProjectVersionChoices, validOpenProjectCustomLink } from './apiImport/openproject.js';
+import { openProjectApiHeaders, openProjectApiPath, normalizeOpenProjectWorkPackagePaths, readOpenProjectAssignableSprints, openProjectCompletionStatus, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, readOpenProjectCustomOption, readOpenProjectCustomPrincipal, readOpenProjectCustomVersion, openProjectWorkspaceResourceChoices, openProjectVersionChoicePath, readOpenProjectVersionChoices, validOpenProjectCustomLink } from './apiImport/openproject.js';
 import { importedCustomFieldName, planImportedLinks } from './importedTaskPlan.js';
 import { cardParentIds } from './cardParents.js';
 import { STORY_POINTS_FIELD } from './externalScrumPlanning.js';
@@ -17,7 +17,7 @@ export const OPENPROJECT_AUTHOR_FIELD = openProjectDurations.OPENPROJECT_TEXT_FI
 
 const { OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_CLEARABLE_METADATA_LINKS, openProjectHasClearedLink } = openProjectDurations;
 const { openProjectChoicePath, openProjectHierarchyTrail, isOpenProjectPrincipalPath, isOpenProjectCategoryCollection, OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, sameOpenProjectLabels } = openProjectVersions;
-const { hasOpenProjectScalarType, openProjectHasClearedMappedValue, validOpenProjectTimestamp } = openProjectDurations;
+const { hasOpenProjectScalarType, openProjectHasClearedMappedValue, sameOpenProjectDuration, sameOpenProjectEffort, validOpenProjectTimestamp } = openProjectDurations;
 const principalPath = /^\/api\/v3\/(users|groups|placeholder_users)\/[1-9]\d{0,15}$/;
 
 function matchesCustomFieldName(key, property, name, aliases) {
@@ -40,7 +40,8 @@ const clearableWorkBaselines = new Map([
   ['duration', { field: 'duration', unit: 'duration' }],
   ['storyPoints', { field: 'estimate', source: 'openproject:storyPoints', unit: 'points' }],
 ]);
-const confirmedWorkLinks = [...OPENPROJECT_CLEARABLE_METADATA_LINKS, 'categories'];
+const confirmedWorkLinks = [...OPENPROJECT_CLEARABLE_METADATA_LINKS,
+  'categories', 'assignee', 'responsible', 'type', 'status', 'priority'];
 const workFields = [
   ...Object.values(OPENPROJECT_TIME_FIELDS).map(field => ({ ...field, type: 'number' })),
   { ...OPENPROJECT_PROGRESS_FIELD, type: 'number' },
@@ -55,6 +56,8 @@ const workFields = [
   ...[...linkedFieldReferences.keys()].map(remote => ({ remote, name: OPENPROJECT_TEXT_FIELDS[remote].name, type: 'text' })),
   { remote: 'categories', name: OPENPROJECT_TEXT_FIELDS.categoryReferences.name, type: 'text',
     sourceReference: 'categoryReferences' },
+  { remote: 'labels', name: OPENPROJECT_TEXT_FIELDS.labelReferences.name, type: 'text',
+    sourceReference: 'labelReferences' },
   { remote: 'projectPhase', name: OPENPROJECT_TEXT_FIELDS.projectPhase.name, type: 'text' },
   ...Object.entries(openProjectDurations.OPENPROJECT_VERSION_REFERENCE_FIELDS)
     .map(([source, { name, link }]) => ({ name, remote: link, type: 'text', sourceReference: source })),
@@ -105,10 +108,13 @@ export function openProjectExportWorkValues(card, mappings, destinationUrl, labe
         const sameSource = sameOpenProjectSource(card, destinationUrl) &&
           baseline?.[source + 'Mapping'] === JSON.stringify([id, source, 'text']) &&
           baseline[source] === entries[0].value;
-        if (remote === 'categories') {
-          const names = new Set(links?.map(link => link.title).filter(Boolean));
-          if (!links || !sameSource || !categoryLabels || names.size !== categoryLabels.length ||
-              !categoryLabels.every(name => names.has(name))) continue;
+        if (remote === 'categories' || remote === 'labels') {
+          const normalize = remote === 'labels' ? labelNameKey : name => name;
+          const selected = remote === 'labels' ? labelValues?.labels : categoryLabels;
+          const names = new Set(links?.map(link => normalize(link.title)).filter(Boolean));
+          if (!links || !sameSource || !selected || names.size !== selected.length ||
+              (remote === 'labels' && links.some(link => !normalize(link.title))) ||
+              !selected.every(name => names.has(normalize(name)))) continue;
         }
         // Exact IDs require a verified source baseline and the same server.
         values[remote] = links?.map(link => sameSource ? { href: link.href } : link.title);
@@ -337,10 +343,10 @@ async function applyChoiceFields(body, fields, schema, loadChoices) {
   return applied;
 }
 
-export function sameCustomChoice(actual, expected) {
-  if (!Array.isArray(expected)) return (actual === null && expected.href === null) || actual?.href === expected.href;
+export function sameCustomChoice(actual, expected, servicePath = '') {
+  if (!Array.isArray(expected)) return (actual === null && expected.href === null) || openProjectApiPath(actual?.href, servicePath) === expected.href;
   if (!Array.isArray(actual) || actual.length !== expected.length) return false;
-  const hrefs = new Set(actual.map(link => link?.href));
+  const hrefs = new Set(actual.map(link => openProjectApiPath(link?.href, servicePath)));
   return expected.every(link => hrefs.has(link.href));
 }
 
@@ -370,7 +376,7 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
   let skipped = 0;
   for (const field of Object.keys(labelCollections)) {
     const versionField = field === 'targetVersions' || field === 'observedInVersions';
-    const acceptsReferences = versionField || field === 'categories';
+    const acceptsReferences = versionField || field === 'categories' || field === 'labels';
     if (!Object.hasOwn(values, field)) continue;
     if (!Array.isArray(values[field])) {
       if (versionField) skipped += 1;
@@ -439,7 +445,7 @@ function exportWorkPayload(values = {}, { startDate, dueDate }) {
   return { payload, skipped, automatic };
 }
 
-export function allowedWorkLink(value, property, path, titleField = 'name') {
+export function allowedWorkLink(value, property, path, titleField = 'name', servicePath = '') {
   if (property?.writable !== true) return undefined;
   const links = property._links?.allowedValues;
   const embedded = property._embedded?.allowedValues;
@@ -450,14 +456,25 @@ export function allowedWorkLink(value, property, path, titleField = 'name') {
       return [{ title: item?.[titleField], href: self?.href }, { title: self?.title, href: self?.href }];
     }) : []),
   ];
-  const matched = new Set(candidates.filter(link => typeof link?.href === 'string' && path.test(link.href) &&
-    (typeof value === 'string' ? link.title === value : link.href === value?.href)).map(link => link.href));
+  const matched = new Set(candidates.flatMap(link => {
+    const href = openProjectApiPath(link?.href, servicePath);
+    if (typeof href !== 'string' || !path.test(href)) return [];
+    return (typeof value === 'string' ? link.title === value : href === value?.href) ? [href] : [];
+  }));
   return matched.size === 1 ? { href: matched.values().next().value } : undefined;
 }
 
 const labelNameKey = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 
 function applyWorkspaceLabels(body, names, catalog) {
+  if (names.every(value => typeof value?.href === 'string')) {
+    const allowed = new Set(catalog.map(row => row._links.self.href));
+    const paths = new Set(names.map(({ href }) => href));
+    if (paths.size !== names.length || names.some(({ href }) => !allowed.has(href))) return false;
+    (body._links ||= {}).labels = names.map(({ href }) => ({ href }));
+    return true;
+  }
+  if (names.some(value => typeof value !== 'string')) return false;
   const links = [];
   for (const title of names) {
     const key = labelNameKey(title);
@@ -469,7 +486,7 @@ function applyWorkspaceLabels(body, names, catalog) {
   return true;
 }
 
-function applyVersionAssignments(body, field, references, schema) {
+function applyVersionAssignments(body, field, references, schema, servicePath) {
   const { legacy, path } = labelCollections[field];
   const target = legacy && schema?.[field]?.writable !== true ? legacy : field;
   const single = target !== field;
@@ -480,14 +497,14 @@ function applyVersionAssignments(body, field, references, schema) {
     return true;
   }
   if (new Set(references.map(value => typeof value === 'string' ? value : value.href)).size !== references.length) return false;
-  const links = references.map(value => allowedWorkLink(value, property, path));
+  const links = references.map(value => allowedWorkLink(value, property, path, 'name', servicePath));
   const distinct = [...new Map(links.filter(Boolean).map(link => [link.href, link])).values()];
   if (!distinct.length || (single && distinct.length !== 1)) return false;
   (body._links ||= {})[target] = single ? distinct[0] : distinct;
   return links.every(Boolean);
 }
 
-function applyWorkField(body, field, value, schema) {
+function applyWorkField(body, field, value, schema, servicePath = '') {
   const collection = labelCollections[field];
   if (collection) {
     const target = collection.legacy && schema?.[field]?.writable !== true ? collection.legacy : field;
@@ -499,7 +516,7 @@ function applyWorkField(body, field, value, schema) {
       return true;
     }
     if (single && value.length !== 1) return false;
-    const links = value.map(reference => allowedWorkLink(reference, schema?.[target], collection.path));
+    const links = value.map(reference => allowedWorkLink(reference, schema?.[target], collection.path, 'name', servicePath));
     if (links.some(link => !link) || new Set(links.map(link => link.href)).size !== links.length) return false;
     (body._links ||= {})[target] = single ? links[0] : links;
     return true;
@@ -516,7 +533,7 @@ function applyWorkField(body, field, value, schema) {
     body[field] = value;
     return true;
   }
-  const link = allowedWorkLink(value, schema[field], path, field === 'budget' ? 'subject' : 'name');
+  const link = allowedWorkLink(value, schema[field], path, field === 'budget' ? 'subject' : 'name', servicePath);
   if (!link) return false;
   (body._links ||= {})[field] = link;
   return true;
@@ -553,12 +570,13 @@ async function readWorkspaceChoices(request, base, path, headers, identify, init
   return undefined;
 }
 
-function principalChoicesFromResources(resources) {
+function principalChoicesFromResources(resources, servicePath) {
   return resources.flatMap(row => {
     const self = row?._links?.self;
-    if (typeof self?.href !== 'string' || !principalPath.test(self.href)) return [];
+    const href = openProjectApiPath(self?.href, servicePath);
+    if (typeof href !== 'string' || !principalPath.test(href)) return [];
     const fullName = [row.firstName, row.lastName].filter(Boolean).join(' ');
-    return [{ href: self.href, titles: [self.title, row.name, fullName].filter(Boolean) }];
+    return [{ href, titles: [self.title, row.name, fullName].filter(Boolean) }];
   });
 }
 
@@ -598,12 +616,22 @@ async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
   return applied;
 }
 
-async function confirmedLinkAssignments(request, formUrl, headers, body, field) {
+function confirmedVersionLinks(workPackage, field) {
+  const links = workPackage?._links?.[field];
+  if (field === 'version') {
+    if (links?.href !== undefined || !links?.title || Object.hasOwn(workPackage._links, 'targetVersions')) return links;
+    return openProjectVersions.openProjectVersionReferenceLinks(workPackage)?.[0];
+  }
+  if (!Array.isArray(links)) return links;
+  return openProjectVersions.openProjectVersionReferenceLinks(workPackage, { observed: field === 'observedInVersions' });
+}
+
+async function confirmedVersionAssignments(request, formUrl, headers, body, field, servicePath) {
   try {
     const form = await request(formUrl, { method: 'POST', headers, body });
     if (form?._type !== 'Form') return [];
     const { validationErrors, payload } = form._embedded || {};
-    const confirmed = payload?._links?.[field];
+    const confirmed = confirmedVersionLinks(normalizeOpenProjectWorkPackagePaths(payload, servicePath), field);
     if (Object.keys(validationErrors || {}).length || !Array.isArray(confirmed)) return [];
     const submitted = body._links[field];
     const hrefs = new Set(confirmed.map(link => link?.href));
@@ -931,7 +959,7 @@ async function applyAutomaticScheduling(base, headers, id, request) {
   }
 }
 
-async function createMissingVersions(credentials, projectId, candidates, request, headers) {
+async function createMissingVersions(credentials, projectId, candidates, request, headers, servicePath) {
   if (!candidates.length) return {};
   const projectPath = `/api/v3/projects/${projectId}`;
   const workspacePath = `/api/v3/workspaces/${projectId}`;
@@ -939,10 +967,10 @@ async function createMissingVersions(credentials, projectId, candidates, request
   let existing;
   try {
     try {
-      existing = await readOpenProjectVersionChoices(get, workspacePath + '/versions', projectId);
+      existing = await readOpenProjectVersionChoices(get, workspacePath + '/versions', projectId, servicePath);
     } catch (error) {
       if (![404, 405, 410].includes(error.status)) throw error;
-      existing = await readOpenProjectVersionChoices(get, projectPath + '/versions', projectId);
+      existing = await readOpenProjectVersionChoices(get, projectPath + '/versions', projectId, servicePath);
     }
   } catch {
     // A missing catalog is not proof that any version is missing.
@@ -985,7 +1013,7 @@ async function createMissingVersions(credentials, projectId, candidates, request
       continue;
     }
     const { validationErrors, payload } = form?._embedded || {};
-    const owner = payload?._links?.definingProject?.href;
+    const owner = openProjectApiPath(payload?._links?.definingProject?.href, servicePath);
     if (form?._type !== 'Form' || Object.keys(validationErrors || {}).length || payload?.name !== body.name ||
         payload.status !== 'open' || payload.sharing !== sharing || ![projectPath, workspacePath].includes(owner) ||
         (startDate && payload.startDate !== startDate) || (endDate && payload.endDate !== endDate) ||
@@ -995,12 +1023,14 @@ async function createMissingVersions(credentials, projectId, candidates, request
     }
     try {
       const version = await request(endpoint, { method: 'POST', headers, body });
+      const href = openProjectApiPath(version?._links?.self?.href, servicePath);
+      const definingProject = openProjectApiPath(version?._links?.definingProject?.href, servicePath);
       if (version?._type === 'Version' && version.name === body.name && Number.isSafeInteger(version.id) &&
-          version.id > 0 && version.sharing === sharing && version._links?.self?.href === `/api/v3/versions/${version.id}` &&
-          [projectPath, workspacePath].includes(version._links?.definingProject?.href)) {
+          version.id > 0 && version.sharing === sharing && href === `/api/v3/versions/${version.id}` &&
+          [projectPath, workspacePath].includes(definingProject)) {
         createdVersions += 1;
         if (['locked', 'closed'].includes(candidate.status)) {
-          pendingVersionStatuses.set(candidate.name, { version, status: candidate.status });
+          pendingVersionStatuses.set(candidate.name, { id: version.id, href, definingProject, status: candidate.status });
         }
       } else {
         uncertain = true;
@@ -1015,19 +1045,24 @@ async function createMissingVersions(credentials, projectId, candidates, request
     ...(uncertain ? { versionOutcomeUnknown: true } : {}), pendingVersionStatuses };
 }
 
-async function finalizeVersionStatus(credentials, headers, request, version, status) {
-  const endpoint = credentials.url + version._links.self.href;
-  const owner = version._links.definingProject.href;
-  const matchesVersion = candidate => candidate?._type === 'Version' && candidate.id === version.id &&
-    candidate._links?.definingProject?.href === owner && candidate._links?.self?.href === version._links.self.href;
+async function finalizeVersionStatus(credentials, headers, request, pending, servicePath) {
+  const { id, href, definingProject, status } = pending;
+  const endpoint = credentials.url + href;
+  const matchesVersion = candidate => candidate?._type === 'Version' && candidate.id === id &&
+    openProjectApiPath(candidate._links?.definingProject?.href, servicePath) === definingProject &&
+    openProjectApiPath(candidate._links?.self?.href, servicePath) === href;
   const body = { status };
   try {
     const current = await request(endpoint, { method: 'GET', headers });
     if (!matchesVersion(current) || current.status !== 'open') return false;
     const form = await request(endpoint + '/form', { method: 'POST', headers, body });
     const { validationErrors, payload } = form?._embedded || {};
-    if (form?._type !== 'Form' || Object.keys(validationErrors || {}).length ||
-        !matchesVersion(payload) || payload.status !== status) return false;
+    // The version-scoped form can return only writable fields in its payload.
+    if (form?._type !== 'Form' || Object.keys(validationErrors || {}).length || payload?.status !== status ||
+        (payload._type !== undefined && payload._type !== 'Version') ||
+        (payload.id !== undefined && payload.id !== id) ||
+        (Object.hasOwn(payload._links || {}, 'definingProject') && openProjectApiPath(payload._links.definingProject?.href, servicePath) !== definingProject) ||
+        (Object.hasOwn(payload._links || {}, 'self') && openProjectApiPath(payload._links.self?.href, servicePath) !== href)) return false;
   } catch {
     return false;
   }
@@ -1052,6 +1087,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     throw new Error('Invalid OpenProject project ID');
   }
   const headers = openProjectApiHeaders(credentials.token);
+  const servicePath = new URL(credentials.url).pathname.replace(/\/+$/, '');
   let target = `${credentials.url}/api/v3/projects/${projectId}/work_packages`;
   const workspaceTarget = `${credentials.url}/api/v3/workspaces/${projectId}/work_packages`;
   const postToCollection = async (suffix, body) => {
@@ -1106,7 +1142,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     for (const ancestor of chain.reverse()) order.add(ancestor);
   }
   const { pendingVersionStatuses = new Map(), ...versionResult } =
-    await createMissingVersions(credentials, projectId, releaseCandidates, request, headers);
+    await createMissingVersions(credentials, projectId, releaseCandidates, request, headers, servicePath);
   const versionsWithUnconfirmedCards = new Set();
   let skippedWorkFields = 0;
   let skippedDueComplete = 0;
@@ -1142,7 +1178,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const loadAssigneeChoices = path => {
     if (!assigneeChoices.has(path)) {
       assigneeChoices.set(path, readWorkspaceChoices(request, credentials.url, path, headers, row => {
-        const href = row?._links?.self?.href;
+        const href = openProjectApiPath(row?._links?.self?.href, servicePath);
         return typeof href === 'string' && /^\/api\/v3\/(users|groups|placeholder_users)\/[1-9]\d*$/.test(href) && href;
       }).catch(() => undefined));
     }
@@ -1159,11 +1195,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (page.total > elements.length) {
           const query = new URL(credentials.url + href).search;
           elements = await readWorkspaceChoices(request, credentials.url, '/api/v3/principals', headers, row => {
-            const self = row?._links?.self?.href;
+            const self = openProjectApiPath(row?._links?.self?.href, servicePath);
             return typeof self === 'string' && principalPath.test(self) ? self : undefined;
           }, query);
         }
-        return elements && principalChoicesFromResources(elements);
+        return elements && principalChoicesFromResources(elements, servicePath);
       }).catch(() => undefined));
     }
     return principalChoices.get(href);
@@ -1174,9 +1210,9 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     const embedded = property._embedded?.allowedValues;
     const candidates = Array.isArray(allowed)
       ? allowed.filter(choice => typeof choice?.href === 'string')
-        .map(({ href, title }) => ({ href, titles: [title] }))
-      : allowed == null && Array.isArray(embedded) ? principalChoicesFromResources(embedded)
-        : await loadPrincipalCollection(allowed?.href);
+        .map(({ href, title }) => ({ href: openProjectApiPath(href, servicePath), titles: [title] }))
+      : allowed == null && Array.isArray(embedded) ? principalChoicesFromResources(embedded, servicePath)
+        : await loadPrincipalCollection(openProjectApiPath(allowed?.href, servicePath));
     if (!candidates) return undefined;
     const eligible = candidates.filter(choice => kinds.has(principalPath.exec(choice.href)?.[1]));
     const named = new Set(eligible.filter(choice => choice.titles.some(title =>
@@ -1186,7 +1222,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     for (let offset = 0; offset < unresolved.length; offset += 4) {
       await Promise.all(unresolved.slice(offset, offset + 4).map(href => {
         if (!principalNames.has(href)) {
-          principalNames.set(href, readOpenProjectCustomPrincipal(read, href).catch(() => undefined));
+          principalNames.set(href, readOpenProjectCustomPrincipal(read, href, servicePath).catch(() => undefined));
         }
         return principalNames.get(href);
       }));
@@ -1205,7 +1241,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const readVersionChoices = path => {
     if (!versionChoices.has(path)) {
       const read = endpoint => request(credentials.url + endpoint, { method: 'GET', headers });
-      versionChoices.set(path, readOpenProjectVersionChoices(read, path, projectId).catch(() => undefined));
+      versionChoices.set(path, readOpenProjectVersionChoices(read, path, projectId, servicePath).catch(() => undefined));
     }
     return versionChoices.get(path);
   };
@@ -1214,12 +1250,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const statusesPath = '/api/v3/statuses';
   let statusChoices;
   const addWorkspaceChoices = async (property, resource, type) => {
-    const path = property?._links?.allowedValues?.href;
+    const path = openProjectApiPath(property?._links?.allowedValues?.href, servicePath);
     if (property?.writable !== true || (path !== `/api/v3/projects/${projectId}/${resource}` &&
         path !== `/api/v3/workspaces/${projectId}/${resource}`)) return property;
     if (!workspaceChoices.has(path)) {
       workspaceChoices.set(path, request(credentials.url + path, { method: 'GET', headers })
-        .then(page => openProjectWorkspaceResourceChoices(page, type, resource)).catch(() => undefined));
+        .then(page => openProjectWorkspaceResourceChoices(page, type, resource, servicePath)).catch(() => undefined));
     }
     const allowedValues = await workspaceChoices.get(path);
     return allowedValues ? { ...property, _embedded: { ...property._embedded, allowedValues } } : property;
@@ -1229,13 +1265,14 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const loadChoices = async (key, type, property, path) => {
     const allowed = property._links?.allowedValues;
     let embedded = property._embedded?.allowedValues;
-    if (allowed?.href) {
+    const allowedPath = openProjectApiPath(allowed?.href, servicePath);
+    if (allowedPath) {
       let collection;
-      if (type === 'Version' && openProjectVersionChoicePath(allowed.href, projectId)) {
-        collection = allowed.href;
+      if (type === 'Version' && openProjectVersionChoicePath(allowedPath, projectId)) {
+        collection = allowedPath;
       }
       const items = `/api/v3/custom_fields/${key.slice(11)}/items`;
-      if (type === 'CustomField::Hierarchy::Item' && [items, `${items}?project=${projectId}`].includes(allowed.href)) {
+      if (type === 'CustomField::Hierarchy::Item' && [items, `${items}?project=${projectId}`].includes(allowedPath)) {
         collection = `${items}?project=${projectId}`;
       }
       if (!collection) return undefined;
@@ -1245,7 +1282,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
           const choices = request(credentials.url + collection, { method: 'GET', headers }).then(page => {
             const rows = page?._embedded?.elements;
             if (page?._type === 'Collection' && Array.isArray(rows) && page.total === rows.length &&
-                rows.length <= 10000 && rows.every(row => path.test(row?._links?.self?.href || ''))) return rows;
+                rows.length <= 10000 && rows.every(row => path.test(openProjectApiPath(row?._links?.self?.href, servicePath)))) return rows;
             return undefined;
           });
           customChoiceCollections.set(collection, choices.catch(() => undefined));
@@ -1255,20 +1292,20 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       if (!embedded) return undefined;
     }
     const candidates = [
-      ...(Array.isArray(allowed) ? allowed.map(link => ({ href: link?.href, titles: [link?.title] })) : []),
+      ...(Array.isArray(allowed) ? allowed.map(link => ({ href: openProjectApiPath(link?.href, servicePath), titles: [link?.title] })) : []),
       ...(Array.isArray(embedded) ? embedded.map(item => ({
-        href: item?._links?.self?.href, titles: [item?._links?.self?.title, item?.name, item?.value, item?.label],
+        href: openProjectApiPath(item?._links?.self?.href, servicePath), titles: [item?._links?.self?.title, item?.name, item?.value, item?.label],
       })) : []),
     ];
     const eligible = candidates.filter(candidate => typeof candidate.href === 'string' && path.test(candidate.href));
     if (type === 'CustomField::Hierarchy::Item' && Array.isArray(embedded)) {
       const byPath = new Map();
       for (const item of embedded) {
-        const href = item?._links?.self?.href;
+        const href = openProjectApiPath(item?._links?.self?.href, servicePath);
         if (!path.test(href || '')) continue;
         if (byPath.has(href)) return undefined;
         byPath.set(href, { href, title: item.label ?? item.name ?? item._links.self.title,
-          parent: item._links.parent?.href });
+          parent: openProjectApiPath(item._links.parent?.href, servicePath) });
       }
       return eligible.map(choice => ({ ...choice, trail: openProjectHierarchyTrail(byPath.get(choice.href), byPath) }));
     }
@@ -1282,7 +1319,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     for (let offset = 0; offset < unresolved.length; offset += 4) {
       const rows = await Promise.all(unresolved.slice(offset, offset + 4).map(async href => {
         if (!customChoiceNames.has(href)) {
-          customChoiceNames.set(href, readName(read, href).catch(() => undefined));
+          customChoiceNames.set(href, readName(read, href, servicePath).catch(() => undefined));
         }
         const title = await customChoiceNames.get(href);
         return title ? { href, titles: [title] } : undefined;
@@ -1321,7 +1358,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         form = await postToCollection('/form', formBody());
         if (type !== undefined) {
           const typeProperty = form?._type === 'Form' ? await addWorkspaceChoices(form._embedded?.schema?.type, 'types', 'Type') : null;
-          if (!applyWorkField(body, 'type', type, { type: typeProperty })) skipped += 1;
+          if (!applyWorkField(body, 'type', type, { type: typeProperty }, servicePath)) skipped += 1;
           else if (milestone || completionStatus || workKeys.length || principalFields.length || scalarFields.length || choiceFields.length || wantsAuthor) {
             form = await postToCollection('/form', formBody());
           }
@@ -1335,22 +1372,22 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       }
       let schema = form?._type === 'Form' ? form._embedded?.schema : null;
       const statusCollection = workKeys.includes('status') && schema?.status?.writable === true &&
-        schema.status._links?.allowedValues?.href === statusesPath;
+        openProjectApiPath(schema.status._links?.allowedValues?.href, servicePath) === statusesPath;
       if (statusCollection || (completionStatus && schema?.status?.writable === true)) {
         statusChoices ??= request(credentials.url + statusesPath, { method: 'GET', headers })
-          .then(page => openProjectWorkspaceResourceChoices(page, 'Status', 'statuses')).catch(() => undefined);
+          .then(page => openProjectWorkspaceResourceChoices(page, 'Status', 'statuses', servicePath)).catch(() => undefined);
         const allowedValues = await statusChoices;
         if (completionStatus) {
-          const link = openProjectCompletionStatus(schema.status, allowedValues, true);
+          const link = openProjectCompletionStatus(schema.status, allowedValues, true, undefined, servicePath);
           if (link) (body._links ||= {}).status = link;
         } else if (allowedValues) {
           schema = { ...schema, status: { ...schema.status, _embedded: { allowedValues } } };
         }
       }
       if (workKeys.includes('priority') && schema?.priority?.writable === true &&
-          schema.priority._links?.allowedValues?.href === prioritiesPath) {
+          openProjectApiPath(schema.priority._links?.allowedValues?.href, servicePath) === prioritiesPath) {
         priorityChoices ??= request(credentials.url + prioritiesPath, { method: 'GET', headers })
-          .then(openProjectPriorityChoices).catch(() => undefined);
+          .then(page => openProjectPriorityChoices(page, servicePath)).catch(() => undefined);
         const allowedValues = await priorityChoices;
         if (allowedValues) schema = { ...schema, priority: { ...schema.priority, _embedded: { allowedValues } } };
       }
@@ -1371,19 +1408,19 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         labelCatalog = await workspaceLabels;
       }
       if (otherWork.budget != null && schema?.budget?.writable === true &&
-          schema.budget._links?.allowedValues?.href === budgetPath) {
+          openProjectApiPath(schema.budget._links?.allowedValues?.href, servicePath) === budgetPath) {
         budgetChoices ??= request(credentials.url + budgetPath, { method: 'GET', headers })
-          .then(openProjectBudgetLinks).catch(() => undefined);
+          .then(page => openProjectBudgetLinks(page, servicePath)).catch(() => undefined);
         const allowedValues = await budgetChoices;
         if (allowedValues) schema = { ...schema, budget: { ...schema.budget, _links: { allowedValues } } };
       }
       if (otherWork.categories?.length) {
         const field = schema?.categories?.writable === true ? 'categories' : 'category';
         const property = schema?.[field];
-        const path = property?._links?.allowedValues?.href;
+        const path = openProjectApiPath(property?._links?.allowedValues?.href, servicePath);
         if (property?.writable === true && isOpenProjectCategoryCollection(path, projectId)) {
           if (!categoryChoices.has(path)) categoryChoices.set(path, request(credentials.url + path, { method: 'GET', headers })
-            .then(openProjectCategoryLinks).catch(() => undefined));
+            .then(page => openProjectCategoryLinks(page, { servicePath, projectId })).catch(() => undefined));
           const allowedValues = await categoryChoices.get(path);
           if (allowedValues) schema = { ...schema, [field]: { ...property, _links: { allowedValues } } };
         }
@@ -1392,7 +1429,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (!otherWork[field]?.length) continue;
         const key = field === 'targetVersions' && schema?.[field]?.writable !== true ? 'version' : field;
         const property = schema?.[key];
-        const path = property?._links?.allowedValues?.href;
+        const path = openProjectApiPath(property?._links?.allowedValues?.href, servicePath);
         if (property?.writable !== true || !openProjectVersionChoicePath(path, projectId)) continue;
         const allowedValues = await readVersionChoices(path);
         if (allowedValues?.every(version => version._type === 'Version' && Number.isSafeInteger(version.id))) {
@@ -1402,7 +1439,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       for (const field of workKeys) {
         if (!Object.hasOwn(people, field)) {
           if (field === 'targetVersions' || field === 'observedInVersions') {
-            if (!applyVersionAssignments(body, field, otherWork[field], schema)) skippedVersionFields.add(field);
+            if (!applyVersionAssignments(body, field, otherWork[field], schema, servicePath)) skippedVersionFields.add(field);
           } else if (field === 'labels' && labelCatalog) {
             if (!applyWorkspaceLabels(body, otherWork.labels, labelCatalog)) skipped += 1;
           } else if (sourceTimestamps.includes(field)) {
@@ -1415,11 +1452,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
             if (!(field === 'duration' && milestone) && property?.required === false && property.location == null &&
                 applyWorkField(body, field, null, schema)) appliedScalars.push([field, property.type]);
             else skipped += 1;
-          } else if (!applyWorkField(body, field, otherWork[field], schema)) skipped += 1;
+          } else if (!applyWorkField(body, field, otherWork[field], schema, servicePath)) skipped += 1;
           continue;
         }
         let property = schema?.[field];
-        const path = property?._links?.allowedValues?.href;
+        const path = openProjectApiPath(property?._links?.allowedValues?.href, servicePath);
         if (property?.writable === true && assigneePaths.includes(path)) {
           const allowedValues = await loadAssigneeChoices(path);
           if (allowedValues) property = { ...property, _embedded: { allowedValues } };
@@ -1428,11 +1465,13 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const embedded = property?._embedded?.allowedValues;
         const byLogin = field === 'assignee' && property?.writable === true &&
             OPENPROJECT_TEXT_FIELDS.priority.valid(assigneeLogin) && Array.isArray(embedded)
-          ? new Set(embedded.filter(row => row?.login === assigneeLogin && row.name === people[field] &&
-              typeof row._links?.self?.href === 'string' && userPath.test(row._links.self.href))
-            .map(row => row._links.self.href)) : new Set();
-        const link = byLogin.size === 1 ? { href: byLogin.values().next().value }
-          : byLogin.size === 0 ? allowedWorkLink(people[field], property, userPath) : undefined;
+          ? embedded.filter(row => row?.login === assigneeLogin &&
+              userPath.test(openProjectApiPath(row._links?.self?.href, servicePath)))
+          : [];
+        // A visible login that disagrees with the name must not fall through
+        // to a different person with the requested display name.
+        const link = !byLogin.length ? allowedWorkLink(people[field], property, userPath, 'name', servicePath)
+          : byLogin.length === 1 && byLogin[0].name === people[field] ? { href: openProjectApiPath(byLogin[0]._links.self.href, servicePath) } : undefined;
         if (link) (body._links ||= {})[field] = link;
         else skipped += 1;
       }
@@ -1442,12 +1481,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const userPath = /^\/api\/v3\/users\/[1-9]\d{0,15}$/;
         const offered = schema.author._links?.allowedValues || schema.author._embedded?.allowedValues;
         if (Array.isArray(offered)) {
-          authorLink = allowedWorkLink(authorName, { ...schema.author, writable: true }, userPath);
+          authorLink = allowedWorkLink(authorName, { ...schema.author, writable: true }, userPath, 'name', servicePath);
         } else {
-          const path = offered?.href || schema.assignee?._links?.allowedValues?.href;
+          const path = openProjectApiPath(offered?.href || schema.assignee?._links?.allowedValues?.href, servicePath);
           if (assigneePaths.includes(path)) {
             const allowedValues = await loadAssigneeChoices(path);
-            authorLink = allowedWorkLink(authorName, { writable: true, _embedded: { allowedValues } }, userPath);
+            authorLink = allowedWorkLink(authorName, { writable: true, _embedded: { allowedValues } }, userPath, 'name', servicePath);
           }
         }
         // Some versions describe Author as read-only even for administrator
@@ -1459,6 +1498,11 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       skipped += scalarFields.length - customScalars.length;
       appliedChoices = [...principals, ...await applyChoiceFields(body, choiceFields, schema, loadChoices)];
       if (appliedScalars.length || appliedChoices.length || authorLink) {
+        const defaultType = form?._embedded?.payload?._links?.type?.href;
+        // OpenProject 18 resolves custom fields against the type in the request.
+        const useDefaultType = !body._links?.type && (customScalars.length || appliedChoices.length) &&
+          typeof defaultType === 'string' && linkedFields.type.test(defaultType);
+        if (useDefaultType) (body._links ||= {}).type = { href: defaultType };
         const submittedScalars = appliedScalars.length;
         const preview = await postToCollection('/form', body).catch(() => undefined);
         const { payload, schema: previewSchema, validationErrors } = preview?._embedded || {};
@@ -1477,15 +1521,16 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         appliedChoices = appliedChoices.filter(key => {
           const value = body._links[key];
           const clears = Array.isArray(value) ? value.length === 0 : value.href === null;
-          if (confirmed(key, clears) && sameCustomChoice(payload?._links?.[key], value)) return true;
+          if (confirmed(key, clears) && sameCustomChoice(payload?._links?.[key], value, servicePath)) return true;
           delete body._links[key];
           return false;
         });
         if (authorLink && (preview?._type !== 'Form' || Object.keys(validationErrors || {}).length ||
-            payload?._links?.author?.href !== authorLink.href)) {
+            openProjectApiPath(payload?._links?.author?.href, servicePath) !== authorLink.href)) {
           delete body._links.author;
           authorLink = undefined;
         }
+        if (useDefaultType && !appliedScalars.length && !appliedChoices.length) delete body._links.type;
         if (body._links && !Object.keys(body._links).length) delete body._links;
       }
       skipped += choiceFields.length + principalFields.length - appliedChoices.length;
@@ -1495,7 +1540,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const preview = await postToCollection('/form', body).catch(() => undefined);
         const { validationErrors, payload } = preview?._embedded || {};
         if (preview?._type !== 'Form' || Object.keys(validationErrors || {}).length ||
-            payload?._links?.status?.href !== body._links.status.href) {
+            openProjectApiPath(payload?._links?.status?.href, servicePath) !== body._links.status.href) {
           delete body._links.status;
           if (!Object.keys(body._links).length) delete body._links;
           if (!completionStatus) skipped += 1;
@@ -1525,12 +1570,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const versions = body._links?.[field];
         if (!versions || versions.length < 2) continue;
         const formUrl = `${target}/form`;
-        const accepted = await confirmedLinkAssignments(request, formUrl, headers, body, field);
+        const accepted = await confirmedVersionAssignments(request, formUrl, headers, body, field, servicePath);
         if (accepted.length === versions.length) continue;
         skippedVersionFields.add(field);
         const reduced = { ...body, _links: { ...body._links, [field]: accepted } };
         const confirmed = accepted.length
-          ? await confirmedLinkAssignments(request, formUrl, headers, reduced, field) : [];
+          ? await confirmedVersionAssignments(request, formUrl, headers, reduced, field, servicePath) : [];
         if (confirmed.length && confirmed.length === accepted.length) body._links[field] = confirmed;
         else delete body._links[field];
         if (!Object.keys(body._links).length) delete body._links;
@@ -1547,7 +1592,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const preview = await postToCollection('/form', proposed).catch(() => undefined);
         const { schema, payload, validationErrors } = preview?._embedded || {};
         if (preview?._type === 'Form' && schema?.sprint?.writable === true &&
-            !Object.keys(validationErrors || {}).length && payload?._links?.sprint?.href === link.href) {
+            !Object.keys(validationErrors || {}).length && openProjectVersions.openProjectSprintAssignment(payload) === link.href) {
           sprintLink = link;
           body._links = proposed._links;
         }
@@ -1556,7 +1601,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     if (sprint && !sprintLink) skippedSprints += 1;
     let result;
     try {
-      result = await postToCollection('', body);
+      result = normalizeOpenProjectWorkPackagePaths(await postToCollection('', body), servicePath);
     } catch (error) {
       // A transport failure can happen after the work package was created.
       // Return the confirmed progress for failures with an uncertain outcome.
@@ -1568,18 +1613,25 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
           projectPath !== `/api/v3/workspaces/${projectId}`)) {
       return { created, stoppedAt: cardId, outcome: 'unknown', status: 0, remaining: requests.length - position - 1, ...omissions() };
     }
-    if (sprintLink && result._links?.sprint?.href !== sprintLink.href) skippedSprints += 1;
+    if (sprintLink && openProjectVersions.openProjectSprintAssignment(result) !== sprintLink.href) skippedSprints += 1;
     if (completionStatus && (!body._links?.status || result._links?.status?.href !== body._links.status.href)) {
       skippedDueComplete += 1;
     }
     if (wantsAuthor && (!authorLink || result._links?.author?.href !== authorLink.href)) skipped += 1;
     if (body._links?.labels && !sameOpenProjectLabels(result._links?.labels, body._links.labels, true)) skippedLabels = true;
-    for (const field of ['type', 'status', 'priority']) {
-      const expected = field === 'type' ? type : otherWork[field];
-      if (expected?.href && body._links?.[field]?.href === expected.href &&
-          result._links?.[field]?.href !== expected.href) skipped += 1;
+    for (const field of ['startDate', 'dueDate', 'date', 'scheduleManually', 'ignoreNonWorkingDays']) {
+      if (Object.hasOwn(body, field) && result[field] !== body[field]) skipped += 1;
     }
+    for (const field of ['storyPoints', 'percentageDone']) {
+      if (typeof body[field] === 'number' && result[field] !== body[field]) skipped += 1;
+    }
+    for (const { remote } of Object.values(OPENPROJECT_TIME_FIELDS)) {
+      if (typeof body[remote] === 'string' && !sameOpenProjectEffort(result[remote], body[remote])) skipped += 1;
+    }
+    // Cleared values are already checked with the form-confirmed scalars.
+    if (typeof body.duration === 'string' && !sameOpenProjectDuration(result.duration, body.duration)) skipped += 1;
     for (const field of confirmedWorkLinks) {
+      if (field === 'status' && completionStatus) continue;
       const expected = body._links?.[field];
       if (!expected) continue;
       const actual = result._links?.[field];
@@ -1587,19 +1639,23 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
     }
     for (const field of ['version', 'targetVersions', 'observedInVersions']) {
       const expected = body._links?.[field];
-      if (expected && !sameCustomChoice(result._links?.[field], expected)) {
+      if (expected && !sameCustomChoice(confirmedVersionLinks(result, field), expected)) {
         skippedVersionFields.add(field === 'version' ? 'targetVersions' : field);
       }
     }
     skippedWorkFields += skipped + Number(skippedLabels) + skippedVersionFields.size + Number(work.automatic) + appliedScalars.filter(([key, type]) =>
       !sameScalarWorkValue(result[key], body[key], type)).length + appliedChoices.filter(key =>
-      !sameCustomChoice(result._links?.[key], body._links[key])).length;
+      !sameCustomChoice(result._links?.[key], body._links[key], servicePath)).length;
     if (pendingVersionStatuses.size) {
-      const confirmed = result._links?.targetVersions;
-      const hrefs = new Set(Array.isArray(confirmed) ? confirmed.map(link => link?.href) : [result._links?.version?.href]);
+      const submitted = body._links?.targetVersions || [body._links?.version];
+      const confirmed = openProjectVersions.openProjectVersionReferenceLinks(result) || [];
       for (const reference of cards[index].workFields?.targetVersions || []) {
         const pending = pendingVersionStatuses.get(reference);
-        if (pending && !hrefs.has(pending.version._links.self.href)) versionsWithUnconfirmedCards.add(reference);
+        if (!pending) continue;
+        const { href } = pending;
+        if (!submitted.some(link => link?.href === href) || !confirmed.some(link => link.href === href)) {
+          versionsWithUnconfirmedCards.add(reference);
+        }
       }
     }
     created.push({ cardId, id: result.id });
@@ -1639,10 +1695,10 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
       skippedWorkFields -= 1;
     }
   }
-  for (const [name, { version, status }] of pendingVersionStatuses) {
+  for (const [name, pending] of pendingVersionStatuses) {
     if (versionsWithUnconfirmedCards.has(name)) continue;
     try {
-      if (await finalizeVersionStatus(credentials, headers, request, version, status)) {
+      if (await finalizeVersionStatus(credentials, headers, request, pending, servicePath)) {
         pendingVersionStatuses.delete(name);
       }
     } catch (error) {

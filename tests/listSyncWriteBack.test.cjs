@@ -61,6 +61,7 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.deepEqual(plan([{ ...card, archived: true, archivedAt: AFTER }]), [{ kind: 'close', cardId: 'c7', iid: 7 }]);
   // Negative: archived before write-back was switched on, or without a date.
   assert.deepEqual(plan([{ ...card, archived: true, archivedAt: BEFORE }]), []);
+  assert.deepEqual(plan([{ ...card, archived: true, archivedAt: AFTER, syncArchivedFromSourceAt: AFTER }]), []);
   assert.deepEqual(plan([{ ...card, archived: true }]), []);
   // Negative: already closed.
   assert.deepEqual(plan([{ ...card, archived: true, archivedAt: AFTER }], [], [{ ...issue, state: 'closed' }]), []);
@@ -91,7 +92,7 @@ const BEFORE = '2026-10-14T09:00:00Z';
   assert.deepEqual(gitlabRequest({ kind: 'reopen', iid: 7 }), ['PUT', 'issues/7', { state_event: 'reopen' }]);
   assert.deepEqual(gitlabRequest({ kind: 'comment', iid: 7, body: 'b' }), ['POST', 'issues/7/notes', { body: 'b' }]);
   assert.throws(() => gitlabRequest({ kind: 'delete', iid: 7 }));
-  assert.deepEqual([...WRITE_BACK_SOURCES].sort(), ['basecamp', 'gitlab', 'googletasks', 'jira', 'kanboard', 'meistertaskapi', 'mstodo', 'openproject', 'planka', 'plannerapi', 'teamworkapi', 'todoistapi', 'trellolist', 'vikunjaapi']);
+  assert.deepEqual([...WRITE_BACK_SOURCES].sort(), ['basecamp', 'gitlab', 'googletasks', 'jira', 'kanboard', 'meistertaskapi', 'mslistsapi', 'mstodo', 'openproject', 'planka', 'plannerapi', 'teamworkapi', 'todoistapi', 'trellolist', 'vikunjaapi']);
   console.log('  ok - bounded runs, and only these four requests');
 
   // The wiring.
@@ -104,7 +105,8 @@ const BEFORE = '2026-10-14T09:00:00Z';
   const sync = read('server/listSync.js');
   assert.match(sync, /if \(\(recordCoverage \|\| scopedRun\) && !dryRun && !resolution && !conflictScope && source\.writeBack === true\) \{/,
     'once a run, never for a preview, a resolution or an assigned-only member');
-  assert.match(sync, /if \(scopedRun\) \{\s*await assertCurrent\(\);\s*await assertNoPendingListSyncOperation\(list\._id\);\s*\}\s*const cardScope/,
+  const pendingGuard = /if \(scoped\) \{\s*await assertCurrent\(\);\s*await assertNoPendingListSyncOperation\(list\._id\);\s*\}/.exec(sync);
+  assert.ok(pendingGuard && pendingGuard.index < sync.indexOf('const cardScope = scopedRun'),
     'check for pending recovery under the list lease before selecting cards for write-back');
   assert.ok(sync.indexOf('await writeBackToGitlab(') < sync.indexOf('const raw = await fetcher('), 'before the run fetches');
   assert.match(sync, /if \(writeError instanceof Meteor\.Error\) throw writeError;/, 'a lost reservation still stops the run');

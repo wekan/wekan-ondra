@@ -14,6 +14,7 @@ const page = (data, cursor = null) => ({ data, has_more: cursor !== null, next_c
 test('Plane API import selects a workspace project and reads all work item pages', async () => {
   const { list, fetch } = await import('../models/lib/apiImport/planeapi.js');
   const { parsePlaneApi } = await import('../models/lib/planeApiFormat.js');
+  const { planImportedTask } = await import('../models/lib/importedTaskPlan.js');
   const projectInfo = { id: project, name: 'Roadmap', description_html: '<p>Board details</p>' };
   const makeItem = (id, name, extra) => ({ id, name, project_id: project, state_id: state, ...extra });
   let fault;
@@ -54,6 +55,9 @@ test('Plane API import selects a workspace project and reads all work item pages
   assert.equal(result.tasks[1].parent_ref, parent);
   assert.deepEqual(result.tasks[1].tags, []);
   assert.equal(result.tasks[1].dueComplete, true);
+  const completed = planImportedTask(result.tasks[1], { source: 'planeapi' }).card;
+  assert.equal(completed.dueAt, undefined);
+  assert.equal(completed.dueComplete, true);
   fault = 'scope';
   await assert.rejects(fetch(credentials, project, request), /outside the selected project/);
   fault = 'cursor';
@@ -152,25 +156,114 @@ test('Plane Board Sync maps workflow states on v2 and Community Edition', async 
   const matches = { id: parent, name: 'Selected', project_id: project, state_id: state, state: { id: state, name: 'Old name' } };
   const outside = { id: child, name: 'Other state', project_id: project, state_id: label };
   for (const version of [1, 2]) {
+    let fault;
     const request = async address => {
       const url = new URL(address);
       if (version === 1 && url.pathname.includes('/v2/')) throw Object.assign(new Error('Unavailable'), { status: 404 });
       if (url.pathname.endsWith('/' + project + '/')) return { id: project, name: 'Project' };
       const wrap = rows => version === 1 ? { results: rows, next_page_results: false } : page(rows);
-      if (url.pathname.endsWith('/states/')) return wrap([{ id: state, name: 'Review' }, { id: label, name: 'Review' }]);
+      if (url.pathname.endsWith('/states/')) {
+        return wrap([
+          { id: state, name: fault === 'unnamed' ? ' ' : 'Review', sequence: 20 },
+          { id: label, name: 'Review', sequence: 10 },
+        ]);
+      }
       assert.ok(url.pathname.endsWith('/work-items/'));
       assert.equal(url.searchParams.get('state_id'), version === 2 ? state : null);
-      return wrap([matches, outside].map(item => version === 1
+      const selected = fault === 'missing' ? { ...matches, state_id: undefined, state: undefined } : matches;
+      return wrap([selected, outside].map(item => version === 1
         ? { id: item.id, name: item.name, project, state: item.state_id } : item));
     };
     assert.deepEqual(await listSyncPlaneStates(credentials, project, request), [
-      { id: project + '/' + state, name: 'Review (' + state + ')' },
       { id: project + '/' + label, name: 'Review (' + label + ')' },
+      { id: project + '/' + state, name: 'Review (' + state + ')' },
     ]);
     const scoped = await fetchForSync(credentials, project + '/' + state, request);
     assert.deepEqual(scoped.tasks.map(item => item.id), [parent]);
-    assert.deepEqual(parsePlaneApi(scoped).tasks.map(item => item.column_name), ['Review (' + state + ')']);
+    const imported = parsePlaneApi(scoped);
+    assert.deepEqual(imported.columns.map(column => column.title), ['Review (' + label + ')', 'Review (' + state + ')']);
+    assert.deepEqual(imported.tasks.map(item => item.column_name), ['Review (' + state + ')']);
     assert.deepEqual(parsePlaneApi({ ...scoped, tasks: [matches, outside] }).tasks.map(item => item.column_name),
       ['Review (' + state + ')', 'Review (' + label + ')']);
+    fault = 'missing';
+    await assert.rejects(fetchForSync(credentials, project + '/' + state, request), /without a valid workflow state/);
+    fault = 'unnamed';
+    await assert.rejects(fetchForSync(credentials, project + '/' + state, request), /did not confirm the selected state/);
   }
+});
+
+test('Plane state-scoped Sync follows offset pagination without losing the state filter', async () => {
+  const { fetchForSync } = await import('../models/lib/apiImport/planeapi.js');
+  const offsets = [];
+  let fault;
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname.endsWith('/' + project + '/')) return { id: project, name: 'Project' };
+    if (url.pathname.endsWith('/states/')) return page([{ id: state, name: 'Review' }]);
+    assert.ok(url.pathname.endsWith('/work-items/'));
+    assert.equal(url.searchParams.get('state_id'), state);
+    const offset = url.searchParams.get('offset');
+    offsets.push(offset);
+    const row = { id: offset ? child : parent, project_id: project, state_id: state, name: 'Task' };
+    if (offset && fault === 'style') return page([row]);
+    assert.equal(url.searchParams.get('paginate'), offset ? null : 'cursor');
+    return { data: [row], next: offset ? null : fault === 'offset' ? 2 : 1, pagination: { style: 'offset' } };
+  };
+  const read = () => fetchForSync(credentials, project + '/' + state, request);
+  assert.deepEqual((await read()).tasks.map(task => task.id), [parent, child]);
+  assert.deepEqual(offsets, [null, '1']);
+  fault = 'offset';
+  await assert.rejects(read(), /invalid next offset/);
+  fault = 'style';
+  await assert.rejects(read(), /inconsistent pagination style/);
+});
+
+test('Plane live check verifies both states before and after a move with limited visibility', async () => {
+  const { default: run } = await import('../releases/live-tests/planeapi-import.mjs');
+  const env = {
+    WEKAN_LIVE_PLANE_URL: credentials.url + '/',
+    WEKAN_LIVE_PLANE_TOKEN: credentials.token,
+    WEKAN_LIVE_PLANE_LIMITED_TOKEN: 'restricted',
+    WEKAN_LIVE_PLANE_PROJECT: project,
+    WEKAN_LIVE_PLANE_WORK_ITEM: child,
+    WEKAN_LIVE_PLANE_STATE: state,
+    WEKAN_LIVE_PLANE_OTHER_STATE: label,
+  };
+  const info = { id: project, name: 'Roadmap' };
+  const states = [{ id: state, name: 'Review' }, { id: label, name: 'Ready' }];
+  const item = (id, state_id) => ({ id, state_id, project_id: project, name: 'Work item' });
+  let rows = [item(child, state), item(parent, state), item(label, label)];
+  let failure;
+  const readRequest = async (address, { method, headers }) => {
+    const url = new URL(address);
+    assert.equal(method, 'GET');
+    assert.equal(url.origin, 'https://plane.example.test');
+    assert.ok(url.pathname.startsWith('/service/api/v2/workspaces/our-team/projects/'));
+    if (failure === 'v1') throw Object.assign(new Error('HTTP 404'), { status: 404 });
+    if (url.pathname.endsWith('/projects/')) return page([info]);
+    if (url.pathname.endsWith('/' + project + '/')) return info;
+    if (url.pathname.endsWith('/states/')) return page(states);
+    assert.ok(url.pathname.endsWith('/work-items/'));
+    const target = url.searchParams.get('state_id');
+    let selected = rows.filter(row => !target || row.state_id === target);
+    if (headers['X-Api-Key'] === 'restricted' && failure !== 'visibility') selected = selected.filter(row => row.id !== child);
+    if (target && failure === 'drift') selected = [];
+    return page(selected);
+  };
+  const log = line => assert.ok(!line.includes(credentials.token));
+  const check = () => run({ env, readRequest, log });
+  assert.equal(await run({ env: {}, readRequest, log }), 'skipped');
+  assert.equal(await check(), 'passed');
+  states[1].name = 'Published';
+  rows = [item(child, label), item(parent, state), item(label, label)];
+  await assert.rejects(check(), /expected current state/);
+  env.WEKAN_LIVE_PLANE_STATE = label;
+  env.WEKAN_LIVE_PLANE_OTHER_STATE = state;
+  assert.equal(await check(), 'passed');
+  failure = 'visibility';
+  await assert.rejects(check(), /limited token/);
+  failure = 'drift';
+  await assert.rejects(check(), /scoped read differs/);
+  failure = 'v1';
+  await assert.rejects(check(), /configured API v2 workspace/);
 });

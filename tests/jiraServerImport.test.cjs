@@ -450,6 +450,17 @@ const load = rel => import(pathToFileURL(path.join(root, rel)).href);
     { hours: 0.5, date: null, source: 'legacy' },
   ]);
   assert.deepEqual(jiraTimeEntries(more.worklogs, {}, 2).map(e => e.hours), [1.5, 0.5], 'no rest when they add up');
+  for (const seconds of [1, 3]) {
+    const shortLogs = Array.from({ length: 60 }, () => ({ seconds, day: '2026-12-01' }));
+    const total = 60 * seconds / 3600;
+    const entries = jiraTimeEntries(shortLogs, {}, total);
+    const { sumHours } = require('../models/lib/timeEntries');
+    assert.equal(entries.length, shortLogs.length);
+    assert.ok(entries.every(entry => entry.source === 'manual' && entry.date === '2026-12-01'));
+    assert.equal(sumHours(entries), Math.round(total * 10000) / 10000);
+    const partial = jiraTimeEntries(shortLogs, {}, total + 1);
+    assert.deepEqual(partial.at(-1), { hours: 1, date: null, source: 'legacy' });
+  }
   assert.deepEqual(jiraTimeEntries([], {}, 5), [], 'negative: no worklog, no entries');
   assert.deepEqual(jiraTimeEntries([{ seconds: 3600 * 2000 }], {}, 0), [], 'negative: over the entry maximum');
   // The members to map include the watchers and the worklog authors.
@@ -1525,7 +1536,10 @@ require('node:test').test('Jira Cloud table disclosures retain their title, form
       { type: 'nestedExpand', attrs: { title: 'See *checks* & <logs>', localId: 'table | "checks"' }, content: [
         { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Gate' }] },
         { type: 'paragraph', content: [{ type: 'text', text: 'Review', marks: [{ type: 'strong' }] }] },
-        { type: 'panel', attrs: { panelType: 'tip' }, content: [paragraph('Read the checklist')] },
+        { type: 'rule', attrs: { localId: 'disclosure divider' } },
+        { type: 'panel', attrs: { panelType: 'tip' }, content: [
+          paragraph('Read the checklist'), { type: 'rule', attrs: { localId: 'panel divider' } },
+        ] },
       ] },
       { type: 'panel', attrs: { panelType: 'custom', localId: 'table-panel', panelColor: '#deebff', panelIconText: '👋' },
         content: [paragraph('Confirm | then deploy')] },
@@ -1700,6 +1714,36 @@ require('node:test').test('Jira Data Center preserves panel options and nested l
     /does not support this formatting/);
   assert.throws(() => jiraDataCenterDescription(updated.replace('<!-- /jira-panel -->', ''), previous, jiraWikiToMarkdown),
     /does not support this formatting/);
+});
+
+require('node:test').test('Jira Data Center preserves indented code macros and lists touching prose', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = 'Before\n # First step\n {code:java}\n  run();\n{code}\nDone';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'After');
+  const output = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(output, before.replace('Before', 'After'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(output));
+});
+
+require('node:test').test('Jira Data Center preserves spaced prose next to literal blocks', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = 'Before\n +Check the log+ \t\n{noformat}\n  log entry\n{noformat}\n Next step ';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'After');
+  const written = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(written, before.replace('Before', 'After'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(written));
+});
+
+require('node:test').test('Jira Data Center preserves indentation inside multiline panels', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = '{panel:bgColor=#e7f4fa}\n  Before\n \t{panel}\n\n!Preview image.png|thumbnail!';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'After');
+  const written = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(written, before.replace('Before', 'After'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(written));
 });
 
 require('node:test').test('Jira Data Center preserves compact panels and their surrounding spaces', async () => {
@@ -1893,13 +1937,15 @@ require('node:test').test('Jira Cloud panels retain their type and editable Mark
   const { adfPlainText } = await import('../models/lib/externalParsers.js');
   const previous = { type: 'doc', version: 1, content: [{ type: 'panel', attrs: { panelType: 'warning' },
     content: [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Read this' }] },
-      { type: 'paragraph', content: [{ type: 'text', text: 'Before editing', marks: [{ type: 'strong' }] }] }],
+      { type: 'paragraph', content: [{ type: 'text', text: 'Before editing', marks: [{ type: 'strong' }] }] },
+      { type: 'rule', attrs: { localId: 'panel-divider' } }],
   }] };
   const imported = jiraTextToMarkdown(previous, adfPlainText);
   assert.match(imported, /<div data-jira-panel="warning">/);
   const updated = imported.replace('Before editing', 'After editing');
   const exported = jiraCloudDescription(updated, previous);
   assert.equal(exported.content[0].attrs.panelType, 'warning');
+  assert.deepEqual(exported.content[0].content[2], previous.content[0].content[2]);
   assert.equal(exported.content[0].content[1].content[0].text, 'After editing');
   assert.deepEqual(exported.content[0].content[1].content[0].marks, [{ type: 'strong' }]);
   assertEquivalentDescription(updated, jiraTextToMarkdown(exported, adfPlainText));
@@ -2525,4 +2571,600 @@ require('node:test').test('editing a Jira Cloud table preserves a cell embedded 
   assert.doesNotThrow(() => assertEquivalentDescription(legacy, jiraTextToMarkdown(jiraCloudDescription(legacy, doc), adfPlainText)));
   assert.throws(() => jiraCloudDescription(markdown.replace('jira-embedded-link:table:1', 'jira-embedded-link:table:2'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace(/\[[^\]]+\]\([^\n]+jira-embedded-link:table:1[^\n]*?\)/, ''), doc), /formatting/);
+});
+
+require('node:test').test('the Jira Cloud live check verifies expandable and table link cards with a single issue read', async () => {
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE: 'test-5',
+  };
+  const doc = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [
+      { type: 'text', text: 'Managed link', marks: [{ type: 'link',
+        attrs: { href: 'https://example.test/guide', id: 'existing-id', collection: 'existing-collection' } }] },
+      { type: 'text', text: ' and ' },
+      { type: 'mediaInline', attrs: { id: 'file', collection: '' } },
+    ] },
+    { type: 'embedCard', attrs: { url: 'https://example.test/preview', layout: 'center' } },
+    { type: 'expand', attrs: { title: 'Details', localId: 'original-expand' }, content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'See the guide.' }] },
+      { type: 'embedCard', attrs: { url: 'https://example.test/embedded-guide', layout: 'center' } },
+      { type: 'blockCard', attrs: { url: 'https://example.test/guide', localId: 'original-link' } },
+    ] },
+    { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableHeader', content: [
+      { type: 'blockCard', attrs: { url: 'https://example.test/table', localId: 'table-link' } },
+    ] }] }] },
+  ] };
+  let reads = 0;
+  const read = async (target, headers) => {
+    reads += 1;
+    assert.equal(target, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-5?fields=description');
+    assert.match(headers.Authorization, /^Basic /);
+    return { key: 'TEST-5', fields: { description: doc } };
+  };
+  const log = () => {};
+  assert.equal(await liveCheck({ env: {}, log, read }), 'skipped');
+  assert.equal(reads, 0);
+  assert.equal(await liveCheck({ env, log, read }), 'passed');
+  assert.equal(reads, 1);
+  const aligned = { ...env, WEKAN_LIVE_JIRA_ALIGNMENT_ISSUE: 'test-5' };
+  await assert.rejects(liveCheck({ env: aligned, log, read }), /centered and end-aligned text/);
+  const table = doc.content.pop();
+  await assert.rejects(liveCheck({ env, log, read }), /block link card inside a table cell/);
+  doc.content.push(table);
+  doc.content[2].content.pop();
+  await assert.rejects(liveCheck({ env, log, read }), /block link card inside an expandable section/);
+});
+
+require('node:test').test('editing Jira Cloud table prose preserves an adjacent block link card', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const card = { type: 'blockCard', attrs: { url: 'https://example.test/guide?build=4&mode=preview', localId: 'original link' } };
+  const doc = { type: 'doc', version: 1, content: [{ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableHeader', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] }, card,
+    ] }] },
+  ] }] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /data-jira-cell-block="card">\[/);
+  const edit = markdown.replace('Before', 'After');
+  const result = jiraCloudDescription(edit, doc);
+  const expected = structuredClone(doc);
+  expected.content[0].content[0].content[0].content[0].content[0].text = 'After';
+  assert.deepEqual(result, expected);
+  assertEquivalentDescription(edit, jiraTextToMarkdown(result, adfPlainText));
+  assert.throws(() => jiraCloudDescription(edit.replace('jira-block-card:original%20link', 'jira-block-card'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(edit.replace('](', '](https://other.example/'), doc), /formatting/);
+});
+
+require('node:test').test('the Data Center live check verifies linked table images and preserves wiki markup', async () => {
+  const { default: liveCheck } = await import('../releases/live-tests/jira-data-center-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://jira.example.test/jira/',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_DC_DESCRIPTION_ISSUE: 'test-5',
+  };
+  const wiki = '||Image||Notes||\n|[!Kuva ää.png|thumbnail, border=2, bordercolor=navy, title=Build preview!|https://example.test/guide]|Before|';
+  let html = '<table><tr><td><a href="https://example.test/guide"><img src="/attachment/1" /></a></td><td>Before</td></tr></table>';
+  const read = async (target, headers) => {
+    assert.equal(target, 'https://jira.example.test/jira/rest/api/2/issue/TEST-5?fields=description&expand=renderedFields');
+    assert.equal(headers.Authorization, 'Bearer fixture');
+    return { key: 'TEST-5', fields: { description: wiki }, renderedFields: { description: html } };
+  };
+  const log = () => {};
+  assert.equal(await liveCheck({ env, read, log }), 'passed');
+  const quoteEnv = { ...env, WEKAN_LIVE_JIRA_DC_NESTED_QUOTE_ISSUE: 'test-7' };
+  const wikiQuote = '{quote}\nOuter before\n{quote}\nInner first\n\nInner second\n{quote}\nOuter after\n{quote}';
+  let renderedQuote = '<blockquote><p>Outer before</p><blockquote><p>Inner first</p><p>Inner second</p></blockquote><p>Outer after</p></blockquote>';
+  const readQuotes = async (target, headers) => {
+    if (target.includes('/TEST-5?')) return read(target, headers);
+    assert.equal(target, 'https://jira.example.test/jira/rest/api/2/issue/TEST-7?fields=description&expand=renderedFields');
+    assert.equal(headers.Authorization, 'Bearer fixture');
+    return { key: 'TEST-7', fields: { description: wikiQuote }, renderedFields: { description: renderedQuote } };
+  };
+  assert.equal(await liveCheck({ env: quoteEnv, read: readQuotes, log }), 'passed');
+  renderedQuote = '<blockquote><p>Outer before</p><p>Inner first</p><p>Inner second</p><p>Outer after</p></blockquote>';
+  await assert.rejects(liveCheck({ env: quoteEnv, read: readQuotes, log }), /inside a nested quotation/);
+  const attachments = {
+    key: 'TEST-6',
+    self: 'https://jira.example.test/jira/rest/api/2/issue/TEST-6',
+    fields: {
+      attachment: [
+        { filename: 'Kuva ää.png', content: 'https://jira.example.test/jira/download/1' },
+        { filename: 'Kuva ää.png', content: 'https://jira.example.test/jira/download/2' },
+        { filename: 'Report.txt', content: 'https://jira.example.test/jira/secure/attachment/3/Report.txt' },
+        { filename: 'Preview.png', content: 'https://jira.example.test/jira/secure/attachment/4/Preview.png' },
+      ],
+      comment: { comments: [
+        { body: '!Kuva ää.png! [^Report.txt] [exact|https://jira.example.test/jira/download/2]' },
+        { body: '||File||Status||\n|[Report|/jira/secure/attachment/3/Report.txt]|Ready|' },
+        { body: '||File||Status||\n|[!Preview.png|thumbnail!|/jira/secure/attachment/3/Report.txt]|Ready|' },
+      ] },
+    },
+  };
+  const readBoth = (target, headers) => {
+    if (target === 'https://jira.example.test/jira/rest/api/2/issue/TEST-6?fields=attachment,comment') {
+      assert.equal(headers.Authorization, 'Bearer fixture');
+      return attachments;
+    }
+    return read(target, headers);
+  };
+  const checkBoth = () => liveCheck({ env: { ...env, WEKAN_LIVE_JIRA_DC_ATTACHMENT_ISSUE: 'test-6' }, read: readBoth, log });
+  assert.equal(await checkBoth(), 'passed');
+  attachments.fields.comment.comments.pop();
+  await assert.rejects(checkBoth(), /clickable thumbnail/);
+  attachments.fields.comment.comments.pop();
+  await assert.rejects(checkBoth(), /site-relative attachment link/);
+  attachments.fields.comment.comments[0].body = '!Kuva ää.png! [^Report.txt]';
+  await assert.rejects(checkBoth(), /exact URL/);
+  html = '<table><tr><td><img src="/attachment/1" /></td></tr></table>';
+  await assert.rejects(liveCheck({ env, read, log }), /image linked from inside a table cell/);
+});
+
+require('node:test').test('Jira comment attachment links stay ambiguous after a partial download', async () => {
+  const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+  const { jiraWikiAttachmentNameKey, jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const source = readFileSync(require.resolve('../models/jiraCreator.js'), 'utf8');
+  const start = source.indexOf('  async createAttachments(');
+  const end = source.indexOf('\n  // Jira\'s worklog', start);
+  const duplicates = [
+    { filename: 'Kuva ää.png', content: 'https://jira.example.test/1' },
+    { filename: 'Kuva ää.png'.normalize('NFD'), content: 'https://jira.example.test/2' },
+    { filename: 'Report.txt', content: 'https://jira.example.test/3' },
+  ];
+  const extras = rows => jiraIssueExtras({ key: 'TEST-1', fields: { attachment: rows } }).attachments;
+  assert.equal(extras([duplicates[0], { filename: duplicates[0].filename }])[0].ambiguousName, true);
+
+  const saved = [];
+  const createAttachments = runInNewContext('({' + source.slice(start, end) + '}).createAttachments', {
+    Meteor: { isServer: true }, jiraWikiAttachmentNameKey, attachmentAuth: new WeakMap(),
+    require(name) {
+      if (name === '/models/attachments') return { default: {
+        async writeAsync(buffer, options) {
+          saved.push(options.fileName);
+          return { _id: buffer };
+        },
+      } };
+      return { async downloadImportAttachment(_source, file) {
+        return file.url.endsWith('/2') ? { lost: 'Unavailable' } : { buffer: file.url.slice(-1) };
+      } };
+    },
+  });
+  const receiver = { attachmentLosses: [], _user: () => 'user' };
+  const names = await createAttachments.call(receiver, extras(duplicates), { boardId: 'board', cardId: 'card', key: 'TEST-1' });
+  assert.deepEqual(saved, ['Kuva ää.png', 'Report.txt']);
+  assert.equal(receiver.attachmentLosses.length, 1);
+  assert.deepEqual(Object.keys(names), ['https://jira.example.test/1', 'https://jira.example.test/3', 'Report.txt']);
+  const comment = jiraWikiToMarkdown('!Kuva ää.png! and [^Report.txt]');
+  const urls = Object.fromEntries(Object.entries(names).map(([name, id]) => [name, '/files/' + id]));
+  assert.equal(linkImportedJiraAttachments(comment, urls),
+    jiraWikiToMarkdown('!Kuva ää.png!') + ' and [Report.txt](/files/3)');
+  assert.equal(linkImportedJiraAttachments('![Image](https://jira.example.test/1) [File](https://jira.example.test/3) ' +
+    '[Unavailable](https://jira.example.test/2) [Other](https://jira.example.test/10)', urls),
+  '![Image](/files/1) [File](/files/3) [Unavailable](https://jira.example.test/2) [Other](https://jira.example.test/10)');
+  assert.equal(linkImportedJiraAttachments('`[File](https://jira.example.test/3)`', urls),
+    '`[File](https://jira.example.test/3)`');
+  const bare = jiraWikiToMarkdown('[https://jira.example.test/3] [https://jira.example.test/30]');
+  assert.equal(linkImportedJiraAttachments(bare, urls),
+    '[https://jira.example.test/3](/files/3) <https://jira.example.test/30>');
+  const escaped = '\\<https://jira.example.test/3> `<https://jira.example.test/3>`';
+  assert.equal(linkImportedJiraAttachments(escaped, urls), escaped);
+});
+
+require('node:test').test('Jira exact attachment links retain Markdown structure with punctuation in source URLs', async () => {
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const url = 'https://jira.example.test/secure/attachment/report(1).png?value=&copy;';
+  const files = { [url]: '/files/report' };
+  const titled = jiraWikiToMarkdown('[See report|' + url + ']');
+  assert.equal(linkImportedJiraAttachments(titled, files), '[See report](</files/report>)');
+  const linkedImage = jiraWikiToMarkdown('[!diagram.png!|' + url + ']');
+  assert.equal(linkImportedJiraAttachments(linkedImage, files), '[![diagram.png](diagram.png)](/files/report)');
+  const unrelated = '[Other](<https://jira.example.test/secure/attachment/report(1).png?value=other>)';
+  assert.equal(linkImportedJiraAttachments(unrelated, files), unrelated);
+  const partial = '[Unmatched](https://jira.example.test/secure/attachment/report(2).png)';
+  assert.equal(linkImportedJiraAttachments(partial, { 'https://jira.example.test/secure/attachment/report': '/files/report' }), partial);
+});
+
+require('node:test').test('Jira imports resolve site-relative attachment references on the issue origin', async () => {
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const baseUrl = 'https://jira.example.test/jira';
+  const image = '/jira/secure/attachment/12/diagram.png';
+  const file = '/jira/secure/attachment/13/report.txt';
+  const origin = new URL(baseUrl).origin;
+  const files = { [origin + image]: '/files/12', [origin + file]: '/files/13' };
+  const source = `!${image}! [Report|${file}] [Other|/jira/secure/attachment/99/report.txt]`;
+  const markdown = jiraWikiToMarkdown(source, { baseUrl });
+  assert.equal(linkImportedJiraAttachments(markdown, files, { baseUrl }),
+    '![diagram.png](/files/12) [Report](/files/13) [Other](https://jira.example.test/jira/secure/attachment/99/report.txt)');
+  const withoutOrigin = jiraWikiToMarkdown(source);
+  assert.equal(linkImportedJiraAttachments(withoutOrigin, files), withoutOrigin);
+  assert.equal(linkImportedJiraAttachments(withoutOrigin, files, { baseUrl: 'https://other.example.test/jira' }), withoutOrigin);
+  const external = `[External](//jira.example.test${image}) \`[${file}](${file})\``;
+  assert.equal(linkImportedJiraAttachments(external, files, { baseUrl }), external);
+});
+
+require('node:test').test('Jira imports site-relative attachment links without splitting wiki table cells', async () => {
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const baseUrl = 'https://jira.example.test/jira';
+  const file = '/jira/secure/attachment/13/report.txt';
+  const url = new URL(file, baseUrl).href;
+  const source = `||Attachment||Status||\n|[Report|${file}]|Ready|`;
+  const markdown = jiraWikiToMarkdown(source, { baseUrl });
+  assert.match(markdown, /\| \[Report\]\([^)]*\) \| Ready \|/);
+  assert.ok(markdown.includes(`[Report](${url})`));
+  assert.ok(linkImportedJiraAttachments(markdown, { [url]: '/files/13' }, { baseUrl })
+    .includes('| [Report](/files/13) | Ready |'));
+});
+
+require('node:test').test('Jira imports a clickable table thumbnail with a relative attachment target', async () => {
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const baseUrl = 'https://jira.example.test/jira';
+  const file = '/jira/secure/attachment/13/report.txt';
+  const url = new URL(file, baseUrl).href;
+  const source = `||Attachment||Status||\n|[!preview.png|thumbnail!|${file}]|Ready|`;
+  const markdown = jiraWikiToMarkdown(source, { baseUrl });
+  const result = linkImportedJiraAttachments(markdown, { [url]: '/files/13', 'preview.png': '/files/12' }, { baseUrl });
+  assert.ok(result.includes('| [![preview.png](/files/12 "jira-image-options:thumbnail")](/files/13) | Ready |'));
+  const otherHost = source.replace(file, '//jira.example.test' + file);
+  assert.ok(!linkImportedJiraAttachments(jiraWikiToMarkdown(otherHost, { baseUrl }), { [url]: '/files/13' }, { baseUrl })
+    .includes('](/files/13)'));
+});
+
+require('node:test').test('Jira imports table images with site-relative attachment query strings', async () => {
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const baseUrl = 'https://jira.example.test/jira';
+  const image = '/jira/secure/attachment/12/diagram.png?view=inline&copy=1';
+  const url = new URL(image, baseUrl).href;
+  const source = `||Attachment||Status||\n|!${image}|border=2!|Ready|`;
+  const markdown = jiraWikiToMarkdown(source, { baseUrl });
+  assert.ok(linkImportedJiraAttachments(markdown, { [url]: '/files/12' }, { baseUrl })
+    .includes('| ![diagram.png](/files/12 "jira-image-options:border%3D2") | Ready |'));
+  assert.equal(linkImportedJiraAttachments(markdown, { [new URL(image, 'https://other.example.test').href]: '/files/13' }, { baseUrl }), markdown);
+});
+
+require('node:test').test('Jira Cloud aligned text survives sanitized Markdown edits and table conversion', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const text = value => [{ type: 'text', text: value }];
+  const marks = align => [{ type: 'alignment', attrs: { align } }];
+  const doc = { type: 'doc', version: 1, content: [
+    { type: 'heading', attrs: { level: 2, localId: 'title' }, marks: marks('center'), content: text('Heading') },
+    { type: 'paragraph', marks: marks('end'), content: text('Original') },
+    { type: 'table', content: [
+      { type: 'tableRow', content: [
+        { type: 'tableHeader', content: [{ type: 'paragraph', marks: marks('center'), content: text('Cell') }] },
+      ] },
+    ] },
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /data-jira-text-block-id="title" data-jira-text-align="center"/);
+  assert.match(markdown, /data-jira-cell-block="p" data-jira-text-align="center"/);
+  const sanitized = sanitizeInput(markdown.replace('Original', 'Edited'), {
+    allowJiraCloudNodes: true, allowJiraTextColor: true,
+  });
+  const expected = structuredClone(doc);
+  expected.content[1].content = text('Edited');
+  assert.deepEqual(jiraCloudDescription(sanitized, doc), expected);
+  assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-text-align="end"', 'data-jira-text-align="center"'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-text-align="end"', 'data-jira-text-align="justify"'), doc), /formatting/);
+
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const log = [];
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_ALIGNMENT_ISSUE: 'test-8',
+  };
+  assert.equal(await liveCheck({ env, log: message => log.push(message), read: async target => {
+    assert.equal(new URL(target).pathname, '/rest/api/3/issue/TEST-8');
+    return { key: 'TEST-8', fields: { description: doc } };
+  } }), 'passed');
+  assert.match(log[0], /preserves aligned headings, paragraphs and table text/);
+});
+
+require('node:test').test('Jira Cloud preserves indentation in headings, paragraphs and table text', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const block = (type, level, text) => ({
+    type, ...(type === 'heading' ? { attrs: { level: 2, localId: 'original' } } : {}),
+    marks: [{ type: 'indentation', attrs: { level } }], content: [{ type: 'text', text }],
+  });
+  const doc = { type: 'doc', version: 1, content: [
+    block('heading', 2, 'Heading'), block('paragraph', 1, 'Plain'),
+    { type: 'table', content: [
+      { type: 'tableRow', content: [{ type: 'tableHeader', content: [block('paragraph', 6, 'Heading cell')] }] },
+    ] },
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /data-jira-text-block-id="original" data-jira-text-indent="2"/);
+  assert.match(markdown, /data-jira-cell-block="p" data-jira-text-indent="6"/);
+  const input = sanitizeInput(markdown.replace('Plain', 'Edited'), { allowJiraCloudNodes: true, allowJiraTextColor: true });
+  const edited = structuredClone(doc);
+  edited.content[1].content[0].text = 'Edited';
+  assert.deepEqual(jiraCloudDescription(input, doc), edited);
+  assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-text-indent="2"', 'data-jira-text-indent="3"'), doc), /formatting/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-text-indent="2"', 'data-jira-text-indent="7"'), null), /formatting/);
+
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const log = [];
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_INDENTATION_ISSUE: 'test-9',
+  };
+  const read = async target => {
+    assert.equal(new URL(target).pathname, '/rest/api/3/issue/TEST-9');
+    return { key: 'TEST-9', fields: { description: doc } };
+  };
+  assert.equal(await liveCheck({ env, read, log: message => log.push(message) }), 'passed');
+  assert.match(log[0], /preserves indented headings, paragraphs and table text/);
+  doc.content.pop();
+  await assert.rejects(liveCheck({ env, read }), /including an indented heading, paragraph and text in a table cell/);
+});
+
+require('node:test').test('editing Jira Cloud list prose preserves a leading empty paragraph with layout', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const blank = { type: 'paragraph', content: [], marks: [{ type: 'alignment', attrs: { align: 'center' } }] };
+  const doc = { type: 'doc', version: 1, content: [{ type: 'bulletList', content: [
+    { type: 'listItem', content: [blank, { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] }] },
+  ] }] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /data-jira-text-align="center"/);
+  const updated = jiraCloudDescription(markdown.replace('Before', 'After'), doc);
+  assert.deepEqual(updated.content[0].content[0].content, [
+    blank, { type: 'paragraph', content: [{ type: 'text', text: 'After' }] },
+  ]);
+});
+
+require('node:test').test('editing Jira Cloud prose preserves a list item that starts with a nested list', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/jiraAdfPlainText.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const item = content => ({ type: 'listItem', content });
+  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const list = { type: 'bulletList', content: [item([
+    { type: 'orderedList', attrs: { order: 4 }, content: [item([paragraph('Before')])] },
+  ])] };
+  const table = { type: 'table', content: [{ type: 'tableRow', content: [
+    { type: 'tableCell', content: [list] },
+  ] }] };
+  for (const block of [list, table]) {
+    const doc = { type: 'doc', version: 1, content: [block] };
+    const markdown = jiraTextToMarkdown(doc, adfPlainText);
+    assert.deepEqual(jiraCloudDescription(markdown.replace('Before', 'After'), doc),
+      JSON.parse(JSON.stringify(doc).replace('Before', 'After')));
+  }
+});
+
+require('node:test').test('Jira Data Center edits preserve spacing in wiki lists with thumbnails', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = 'Before\n\n #  !Préview image.png|thumbnail! \n\t# Next\t\n #*  Nested';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'After');
+  const written = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(written, before.replace('Before', 'After'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(written));
+});
+
+require('node:test').test('Jira Data Center edits keep headings adjacent to non-breaking spaces', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = 'Before\n\n!Preview image.png|thumbnail!\n\n\u00a0\nh3. Steps\n # First';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'Updated');
+  const written = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(written, before.replace('Before', 'Updated'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(written));
+});
+
+require('node:test').test('Jira Data Center edits preserve spaces around standalone thumbnails', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const before = 'Before\n\n !Préview image.png|thumbnail! \t\n\nAfter';
+  const edit = jiraWikiToMarkdown(before).replace('Before', 'Updated');
+  const written = jiraDataCenterDescription(edit, before, jiraWikiToMarkdown);
+  assert.equal(written, before.replace('Before', 'Updated'));
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(written));
+});
+
+require('node:test').test('editing Jira Cloud prose preserves unchanged code line endings', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, sameJiraRichText } = require('../models/lib/jiraDescriptionWriteBack');
+  const { isDeepStrictEqual } = require('node:util');
+  const code = text => ({ type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text }] });
+  const doc = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] },
+    code('first();\r\nsecond();'), code('editMe();\r\nleaveMe();'),
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText).replace('Before', 'After').replace('editMe', 'changed');
+  const written = jiraCloudDescription(markdown, doc);
+  assert.deepEqual(written.content.slice(1), [doc.content[1], code('changed();\nleaveMe();')]);
+  const normalized = { ...written, content: [written.content[0], code('first();\nsecond();'), written.content[2]] };
+  assert.ok(sameJiraRichText(normalized, written, true, isDeepStrictEqual));
+  normalized.content[1] = code('first();\nother();');
+  assert.equal(sameJiraRichText(normalized, written, true, isDeepStrictEqual), false);
+});
+
+require('node:test').test('editing Jira Cloud panel prose preserves code blocks and link cards in descriptions and table cells', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const code = { type: 'codeBlock', attrs: { language: 'js', localId: 'example' },
+    content: [{ type: 'text', text: 'const label = "<value>|";\n  log(label);' }] };
+  const card = { type: 'blockCard', attrs: { url: 'https://example.test/guide', localId: 'guide-card' } };
+  const panel = { type: 'panel', attrs: { panelType: 'note' }, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] }, code, card,
+  ] };
+  const table = { type: 'table', content: [{ type: 'tableRow', content: [
+    { type: 'tableHeader', content: [panel] },
+  ] }] };
+  for (const block of [panel, table]) {
+    const doc = { type: 'doc', version: 1, content: [block] };
+    const markdown = jiraTextToMarkdown(doc, adfPlainText).replace('Before', 'After');
+    const written = jiraCloudDescription(markdown, doc);
+    const writtenPanel = block === table ? written.content[0].content[0].content[0].content[0] : written.content[0];
+    assert.deepEqual(writtenPanel.content, [
+      { type: 'paragraph', content: [{ type: 'text', text: 'After' }] }, code, card,
+    ]);
+    assertEquivalentDescription(markdown, jiraTextToMarkdown(written, adfPlainText));
+    assert.throws(() => jiraCloudDescription(markdown.replace('guide-card', 'different-card'), doc), /formatting/);
+  }
+});
+
+require('node:test').test('the Jira Cloud live check verifies panel blocks and table disclosure dividers', async () => {
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_PANEL_ISSUE: 'test-5',
+  };
+  const makePanel = () => ({ type: 'panel', attrs: { panelType: 'note' }, content: [
+    { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const x = 1;' }] },
+    { type: 'rule' },
+    { type: 'blockCard', attrs: { url: 'https://example.test/guide' } },
+  ] });
+  const panel = makePanel();
+  const disclosure = { type: 'nestedExpand', attrs: { title: 'Details' }, content: [{ type: 'rule' }] };
+  const doc = { type: 'doc', version: 1, content: [makePanel(), { type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableHeader', content: [panel, disclosure] }] },
+  ] }] };
+  let reads = 0;
+  const read = async target => {
+    reads++;
+    assert.equal(target, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-5?fields=description');
+    return { key: 'TEST-5', fields: { description: doc } };
+  };
+  const log = () => {};
+  assert.equal(await liveCheck({ env, read, log }), 'passed');
+  assert.equal(reads, 1);
+  panel.content.pop();
+  await assert.rejects(liveCheck({ env, read, log }), /block link card in panels/);
+});
+
+require('node:test').test('editing a Jira Cloud expansion preserves its embedded link beside media', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const embed = { type: 'embedCard', attrs: {
+    url: 'https://example.test/guide', layout: 'center', width: 75, localId: 'guide',
+  } };
+  const media = { type: 'mediaSingle', attrs: { layout: 'center' }, content: [
+    { type: 'media', attrs: { id: 'existing-file', type: 'file', collection: 'jira' } },
+  ] };
+  const doc = { version: 1, type: 'doc', content: [
+    { type: 'expand', attrs: { title: 'Details' }, content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Read this first.' }] }, media, embed,
+    ] },
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText).replace('Read', 'Review');
+  assert.match(markdown, /jira-embedded-link:expand:2/);
+  const updated = jiraCloudDescription(markdown, doc);
+  assert.deepEqual(updated.content[0].content.slice(1), [media, embed]);
+  assert.equal(updated.content[0].content[0].content[0].text, 'Review this first.');
+  assert.doesNotThrow(() => assertEquivalentDescription(markdown, jiraTextToMarkdown(updated, adfPlainText)));
+
+  for (const invalid of [
+    markdown.replace('expand:2', 'root:2'),
+    markdown.replace('expand:2', 'expand:1'),
+    markdown.replaceAll('/guide', '/different'),
+    markdown.split('\n').filter(line => !line.includes('jira-embedded-link')).join('\n'),
+  ]) {
+    assert.throws(() => jiraCloudDescription(invalid, doc), /formatting|does not support/);
+  }
+  assert.throws(() => jiraCloudDescription(markdown, null), /does not support/);
+});
+
+require('node:test').test('editing Jira Cloud text preserves external media in its original container', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/jiraAdfPlainText.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const image = { type: 'mediaSingle', attrs: { layout: 'center' }, content: [{
+    type: 'media', attrs: { type: 'external', url: 'https://assets.example.test/diagram.png',
+      width: 640, height: 480, alt: 'Architecture diagram', localId: 'diagram' },
+    marks: [{ type: 'border', attrs: { color: '#091e4224', size: 2 } }],
+  }] };
+  const group = { type: 'mediaGroup', content: [
+    { type: 'media', attrs: { type: 'file', id: 'existing-file', collection: '' } },
+    image.content[0],
+  ] };
+  const doc = { version: 1, type: 'doc', content: [
+    paragraph('Review this'),
+    image,
+    group,
+    { type: 'expand', attrs: { title: 'Details' }, content: [paragraph('Review details'), group] },
+    { type: 'table', content: [{ type: 'tableRow', content: [{
+      type: 'tableCell', content: [paragraph('Review table'), group],
+    }] }] },
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.equal((markdown.match(/\[Jira media 1\]/g) || []).length, 2);
+  assert.match(markdown, /\[Jira table media 1\]/);
+  assert.match(markdown, /\[Jira media 2\]/);
+  assert.doesNotMatch(markdown, /assets\.example\.test/);
+  const updated = jiraCloudDescription(markdown.replaceAll('Review', 'Check'), doc);
+  assert.deepEqual(updated, JSON.parse(JSON.stringify(doc).replaceAll('Review', 'Check')));
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
+    WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test',
+    WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE: 'test-1',
+    WEKAN_LIVE_JIRA_EXTERNAL_MEDIA_ISSUE: 'test-6',
+  };
+  const read = async target => {
+    assert.equal(target, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-6?fields=description');
+    return { key: 'TEST-6', fields: { description: doc } };
+  };
+  const logs = [];
+  const log = line => logs.push(line);
+  assert.equal(await liveCheck({ env, read, log }), 'passed');
+  assert.match(logs[0], /preserves external media/);
+  assert.doesNotMatch(logs.join(' '), /assets\.example\.test/);
+  const missingTableSample = { ...doc, content: doc.content.slice(0, -1) };
+  await assert.rejects(liveCheck({ env, log, read: async () => ({
+    key: 'TEST-6', fields: { description: missingTableSample },
+  }) }), /expandable section and in a table cell/);
+  assert.throws(() => jiraCloudDescription(markdown.replace('`[Jira media 1]`', ''), doc), /formatting|does not support/);
+  const invalid = structuredClone(doc);
+  invalid.content[2].content[1].attrs.url = 'invalid-url';
+  assert.throws(() => jiraCloudDescription(markdown, invalid), /formatting|does not support/);
+});
+
+require('node:test').test('Jira wiki attachment names match across Unicode forms when unambiguous', async () => {
+  const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+  const { jiraWikiToMarkdown, linkImportedJiraAttachments } = await import('../models/lib/jiraWikiMarkup.js');
+  const name = '한글.png';
+  const decomposed = name.normalize('NFD');
+  const sourceUrl = 'https://jira.example.com/secure/attachment/123/image.png';
+  const saved = '/files/unique-image';
+  const row = { filename: decomposed, content: sourceUrl };
+  const wiki = jiraWikiToMarkdown(`!${name}|thumbnail! [^${name}] [exact|${sourceUrl}]`);
+  const linked = linkImportedJiraAttachments(wiki, { [decomposed]: saved });
+  assert.match(linked, /\/files\/unique-image "jira-image-options:/);
+  assert.ok(linked.includes(`[${name}](${saved})`));
+  assert.equal(linkImportedJiraAttachments(wiki, { [decomposed]: saved, [name]: null }), wiki);
+
+  const issue = { key: 'TEST-1', fields: { attachment: [row] } };
+  assert.deepEqual(jiraIssueExtras(issue).attachments, [{ name: decomposed, url: sourceUrl }]);
+  issue.fields.attachment.push({ filename: name });
+  assert.deepEqual(jiraIssueExtras(issue).attachments, [{ name: decomposed, url: sourceUrl, ambiguousName: true }]);
+  assert.equal(linkImportedJiraAttachments(wiki, {
+    [decomposed]: saved, [name]: '/files/other', [sourceUrl]: saved,
+  }), wiki.replace(sourceUrl, saved));
 });

@@ -218,7 +218,7 @@ test('Fizzy exposes only signed blobs from the configured account for attachment
   ]);
   assert.equal(raw.tasks[0].comments, undefined);
   for (const file of parsed.attachments) assert.deepEqual(attachmentRequest('fizzyapi', file, credentials),
-    { url: origin + file.path, headers: {}, then: 'fizzy' });
+    { url: origin + file.path, headers: { Authorization: 'Bearer fixture' }, then: 'fizzy' });
   assert.ok(attachmentRequest('fizzyapi', { path: base + 'HeaderSigned/..%2fother.txt' }, credentials).lost);
   assert.ok(attachmentRequest('fizzyapi', { path: 'https://other.example.test' + header }, credentials).lost);
 });
@@ -238,6 +238,13 @@ test('Fizzy Sync deduplicates immutable blobs without persisting their signed pa
   assert.deepEqual(plan(saved), []);
   assert.equal(plan(saved, 'other source').length, 1);
   assert.deepEqual(planFizzyAttachments({}, saved, 'source', credentials.url), []);
+  const key = (board, column) => JSON.stringify(['fizzyapi', credentials.url.slice(0, -1), board + '/' + column]);
+  const original = key('board1', 'qa');
+  const current = key('board1', 'shipped');
+  const originalFiles = plan([], original).map(({ syncUrl }) => ({ meta: { syncUrl } }));
+  assert.deepEqual(planFizzyAttachments(task, originalFiles, current, credentials.url, original), []);
+  assert.equal(planFizzyAttachments(task, originalFiles, key('board2', 'shipped'), credentials.url, original).length, 1);
+
 });
 
 test('Fizzy resolves only signed disk redirects within the configured account and origin', () => {
@@ -307,7 +314,7 @@ test('Fizzy recovers capped assignees through individual board-scoped card filte
   assert.equal(lookups, before);
 });
 
-test('Fizzy live check verifies capped assignees without treating them as a complete snapshot', async () => {
+test('Fizzy live check verifies incomplete assignees and attachments in a mapped column', async () => {
   const { default: run } = await import('../releases/live-tests/fizzyapi-import.mjs');
   const { request } = requestFixture();
   const people = Array.from({ length: 6 }, (_, index) => ({
@@ -320,6 +327,8 @@ test('Fizzy live check verifies capped assignees without treating them as a comp
     WEKAN_LIVE_FIZZY_BOARD: board.id, WEKAN_LIVE_FIZZY_VERIFY_CAPPED_ASSIGNEES: '1',
   };
   let canReadSixth = true;
+  let attachmentReads = 0;
+  let changeAttachment = false;
   const readRequest = async (target, options) => {
     const url = new URL(target);
     if (url.pathname === '/42/boards/board1/accesses') {
@@ -327,7 +336,11 @@ test('Fizzy live check verifies capped assignees without treating them as a comp
     }
     if (url.pathname === '/42/cards/1') return { ...card, steps: [{ id: 'step1', content: 'Review', completed: false }] };
     if (url.pathname === '/42/cards/1/comments') {
-      return { data: [{ id: 'comment1', card: { id: card.id }, body: { plain_text: 'Checked' } }] };
+      attachmentReads += 1;
+      const blob = changeAttachment && attachmentReads === 2 ? 'ChangedBlob' : 'OriginalBlob';
+      return { data: [{ id: 'comment1', card: { id: card.id }, body: { plain_text: 'Checked',
+        html: '<action-text-attachment url="/rails/active_storage/blobs/redirect/' + blob +
+          '/review.txt"></action-text-attachment>' } }] };
     }
     if (url.pathname === '/42/cards' && url.searchParams.has('assignee_ids[]')) return { data: [card] };
     const result = await request(target, options);
@@ -335,6 +348,11 @@ test('Fizzy live check verifies capped assignees without treating them as a comp
     return result;
   };
   assert.equal(await run({ env, readRequest, log() {} }), 'passed');
+  env.WEKAN_LIVE_FIZZY_ATTACHMENT_CARD = card.id;
+  assert.equal(await run({ env, readRequest, log() {} }), 'passed');
+  attachmentReads = 0;
+  changeAttachment = true;
+  await assert.rejects(() => run({ env, readRequest, log() {} }), /differed from the board attachment inventory/);
   canReadSixth = false;
   await assert.rejects(() => run({ env, readRequest, log() {} }), /more than five visible assignees/);
 });

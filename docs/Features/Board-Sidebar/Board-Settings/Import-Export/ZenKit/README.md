@@ -32,7 +32,9 @@ Each task has its own steps below: importing one board, importing many
 boards at once, exporting one board, exporting all boards at once, and the
 same from a script through the REST API.
 
-### Import directly from Zenkit
+### How to import
+
+#### Import directly from Zenkit
 
 1. In Zenkit, open your profile settings and create an API key under
    **Integrations**.
@@ -53,13 +55,18 @@ fields. A mapping uses both the field and the category ID, so renaming
 either keeps the mapping. If a category is removed, choose another. Sync can mirror titles, descriptions, start and due dates,
 labels, parent links, and dependencies.
 
+When a Zenkit entry changes to a single mapped category in the same field,
+Sync moves the existing card. This also works when the field is explicitly
+cleared and the empty value is mapped. Multiple active categories can match
+multiple lists, and mappings from separate fields are independent.
+
 WeKan matches entries by UUID. Save a rename in Zenkit and run Sync again to
 verify that it updates the same card. If an entry becomes unavailable to the
 API key, its card stays in WeKan. For pagination verification, run
 [`zenkit-import`](../../../../../../releases/live-tests/README.md) with a
 collection containing more than 100 active entries.
 
-### Import a file
+#### Import a file
 
 1. Get the list as JSON. Two ways work:
    - From Zenkit's [API](https://public.zenkit.com/documentation): the list,

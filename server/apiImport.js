@@ -20,7 +20,7 @@ import { Exporter } from '/models/exporter';
 import ScrumReleases from '/models/scrumReleases';
 import ScrumSprints from '/models/scrumSprints';
 import { cardReleaseIds } from '/models/lib/scrum';
-import { externalExportScope } from '/models/lib/exportFields';
+import { externalExportScope, parseExportScope } from '/models/lib/exportFields';
 import { anonymizeExportIdentities, assertExportEnabled, rewriteMentionsInText } from '/models/lib/importExportSecurity';
 import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProjectExportWorkValues, openProjectExportWorkSourceFields, openProjectExportLabelValues, openProjectExportPrincipalFields, openProjectExportScalarFields, openProjectExportChoiceFields, openProjectExportRelationSource, OPENPROJECT_RESPONSIBLE_FIELD, OPENPROJECT_AUTHOR_FIELD } from '/models/lib/openProjectApiExport';
 import { openProjectActivity } from '/models/lib/externalExportFormatters';
@@ -42,7 +42,9 @@ import * as basecamp from '/models/lib/apiImport/basecamp';
 import * as youtrackapi from '/models/lib/apiImport/youtrackapi';
 import * as focalboardapi from '/models/lib/apiImport/focalboardapi';
 import * as zenkit from '/models/lib/apiImport/zenkit';
+import * as tasksorgcaldav from '/models/lib/apiImport/tasksorgcaldav';
 import * as meistertaskapi from '/models/lib/apiImport/meistertaskapi';
+import * as mslistsapi from '/models/lib/apiImport/mslistsapi';
 import * as plannerapi from '/models/lib/apiImport/plannerapi';
 import * as businessmapapi from '/models/lib/apiImport/businessmapapi';
 import * as fizzyapi from '/models/lib/apiImport/fizzyapi';
@@ -67,7 +69,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { youtrackapi, focalboardapi, zenkit, azuredevopsapi, planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, ticktickapi, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { tasksorgcaldav, youtrackapi, focalboardapi, zenkit, azuredevopsapi, planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, mslistsapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, ticktickapi, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -144,9 +146,10 @@ async function prepareExportTimeEntries(boardId, records) {
 async function prepareScopedApiExport(userId, service, boardId, scope, credentials) {
   if (!userId) throw new Meteor.Error('error-notAuthorized');
   if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
-  const format = service === 'plannerapi' ? 'planner' : service;
+  const format = service === 'plannerapi' ? 'planner' : service === 'mslistsapi' ? 'mslists' : service;
   await assertExportEnabled(`export:${format}-api`);
-  const cardScope = externalExportScope(format, scope);
+  const cardScope = service === 'tasksorgcaldav' && !Object.hasOwn(scope, 'checklistId')
+    ? parseExportScope(scope) : externalExportScope(format, scope);
   if (!cardScope || Object.keys(cardScope).length !== Object.keys(scope).length) {
     throw new Meteor.Error('invalid-export-scope');
   }
@@ -232,6 +235,107 @@ Meteor.methods({
       }
     }
     return result;
+  },
+
+  async apiExportListTasksOrgCalDav(boardId, scope, credentials) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    const { clean } = await prepareScopedApiExport(this.userId, 'tasksorgcaldav', boardId, scope, credentials);
+    try {
+      return apiProjectChoices(await tasksorgcaldav.list(clean));
+    } catch (error) {
+      throw failure(error);
+    }
+  },
+
+  async apiExportTasksOrgCalDav(boardId, scope, credentials, collectionId, fields) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(collectionId, String);
+    check(fields, [String]);
+    const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'tasksorgcaldav', boardId, scope, credentials);
+    const select = { _id: 1, title: 1 };
+    if (fields.includes('description')) select.description = 1;
+    if (fields.includes('dates')) Object.assign(select, { startAt: 1, dueAt: 1, dueComplete: 1, endAt: 1 });
+    if (fields.includes('subtasks')) select.parentId = 1;
+    const selector = await exporter._scopedCardSelector(boardId);
+    const cards = await ReactiveCache.getCards(selector, {
+      fields: select, sort: { sort: 1, _id: 1 }, limit: tasksorgcaldav.MAX_CALDAV_EXPORT_CARDS + 1,
+    });
+    const records = cards.map(({ _id, title, description, startAt, dueAt, dueComplete, endAt, parentId }) =>
+      ({ cardId: _id, title, description, startAt, dueAt, dueComplete, endAt, parentId }));
+    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:tasksorgcaldav-api' });
+    const canSend = async cardId => {
+      try {
+        await assertExportEnabled('export:tasksorgcaldav-api');
+        if (!await exporter.canExport(user)) return false;
+        const currentScope = await exporter._scopedCardSelector(boardId);
+        return Boolean(await ReactiveCache.getCard({ $and: [currentScope, { _id: cardId }] }, { fields: { _id: 1 } }));
+      } catch (error) {
+        if (error instanceof Meteor.Error) return false;
+        throw error;
+      }
+    };
+    try {
+      return await tasksorgcaldav.createTasks(clean, collectionId, safeRecords, apiImportRequest, canSend);
+    } catch (error) {
+      throw new Meteor.Error('api-export-failed', error.message);
+    }
+  },
+
+  async apiExportListMicrosoftLists(boardId, scope, credentials) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    const { clean } = await prepareScopedApiExport(this.userId, 'mslistsapi', boardId, scope, credentials);
+    try {
+      return apiProjectChoices(await mslistsapi.list(clean, apiImportRequest));
+    } catch (error) {
+      throw failure(error);
+    }
+  },
+
+  async apiExportMicrosoftLists(boardId, scope, credentials, projectId, fields) {
+    check(boardId, String);
+    check(scope, Object);
+    check(credentials, Match.Any);
+    check(projectId, String);
+    check(fields, [String]);
+    const { exporter, user, clean } = await prepareScopedApiExport(this.userId, 'mslistsapi', boardId, scope, credentials);
+    const includeDescription = fields.includes('description');
+    const includeDates = fields.includes('dates');
+    const selector = await exporter._scopedCardSelector(boardId);
+    const cards = await ReactiveCache.getCards(selector, {
+      fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1 } : {}),
+        ...(includeDates ? { startAt: 1, dueAt: 1 } : {}) },
+      sort: { sort: 1, _id: 1 }, limit: mslistsapi.MAX_MS_LISTS_EXPORT_CARDS + 1,
+    });
+    const records = cards.map(({ _id, title, description, startAt, dueAt }) => ({
+      cardId: _id, title, ...(includeDescription ? { description } : {}),
+      ...(includeDates ? { startAt, dueAt } : {}),
+    }));
+    await anonymizeExportIdentities({ boardId, cards: records, language: user.profile?.language });
+    const safeRecords = secureTransfer(records, { direction: 'export', source: 'export:mslists-api' });
+    const canSend = async cardId => {
+      try {
+        await assertExportEnabled('export:mslists-api');
+        const currentExporter = new Exporter(boardId, undefined, { scope, excludeArchived: true });
+        if (!await currentExporter.canExport(user)) return false;
+        const currentScope = await currentExporter._scopedCardSelector(boardId);
+        return Boolean(await ReactiveCache.getCard({ $and: [currentScope, { _id: cardId }] }, { fields: { _id: 1 } }));
+      } catch (error) {
+        if (error instanceof Meteor.Error) return false;
+        throw error;
+      }
+    };
+    try {
+      return await mslistsapi.createItems(clean, projectId, safeRecords, apiImportRequest, canSend);
+    } catch (error) {
+      throw new Meteor.Error('api-export-failed', error.message);
+    }
   },
 
   async apiExportListPlanner(boardId, scope, credentials, planId) {

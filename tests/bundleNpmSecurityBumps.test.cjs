@@ -46,6 +46,7 @@ test('the manifest lists the packages the scan found, at fixed versions', () => 
     'uuid': '11.1.1', 'postcss-selector-parser': '6.1.5',
     'cookie': '0.7', 'on-headers': '1.1', 'tmp': '0.2', 'diff': '3.5',
     '@babel/runtime': '7.', 'underscore': '1.13.8',
+    'css-what': '8.1.0', 'mongodb@6': '7.10.0', 'websocket-driver': '0.8.3',
     // Artifact Hub's Trivy report of the v12.38 image: same-major fixes.
     'browserslist': '4.28.7', 'baseline-browser-mapping': '2.11', 'colord': '2.9.4',
     'compression': '1.8', 'source-map-js': '1.2.2', 'lodash.template': '4.18',
@@ -56,6 +57,11 @@ test('the manifest lists the packages the scan found, at fixed versions', () => 
     assert.ok(got.startsWith(prefix),
       `${name} is pinned at ${got}, which does not fix what was reported`);
   }
+});
+
+test('css-what is bumped after svgo installs its selector dependencies', () => {
+  const order = Object.keys(manifest.minimums);
+  assert.ok(order.indexOf('css-what') > order.indexOf('svgo'));
 });
 
 test('uuid is bumped to 11.1.1 and the entry point the bundle recorded is written back', () => {
@@ -153,6 +159,49 @@ test('body-parser 1.x and 2.x are each raised inside their own major', () => {
   assert.ok(has(/nodemailer 8\.0\.11 -> 10\.3\.1/));
 });
 
+test('dependency checks leave no install workspace after a preview, a failed npm install, or a retry', () => {
+  const { spawnSync } = require('node:child_process');
+  const { tmpdir } = require('node:os');
+  const scratch = fs.mkdtempSync(path.join(tmpdir(), 'bundle-bump-cleanup-'));
+  try {
+    const bundle = path.join(scratch, 'bundle');
+    const pkg = path.join(bundle, 'programs/server/node_modules/uuid');
+    const npm = path.join(scratch, 'npm-fixture.js');
+    const tmp = path.join(scratch, 'tmp');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.mkdirSync(tmp);
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'uuid', version: '8.3.2' }));
+    const run = (...args) => spawnSync(process.execPath,
+      [path.join(repoRoot, 'releases/bump-bundle-npm-deps.mjs'), bundle, ...args], {
+        env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, npm_execpath: npm }, encoding: 'utf8',
+      });
+    fs.writeFileSync(npm, 'console.error("install fixture failed"); process.exit(17);');
+    const preview = run('--dry-run');
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /would bump 1/);
+    assert.deepEqual(fs.readdirSync(tmp), []);
+    const failed = run();
+    assert.notEqual(failed.status, 0, failed.stderr);
+    assert.match(failed.stderr, /install fixture failed/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'))).version, '8.3.2');
+    assert.deepEqual(fs.readdirSync(tmp), []);
+    fs.writeFileSync(npm, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const prefix = process.argv[process.argv.indexOf('--prefix') + 1];
+      const moduleDir = path.join(prefix, 'node_modules', 'uuid');
+      fs.mkdirSync(moduleDir, { recursive: true });
+      fs.writeFileSync(path.join(moduleDir, 'package.json'), JSON.stringify({ name: 'uuid', version: '11.1.1' }));
+    `);
+    const retried = run();
+    assert.equal(retried.status, 0, retried.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'))).version, '11.1.1');
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('a fix that needs a new major its dependents cannot take is recorded in notFixable (negative)', () => {
   const reason = (manifest.notFixable['postcss-selector-parser'] || []).join(' ');
   assert.ok(/major/.test(reason) && /CVE-2026-104844/.test(reason));
@@ -203,6 +252,12 @@ test('every leg bumps again, because npm install puts underscore back', () => {
   assert.ok(legs >= 7, `expected a bump in each bundle leg, found ${legs}`);
   assert.ok(/bump-bundle-npm-deps\.mjs/.test(read('releases/install-node-for-arch.sh')),
     'the extra-arch containers too');
+  const bunBuild = read('releases/bun/build-target.sh');
+  const bunRebuild = bunBuild.indexOf('node releases/bun/rebuild.mjs bundle');
+  const bunBump = bunBuild.indexOf('node releases/bump-bundle-npm-deps.mjs bundle');
+  assert.ok(bunRebuild >= 0 && bunBump > bunRebuild &&
+    bunBump < bunBuild.indexOf('node releases/bun/run-native-check.mjs'),
+  'Bun reapplies security bumps after reinstalling dependencies and before testing the bundle');
   // The Docker image used to reinstall programs/server from the .zip and redo
   // its post-processing, under QEMU for six of seven platforms. Since the image
   // is built from the .zip as it was published (Dockerfile stage 1, checked

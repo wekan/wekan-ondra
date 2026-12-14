@@ -62,6 +62,7 @@ const GUARDED = {
   exportscopebleed: ['tests/exportAccess.test.cjs'],
   historyscopebleed: ['tests/historyReadScope.test.cjs'],
   ldapbindbleed: ['tests/ldapAuthenticationBoundary.test.cjs'],
+  samlbrowserbleed: ['tests/samlCredentials.test.cjs'],
   samlreplaybleed: ['tests/samlReplayBoundary.test.cjs'],
 
   inactivebleed: ['tests/inactiveAccountSecurity.test.cjs'],
@@ -224,6 +225,7 @@ const GUARDED = {
   importplacementbleed: ['tests/importPlacementBleed.test.cjs', 'tests/playwright/specs/security-import-placement.e2e.js'],
   samlsubjectbleed: ['tests/samlIdentityBinding.test.cjs'],
   stampbleed: ['tests/stampBleed.test.cjs', 'tests/playwright/specs/upload-stamp-bleed.e2e.js'],
+  listreactionbleed: ['tests/reactionOwnership.test.cjs', 'tests/playwright/specs/list-lock-reactions.e2e.js'],
   listlockbleed: ['tests/listPermissions.test.cjs', 'tests/playwright/specs/list-lock-checklists.e2e.js'],
   listlockattachbleed: ['tests/listLockAttachments.test.cjs', 'tests/playwright/specs/list-lock-attachments.e2e.js'],
   listlockbulkbleed: ['tests/listLockBulkBleed.test.cjs', 'tests/playwright/specs/list-lock-bulk.e2e.js'],
@@ -389,7 +391,9 @@ test('the whole published list is accounted for', () => {
   // 152 -> 153: ListLockMoveBleed (GHSA-394w-8q99-q4qx, 2026-11-22), guarded.
   // 153 -> 154: OidcRaceBleed (GHSA-6944-p22h-3qpx, published 2026-11-20, its
   // row added 2026-11-23; fixed in v9.97 by #4897), guarded.
-  assert.strictEqual(total, 154, 'the Hall of Fame and this list disagree on how many there are');
+  // 154 -> 155: ListReactionBleed (GHSA-vcr5-cx5m-rwr9), guarded.
+  // 155 -> 156: SamlBrowserBleed (GHSA-p9wj-h32w-7qv9), guarded.
+  assert.strictEqual(total, 156, 'the Hall of Fame and this list disagree on how many there are');
 });
 
 test('the companion Hall of Fame names match the inventory when available', () => {

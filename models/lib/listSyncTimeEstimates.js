@@ -1,5 +1,5 @@
 'use strict';
-const { hasOpenProjectScalarType, openProjectBacklogPosition } = require('./openProjectDurations');
+const { hasOpenProjectScalarType, openProjectBacklogPosition, clearedOpenProjectCustomFieldObjects } = require('./openProjectDurations');
 const { isoDurationHours, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, validOpenProjectWorkValue, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_TEXT_FIELDS, openProjectTextValue } = require('./openProjectDurations');
 const { isCalendarDate } = require('./listSyncIssueDueDates');
 const { cardSyncEstimate, estimateChanges } = require('./listSyncEstimate');
@@ -181,6 +181,10 @@ function addSyncTimeEstimates(tasks, raw, mappings) {
             result[field] = false;
           }
           continue;
+        }
+        if (field === 'customFieldObjects' && item) {
+          const cleared = clearedOpenProjectCustomFieldObjects(item);
+          if (cleared.length) result.clearedOpenProjectCustomFieldObjects = cleared;
         }
         const value = field === 'position' ? openProjectBacklogPosition(item)
           : mapping.unit === 'text' ? openProjectTextValue(item, mapping.remote, { allowSingleCategoryCollection: true }) : item?.[mapping.remote];

@@ -417,7 +417,44 @@ function build_log(){
 	printf '%s/%s.txt' "$dir" "$name"
 }
 
+# The bundle and dependencies are shared within a checkout. The kernel
+# releases this lock after the last process using its descriptor exits.
+# Leave the lock file in place so waiters always lock the same inode.
+_wekan_build_lock_held=0
+
+function lock_wekan_build_descriptor(){
+	if command -v flock >/dev/null 2>&1; then
+		flock -x "$@" 9
+	else
+		perl -MFcntl=:flock -e '
+			open(my $lock, ">&=", 9) or die "Cannot open the WeKan build lock: $!\n";
+			exit(flock($lock, LOCK_EX | (@ARGV ? LOCK_NB : 0)) ? 0 : 1);
+		' -- "$@"
+	fi
+}
+
+function run_with_wekan_build_descriptor(){
+	if ! lock_wekan_build_descriptor -n; then
+		echo "==> Waiting for the other WeKan build or test run in this checkout."
+		lock_wekan_build_descriptor || return 1
+	fi
+	local _wekan_build_lock_held=1
+	"$@"
+}
+
+function with_wekan_build_lock(){
+	if [ "$_wekan_build_lock_held" = 1 ]; then
+		"$@"
+		return $?
+	fi
+	run_with_wekan_build_descriptor "$@" 9>>"$WEKAN_TOOLS_DIR/build.lock"
+}
+
 function build_wekan(){
+	with_wekan_build_lock build_wekan_locked "$@"
+}
+
+function build_wekan_locked(){
 	echo "Building WeKan."
 	# The build's output goes to the run's log directory, not only to the
 	# terminal. A test run that fails IN THE BUILD used to leave nothing behind
@@ -1212,6 +1249,15 @@ function playwright_specs_matching(){
 
 # Start the test server the way run_all_tests does, unless one answers already.
 # Sets SPEC_SERVER_PID / SPEC_MONGOD_PID for the processes it started.
+function install_test_bundle_dependencies(){
+	local bundle="$1"
+	local node_bin="$2"
+	chmod u+w "$bundle/programs/server/package.json" &&
+		"$node_bin" "$WEKAN_DIR/releases/prepare-bundle-npm.mjs" "$bundle" &&
+		"$node_bin" "$WEKAN_DIR/releases/bump-bundle-node-gyp.mjs" "$bundle" &&
+		( cd "$bundle/programs/server" && meteor npm install )
+}
+
 function start_spec_test_server(){
 	local logdir="$1" build="$2"
 	local base_url="${WEKAN_BASE_URL:-http://localhost:3000}"
@@ -1241,7 +1287,7 @@ function start_spec_test_server(){
 	[ -x "$MONGOD_BIN" ] || MONGOD_BIN="$(command -v mongod)"
 	[ -x "$NODE_BIN" ] || NODE_BIN="$(command -v node)"
 	if [ ! -d "$BUNDLE_DIR/programs/server/node_modules" ]; then
-		( cd "$BUNDLE_DIR/programs/server" && meteor npm install ) >> "$logdir/wekan-test-server.log" 2>&1 || {
+		install_test_bundle_dependencies "$BUNDLE_DIR" "$NODE_BIN" >> "$logdir/wekan-test-server.log" 2>&1 || {
 			echo "ERROR: npm install in $BUNDLE_DIR/programs/server failed (see $logdir/wekan-test-server.log)."; return 1; }
 	fi
 	local port="${WEKAN_TEST_DB_PORT:-3001}"
@@ -1326,6 +1372,10 @@ function run_playwright_spec(){
 	fi
 	local args=("$spec")
 	[ -n "$grep" ] && args+=(--grep "$grep")
+	with_wekan_build_lock run_playwright_spec_locked
+}
+
+function run_playwright_spec_locked(){
 	local WEKAN_TEST_SMTP_PORT="${WEKAN_TEST_SMTP_PORT:-}"
 	local logdir
 	logdir="$(log_directory test-playwright-spec)" || return $?
@@ -1396,6 +1446,10 @@ mongo_answers() {
 }
 
 function run_all_tests(){
+	with_wekan_build_lock run_all_tests_locked "$@"
+}
+
+function run_all_tests_locked(){
 	local REQUESTED_MODE="${1:-sequential}"
 	local RUN_MODE="$REQUESTED_MODE" PLAYWRIGHT_WORKERS=1
 	case "$REQUESTED_MODE" in
@@ -1448,7 +1502,7 @@ function run_all_tests(){
 	# which is exactly the case where the bundle is present but old.
 	if [ "${WEKAN_TEST_SERVER_MODE:-bundle}" != source ]; then
 		echo "==> Deleting .build and building WeKan before running the tests (always, so the tests run against the current source)."
-		build_wekan
+		build_wekan || return $?
 		if [ ! -d .build/bundle ]; then
 			echo "ERROR: .build/bundle is missing after building. Aborting the test run."
 			return 1
@@ -1755,7 +1809,7 @@ function run_all_tests(){
 	local BUNDLE_DIR=".build/bundle"
 	if [ ! -f "$BUNDLE_DIR/main.js" ]; then
 		echo "==> $BUNDLE_DIR/main.js not found — building WeKan first (meteor build .build --directory)."
-		build_wekan
+		build_wekan || return $?
 	fi
 	echo "NOTE: tests run the PRECOMPILED $BUNDLE_DIR as-is. After changing source code,"
 	echo "      rebuild it (Tools/menu 'build', i.e. meteor build .build --directory) or the"
@@ -1778,7 +1832,7 @@ function run_all_tests(){
 	# Install the bundle server's npm deps once (native modules compiled for NODE_BIN).
 	if [ ! -d "$BUNDLE_DIR/programs/server/node_modules" ]; then
 		echo "==> Installing $BUNDLE_DIR/programs/server npm deps (one-time, for the bundle server). Live output:"
-		( cd "$BUNDLE_DIR/programs/server" && meteor npm install ) 2>&1 | tee -a "$RUN_LOGDIR/wekan-test-server.log"
+		install_test_bundle_dependencies "$BUNDLE_DIR" "$NODE_BIN" 2>&1 | tee -a "$RUN_LOGDIR/wekan-test-server.log"
 		if [ "${PIPESTATUS[0]}" -ne 0 ]; then
 			echo "ERROR: npm install in $BUNDLE_DIR/programs/server failed (see $RUN_LOGDIR/wekan-test-server.log)."; rm -rf "$STATDIR"; return 1
 		fi
@@ -2108,8 +2162,16 @@ function floating_promises_checks(){
 # releases/db-conformance.sh, which needs it a stage earlier). .tools/ is ignored
 # by git and by Meteor, so a companion repo cannot reach a commit or a rebuild.
 function run_everything(){
-	local EVERYTHING_MODE="${1:-sequential}"
 	acquire_everything_lock || return 1
+	local result=0
+	with_wekan_build_lock run_everything_locked "$@" || result=$?
+	release_everything_lock
+	return "$result"
+}
+
+function run_everything_locked(){
+	local EVERYTHING_MODE="${1:-sequential}"
+	cleanup_everything_processes || return 1
 	trap 'trap - EXIT INT TERM; cleanup_everything_processes own; release_everything_lock' EXIT
 	trap 'trap - EXIT INT TERM; cleanup_everything_processes own; release_everything_lock; exit 130' INT TERM
 	local RUN_TS RUN_LOGDIR FAILED=0
@@ -2353,10 +2415,6 @@ acquire_everything_lock() {
 		rm -f "$EVERYTHING_LOCK_DIR/owner"
 		rmdir "$EVERYTHING_LOCK_DIR" 2>/dev/null || true
 	done
-	if ! cleanup_everything_processes; then
-		rmdir "$EVERYTHING_LOCK_DIR" 2>/dev/null || true
-		return 1
-	fi
 	printf "%s %s\n" "$$" "$(everything_process_start "$$")" > "$EVERYTHING_LOCK_DIR/owner"
 	EVERYTHING_LOCK_OWNED=1
 }

@@ -204,13 +204,22 @@ function sameOpenProjectLabels(actual, expected, saved) {
   return true;
 }
 
-function planOpenProjectLabelWriteBack(card, boardLabels, remote) {
+function planOpenProjectLabelWriteBack(card, boardLabels, remote, referenceMapping) {
   const links = remote?._links?.labels;
   if (card.archived || card.deletedAt || !card.syncLastSource || remote?.readonly === true || !Array.isArray(links)) return;
-  const assigned = new Map(links.map(link => [labelNameKey(link?.title), link?.href]));
-  if (assigned.size !== links.length || links.some(link => !validOpenProjectLabelName(link?.title) ||
+  if (links.some(link => !validOpenProjectLabelName(link?.title) ||
       typeof link.href !== 'string' || !OPENPROJECT_LABEL_PATH.test(link.href)) ||
-      new Set(assigned.values()).size !== links.length) return;
+      new Set(links.map(link => link.href)).size !== links.length) return;
+  const assigned = new Map();
+  for (const { href, title } of links) {
+    const key = labelNameKey(title);
+    if (!assigned.has(key)) assigned.set(key, []);
+    assigned.get(key).push({ href });
+  }
+  const saved = referenceMapping && card.syncLastSource.labelReferencesMapping === referenceMapping
+    ? card.syncLastSource.labelReferences : undefined;
+  if ((saved !== undefined || assigned.size !== links.length) &&
+      !matchesSavedOpenProjectLinks(links, saved, labelNameKey)) return;
   const titles = ids => (ids || []).map(id => boardLabels.get(id))
     .filter(name => name?.startsWith(OPENPROJECT_LABEL_PREFIX))
     .map(name => name.slice(OPENPROJECT_LABEL_PREFIX.length).trim());
@@ -221,35 +230,33 @@ function planOpenProjectLabelWriteBack(card, boardLabels, remote) {
   const keys = desired.map(labelNameKey);
   if (desired.some(name => !validOpenProjectLabelName(name)) || new Set(keys).size !== keys.length ||
       (keys.length === assigned.size && keys.every(name => assigned.has(name)))) return;
-  return desired.map((title, index) => assigned.has(keys[index])
-    ? { href: assigned.get(keys[index]) } : { href: null, title });
+  return desired.flatMap((title, index) => assigned.get(keys[index]) ?? [{ href: null, title }]);
 }
 
 const OPENPROJECT_VERSION_PATH = /^\/api\/v3\/versions\/[1-9]\d{0,15}$/;
 
 const OPENPROJECT_CATEGORY_PATH = /^\/api\/v3\/categories\/[1-9]\d{0,15}$/;
 
-function matchesSavedOpenProjectCategories(links, saved) {
+function matchesSavedOpenProjectLinks(links, saved, titleKey = title => title) {
   if (typeof saved !== 'string' || saved.length > 10000) return false;
   try {
     const rows = JSON.parse(saved);
     if (!Array.isArray(rows) || rows.length !== links.length) return false;
     const titlesByPath = new Map(links.map(({ href, title }) => [href, title]));
     return new Set(rows.map(row => row?.href)).size === rows.length &&
-      rows.every(row => titlesByPath.has(row?.href) && titlesByPath.get(row.href) === row.title);
+      rows.every(row => titlesByPath.has(row?.href) && titleKey(titlesByPath.get(row.href)) === titleKey(row.title));
   } catch {
     return false;
   }
 }
 
-function planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links, prefix, path) {
+function planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links, prefix, path, savedReferences) {
   if (card.archived || card.deletedAt || !card.syncLastSource || remote?.readonly === true || !Array.isArray(links)) return;
   const assigned = new Set(links.map(link => link?.title));
   if (new Set(links.map(link => link?.href)).size !== links.length ||
       links.some(link => !validOpenProjectLabelName(link?.title) || !path.test(link?.href || ''))) return;
   const sameTitleAssignments = assigned.size !== links.length;
-  if (sameTitleAssignments && (prefix !== OPENPROJECT_CATEGORY_PREFIX ||
-      !matchesSavedOpenProjectCategories(links, card.syncLastSource.categoryReferences))) return;
+  if (sameTitleAssignments && !matchesSavedOpenProjectLinks(links, savedReferences)) return;
   const linkNames = ids => (ids || []).map(id => boardLabels.get(id))
     .filter(name => name?.startsWith(prefix))
     .map(name => name.slice(prefix.length));
@@ -268,8 +275,9 @@ function planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links, pre
 }
 
 function planOpenProjectObservedVersionWriteBack(card, boardLabels, remote) {
-  return planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, remote?._links?.observedInVersions,
-    OPENPROJECT_OBSERVED_VERSION_PREFIX, OPENPROJECT_VERSION_PATH);
+  const links = openProjectVersionReferenceLinks(remote, { observed: true });
+  return planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links,
+    OPENPROJECT_OBSERVED_VERSION_PREFIX, OPENPROJECT_VERSION_PATH, card.syncLastSource?.observedVersionReferences);
 }
 
 function planOpenProjectCategoryLabelWriteBack(card, boardLabels, remote) {
@@ -279,7 +287,7 @@ function planOpenProjectCategoryLabelWriteBack(card, boardLabels, remote) {
   const links = single ? current === undefined ? undefined
     : current === null || current?.href === null ? [] : [current] : relations.categories;
   const desired = planOpenProjectNamedLinkWriteBack(card, boardLabels, remote, links,
-    OPENPROJECT_CATEGORY_PREFIX, OPENPROJECT_CATEGORY_PATH);
+    OPENPROJECT_CATEGORY_PREFIX, OPENPROJECT_CATEGORY_PATH, card.syncLastSource?.categoryReferences);
   return single && desired?.length > 1 ? undefined : desired;
 }
 

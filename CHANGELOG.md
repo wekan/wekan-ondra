@@ -5,6 +5,20 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.57 2026-12-14 WeKan ® release
+
+The Jira Cloud description check verifies block link cards
+inside expandable sections while checking that existing media and managed
+links survive the same edit. The v13.55 hosted builds also confirmed the
+AppImage and LoongArch build fixes. WeKan ZIP imports now recover uniquely
+named attachments from older exports. Jira imports reconnect attachments
+whose names use different Unicode forms, and Board Sync supports Tasks.org
+CalDAV collections. OpenProject imports preserve work package cost totals
+and meeting agenda records. Node and Bun release bundles receive the
+MongoDB driver, WebSocket driver, and CSS parser security updates.
+
+[All changes in v13.57](CHANGELOG-big.md#v1357-2026-12-14-wekan--release)
+
 # v13.56 2026-12-13 WeKan ® release
 
 **Bun** release bundles take less space to download and install.
@@ -45,18 +59,3 @@ packer, and the Android ARMv7 build uses QEMU to start Termux.
 Keycloak group sync works on repeat sign-ins.
 
 [All changes in v13.53](CHANGELOG-big.md#v1353-2026-12-12-wekan--release)
-
-# v13.52 2026-12-11 WeKan ® release
-
-SAML login redemption is bound to the initiating browser, and
-comment reactions follow per-list permissions. API documentation builds
-handle nested Jira schemas. Jira imports preserve workflow metadata and
-use supplied audit, Data Lake and board configuration records to reconstruct
-sprint history. Basecamp import and List Sync carry more card and to-do data,
-while OpenProject transfers preserve more planning and custom field data.
-Telegram and Discord ZIP uploads work, checklist add controls are visible on
-dark cards, and admins can opt in to card assignments through write-scoped
-personal API tokens. Windows launcher and release recovery checks were also
-updated.
-
-[All changes in v13.52](CHANGELOG-big.md#v1352-2026-12-11-wekan--release)

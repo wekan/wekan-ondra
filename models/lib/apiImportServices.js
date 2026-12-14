@@ -22,6 +22,14 @@
 // self-hosted one; a hosted service's address is fixed in its client.
 
 const API_IMPORT_SERVICES = [
+  { key: 'tasksorgcaldav', name: 'Tasks.org (CalDAV)',
+    directExport: { listMethod: 'apiExportListTasksOrgCalDav', writeMethod: 'apiExportTasksOrgCalDav',
+      fields: ['description', 'dates', 'subtasks'] },
+    fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'username', label: 'api-import-username', required: true },
+    { name: 'token', label: 'api-import-password', secret: true, required: true },
+  ] },
   { key: 'youtrackapi', name: 'YouTrack', fields: [
     { name: 'url', label: 'api-import-url', required: true },
     { name: 'token', label: 'api-import-token', secret: true, required: true },
@@ -59,6 +67,13 @@ const API_IMPORT_SERVICES = [
     { name: 'url', label: 'api-import-url', required: true },
     { name: 'username', label: 'api-import-username', required: true },
     { name: 'password', label: 'api-import-password', secret: true, required: true },
+  ] },
+  { key: 'mslistsapi', name: 'Microsoft Lists',
+    directExport: { listMethod: 'apiExportListMicrosoftLists', writeMethod: 'apiExportMicrosoftLists',
+      fields: ['description', 'dates'] },
+    fields: [
+    { name: 'url', label: 'api-import-url', required: true },
+    { name: 'token', label: 'api-import-token', secret: true, required: true },
   ] },
   { key: 'plannerapi', name: 'Microsoft Planner',
     directExport: { listMethod: 'apiExportListPlanner', writeMethod: 'apiExportPlanner', buckets: true,

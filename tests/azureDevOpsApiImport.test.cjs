@@ -152,3 +152,92 @@ test('Azure DevOps preserves known states when other workflow metadata is incomp
   assert.equal(tasks[1].column_name, 'Active');
   assert.equal(Object.hasOwn(tasks[1], 'dueComplete'), false);
 });
+
+test('Azure DevOps API import gives shared states distinct, stable list names', async () => {
+  const { parseAzureDevOpsApi } = await import('../models/lib/azureDevOpsApiFormat.js');
+  const item = (id, type, state) => ({
+    id, fields: { 'System.Title': 'Item ' + id, 'System.TeamProject': project.name,
+      'System.WorkItemType': type, 'System.State': state },
+  });
+  const workItems = [
+    item(1, 'Bug', 'Active'), item(2, 'Task', 'Active'), item(3, 'Task', 'Active'),
+    item(4, 'Bug', 'Task · Active'), item(5, 'Bug', 'Default'), item(6),
+  ];
+  const workItemTypes = [
+    { name: 'Bug', states: [{ name: 'Active', category: 'InProgress' }] },
+    { name: 'Task', states: [{ name: 'Active', category: 'Completed' }] },
+  ];
+  const { tasks, columns } = parseAzureDevOpsApi({ project, workItems, workItemTypes });
+  const names = ['Bug · Active', 'Task · Active (2)', 'Task · Active (2)', 'Task · Active', 'Default', 'Default (2)'];
+  assert.deepEqual(tasks.map(task => task.column_name), names);
+  assert.deepEqual(columns.map(column => column.title), [...new Set(names)]);
+  assert.deepEqual(tasks.slice(0, 3).map(task => task.dueComplete), [false, true, true]);
+  const reversed = parseAzureDevOpsApi({ project, workItems: [...workItems].reverse(), workItemTypes });
+  assert.deepEqual(reversed.tasks.map(task => task.column_name), [...names].reverse());
+});
+
+test('Azure DevOps List Sync maps the same state name separately for each work item type', async () => {
+  const { fetchForSync, listSyncAzureStates } = await import('../models/lib/apiImport/azuredevopsapi.js');
+  const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
+  const active = { name: 'Active', category: 'InProgress' };
+  const types = [
+    { name: 'Task', states: [active, { name: 'Empty state', category: 'Proposed' }, { name: 'Complete', category: 'Completed' }] },
+    { name: 'Bug', states: [active] },
+  ];
+  const workItems = [
+    items[1],
+    { ...items[2], fields: { ...items[2].fields, 'System.WorkItemType': 'Bug' } },
+    items[0],
+  ];
+  const request = async address => {
+    const path = new URL(address).pathname;
+    if (path.endsWith('/projects')) return { value: new URL(address).searchParams.get('$skip') === '0' ? [project] : [] };
+    if (path.endsWith('/projects/' + project.id)) return project;
+    if (path.endsWith('/wiql')) return { asOf, workItems };
+    if (path.endsWith('/workitemsbatch')) return { value: workItems };
+    if (path.endsWith('/workitemtypes')) return { value: types };
+    assert.fail('Unexpected Azure DevOps request: ' + path);
+  };
+  const [task, empty, , bug] = await listSyncAzureStates(credentials, project.id, request);
+  assert.deepEqual([task.name, empty.name, bug.name], ['Task · Active', 'Task · Empty state', 'Bug · Active']);
+  assert.notEqual(task.id, bug.id);
+  for (const [target, expected] of [[task, [workItems[0]]], [bug, [workItems[1]]], [empty, []]]) {
+    assert.deepEqual((await fetchForSync(credentials, target.id, request)).workItems, expected);
+    const source = { type: 'azuredevopsapi', url: credentials.url, projectKey: target.id.toUpperCase() };
+    assert.equal(normalizeSyncSource(source).projectKey, target.id);
+    assert.equal(syncSourceKey(source), syncSourceKey({ ...source, projectKey: project.id }));
+  }
+  assert.deepEqual((await fetchForSync(credentials, project.id, request)).workItems, workItems);
+  for (const classification of ['System.WorkItemType', 'System.State']) {
+    const incomplete = async address => {
+      if (!address.includes('/workitemsbatch?')) return request(address);
+      const fields = { ...workItems[1].fields };
+      delete fields[classification];
+      return { value: [workItems[0], { ...workItems[1], fields }, workItems[2]] };
+    };
+    assert.equal((await fetchForSync(credentials, project.id, incomplete)).workItems.length, 3);
+    await assert.rejects(() => fetchForSync(credentials, task.id, incomplete), /without a type or state/);
+  }
+  await assert.rejects(() => fetchForSync(credentials, project.id + '/' + '0'.repeat(64), request), /did not confirm/);
+  await assert.rejects(() => fetchForSync(credentials, project.id + '/bogus', () => assert.fail('Unexpected request')), /Choose an Azure DevOps/);
+
+  const { default: runLive } = await import('../releases/live-tests/azuredevopsapi-import.mjs');
+  const logs = [];
+  const env = {
+    WEKAN_LIVE_AZURE_DEVOPS_URL: credentials.url,
+    WEKAN_LIVE_AZURE_DEVOPS_TOKEN: credentials.token,
+    WEKAN_LIVE_AZURE_DEVOPS_PROJECT: project.id,
+    WEKAN_LIVE_AZURE_DEVOPS_REQUIRE_SHARED_STATE: '1',
+  };
+  assert.equal(await runLive({ read: request, log: message => logs.push(message), env }), 'passed');
+  assert.match(logs[0], /same state name under two work item types/);
+  let batches = 0;
+  const changed = async address => {
+    const response = await request(address);
+    if (!new URL(address).pathname.endsWith('/workitemsbatch') || ++batches === 1) return response;
+    return { value: response.value.map(item => ({
+      ...item, fields: { ...item.fields, 'System.Tags': 'Changed' },
+    })) };
+  };
+  await assert.rejects(runLive({ read: changed, log() {}, env }), /different dates, completion or tags/);
+});

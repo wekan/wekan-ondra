@@ -17,9 +17,10 @@ import { openProjectSchemaPath, openProjectSyncAttachmentSnapshot, validOpenProj
 import { isCalendarDate } from './listSyncIssueDueDates.js';
 import { jiraSyncFieldLabels } from './jiraLabelWriteBack.js';
 import { jiraIssueHistory } from './jiraIssueHistory.js';
+import { jiraPublicSyncAttachments } from './apiImport/jira.js';
 import { jiraDeliveryId } from './jiraCommentDelivery.js';
 import { OPENPROJECT_LABEL_COLLECTIONS, openProjectVersionLinks, openProjectEmbeddedVersions, openProjectEmbeddedObservedVersions, openProjectPlanningLinkId, openProjectChoicePath, isOpenProjectPrincipalPath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
-import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, openProjectBacklogPosition, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, openProjectRelationRows, openProjectTextValue, isoDurationHours, validOpenProjectTimestamp, validOpenProjectWorkValue } from './openProjectDurations.js';
+import { OPENPROJECT_WORK_FIELDS, OPENPROJECT_BACKLOG_POSITION_FIELD, openProjectBacklogPosition, validOpenProjectBacklogPosition, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_ACTIVITY_HEADING, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_COST_TOTAL_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, OPENPROJECT_VERSION_REFERENCE_FIELDS, openProjectRelationRows, openProjectTextValue, isOpenProjectCustomFieldObject, isoDurationHours, validOpenProjectTimestamp, validOpenProjectWorkValue } from './openProjectDurations.js';
 import timeEntryLimits from './timeEntries.js';
 import { jiraTimeTracking } from './jiraTimeTracking.js';
 import { jiraWikiBaseUrl, jiraTextToMarkdown, jiraTextIsMarkdown } from './jiraWikiMarkup.js';
@@ -47,6 +48,7 @@ import { parseRedmineCsv } from './redmineCsvFormat.js';
 import { parseTasksOrgBackup } from './tasksorgFormat.js';
 import { parseMondayApi } from './mondayApiFormat.js';
 import { parseMondaySheets } from './mondayFormat.js';
+import { parseMsListsApi } from './msListsApiFormat.js';
 import { parsePlannerApi } from './plannerApiFormat.js';
 import { parseBusinessmapApi } from './businessmapApiFormat.js';
 import { parseBusinessmapSheets } from './businessmapFormat.js';
@@ -591,8 +593,8 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   const validContainerName = name => typeof name === 'string' && name.trim().length > 0;
   const includesField = field => !importFields?.length || importFields.includes(field);
   const includeLabels = !importFields?.length || importFields.includes('labels');
-  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase', 'parentReference',
-    'typeReference', 'statusReference', 'priorityReference', 'categoryReferences', ...Object.keys(OPENPROJECT_REPOSITORY_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS)]);
+  const labelMetadataFields = new Set(['type', 'status', 'project', 'priority', 'category', 'projectPhase', 'parentReference', 'meetingAgendaRecords',
+    'typeReference', 'statusReference', 'priorityReference', 'categoryReferences', 'labelReferences', ...Object.keys(OPENPROJECT_REPOSITORY_FIELDS), ...Object.keys(OPENPROJECT_VERSION_REFERENCE_FIELDS)]);
   const includeLabelMetadata = !importFields?.length || importFields.includes('custom-fields');
   const elements =
     (data._embedded && data._embedded.elements) ||
@@ -743,6 +745,12 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     const portableObjects = !forSync && openProjectTextValue({ customFieldObjects: wp.customFieldObjects }, 'customFieldObjects');
     const preservedObjects = portableObjects || openProjectTextValue(objectSource, 'customFieldObjects');
     const preservedObjectFields = preservedObjects ? JSON.parse(preservedObjects) : {};
+    for (const [key, value] of Object.entries(wp)) {
+      if (/^customField[1-9]\d{0,15}Errors$/.test(key) &&
+          !(Array.isArray(value) && value.length === 0) && !Object.hasOwn(preservedObjectFields, key)) {
+        unsupported.push({ path: at + '/' + key, reason: 'Unsupported OpenProject calculated field errors.' });
+      }
+    }
     customKeys(wp).forEach(key => {
       const value = wp[key];
       const property = schema?.[key];
@@ -763,14 +771,12 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
         addField(key, selection.value);
         return;
       }
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        if (value.raw === undefined) {
-          if (!Object.hasOwn(preservedObjectFields, key)) {
-            unsupported.push({ path: `${at}/${key}`, reason: 'Unsupported OpenProject custom field object.' });
-          }
-        } else {
-          addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
+      if (isOpenProjectCustomFieldObject(value)) {
+        if (!Object.hasOwn(preservedObjectFields, key)) {
+          unsupported.push({ path: `${at}/${key}`, reason: 'Unsupported OpenProject custom field object.' });
         }
+      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        addField(key, value.raw, typeof value.raw === 'string' ? 'openProjectFormattable' : undefined);
       } else {
         addField(key, value);
       }
@@ -856,7 +862,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       }
     }
     for (const [remote, { name, valid }] of Object.entries(OPENPROJECT_TEXT_FIELDS)) {
-      if (!includeLabelMetadata && labelMetadataFields.has(remote)) continue;
+      if (!includeLabelMetadata && (labelMetadataFields.has(remote) || Object.hasOwn(OPENPROJECT_COST_TOTAL_FIELDS, remote))) continue;
       const value = remote === 'customFieldObjects' ? preservedObjects : openProjectTextValue(wp, remote, { projectVersions });
       if (valid(value)) {
         custom[name] = value;
@@ -921,7 +927,8 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     const id = wp.id !== undefined && wp.id !== null ? String(wp.id) : undefined;
     const worklogs = openProjectWorklogs(projectTime.get(id) || embeddedElements(wp, 'timeEntries'),
       `${at}/timeEntries`, unsupported, warnings);
-    const logHours = worklogs.reduce((sum, entry) => sum + Math.round(entry.seconds / 3600 * 10000), 0) / 10000;
+    const loggedSeconds = worklogs.reduce((sum, entry) => sum + entry.seconds, 0);
+    const logHours = Math.round(loggedSeconds / 3600 * 10000) / 10000;
     const sourceHours = isoDurationHours(wp.spentTime, 10000);
     // Sync mirrors the reported total. Visible time entries can be incomplete.
     const spentHours = !forSync && worklogs.length ? Math.max(sourceHours || 0, logHours) : sourceHours;
@@ -1689,6 +1696,7 @@ function parseZenkitApi(data, syncFields, stageTarget) {
     if (comments) unsupported.push({ path: `/entries/${index}/comment_count`, reason: `${comments} comment(s) are fetched separately from Zenkit` });
     return {
       ref: entry.uuid,
+      ...(stageTarget ? { exclusiveMappedChoice: entry[stageTarget.field + '_categories_sort'].length <= 1 } : {}),
       ...(typeof entry.uuid === 'string' && entry.uuid.trim() ? { externalId: entry.uuid } : {}),
       parent_ref: syncParent,
       ...(completeDependencies ? { dependencies: dependencyRefs.map(ref => ({ ref, type: 'related-to' })) } : {}),
@@ -1900,8 +1908,10 @@ export function parseJira(data, { forSync = false, resolveReference } = {}) {
     const parentKey = referenceKey(fields.parent);
     const time = jiraTimeTracking(fields);
     const history = jiraIssueHistory(issue, { forSync });
+    const attachments = forSync && jiraPublicSyncAttachments(fields.attachment, data.jiraPublicAttachmentSource);
     return {
       ...(history !== undefined ? { jiraHistory: history } : {}),
+      ...(attachments ? { attachments } : {}),
       ...(forSync && Array.isArray(issue.jiraRemoteLinks) ? { jiraRemoteLinks: issue.jiraRemoteLinks } : {}),
       ...(time.spent !== undefined ? { spentTime: time.spent } : {}),
       externalId: issue.key,
@@ -1938,6 +1948,19 @@ export function parseJira(data, { forSync = false, resolveReference } = {}) {
     swimlanes: [{ name: 'Default' }],
     tasks,
   };
+}
+
+export function parseTasksOrgCalDav(data, { forSync = false } = {}) {
+  const name = data?.name;
+  if (!Array.isArray(data?.calendarData) || data.calendarData.some(item => typeof item !== 'string')) {
+    throw new Error('Invalid CalDAV task collection.');
+  }
+  const parsed = parseICalendar(data.calendarData, { name, strictTodos: true });
+  if (forSync) parsed.tasks = parsed.tasks.map(task => ({
+    ...task, dueDate: task.date_due || '', startDate: task.date_started || '',
+    dueComplete: task.due_complete === true,
+  }));
+  return parsed;
 }
 
 // Map an import source name to its parser (forgejo reuses the Gitea parser).
@@ -1985,6 +2008,7 @@ export const EXTERNAL_PARSERS = {
   linearapi: parseLinearApi,
   // A Tasks.org backup JSON (tasksorgFormat.js).
   tasksorg: parseTasksOrgBackup,
+  tasksorgcaldav: parseTasksOrgCalDav,
   // monday.com's Excel export, as sheets of rows (server/lib/mondayWorkbook.js).
   monday: parseMondaySheets,
   mondayapi: parseMondayApi,
@@ -1992,6 +2016,7 @@ export const EXTERNAL_PARSERS = {
   businessmap: parseBusinessmapSheets,
   businessmapapi: parseBusinessmapApi,
   plannerapi: parsePlannerApi,
+  mslistsapi: parseMsListsApi,
   // A Super Productivity backup, as JSON text (superProductivityFormat.js).
   superproductivity: parseSuperProductivity,
   // A Taiga project dump (JSON), see taigaFormat.js.

@@ -2,7 +2,7 @@
 
 const {
   jiraAdfDateIso, jiraAdfStatusAttributes, jiraAdfMentionAttributes, jiraAdfMentionFallback, jiraAdfLinkMetadata,
-  jiraAdfEmojiAttributes, jiraAdfExpandTitle, validJiraAdfLocalId, jiraAdfMediaBlock, jiraAdfEmbeddedLink, jiraAdfPanelTypes, jiraAdfPanelOverrides,
+  jiraAdfEmojiAttributes, jiraAdfExpandTitle, jiraAdfTextLayout, validJiraAdfLocalId, jiraAdfMediaBlock, jiraAdfEmbeddedLink, jiraAdfPanelTypes, jiraAdfPanelOverrides,
   jiraAdfPanelBlocks, jiraAdfQuoteBlocks, jiraAdfUrlCardAttributes, jiraAdfTableAttributes, jiraAdfTableHasHeader, jiraAdfTableMarker, jiraAdfTableGrid, jiraAdfCellMarker, jiraAdfInlineMedia, mapJiraAdfInlineMedia, jiraCodeMacroLanguage,
   JIRA_WIKI_ATTACHMENT, jiraWikiAttachmentName, jiraWikiImageFilename, jiraWikiImageAlt, jiraWikiImageOptions, JIRA_WIKI_IMAGE_OPTIONS_PREFIX, jiraCompactLiteralLanguage, JIRA_WIKI_LITERAL_BLOCK, JIRA_WIKI_INLINE_LITERAL, decodeJiraWikiAnchor, jiraWikiIssueAnchorTarget, jiraWikiColor, JIRA_WIKI_COLOR_MAX_DEPTH,
 } = require('./jiraWikiMarkup');
@@ -24,6 +24,7 @@ parser.inline.ruler.before('link', 'jira_wiki_attachment', (state, silent) => {
 const markTypes = { strong: 'strong', em: 'em', s: 'strike', link: 'link' };
 const quoteBlocks = jiraAdfQuoteBlocks;
 const expandBlocks = [...quoteBlocks, 'blockquote', 'heading', 'panel', 'rule', 'table', 'blockCard'];
+const expandReference = node => jiraAdfMediaBlock(node) || jiraAdfEmbeddedLink(node);
 const wikiContainerBlocks = [...quoteBlocks, 'blockquote', 'heading', 'rule', 'table', 'wikiPanel', 'wikiColorBlock'];
 const listItemBlocks = ['paragraph', 'bulletList', 'orderedList', 'codeBlock'];
 const textColorHex = /^#[a-f0-9]{6}$/i;
@@ -45,7 +46,7 @@ function isListMedia(block) {
 
 function supportedListItem(blocks, wiki = false, allowMedia = !wiki) {
   const first = blocks?.[0]?.type;
-  return Array.isArray(blocks) && (first === 'paragraph' || (!wiki && first === 'codeBlock') ||
+  return Array.isArray(blocks) && (first === 'paragraph' || (!wiki && ['codeBlock', 'bulletList', 'orderedList'].includes(first)) ||
       (allowMedia && isListMedia(blocks[0]))) &&
     blocks.every(block => listItemBlocks.includes(block?.type) || (allowMedia && isListMedia(block)));
 }
@@ -74,7 +75,7 @@ function validExpandAttributes(attrs) {
 function readEmbeddedLinkMarker(tokens, index = 0) {
   const [open, label, close] = tokens.slice(index, index + 3);
   const marker = open?.type === 'link_open' &&
-    /^jira-embedded-link:(root|table):([1-9]\d*)$/.exec(open.attrGet('title') || '');
+    /^jira-embedded-link:(root|table|expand):([1-9]\d*)$/.exec(open.attrGet('title') || '');
   if (!marker) return undefined;
   if (label?.type !== 'text' || close?.type !== 'link_close' ||
       parser.normalizeLink(label.content) !== open.attrGet('href')) unsupported();
@@ -91,6 +92,22 @@ function readLocalIdAttribute(encodedId, key = 'localId') {
   }
   if (!validJiraAdfLocalId(localId) || encodeURIComponent(localId) !== encodedId) unsupported();
   return { [key]: localId };
+}
+
+function textLayoutMarks(align, level) {
+  if (align) return { marks: [{ type: 'alignment', attrs: { align } }] };
+  if (level) return { marks: [{ type: 'indentation', attrs: { level: Number(level) } }] };
+  return {};
+}
+
+function readBlockCard(children) {
+  if (children?.length !== 3) return undefined;
+  const [open, label, close] = children;
+  const title = open.type === 'link_open' && /^jira-block-card(?::(.+))?$/.exec(open.attrGet('title') || '');
+  if (!title || label.type !== 'text' || close.type !== 'link_close') return undefined;
+  const attrs = jiraAdfUrlCardAttributes({ url: label.content, ...readLocalIdAttribute(title[1]) });
+  if (!attrs || parser.normalizeLink(attrs.url) !== open.attrGet('href')) unsupported();
+  return { type: 'blockCard', attrs };
 }
 
 function readPanelOverrides(encoded) {
@@ -110,10 +127,6 @@ function readPanelOverrides(encoded) {
 // information from Jira, even when the readable text matches the baseline.
 function assertEditableAdf(value, inlineCards, rootMedia, mediaByExpand, mediaByContainer, mediaByCell) {
   const assertBlock = block => {
-    if (block?.type === 'blockCard') {
-      if (!jiraAdfUrlCardAttributes(block.attrs) || block.marks || block.content) unsupported();
-      return;
-    }
     if (block?.type === 'table') return assertEditableTable(block, inlineCards, mediaByCell);
     const kind = block?.type === 'blockquote' ? 'quote' : block?.type === 'panel' ? 'panel' : undefined;
     if (!kind) return assertEditableBlock(block, inlineCards, false, false, mediaByContainer.list);
@@ -135,10 +148,10 @@ function assertEditableAdf(value, inlineCards, rootMedia, mediaByExpand, mediaBy
     const attrs = block.attrs;
     if (!attrs || block.marks?.length || !validExpandAttributes(attrs) ||
         !Array.isArray(block.content) || !block.content.length ||
-        block.content.some(child => !expandBlocks.includes(child?.type) && !jiraAdfMediaBlock(child))) unsupported();
+        block.content.some(child => !expandBlocks.includes(child?.type) && !expandReference(child))) unsupported();
     const media = [];
     for (const child of block.content) {
-      if (jiraAdfMediaBlock(child)) media.push(child);
+      if (expandReference(child)) media.push(child);
       else assertBlock(child);
     }
     mediaByExpand.push(media);
@@ -175,7 +188,9 @@ function assertEditableTable(table, inlineCards, mediaByCell) {
       if (media?.length) mediaByCell.table.push(media);
       for (const block of cell.content) {
         if (media?.includes(block)) continue;
-        if (block?.type === 'nestedExpand') {
+        if (block?.type === 'blockCard') {
+          assertEditableBlock(block, inlineCards);
+        } else if (block?.type === 'nestedExpand') {
           if (!block.attrs || block.marks?.length || !validExpandAttributes(block.attrs) ||
               !Array.isArray(block.content) || !block.content.length) unsupported();
           const nestedMedia = mediaByCell && block.content.filter(jiraAdfMediaBlock);
@@ -192,6 +207,8 @@ function assertEditableTable(table, inlineCards, mediaByCell) {
 function assertEditableBlock(block, inlineCards, inTableCell = false, allowContainerMedia = false, listMedia) {
   if (block?.type === 'table') {
     assertEditableTable(block, inlineCards);
+  } else if (block?.type === 'blockCard') {
+    if (!jiraAdfUrlCardAttributes(block.attrs) || block.marks || block.content) unsupported();
   } else if (block?.type === 'rule') {
     if ((block.attrs && (Object.keys(block.attrs).length !== 1 || !validJiraAdfLocalId(block.attrs.localId))) ||
         block.marks || block.content) unsupported();
@@ -206,7 +223,7 @@ function assertEditableBlock(block, inlineCards, inTableCell = false, allowConta
           !(allowContainerMedia && jiraAdfMediaBlock(child)))) unsupported();
     for (const child of block.content) {
       if (allowContainerMedia && jiraAdfMediaBlock(child)) continue;
-      if (inTableCell && !['bulletList', 'orderedList'].includes(child.type)) assertEditableCellBlock(child, inlineCards);
+      if (inTableCell && !['bulletList', 'orderedList', 'blockCard'].includes(child.type)) assertEditableCellBlock(child, inlineCards);
       else assertEditableBlock(child, inlineCards, inTableCell, false, listMedia);
     }
   } else if (block?.type === 'blockquote') {
@@ -245,7 +262,7 @@ function assertEditableBlock(block, inlineCards, inTableCell = false, allowConta
   } else {
     if (!['paragraph', 'heading', 'codeBlock'].includes(block?.type) ||
         (block.content !== undefined && !Array.isArray(block.content))) unsupported();
-    if (block.marks?.length || Object.keys(block.attrs || {}).some(attr =>
+    if ((block.marks?.length && !jiraAdfTextLayout(block)) || Object.keys(block.attrs || {}).some(attr =>
       !((attr === 'localId' && validJiraAdfLocalId(block.attrs.localId)) ||
         (block.type === 'heading' && attr === 'level') ||
         (block.type === 'codeBlock' && (attr === 'language' || (attr === 'uniqueId' && validJiraAdfLocalId(block.attrs.uniqueId))))))) unsupported();
@@ -303,6 +320,8 @@ function assertEditableBlock(block, inlineCards, inTableCell = false, allowConta
   }
 }
 
+const wikiImageSpacingTag = /^<span data-jira-wiki-image-spacing="((?:%20|%09)*):((?:%20|%09)*)">$/;
+
 function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaReferencesAsText) {
   const active = [];
   const content = [];
@@ -313,6 +332,23 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
     if (inlineMedia) {
       if (active.length) unsupported();
       content.push(restoreInlineMedia(Number(inlineMedia[1])));
+      continue;
+    }
+    const imageSpacing = wiki && token.type === 'html_inline' &&
+      wikiImageSpacingTag.exec(token.content);
+    if (imageSpacing) {
+      if (active.length || tokens[index + 1]?.type !== 'html_inline' ||
+          tokens[index + 1].content !== '</span>' || tokens[index + 2]?.type !== 'image') unsupported();
+      index += 1;
+      continue;
+    }
+    const proseSpacing = wiki && token.type === 'html_inline' &&
+      /^<span data-jira-wiki-prose-spacing="((?:%20|%09)+)">$/.exec(token.content);
+    if (proseSpacing) {
+      if (active.length || tokens[index + 1]?.type !== 'html_inline' ||
+          tokens[index + 1].content !== '</span>') unsupported();
+      content.push({ type: 'text', text: decodeURIComponent(proseSpacing[1]) });
+      index += 1;
       continue;
     }
     const anchor = wiki && token.type === 'html_inline' && wikiAnchorTag.exec(token.content);
@@ -517,7 +553,10 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
         const parsed = jiraWikiImageOptions(options, src);
         if (!parsed || encodeURIComponent(options) !== encoded || alt !== (parsed.alt ?? src.split('/').pop())) unsupported();
       }
-      content.push({ type: 'wikiImage', src, alt, options, href: link?.attrs.href });
+      const spacing = wikiImageSpacingTag
+        .exec(tokens[index - 2]?.content || '');
+      content.push({ type: 'wikiImage', src, alt, options, href: link?.attrs.href,
+        ...(spacing ? { leading: decodeURIComponent(spacing[1]), trailing: decodeURIComponent(spacing[2]) } : {}) });
     } else if (token.type === 'text' || token.type === 'code_inline') {
       if (!token.content) continue;
       const marks = token.type === 'code_inline' ? [...active, { type: 'code' }] : [...active];
@@ -536,7 +575,7 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
   return content;
 }
 
-const jiraCellBlockStart = /^<span data-jira-cell-block="(p|h[1-6]|code(?:-[a-zA-Z0-9_+.#-]{1,32})?)(?:~([^"<>]+))?"(?: data-jira-code-unique-id="([^"<>\s]+)")?>$/;
+const jiraCellBlockStart = /^<span data-jira-cell-block="(p|card|h[1-6]|code(?:-[a-zA-Z0-9_+.#-]{1,32})?)(?:~([^"<>]+))?"(?: data-jira-code-unique-id="([^"<>\s]+)")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"))?>$/;
 const wikiRuleMarker = /^<!-- jira-wiki-rule:([01]):([01]) -->$/;
 const wikiHeadingMarker = /^<!-- jira-wiki-heading:((?:%20|%09)*):([01]):([01]) -->$/;
 const wikiTableMarker = /^<!-- jira-wiki-table:([01]):([01])(:body)?(?::headers=([01]+))?(?::widths=([1-9]\d*(?:,[1-9]\d*)*))? -->$/;
@@ -560,13 +599,13 @@ function jiraPanelFromMarkup(marker, content, allowMedia = false) {
 function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGroup, mediaReferencesAsText) {
   let index = 0;
   const isHtml = (token, source) => token?.type === 'html_inline' && token.content === source;
-  function readCellBlock(allowContainers = true) {
+  function readCellBlock(allowContainers = true, allowBlockCard = false) {
     const opener = tokens[index++];
     const panel = allowContainers && opener?.type === 'html_inline' && jiraPanelStart.exec(opener.content);
     if (panel) {
       const blocks = [];
       const media = cellMediaReader('table panel');
-      while (index < tokens.length && !isHtml(tokens[index], '</div>')) blocks.push(media.read() ?? readCellBlock(false));
+      while (index < tokens.length && !isHtml(tokens[index], '</div>')) blocks.push(media.read() ?? readCellBlock(false, true));
       media.verify();
       if (!isHtml(tokens[index++], '</div>')) unsupported();
       return jiraPanelFromMarkup(panel, blocks, true);
@@ -581,7 +620,7 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
           blocks.some(child => !quoteBlocks.includes(child.type) && !jiraAdfMediaBlock(child))) unsupported();
       return { type: 'blockquote', ...(quote[1] ? { attrs: readLocalIdAttribute(quote[1]) } : {}), content: blocks };
     }
-    const rule = allowContainers && opener?.type === 'html_inline' && jiraRuleTag.exec(opener.content);
+    const rule = opener?.type === 'html_inline' && jiraRuleTag.exec(opener.content);
     if (rule) return { type: 'rule', ...(rule[1] ? { attrs: readLocalIdAttribute(rule[1]) } : {}) };
     const list = opener?.type === 'html_inline' && jiraCellListStart.exec(opener.content);
     if (list) {
@@ -607,8 +646,9 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
     }
     const blockTag = opener?.type === 'html_inline' && jiraCellBlockStart.exec(opener.content);
     if (!blockTag) unsupported();
-    const [, kind, encodedId, encodedUniqueId] = blockTag;
-    if (encodedUniqueId && !kind.startsWith('code')) unsupported();
+    const [, kind, encodedId, encodedUniqueId, align, indent] = blockTag;
+    if ((encodedUniqueId && !kind.startsWith('code')) ||
+        ((align || indent) && (kind === 'card' || kind.startsWith('code')))) unsupported();
     const start = index;
     let depth = 1;
     while (index < tokens.length) {
@@ -617,6 +657,11 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
       if (/^<span(?:\s|>)/i.test(token.content)) depth++;
       if (token.content === '</span>' && --depth === 0) {
         const children = tokens.slice(start, index - 1);
+        if (kind === 'card') {
+          const card = allowBlockCard && !encodedId && readBlockCard(children);
+          if (!card) unsupported();
+          return card;
+        }
         if (kind.startsWith('code')) {
           const language = kind.slice('code-'.length);
           const code = children.map(child => {
@@ -631,8 +676,9 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
         }
         const content = inlineContent(children, false, inlineCards, restoreInlineMedia, mediaReferencesAsText);
         const attrs = readLocalIdAttribute(encodedId);
-        return kind === 'p' ? { type: 'paragraph', ...(encodedId ? { attrs } : {}), ...(content.length ? { content } : {}) }
-          : { type: 'heading', attrs: { level: Number(kind[1]), ...attrs }, content };
+        return kind === 'p' ? { type: 'paragraph', ...(encodedId ? { attrs } : {}),
+          ...textLayoutMarks(align, indent), ...(content.length ? { content } : {}) }
+          : { type: 'heading', attrs: { level: Number(kind[1]), ...attrs }, ...textLayoutMarks(align, indent), content };
       }
     }
     unsupported();
@@ -671,7 +717,7 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
     const token = tokens[index];
     const nestedExpand = token?.type === 'html_inline' && nestedExpandStart.exec(token.content);
     if (!nestedExpand) {
-      blocks.push(readCellBlock());
+      blocks.push(readCellBlock(true, true));
       continue;
     }
     index++;
@@ -694,7 +740,7 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
   return blocks;
 }
 
-const wikiFenceAdjacency = /(?:^| )jira-adjacency(?::join(?::join-after)?|:join-after)$/;
+const wikiFenceAdjacency = /(?:^| )jira-adjacency(?::indent=((?:%20|%09)+))?(:join(?=:|$))?(:join-after)?$/;
 
 function wikiMacroFence(info) {
   const match = /^([a-z0-9_+.#-]{1,32}) jira-(?:macro:(\S+)|compact:(code|noformat):(\S*))$/.exec(info || '');
@@ -842,7 +888,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
       const expand = !wiki && !endType && !inExpand && token.type === 'html_block' &&
         /^<details data-jira-expand="true"(?: data-jira-expand-id="([^"<>\s]+)")?>(?:<summary>([^<]*)<\/summary>)?$/.exec(token.content.trim());
       const panel = wiki && (!endType || endType === 'blockquote_close' || endType === 'jira_color_block_close') && token.type === 'html_block' &&
-        /^<!-- jira-panel(?:(-inline):([^:\s]*):([^:\s]*):([^:\s]*)|:([^:\s]*))(:join)?(:join-after)? -->$/.exec(token.content.trim());
+        /^<!-- jira-panel(?:(-inline):([^:\s]*):([^:\s]*):([^:\s]*)|:([^:\s]*)(?::edges=((?:%20|%09)*):((?:%20|%09)*))?)(:join)?(:join-after)? -->$/.exec(token.content.trim());
       const colorBlock = wiki && token.type === 'html_block' &&
         /^<!-- jira-color-block:([^:\s]+)(:join)?(:join-after)? -->$/.exec(token.content.trim());
       const cloudPanel = !wiki && !endType && token.type === 'html_block' &&
@@ -901,7 +947,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
           token.content.trim() === '<!-- /jira-color-block -->') {
         return content;
       } else if (panel) {
-        const [, inline, inlineOptions, encodedBefore, encodedAfter, blockOptions, joinBefore, joinAfter] = panel;
+        const [, inline, inlineOptions, encodedBefore, encodedAfter, blockOptions, firstIndent, closingIndent, joinBefore, joinAfter] = panel;
         const encodedOptions = inline ? inlineOptions : blockOptions;
         let options, before, after;
         try {
@@ -919,6 +965,8 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         const body = readBlocks('jira_panel_close');
         if (!body.length) unsupported();
         content.push({ type: 'wikiPanel', attrs: { options, ...(inline ? { before, after } : {}),
+          ...(firstIndent || closingIndent ? { firstIndent: decodeURIComponent(firstIndent),
+            closingIndent: decodeURIComponent(closingIndent) } : {}),
           ...(joinBefore ? { joinBefore: true } : {}), ...(joinAfter ? { joinAfter: true } : {}) }, content: body });
       } else if (endType === 'jira_panel_close' && token.type === 'html_block' &&
           token.content.trim() === '<!-- /jira-panel -->') {
@@ -930,7 +978,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
           if (jiraAdfExpandTitle(attrs) === undefined) unsupported();
         }
         const body = readBlocks(undefined, true, mediaByExpand[expandIndex++] || []);
-        if (body.some(child => !expandBlocks.includes(child.type) && !jiraAdfMediaBlock(child))) unsupported();
+        if (body.some(child => !expandBlocks.includes(child.type) && !expandReference(child))) unsupported();
         content.push({ type: 'expand', attrs, content: body.length ? body : [{ type: 'paragraph' }] });
       } else if (inExpand && token.type === 'html_block' && token.content.trim() === '</details>') {
         if (nextMedia !== media.length) unsupported();
@@ -939,26 +987,21 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         const type = token.type === 'heading_open' ? 'heading' : 'paragraph';
         const inline = tokens[index++];
         if (inline?.type !== 'inline' || tokens[index++]?.type !== type + '_close') unsupported();
-        if (!wiki && !endType && type === 'paragraph' && inline.children?.length === 3) {
-          const [open, label, close] = inline.children;
-          const embed = !inExpand && !mediaReferencesAsText && readEmbeddedLinkMarker(inline.children);
+        if (!wiki && (!endType || endType === 'jira_cloud_panel_close') &&
+            type === 'paragraph' && inline.children?.length === 3) {
+          const embed = !endType && !mediaReferencesAsText && readEmbeddedLinkMarker(inline.children);
           if (embed) {
             const node = media[nextMedia];
-            if (embed.scope !== 'root' || embed.number !== nextMedia + 1 ||
+            if (embed.scope !== (inExpand ? 'expand' : 'root') || embed.number !== nextMedia + 1 ||
                 node?.type !== 'embedCard' || embed.url !== node.attrs.url) unsupported();
             content.push(structuredClone(node));
             nextMedia += 1;
             restoredMedia += 1;
             continue;
           }
-          const title = open.type === 'link_open' && /^jira-block-card(?::(.+))?$/.exec(open.attrGet('title') || '');
-          if (title && label.type === 'text' && close.type === 'link_close') {
-            const attrs = jiraAdfUrlCardAttributes({
-              url: label.content,
-              ...readLocalIdAttribute(title[1]),
-            });
-            if (!attrs || parser.normalizeLink(attrs.url) !== open.attrGet('href')) unsupported();
-            content.push({ type: 'blockCard', attrs });
+          const card = readBlockCard(inline.children);
+          if (card) {
+            content.push(card);
             continue;
           }
         }
@@ -980,19 +1023,21 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
           continue;
         }
         const [open, close] = inline.children || [];
-        const textBlockId = !wiki && open?.type === 'html_inline' &&
-          /^<span data-jira-text-block-id="([^"<>\s]+)">$/.exec(open.content);
-        if (textBlockId && (close?.type !== 'html_inline' || close.content !== '</span>')) unsupported();
+        const textBlock = !wiki && open?.type === 'html_inline' &&
+          /^<span(?: data-jira-text-block-id="([^"<>\s]+)")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"))?>$/.exec(open.content);
+        const hasTextBlockMarker = Boolean(textBlock && (textBlock[1] || textBlock[2] || textBlock[3]));
+        if (hasTextBlockMarker && (close?.type !== 'html_inline' || close.content !== '</span>')) unsupported();
         const attrs = {
           ...(type === 'heading' ? { level: Number(token.tag.slice(1)) } : {}),
           ...(wikiHeading ? { wikiHeadingSpacing: decodeURIComponent(wikiHeading[1]),
             joinBefore: wikiHeading[2] === '1' || undefined, joinAfter: wikiHeading[3] === '1' || undefined } : {}),
-          ...readLocalIdAttribute(textBlockId?.[1]),
+          ...readLocalIdAttribute(textBlock?.[1]),
         };
-        const children = textBlockId ? inline.children.slice(2) : inline.children;
+        const children = hasTextBlockMarker ? inline.children.slice(2) : inline.children;
         content.push({
           type,
           ...(Object.keys(attrs).length ? { attrs } : {}),
+          ...textLayoutMarks(textBlock?.[2], textBlock?.[3]),
           content: inlineContent(children, wiki, inlineCards, restoreInlineMedia, mediaReferencesAsText),
         });
       } else if (htmlBreak) {
@@ -1008,14 +1053,16 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         const code = codeMarker?.[3] || codeMarker?.[4] || codeMarker?.[7] ? token.content.replace(/\n$/, '') : token.content;
         const attrs = wiki && wikiMacroFence(language);
         if (!attrs && language && !safeLanguage.test(language)) unsupported();
-        const joinBefore = adjacency && /:join(?=:|$)/.test(adjacency[0]);
-        const joinAfter = adjacency && adjacency[0].endsWith(':join-after');
+        const indentation = adjacency?.[1];
+        const joinBefore = adjacency?.[2];
+        const joinAfter = adjacency?.[3];
         content.push({
           type: 'codeBlock',
           ...(language || adjacency || codeMarker?.[2] || codeMarker?.[5] ? { attrs: {
             ...(attrs || (language ? { language } : {})),
             ...readLocalIdAttribute(codeMarker?.[2] ?? codeMarker?.[6]),
             ...readLocalIdAttribute(codeMarker?.[5], 'uniqueId'),
+            ...(indentation ? { wikiMacroIndent: decodeURIComponent(indentation) } : {}),
             ...(joinBefore ? { joinBefore: true } : {}), ...(joinAfter ? { joinAfter: true } : {}),
           } } : {}),
           ...(code ? { content: [{ type: 'text', text: code }] } : {}),
@@ -1083,8 +1130,15 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
           const inline = tokens[index]?.type === 'paragraph_open' && tokens[index + 1];
           const [open, end] = inline?.children || [];
           const marker = !wiki && open?.type === 'html_inline' && jiraListIdsTag.exec(open.content);
+          const spacing = wiki && open?.type === 'html_inline' &&
+            /^<span data-jira-wiki-list-spacing="((?:%20|%09)*):((?:%20|%09)+):((?:%20|%09)*)">$/.exec(open.content);
+          if (spacing) {
+            if (end?.type !== 'html_inline' || end.content !== '</span>') unsupported();
+            inline.children = inline.children.slice(2);
+          }
           let itemId;
           let codeFirst;
+          let nestedFirst;
           if (marker) {
             if (end?.type !== 'html_inline' || end.content !== '</span>') unsupported();
             let ids;
@@ -1094,32 +1148,47 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
               unsupported();
             }
             if (!ids || typeof ids !== 'object' || Array.isArray(ids) ||
-                Object.keys(ids).some(key => !['listId', 'itemId', 'codeFirst'].includes(key)) ||
+                Object.keys(ids).some(key => !['listId', 'itemId', 'codeFirst', 'nestedFirst'].includes(key)) ||
                 (Object.hasOwn(ids, 'listId') && (items.length || !validJiraAdfLocalId(ids.listId))) ||
                 (Object.hasOwn(ids, 'itemId') && !validJiraAdfLocalId(ids.itemId)) ||
-                (Object.hasOwn(ids, 'codeFirst') && ids.codeFirst !== true) || !(ids.listId || ids.itemId)) unsupported();
+                (Object.hasOwn(ids, 'codeFirst') && ids.codeFirst !== true) ||
+                (Object.hasOwn(ids, 'nestedFirst') && ids.nestedFirst !== true) ||
+                (ids.nestedFirst && ids.codeFirst) || !(ids.listId || ids.itemId || ids.nestedFirst)) unsupported();
             listId = ids.listId ?? listId;
             itemId = ids.itemId;
             codeFirst = ids.codeFirst;
+            nestedFirst = ids.nestedFirst;
             inline.children = inline.children.slice(2);
-            if (codeFirst) {
+            if (codeFirst || nestedFirst) {
               if (inline.children.length || tokens[index + 2]?.type !== 'paragraph_close') unsupported();
               index += 3;
             }
           }
           const children = readBlocks('list_item_close');
           if (codeFirst && children[0]?.type !== 'codeBlock') unsupported();
-          if (!wiki && (!children.length || ['bulletList', 'orderedList'].includes(children[0].type))) {
+          const startsWithList = ['bulletList', 'orderedList'].includes(children[0]?.type);
+          if (nestedFirst && !startsWithList) unsupported();
+          if (!wiki && (!children.length || (startsWithList && !nestedFirst))) {
             children.unshift({ type: 'paragraph' });
           }
           if (!supportedListItem(children, wiki)) unsupported();
-          items.push({ type: 'listItem', ...(itemId ? { attrs: { localId: itemId } } : {}), content: children });
+          const itemAttrs = spacing ? {
+            leading: decodeURIComponent(spacing[1]),
+            spacing: decodeURIComponent(spacing[2]),
+            trailing: decodeURIComponent(spacing[3]),
+          }
+            : itemId ? { localId: itemId } : undefined;
+          items.push({ type: 'listItem', ...(itemAttrs ? { attrs: itemAttrs } : {}), content: children });
         }
         if (tokens[index++]?.type !== close) unsupported();
         const dashList = wiki && !ordered && token.markup === '+';
         const previous = content.at(-1);
-        const joinBefore = wiki && (dashList || previous?.attrs?.dashList) &&
-          ['bulletList', 'orderedList'].includes(previous?.type) && Boolean(wikiLines[token.map[0] - 1]?.trim());
+        const joinsProse = previous?.type === 'paragraph';
+        const joinsList = (dashList || previous?.attrs?.dashList) &&
+          ['bulletList', 'orderedList'].includes(previous?.type);
+        const previousWikiLine = wiki ? wikiLines[token.map[0] - 1] ?? '' : '';
+        const joinBefore = (joinsProse && Boolean(previousWikiLine.replace(/^(?:[ \t]*>[ \t]?)+/, '').trim())) ||
+          (joinsList && Boolean(previousWikiLine.trim()));
         const attrs = {
           ...(ordered ? { order } : {}), ...(listId ? { localId: listId } : {}),
           ...(dashList ? { dashList: true } : {}), ...(joinBefore ? { joinBefore: true } : {}),
@@ -1135,6 +1204,31 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
   const content = readBlocks(undefined, false, rootMedia);
   if (restoredMedia !== expectedMedia || restoredInlineMedia !== inlineMedia.length) unsupported();
   return { type: 'doc', version: 1, content };
+}
+
+function* jiraCodeBlocks(node) {
+  if (node.type === 'codeBlock') yield node;
+  else for (const child of node.content || []) yield* jiraCodeBlocks(child);
+}
+
+function preserveJiraCodeLineEndings(previous, doc) {
+  const sources = new Map();
+  const keyOf = ({ attrs }, text) =>
+    JSON.stringify([attrs?.language, attrs?.localId, attrs?.uniqueId, text.replace(/\r\n?/g, '\n')]);
+
+  for (const block of jiraCodeBlocks(previous)) {
+    if (!block.content?.every(node => node.type === 'text' && !node.marks?.length)) continue;
+    const text = block.content.map(node => node.text).join('');
+    const key = keyOf(block, text);
+    if (!sources.has(key)) sources.set(key, text);
+    else if (sources.get(key) !== text) sources.set(key, null);
+  }
+  for (const block of jiraCodeBlocks(doc)) {
+    const [node] = block.content || [];
+    if (!node) continue;
+    const original = sources.get(keyOf(block, node.text));
+    if (original !== undefined && original !== null) node.text = original;
+  }
 }
 
 function jiraCloudDescription(markdown, previous, { mediaReferencesAsText = false } = {}) {
@@ -1159,11 +1253,18 @@ function jiraCloudDescription(markdown, previous, { mediaReferencesAsText = fals
     const localNodeIds = node => (node?.content || []).flatMap(child =>
       ['expand', 'nestedExpand', 'panel', 'blockquote', 'blockCard', 'inlineCard', 'codeBlock', 'rule', 'date', 'mention', 'emoji', 'paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'tableRow', 'status'].includes(child.type) && child.attrs?.localId !== undefined
         ? [[child.type, child.attrs.localId], ...localNodeIds(child)] : localNodeIds(child));
+    const textLayouts = node => (node?.content || []).flatMap(child => {
+      const mark = jiraAdfTextLayout(child);
+      return [...(mark ? [[child.type, child.attrs?.localId, mark.type, mark.attrs.align ?? mark.attrs.level]] : []),
+        ...textLayouts(child)];
+    });
+    if (JSON.stringify(textLayouts(previous)) !== JSON.stringify(textLayouts(doc))) unsupported();
     const previousLocalNodeIds = localNodeIds(previous);
     if (JSON.stringify(previousLocalNodeIds) !== JSON.stringify(localNodeIds(doc))) unsupported();
     const uniqueCodeIds = node => (node?.content || []).flatMap(child =>
       child.type === 'codeBlock' && child.attrs?.uniqueId !== undefined ? [child.attrs.uniqueId] : uniqueCodeIds(child));
     if (JSON.stringify(uniqueCodeIds(previous)) !== JSON.stringify(uniqueCodeIds(doc))) unsupported();
+    if (doc) preserveJiraCodeLineEndings(previous, doc);
     const panelFormats = node => (node?.content || []).flatMap(child => {
       const overrides = child.type === 'panel' && jiraAdfPanelOverrides(child.attrs);
       const descendants = panelFormats(child);
@@ -1185,7 +1286,8 @@ function wikiInline(nodes, { table = false } = {}) {
     if (node.type === 'wikiImage') {
       const attributes = node.options ? `|${node.options}` : node.alt === node.src.split('/').pop() ? '' : `|alt=${node.alt}`;
       const image = `!${node.src}${attributes}!`;
-      return node.href ? `[${image}|${node.href}]` : image;
+      const linked = node.href ? `[${image}|${node.href}]` : image;
+      return (node.leading ?? '') + linked + (node.trailing ?? '');
     }
     if (node.type === 'hardBreak') return '\n';
     if (node.type === 'wikiHardBreak') return '\\\\';
@@ -1289,7 +1391,7 @@ function wikiList(block, parents = '') {
     if ((dashList && children.length) || children.some(child => !['bulletList', 'orderedList'].includes(child.type))) unsupported();
     const text = wikiInline(paragraph.content);
     if (text.includes('\n')) unsupported();
-    return [`${prefix} ${text}`, ...children.map(child => wikiList(child, prefix))];
+    return [`${item.attrs?.leading ?? ''}${prefix}${item.attrs?.spacing ?? ' '}${text}${item.attrs?.trailing ?? ''}`, ...children.map(child => wikiList(child, prefix))];
   }).join('\n');
 }
 
@@ -1331,7 +1433,7 @@ function wikiBlock(block) {
       if (block.content.length !== 1 || block.content[0].type !== 'paragraph' || body.includes('\n')) unsupported();
       return `${start}${before}${body}${after}{panel}`;
     }
-    return `${start}\n${body}\n{panel}`;
+    return `${start}\n${block.attrs.firstIndent ?? ''}${body}\n${block.attrs.closingIndent ?? ''}{panel}`;
   }
   if (block.type === 'bulletList' || block.type === 'orderedList') return wikiList(block);
   if (block.type === 'rule') return '----';
@@ -1360,22 +1462,23 @@ function wikiBlock(block) {
     const language = block.attrs?.language;
     const options = block.attrs?.wikiMacroOptions;
     const compactMacro = block.attrs?.wikiCompactMacro;
+    const indent = block.attrs?.wikiMacroIndent ?? '';
     if (compactMacro) {
       const body = text.replace(/\n$/, '');
       if (!body || body.includes('\n') || body.includes(`{${compactMacro}}`)) unsupported();
-      return `{${compactMacro}${options ? ':' + options : ''}}${body}{${compactMacro}}`;
+      return indent + `{${compactMacro}${options ? ':' + options : ''}}${body}{${compactMacro}}`;
     }
     if (options) {
       const macro = language === 'noformat' ? 'noformat' : 'code';
       if (text.includes(`{${macro}}`)) unsupported();
-      return `{${macro}:${options}}\n${text}{${macro}}`;
+      return indent + `{${macro}:${options}}\n${text}{${macro}}`;
     }
     if (language === 'noformat') {
       if (/\{noformat(?::[^}]*)?\}/.test(text)) unsupported();
-      return `{noformat}\n${text}{noformat}`;
+      return indent + `{noformat}\n${text}{noformat}`;
     }
     if (text.includes('{code}')) unsupported();
-    return `{code${language ? ':' + language : ''}}\n${text}{code}`;
+    return indent + `{code${language ? ':' + language : ''}}\n${text}{code}`;
   }
   const text = wikiInline(block.content);
   return block.type === 'heading' ? `h${block.attrs.level}.${block.attrs.wikiHeadingSpacing ?? ' '}${text}` : text;
@@ -1498,6 +1601,13 @@ function normalizeJiraAdfText(node, equal) {
         }
       }
       normalized.content.push(current);
+    }
+    if (node.type === 'codeBlock') {
+      for (const child of normalized.content) {
+        if (child?.type === 'text' && typeof child.text === 'string') {
+          child.text = child.text.replace(/\r\n?/g, '\n');
+        }
+      }
     }
   }
   return normalized;

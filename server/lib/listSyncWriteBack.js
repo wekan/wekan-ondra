@@ -25,6 +25,8 @@ import { planMicrosoftTodoLabelPatch } from '/models/lib/mstodoLabelWriteBack';
 import { fetchForSync as fetchTeamworkProject, updateTask as updateTeamworkTask, teamworkWriteEstimateMinutes } from '/models/lib/apiImport/teamworkapi';
 import { parseTeamworkApi } from '/models/lib/teamworkApiFormat';
 import { fetchForSync as fetchPlannerProject, updatePlannerTask, updatePlannerDescription } from '/models/lib/apiImport/plannerapi';
+import { prepareUpdates as prepareMicrosoftListUpdates } from '/models/lib/apiImport/mslistsapi';
+import { parseMsListsApi } from '/models/lib/msListsApiFormat';
 import { parsePlannerApi, plannerPlainDescription } from '/models/lib/plannerApiFormat';
 import { fetchForSync as fetchMeisterTaskProject, updateTask as updateMeisterTask } from '/models/lib/apiImport/meistertaskapi';
 import { parseMeisterTaskApi } from '/models/lib/meisterTaskApiFormat';
@@ -32,6 +34,7 @@ import { fetchForSync as fetchVikunjaProject, updateTask as updateVikunjaTask, v
 import { parseVikunjaApi, vikunjaHtmlToText } from '/models/lib/vikunjaFormat';
 import { fetchForSync as fetchKanboardProject, updateTask as updateKanboardTask } from '/models/lib/apiImport/kanboard';
 import { fetch as fetchTrelloList, updateCard as updateTrelloCard } from '/models/lib/apiImport/trellolist';
+import { mappedListSourceKeyPattern } from '/models/lib/listSyncSourceIdentity';
 import { writePlankaChecklistEdits } from '/server/lib/plankaSyncChecklists';
 import { PlankaCommentDeletes, plankaCommentTextHash } from '/server/lib/plankaCommentDeletes';
 import { writeCardChanges } from '/models/lib/apiImport/planka';
@@ -48,7 +51,7 @@ import { planningUnavailable } from '/server/lib/listSyncPlanning';
 import Boards from '/models/boards';
 import CardComments from '/models/cardComments';
 import TimeEntries from '/models/timeEntries';
-import { fetchGitlabIssues, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, transitionJiraIssue, moveJiraIssueSprint, updateJiraCatalogSprint, updateSyncCatalogVersion, updateJiraIssueLabels, updateJiraIssuePriority, updateJiraIssueOptions, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
+import { fetchGitlabIssues, fetchGitlabIssue, gitlabWrite, fetchOpenProjectWorkPackages, updateOpenProjectWorkPackage, fetchJiraIssues, isJiraCloud, updateJiraIssue, transitionJiraIssue, moveJiraIssueSprint, updateJiraCatalogSprint, updateSyncCatalogVersion, updateJiraIssueLabels, updateJiraIssuePriority, updateJiraIssueOptions, addJiraIssueComment, updateJiraIssueComment, addJiraServiceRequestComment, addOpenProjectComment, addOpenProjectTimeEntry, removeOpenProjectTimeEntry, updateOpenProjectTimeEntry } from '/server/lib/listSyncFetch';
 
 const { createHash, randomUUID } = require('node:crypto');
 const { todoistDiscussionId } = require('/models/lib/apiSyncSources');
@@ -68,21 +71,24 @@ const { planGoogleTaskParentMove } = require('/models/lib/googleTaskParentWriteB
  * Returns { text, closed, reopened, comments, skipped }.
  */
 export async function writeBackToGitlab({ list, source, sourceKey, credential, assertCurrent, cardScope,
-  readIssues = fetchGitlabIssues, write = gitlabWrite }) {
+  readIssues = fetchGitlabIssues, readIssue = fetchGitlabIssue, write = gitlabWrite }) {
   const counts = { text: 0, closed: 0, reopened: 0, comments: 0, skipped: 0 };
   if (!source || source.writeBack !== true || source.type !== 'gitlab' || !source.writeBackSince) return counts;
   // The write-back comparison uses issue fields. Resolve profiles on the
   // subsequent read, when Sync can apply the memberships.
   const issues = await readIssues({ ...source, issueDetails: false,
     fields: source.fields?.filter(field => field !== 'repositoryPeople') }, credential);
-  const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, ...cardScope };
+  const listScope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey };
+  const scope = { ...listScope, ...cardScope };
   const cards = await Cards.find({ ...scope, syncExternalId: { $exists: true } },
-    { fields: { _id: 1, syncExternalId: 1, title: 1, description: 1, archived: 1, archivedAt: 1, syncLastSource: 1, syncClosedByWeKan: 1 } }).fetchAsync();
+    { fields: { _id: 1, syncExternalId: 1, title: 1, description: 1, archived: 1, archivedAt: 1, syncLastSource: 1, syncClosedByWeKan: 1, syncArchivedFromSourceAt: 1 } }).fetchAsync();
   if (!cards.length) return counts;
-  const comments = await CardComments.find({ cardId: { $in: cards.map(card => card._id) }, syncCommentId: { $exists: false },
+  const commentCards = cardScope ? cards.filter(card => !card.archived) : cards;
+  const comments = await CardComments.find({ cardId: { $in: commentCards.map(card => card._id) }, syncCommentId: { $exists: false },
     createdAt: { $gte: new Date(source.writeBackSince) } }, { fields: { _id: 1, cardId: 1, text: 1, createdAt: 1 } }).fetchAsync();
   const { operations, skipped } = planGitlabWriteBack({ issues, cards, comments, since: source.writeBackSince,
-    ...(cardScope ? { fields: source.fields, writeState: false } : {}) });
+    ...(cardScope ? { fields: source.fields, writeState: source.gitlabCompletionSince instanceof Date,
+      stateSince: source.gitlabCompletionSince, restoreSince: source.gitlabCompletionSince } : {}) });
   counts.skipped = skipped;
   const cardById = new Map(cards.map(card => [card._id, card]));
   for (const operation of operations) {
@@ -90,8 +96,20 @@ export async function writeBackToGitlab({ list, source, sourceKey, credential, a
     const [method, path, body] = gitlabRequest(operation);
     const cardIdentity = { ...scope, _id: card._id, syncExternalId: card.syncExternalId };
     const textSelector = { ...cardIdentity, ...exactFieldSelector(card, ['title', 'description', 'syncLastSource']) };
+    const stateWrite = operation.kind === 'close' || operation.kind === 'reopen';
+    const receiptSelector = { ...listScope, _id: card._id, syncExternalId: card.syncExternalId, deletedAt: null,
+      ...exactFieldSelector(card, ['archivedAt', 'syncArchivedFromSourceAt', 'syncClosedByWeKan']) };
     if (cardScope) {
-      const selector = operation.kind === 'text' ? textSelector : cardIdentity;
+      if (stateWrite) {
+        await assertCurrent();
+        const currentIssue = await readIssue(source, credential, operation.iid);
+        const expected = operation.kind === 'close' ? 'opened' : 'closed';
+        if (Number(currentIssue?.iid) !== operation.iid || currentIssue.state !== expected) {
+          throw new Error('GitLab issue changed while preparing write-back.');
+        }
+      }
+      const selector = stateWrite ? { ...scope, ...receiptSelector, archived: card.archived }
+        : operation.kind === 'text' ? textSelector : cardIdentity;
       if (!await Cards.findOneAsync(selector, { fields: { _id: 1 } })) continue;
       if (operation.kind === 'comment' && !await CardComments.findOneAsync({ _id: operation.commentId,
         cardId: card._id, text: operation.body, syncCommentId: { $exists: false } }, { fields: { _id: 1 } })) continue;
@@ -99,7 +117,17 @@ export async function writeBackToGitlab({ list, source, sourceKey, credential, a
     await assertCurrent();
     // eslint-disable-next-line no-await-in-loop
     const answer = await write(source, credential, method, path, body);
-    if (operation.kind === 'text') {
+    if (cardScope && stateWrite) {
+      const expected = operation.kind === 'close' ? 'closed' : 'opened';
+      if (Number(answer?.iid) !== operation.iid || answer.state !== expected) {
+        throw new Error('GitLab did not confirm the issue state.');
+      }
+      await assertCurrent();
+      // A restore made while the close was in flight keeps the same archive timestamp.
+      await Cards.updateAsync(receiptSelector, operation.kind === 'close'
+        ? { $set: { syncClosedByWeKan: true } } : { $unset: { syncClosedByWeKan: '' } });
+      counts[operation.kind === 'close' ? 'closed' : 'reopened'] += 1;
+    } else if (operation.kind === 'text') {
       // The text both sides agree on now, as the next fetch will parse it.
       const parsed = parseGitlab([answer]).tasks[0] || {};
       const baseline = { ...(card.syncLastSource || {}) };
@@ -165,16 +193,17 @@ export async function writeBackToTodoist({ list, source, sourceKey, credential, 
   const active = new Map(raw.tasks.map(task => [task.id, task]));
   const parents = new Set(raw.tasks.map(task => task.parent_id).filter(Boolean));
   const stateSince = source.todoistStateSince;
+  const completionSince = cardScope ? source.todoistCompletionSince : stateSince;
   let writes = textWrites.length;
-  for (const card of stateSince ? cards : []) {
+  for (const card of stateSince || completionSince ? cards : []) {
     if (writes >= MAX_WRITES_PER_RUN) break;
     const id = card.syncExternalId;
     if (!id || id === discussionId) continue;
     const task = active.get(id);
-    const localClose = card.archived === true && card.archivedAt >= stateSince &&
+    const localArchive = card.archived === true &&
       card.archivedAt?.getTime() !== card.syncArchivedFromSourceAt?.getTime();
     const occurrence = card.syncTodoistOccurrence;
-    if (localClose && !parents.has(id) && occurrence?.since?.getTime() === stateSince.getTime() &&
+    if (stateSince && localArchive && card.archivedAt >= stateSince && !parents.has(id) && occurrence?.since?.getTime() === stateSince.getTime() &&
         recurringOccurrence(task) === occurrence.date) {
       const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
         ['syncExternalId', 'archived', 'archivedAt', 'syncArchivedFromSourceAt', 'syncTodoistOccurrence']) };
@@ -196,9 +225,11 @@ export async function writeBackToTodoist({ list, source, sourceKey, credential, 
       writes += 1;
       continue;
     }
-    if (cardScope) continue;
-    const close = localClose && !!task && !task.due?.is_recurring && !parents.has(id) && !occurrence;
-    const reopen = card.archived !== true && card.syncClosedByWeKan === true;
+    if (!completionSince) continue;
+    const close = localArchive && card.archivedAt >= completionSince &&
+      !!task && !task.due?.is_recurring && !parents.has(id) && !occurrence;
+    const reopen = card.archived !== true && card.syncClosedByWeKan === true &&
+      (!cardScope || card.archivedAt >= completionSince);
     if (!close && !reopen) continue;
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
       ['syncExternalId', 'archived', 'archivedAt', 'syncClosedByWeKan', 'syncArchivedFromSourceAt']) };
@@ -355,25 +386,37 @@ export async function writeBackToGoogleTasks({ list, source, sourceKey, credenti
       tasks, targets, credential, request, assertCurrent, remaining: MAX_WRITES_PER_RUN - writes,
       selected: cardScope ? new Set(cards.map(card => card.syncExternalId)) : undefined, cardScope });
   }
-  const stateSince = cardScope ? undefined : source.googleTasksStateSince;
+  const stateSince = cardScope ? source.googleTasksCompletionSince : source.googleTasksStateSince;
   for (const card of stateSince ? cards : []) {
     if (writes >= MAX_WRITES_PER_RUN) break;
     const { listId, task } = targets.get(card.syncExternalId);
-    if (task.deleted || !['completed', 'needsAction'].includes(task.status)) continue;
+    if (task.deleted || !['completed', 'needsAction'].includes(task.status) || (cardScope && !task.etag)) continue;
     const close = card.archived === true && task.status === 'needsAction' && card.archivedAt >= stateSince &&
       card.archivedAt?.getTime() !== card.syncArchivedFromSourceAt?.getTime();
-    const reopen = card.archived !== true && card.syncClosedByWeKan === true;
+    const reopen = card.archived !== true && card.syncClosedByWeKan === true &&
+      (!cardScope || card.archivedAt >= stateSince);
     if (!close && !reopen) continue;
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
       ['syncExternalId', 'archived', 'archivedAt', 'syncClosedByWeKan', 'syncArchivedFromSourceAt']) };
+    const claimClose = close && !card.syncClosedByWeKan;
     await assertCurrent();
-    const stillCurrent = close && !card.syncClosedByWeKan
+    const stillCurrent = claimClose
       ? await Cards.updateAsync(selector, { $set: { syncClosedByWeKan: true } })
       : await Cards.findOneAsync(selector, { fields: { _id: 1 } });
     if (!stillCurrent) continue;
     if (close || task.status === 'completed') {
       await assertCurrent();
-      await patchGoogleTask(credential, listId, task, request, { status: close ? 'completed' : 'needsAction' });
+      try {
+        await patchGoogleTask(credential, listId, task, request, { status: close ? 'completed' : 'needsAction' });
+      } catch (error) {
+        // A precondition failure confirms this request did not complete the task.
+        if (claimClose && error.status === 412) {
+          await assertCurrent();
+          await Cards.updateAsync({ ...listScope, _id: card._id, syncExternalId: card.syncExternalId,
+            archivedAt: card.archivedAt, syncClosedByWeKan: true }, { $unset: { syncClosedByWeKan: '' } });
+        }
+        throw error;
+      }
       writes += 1;
     }
     await assertCurrent();
@@ -491,35 +534,82 @@ export async function writeBackToMicrosoftToDo({ list, source, sourceKey, creden
       msTodoLabelSnapshots.set(card._id, { localIds, patch });
     }
   }
-  const stateSince = cardScope ? undefined : source.mstodoStateSince;
+  const stateSince = cardScope ? source.msTodoCompletionSince : source.mstodoStateSince;
   const openStatuses = ['notStarted', 'inProgress', 'waitingOnOthers', 'deferred'];
   for (const card of stateSince ? cards : []) {
     if (writes >= MAX_WRITES_PER_RUN) break;
     const { listId, task } = targets.get(card.syncExternalId);
-    if (task.recurrence) continue;
+    if (task.recurrence || (cardScope && !task['@odata.etag'])) continue;
     const close = card.archived === true && openStatuses.includes(task.status) && card.archivedAt >= stateSince &&
       card.archivedAt?.getTime() !== card.syncArchivedFromSourceAt?.getTime();
     const previous = card.syncMsTodoPreviousStatus;
     const restore = card.archived !== true && openStatuses.includes(previous) &&
-      (task.status === 'completed' || openStatuses.includes(task.status));
+      (task.status === 'completed' || openStatuses.includes(task.status)) &&
+      (!cardScope || card.archivedAt >= stateSince);
     if (!close && !restore) continue;
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
       ['syncExternalId', 'archived', 'archivedAt', 'syncMsTodoPreviousStatus', 'syncArchivedFromSourceAt']) };
     await assertCurrent();
     // Save the previous status before PATCH so a lost response does not
     // prevent a later restore. A fresh Graph read verifies the current status.
-    const stillCurrent = close && previous !== task.status
+    const claimClose = close && previous !== task.status;
+    const stillCurrent = claimClose
       ? await Cards.updateAsync(selector, { $set: { syncMsTodoPreviousStatus: task.status } })
       : await Cards.findOneAsync(selector, { fields: { _id: 1 } });
     if (!stillCurrent) continue;
     if (close || task.status === 'completed') {
       await assertCurrent();
-      await patchMicrosoftTask(credential, listId, task, request, { status: close ? 'completed' : previous });
+      try {
+        await patchMicrosoftTask(credential, listId, task, request, { status: close ? 'completed' : previous });
+      } catch (error) {
+        if (claimClose && error.status === 412) {
+          // A rejected precondition leaves the original close receipt intact.
+          await assertCurrent();
+          await Cards.updateAsync({ boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey,
+            _id: card._id, syncExternalId: card.syncExternalId, archivedAt: card.archivedAt,
+            syncMsTodoPreviousStatus: task.status }, previous === undefined
+            ? { $unset: { syncMsTodoPreviousStatus: '' } }
+            : { $set: { syncMsTodoPreviousStatus: previous } });
+        }
+        throw error;
+      }
       writes += 1;
     }
     await assertCurrent();
     if (restore) await Cards.updateAsync(selector, { $unset: { syncMsTodoPreviousStatus: '' } });
   }
+}
+
+export async function writeBackToMicrosoftLists({ list, source, sourceKey, credential, assertCurrent, cardScope,
+  request = apiImportRequest }) {
+  if (source.type !== 'mslistsapi' || !source.writeBack || !source.writeBackSince) return;
+  if (isSandstormServer()) throw new Error('Microsoft Lists List Sync is not available in Sandstorm.');
+  const fields = (source.fields || ['title', 'description']).filter(field =>
+    ['title', 'description', 'startDate', 'dueDate'].includes(field));
+  if (!fields.length) return;
+  const sign = apiSyncCredentials(source.type, source, credential);
+  const { snapshot, update } = await prepareMicrosoftListUpdates(sign, source.projectKey, request);
+  const { tasks } = parseMsListsApi(snapshot, { forSync: true });
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceType: source.type, syncSourceKey: sourceKey,
+    deletedAt: null, ...cardScope };
+  const tracked = ['syncExternalId', 'title', 'description', 'startAt', 'dueAt', 'archived', 'syncLastSource'];
+  const cards = await Cards.find({ ...scope, syncExternalId: { $in: tasks.map(task => task.externalId) } }, {
+    transform: null, fields: Object.fromEntries(tracked.map(field => [field, 1])),
+  }).fetchAsync();
+  const snapshots = new Map(cards.map(card => [card._id, card]));
+  const datedCards = cards.map(card => ({ ...card,
+    startDate: card.startAt instanceof Date ? card.startAt.toISOString() : '',
+    dueDate: card.dueAt instanceof Date ? card.dueAt.toISOString() : '',
+  }));
+  let skipped = 0;
+  for (const { card, body } of planTaskTextWriteBack({ tasks, cards: datedCards, fields })) {
+    const selector = { ...scope, _id: card._id, ...exactFieldSelector(snapshots.get(card._id), tracked) };
+    skipped += await update(card.syncExternalId, body, async () => {
+      await assertCurrent();
+      return !!await fieldReadContext.exit(() => Cards.findOneAsync(selector, { fields: { _id: 1 } }));
+    });
+  }
+  if (skipped) throw new Error('Microsoft Lists skipped ' + skipped + ' edit(s) the selected columns could not accept.');
 }
 
 export async function writeBackToPlanner({ list, source, sourceKey, credential, assertCurrent, cardScope, request = apiImportRequest }) {
@@ -769,7 +859,7 @@ export async function writeBackToTrello({ list, source, sourceKey, credential, a
     startDate: card.startAt?.toISOString() || '', dueDate: card.dueAt?.toISOString() || '',
   }));
   const texts = new Map(planTaskTextWriteBack({ tasks, cards: datedCards, fields: source.fields }).map(row => [row.card._id, row.body]));
-  const stateSince = source.trelloStateSince;
+  const stateSince = source.trelloCompletionSince || source.trelloStateSince;
   let writes = 0;
   for (const card of cards) {
     if (writes >= MAX_WRITES_PER_RUN) break;
@@ -783,7 +873,8 @@ export async function writeBackToTrello({ list, source, sourceKey, credential, a
     if (!remote.closed && text?.dueDate !== undefined) payload.due = text.dueDate || null;
     const close = stateSince && card.archived === true && !remote.closed && card.archivedAt >= stateSince &&
       card.archivedAt?.getTime() !== card.syncArchivedFromSourceAt?.getTime();
-    const reopen = stateSince && card.archived !== true && card.syncClosedByWeKan === true;
+    const reopen = stateSince && card.archived !== true && card.syncClosedByWeKan === true &&
+      (!source.trelloCompletionSince || card.archivedAt >= stateSince);
     if (close) payload.closed = true;
     if (reopen && remote.closed) payload.closed = false;
     if (!Object.keys(payload).length && !reopen) continue;
@@ -1065,10 +1156,10 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
   for (const field of ['startDate', 'dueDate']) {
     if (fields.includes(field)) tasks = addIssueDueDates('openproject', raw, tasks, field);
   }
-  const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, ...cardScope };
+  const scope = { boardId: list.boardId, listId: list._id, syncSourceKey: sourceKey, ...cardScope, deletedAt: null };
   const cards = await Cards.find({ ...scope, syncExternalId: { $in: [...byId.keys()] } }, {
     transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, startAt: 1, dueAt: 1, dueComplete: 1, syncLastSource: 1, customFields: 1,
-      ...(sendPlanning ? { scrum: 1, scrumRevision: 1 } : {}), ...(sendLabels ? { labelIds: 1, syncLabelIds: 1, deletedAt: 1 } : {}) },
+      ...(sendPlanning ? { scrum: 1, scrumRevision: 1 } : {}), ...(sendLabels ? { labelIds: 1, syncLabelIds: 1 } : {}) },
   }).fetchAsync();
   const datedCards = cards.map(card => ({
     ...card, ...cardSyncTimes(card, writableMappings),
@@ -1085,7 +1176,7 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
     const boardLabels = new Map((labelSnapshot.labels || []).map(label => [label._id, label.name]));
     for (const card of cards) {
       const remote = byId.get(card.syncExternalId);
-      const labels = planOpenProjectLabelWriteBack(card, boardLabels, remote);
+      const labels = planOpenProjectLabelWriteBack(card, boardLabels, remote, timeMappings.labelReferences?.identity);
       const observedInVersions = planOpenProjectObservedVersionWriteBack(card, boardLabels, remote);
       const edit = edits.get(card._id);
       const categoryLabels = Object.hasOwn(edit?.body || {}, 'category') ? undefined
@@ -1118,7 +1209,7 @@ export async function writeBackToOpenProject({ list, source, sourceKey, credenti
     const selector = { ...scope, _id: card._id, ...exactFieldSelector(card,
       ['syncExternalId', 'title', 'description', 'archived', 'startAt', 'dueAt', 'dueComplete', 'syncLastSource', ...(body.openProjectCustomFields || Object.keys(writableMappings).length ? ['customFields'] : []),
         ...(['targetVersions', 'sprint'].some(field => Object.hasOwn(body, field)) ? ['scrum', 'scrumRevision'] : []),
-        ...(labelWrite ? ['labelIds', 'syncLabelIds', 'deletedAt'] : [])]) };
+        ...(labelWrite ? ['labelIds', 'syncLabelIds'] : [])]) };
     // Compare the trusted snapshot without the custom-field search filter.
     const stillCurrent = async () => {
       await assertCurrent();
@@ -1543,10 +1634,12 @@ async function writeNewSyncComments({ source, assertCurrent, scope, cards, targe
 async function writePlankaCommentEdits({ scope, cards, assertCurrent, edit }) {
   const active = new Map(cards.filter(card => !card.archived).map(card => [card._id, card]));
   if (!active.size) return;
+  const sourcePattern = mappedListSourceKeyPattern(scope.syncSourceKey);
+  const sourceKey = sourcePattern ? { $regex: sourcePattern } : scope.syncSourceKey;
   const collection = CardComments.rawCollection();
   const candidates = collection.find({
     boardId: scope.boardId, cardId: { $in: [...active.keys()] },
-    'plankaCommentSentBaseline.sourceKey': scope.syncSourceKey, plankaSentCommentId: { $exists: true },
+    'plankaCommentSentBaseline.sourceKey': sourceKey, plankaSentCommentId: { $exists: true },
     deletedAt: null, parentId: null,
   }, { projection: { cardId: 1, text: 1, plankaSentCommentId: 1, plankaCommentSentBaseline: 1 } });
   let writes = 0;
@@ -1575,8 +1668,10 @@ async function writePlankaCommentEdits({ scope, cards, assertCurrent, edit }) {
 async function writePlankaCommentDeletes({ scope, cards, assertCurrent, remove }) {
   const active = new Map(cards.filter(card => !card.archived).map(card => [card._id, card]));
   if (!active.size) return;
+  const sourcePattern = mappedListSourceKeyPattern(scope.syncSourceKey);
+  const sourceKey = sourcePattern ? { $regex: sourcePattern } : scope.syncSourceKey;
   const pending = await PlankaCommentDeletes.find({
-    boardId: scope.boardId, listId: scope.listId, sourceKey: scope.syncSourceKey, cardId: { $in: [...active.keys()] },
+    boardId: scope.boardId, sourceKey, cardId: { $in: [...active.keys()] },
   }, { limit: MAX_WRITES_PER_RUN }).fetchAsync();
   for (const deletion of pending) {
     const card = active.get(deletion.cardId);
@@ -1615,7 +1710,7 @@ export async function writeBackToPlanka({ list, source, sourceKey, credential, a
     const board = labelState ? await Boards.findOneAsync(list.boardId, { fields: { labels: 1 } }) : undefined;
     const upstream = new Map(planka.included.cards.map(card => [String(card.id).trim(), card]));
     const cards = await Cards.find({ ...scope, syncExternalId: { $in: tasks.map(task => task.externalId) } }, {
-      transform: null, fields: { syncExternalId: 1, title: 1, description: 1, archived: 1, dueAt: 1, dueComplete: 1, spentTime: 1, syncLastSource: 1, ...(labelState ? { labelIds: 1, plankaLabelBaseline: 1 } : {}) },
+      transform: null, fields: { syncExternalId: 1, syncChecklistSourceKey: 1, title: 1, description: 1, archived: 1, dueAt: 1, dueComplete: 1, spentTime: 1, syncLastSource: 1, ...(labelState ? { labelIds: 1, plankaLabelBaseline: 1 } : {}) },
     }).fetchAsync();
     eligibleCards = cards;
     const datedCards = cards.map(card => ({ ...card, dueDate: card.dueAt?.toISOString() || '' }));

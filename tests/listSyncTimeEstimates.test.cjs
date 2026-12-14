@@ -488,8 +488,11 @@ test('OpenProject Sync preserves a source workspace path independently of its na
   ]);
   const read = row => time.addSyncTimeEstimates([{ externalId: '16' }],
     { _embedded: { elements: [{ id: 16, ...row }] } }, mappings)[0];
-  assert.deepEqual(read({ _links: { project: { href: '/api/v3/projects/11', title: 'Roadmap' } } }),
-    { externalId: '16', project: 'Roadmap', projectReference: '/api/v3/projects/11' });
+  for (const resource of ['projects', 'workspaces', 'programs', 'portfolios']) {
+    const href = '/api/v3/' + resource + '/11';
+    assert.deepEqual(read({ _links: { project: { href, title: 'Roadmap' } } }),
+      { externalId: '16', project: 'Roadmap', projectReference: href });
+  }
   assert.deepEqual(read({ wekanSourceWorkspace: '/api/v3/workspaces/11' }),
     { externalId: '16', projectReference: '/api/v3/workspaces/11' });
   assert.deepEqual(read({ wekanSourceWorkspace: 'https://other.invalid/api/v3/workspaces/11' }), { externalId: '16' });
@@ -731,6 +734,44 @@ test('OpenProject Sync maps unknown custom field objects as read-only text', () 
   assert.equal(read({ customField1: [{ quantity: 3 }, { quantity: 1 }] }).customFieldObjects,
     '{"customField1":[{"quantity":3},{"quantity":1}]}');
 
+  const previous = '{"customField1":{"amount":12},"customField2":{"amount":9}}';
+  const card = { _id: 'card', syncExternalId: '16', customFieldObjects: previous,
+    syncLastSource: { customFieldObjects: previous, customFieldObjectsMapping: mappings.customFieldObjects.identity } };
+  const merge = fields => planSyncTextMerge([read(fields)], [card], null, mappings);
+  assert.equal(merge({ customField1: { amount: 4 } }).tasks[0].customFieldObjects,
+    '{"customField1":{"amount":4},"customField2":{"amount":9}}');
+  assert.equal(merge({ customField1: null }).tasks[0].customFieldObjects, '{"customField2":{"amount":9}}');
+  for (const value of [0, false, '', 'new value', ['first', 'second'], { raw: 'Notes', format: 'markdown' }]) {
+    assert.equal(merge({ customField1: value }).tasks[0].customFieldObjects, '{"customField2":{"amount":9}}');
+  }
+  assert.equal(merge({ customField1: undefined }).tasks[0].customFieldObjects, undefined);
+  const stalePortable = '{"customField1":{"amount":99},"customField3":{"amount":6}}';
+  assert.equal(read({ customField1: 'new value', customFieldObjects: stalePortable }).customFieldObjects,
+    '{"customField3":{"amount":6}}');
+  assert.equal(merge({ customField1: 'new value', customFieldObjects: stalePortable }).tasks[0].customFieldObjects,
+    '{"customField2":{"amount":9},"customField3":{"amount":6}}');
+  assert.equal(read({ customField1: { amount: 4 }, customFieldObjects: stalePortable }).customFieldObjects,
+    '{"customField1":{"amount":4},"customField3":{"amount":6}}');
+  assert.equal(merge({ customField1: { raw: 6, currency: 'EUR' } }).tasks[0].customFieldObjects,
+    '{"customField1":{"currency":"EUR","raw":6},"customField2":{"amount":9}}');
+  assert.equal(merge({ customField1: null, customField2: [] }).tasks[0].customFieldObjects, '{}');
+  assert.equal(merge({}).tasks[0].customFieldObjects, undefined);
+  const errors = [{ code: 'ERROR_MATHEMATICAL', message: 'Cannot calculate' }];
+  const errorRecord = JSON.stringify({ customField7Errors: errors });
+  const errored = read({ customField7: null, customField7Errors: errors });
+  assert.equal(errored.customFieldObjects, errorRecord);
+  const oldError = { ...card, customFieldObjects: errorRecord,
+    syncLastSource: { ...card.syncLastSource, customFieldObjects: errorRecord } };
+  const recover = fields => planSyncTextMerge([read(fields)], [oldError], null, mappings).tasks[0].customFieldObjects;
+  assert.equal(recover({ customField7: 0 }), '{}');
+  assert.equal(recover({ customField7Errors: [] }), '{}');
+  assert.equal(recover({ customField7: null }), undefined);
+  assert.equal(recover({ customField7: 0, customField7Errors: [{ code: 'BROKEN' }] }), undefined);
+  assert.equal(recover({ customField7Errors: [{ ...errors[0], message: 'New diagnostic' }] }),
+    JSON.stringify({ customField7Errors: [{ ...errors[0], message: 'New diagnostic' }] }));
+  const local = { ...card, customFieldObjects: '{"customField1":{"amount":11},"customField2":{"amount":9}}' };
+  const conflict = planSyncTextMerge([read({ customField1: { amount: 4 } })], [local], null, mappings);
+  assert.deepEqual(conflict.conflicts, [{ cardId: 'card', externalId: '16', field: 'customFieldObjects' }]);
 });
 
 test('OpenProject Sync stores complete file link records and distinguishes omission from empty', () => {
@@ -773,4 +814,38 @@ test('OpenProject Sync stores relation records with lag and preserves unknown da
   assert.equal(read([]), '[]');
   assert.equal(read(undefined), undefined);
   assert.equal(read({ total: 2, elements: [row] }), undefined);
+});
+
+test('OpenProject Sync reads author and reporter paths without assigning users', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['authorReference', 'reporterReference'] }, [
+    { _id: 'author', name: 'OpenProject source author path', type: 'text' },
+    { _id: 'reporter', name: 'OpenProject source reporter path', type: 'text' },
+  ]);
+  const read = fields => time.addSyncTimeEstimates([{ externalId: '16' }], {
+    _embedded: { elements: [{ id: 16, ...fields }] },
+  }, mappings)[0];
+  const task = read({ _links: { author: { href: '/api/v3/users/1' }, reporter: { href: '/api/v3/users/2' } } });
+  assert.equal(task.authorReference, '/api/v3/users/1');
+  assert.equal(task.reporterReference, '/api/v3/users/2');
+  assert.equal(read({ _links: { reporter: { href: null } } }).reporterReference, null);
+  assert.equal(read({ wekanSourceReporter: null }).reporterReference, null);
+  assert.equal(read({ _links: { reporter: { title: 'Same name' } } }).reporterReference, undefined);
+  assert.equal(read({ _links: { reporter: { href: '/api/v3/groups/2' } } }).reporterReference, undefined);
+  assert.equal(read({}).reporterReference, undefined);
+});
+
+test('OpenProject source label mappings distinguish empty, omitted and invalid references', () => {
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: ['labelReferences'] }, [
+    { _id: 'labels', name: 'OpenProject source labels', type: 'text' },
+  ]);
+  const read = links => time.addSyncTimeEstimates([{ externalId: '16' }], {
+    _embedded: { elements: [{ id: 16, _links: links }] },
+  }, mappings)[0].labelReferences;
+  const first = { href: '/api/v3/labels/1' };
+  const second = { href: '/api/v3/labels/2', title: 'Same title' };
+  assert.equal(read({ labels: [second, first] }), JSON.stringify([first, second]));
+  assert.equal(read({ labels: [] }), '[]');
+  assert.equal(read({}), undefined);
+  assert.equal(read({ labels: [first, first] }), undefined);
+  assert.equal(read({ labels: [first, { href: 'https://example.test/api/v3/labels/2' }] }), undefined);
 });

@@ -26,7 +26,7 @@
 // `programs/server/package.json` EXCEPT the two build-only ones, follow each
 // package's own `dependencies` and `optionalDependencies`, and keep the closure.
 // Everything else at the top level of `programs/server/node_modules` is removed.
-// Dot-entries (`.bin`, `.package-lock.json`) are never touched.
+// In .bin, remove symlinks to packages being pruned. Keep other dot-entries.
 //
 // What it does NOT touch: `programs/server/npm/node_modules`, where the Meteor
 // packages' own npm dependencies live. Those are loaded at run time.
@@ -103,6 +103,24 @@ for (const entry of fs.readdirSync(modulesDir).sort()) {
 }
 
 const remove = present.filter(name => !keep.has(name));
+
+const removedPackages = new Set(remove);
+// Older trim runs could leave the build tools' links behind after their
+// packages were already gone. Clean those links on a retry as well.
+for (const name of BUILD_ONLY) {
+  if (!keep.has(name)) removedPackages.add(name);
+}
+const binDir = path.join(modulesDir, '.bin');
+if (fs.lstatSync(binDir, { throwIfNoEntry: false })?.isDirectory()) {
+  for (const entry of fs.readdirSync(binDir, { withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) continue;
+    const link = path.join(binDir, entry.name);
+    const target = path.relative(modulesDir, path.resolve(binDir, fs.readlinkSync(link)));
+    const parts = target.split(path.sep);
+    const name = parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+    if (removedPackages.has(name) && !dryRun) fs.unlinkSync(link);
+  }
+}
 
 for (const name of remove) {
   const target = path.join(modulesDir, name);

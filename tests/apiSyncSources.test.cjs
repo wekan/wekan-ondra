@@ -18,6 +18,9 @@ const apiSync = require('../models/lib/apiSyncSources.js');
 
 const planeProject = '00000000-0000-4000-8000-000000000001';
 const documents = {
+  tasksorgcaldav: { name: 'Errands', calendarData: ['parent', 'child'].map(uid =>
+    ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', 'UID:' + uid,
+      'SUMMARY:' + uid, 'END:VTODO', 'END:VCALENDAR'].join('\r\n')) },
   planeapi: { project: { id: planeProject, name: 'Plane' }, states: [], tasks: [
     { id: '00000000-0000-4000-8000-000000000002', project_id: planeProject, name: 'First' },
     { id: '00000000-0000-4000-8000-000000000003', project_id: planeProject, name: 'Second' },
@@ -33,6 +36,9 @@ const documents = {
     { id: 101, stackId: 12, title: 'Buy milk', duedate: '2026-12-01T10:00:00+02:00', done: true },
     { id: 102, stackId: 12, title: 'Post a letter', duedate: null, done: false },
   ] }] },
+  mslistsapi: { msListsApi: true, name: 'Work', columns: [], items: [
+    { id: '1', fields: { Title: 'One' } }, { id: '2', fields: { Title: 'Two' } },
+  ] },
   plannerapi: { plannerApi: true, plan: { id: 'Plan_1', title: 'Errands' }, buckets: [],
     tasks: [{ id: 'Task_1', planId: 'Plan_1', title: 'One' }, { id: 'Task_2', planId: 'Plan_1', title: 'Two' }] },
   businessmapapi: { businessmapApi: true, board: { board_id: 8, name: 'Errands' },
@@ -367,17 +373,18 @@ test('Deck API retrieves the selected board and refuses incomplete or mixed snap
   await assert.rejects(fetch(credentials, '../7', request), /Choose a Nextcloud Deck board/);
   responses[base + '/7/stacks'] = [stack, {
     ...stack, id: 13, title: 'Done', cards: [{ ...stack.cards[0], id: 103, stackId: 13 }],
-  }, { ...stack, id: 14, deletedAt: 123, cards: [] }];
+  }, { ...stack, id: 14, deletedAt: 123, cards: [] }, { id: 15, boardId: 7, title: 'Empty' }];
   assert.deepEqual(await listSyncStacks(credentials, '7', request), [
-    { id: '7/12', name: 'Doing' }, { id: '7/13', name: 'Done' },
+    { id: '7/12', name: 'Doing' }, { id: '7/13', name: 'Done' }, { id: '7/15', name: 'Empty' },
   ]);
   assert.deepEqual(parseNextcloudDeck(await fetchForSync(credentials, '7/13', request)).tasks.map(task => task.externalId),
     ['103']);
+  assert.deepEqual((await fetchForSync(credentials, '7/15', request)).stacks[0].cards, []);
   for (const id of ['7/14', '7/99']) {
     await assert.rejects(fetchForSync(credentials, id, request), /selected active stack/);
   }
   await assert.throws(() => fetchForSync(credentials, '7/12/13', request), /board and stack/);
-  for (const invalid of [{ ...stack, cards: undefined }, { ...stack, boardId: 8 },
+  for (const invalid of [{ ...stack, cards: null }, { ...stack, cards: {} }, { ...stack, boardId: 8 },
     { ...stack, cards: [{ ...stack.cards[0], stackId: 13 }] },
     { ...stack, cards: [stack.cards[0], stack.cards[0]] }]) {
     responses[base + '/7/stacks'] = [invalid];
@@ -516,4 +523,150 @@ test('Kanboard maps columns across swimlanes and skips write-back after a task m
   assert.equal((await fetchForSync(credentials, '8', request)).tasks.length, 3);
   await assert.rejects(() => fetchForSync(credentials, '8/22', request), /did not confirm the selected column/);
   assert.equal(await updateTask(credentials, '8/20', task, request, { title: 'New' }, () => true), false);
+});
+
+test('Tasks.org CalDAV reports map stable task UIDs without accepting incomplete collections', async () => {
+  const { fetch, list, readCalDavCalendarData } = await load('models/lib/apiImport/tasksorgcaldav.js');
+  const { parseTasksOrgCalDav } = await load('models/lib/externalParsers.js');
+  const { validateListSyncTasks } = await load('models/lib/listSyncReconcile.js');
+  const credentials = { url: 'https://calendar.example.test/dav/alice/tasks', username: 'alice', token: 'fixture-secret' };
+  const path = '/dav/alice/tasks/';
+  const report = rows => '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">' +
+    rows.join('') + '</D:multistatus>';
+  const response = (href, calendarData, status = 200) =>
+    `<D:response><D:href>${href}</D:href><D:propstat><D:prop><C:calendar-data><![CDATA[${calendarData}]]></C:calendar-data></D:prop><D:status>HTTP/1.1 ${status} status</D:status></D:propstat></D:response>`;
+  const calendar = (...todo) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', ...todo,
+    'END:VTODO', 'END:VCALENDAR'].join('\r\n');
+  const parent = calendar('UID:cal-parent@example.test', 'SUMMARY:Renamed parent', 'DTSTART:20261214T130000Z');
+  const child = calendar('UID:cal-child@example.test', 'SUMMARY:Child', 'RELATED-TO:cal-parent@example.test',
+    'DUE:20261215', 'STATUS:COMPLETED');
+  const rows = [response(path + 'parent.ics', parent), response(path + 'child.ics', child)];
+  assert.deepEqual(await list(credentials), [{ id: 'calendar', name: 'tasks' }]);
+  const raw = await fetch(credentials, 'calendar', async (url, options) => {
+    assert.equal(url, credentials.url + '/');
+    assert.equal(options.method, 'REPORT');
+    assert.equal(options.xmlReport, true);
+    assert.equal(options.binary, true);
+    assert.equal(options.headers.Depth, '1');
+    assert.equal(Buffer.from(options.headers.Authorization.slice(6), 'base64').toString(), 'alice:fixture-secret');
+    assert.match(options.body, /name="VTODO"/);
+    return { buffer: Buffer.from(report(rows)) };
+  });
+  const { tasks } = parseTasksOrgCalDav(raw, { forSync: true });
+  assert.doesNotThrow(() => validateListSyncTasks(tasks));
+  assert.equal(tasks[0].externalId, 'cal-parent@example.test');
+  assert.equal(tasks[0].startDate, '2026-12-14T13:00:00.000Z');
+  assert.equal(tasks[1].parent_ref, tasks[0].externalId);
+  assert.equal(tasks[1].dueComplete, true);
+  assert.equal(tasks[1].dueDate, '2026-12-15T00:00:00.000Z');
+  for (const invalid of [
+    report([response(path + 'hidden.ics', child, 403)]),
+    report([response('/other/foreign.ics', child)]),
+    report([rows[0], rows[0]]),
+    '<!DOCTYPE xml>' + report(rows),
+  ]) {
+    assert.throws(() => readCalDavCalendarData(invalid, new URL(credentials.url + '/')), /CalDAV/);
+  }
+  assert.throws(() => parseTasksOrgCalDav({ name: 'tasks', calendarData: [parent, parent] }), /duplicate UID/);
+  assert.deepEqual(parseTasksOrgCalDav({ name: 'tasks', calendarData: [] }).tasks, []);
+  const dates = parseTasksOrgCalDav({ name: 'tasks', calendarData: [
+    calendar('UID:gap', 'DTSTART;TZID=America/New_York:20070311T023000',
+      'DUE;TZID=America/New_York:20071104T013000'),
+    calendar('UID:summer', 'DTSTART;TZID=Europe/Helsinki:20260712T090000', 'DUE:20260713'),
+  ] }, { forSync: true }).tasks;
+  assert.equal(dates[0].startDate, '2007-03-11T07:30:00.000Z');
+  assert.equal(dates[0].dueDate, '2007-11-04T05:30:00.000Z');
+  assert.equal(dates[1].startDate, '2026-07-12T06:00:00.000Z');
+  assert.equal(dates[1].dueDate, '2026-07-13T00:00:00.000Z');
+  assert.throws(() => parseTasksOrgCalDav({ name: 'tasks', calendarData: [
+    calendar('UID:unknown-zone', 'DTSTART;TZID=Unknown/Zone:20260712T090000'),
+  ] }), /invalid task date/);
+  assert.equal(apiSync.listSyncProvider('tasksorgcaldav').archiveMissing, false);
+});
+
+test('Tasks.org CalDAV keeps one stable series card when recurrence has exceptions', async () => {
+  const { parseTasksOrgCalDav } = await load('models/lib/externalParsers.js');
+  const begin = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', 'UID:weekly-task',
+    'SUMMARY:Weekly task', 'DTSTART:20261214T130000Z', 'DUE:20261215T130000Z', 'RRULE:FREQ=WEEKLY'];
+  const end = ['END:VTODO', 'END:VCALENDAR'];
+  const parse = lines => parseTasksOrgCalDav({ name: 'tasks', calendarData: [lines.join('\r\n')] }, { forSync: true });
+  const simple = parse([...begin, ...end]);
+  assert.equal(simple.tasks[0].recurrence, 'weekly');
+  assert.deepEqual(simple.unsupported, []);
+  const { recurrence, ...seriesCard } = simple.tasks[0];
+  for (const lines of [
+    [...begin, 'EXDATE:20261221T130000Z', ...end],
+    [...begin, 'RDATE:20261222T130000Z', ...end],
+    [...begin, 'END:VTODO', 'BEGIN:VTODO', 'UID:weekly-task',
+      'RECURRENCE-ID:20261221T130000Z', 'DTSTART:20261222T130000Z', 'SUMMARY:Rescheduled occurrence', ...end],
+  ]) {
+    const parsed = parse(lines);
+    assert.deepEqual(parsed.tasks, [seriesCard]);
+    assert.equal(parsed.unsupported.length, 1);
+    assert.match(parsed.unsupported[0].reason, /CalDAV recurrence exceptions/);
+  }
+});
+
+test('Tasks.org CalDAV derives due dates from task durations', async () => {
+  const { parseTasksOrgCalDav } = await load('models/lib/externalParsers.js');
+  const parse = lines => parseTasksOrgCalDav({ name: 'tasks', calendarData: [
+    ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', 'UID:dated-task', ...lines,
+      'END:VTODO', 'END:VCALENDAR'].join('\r\n'),
+  ] }, { forSync: true }).tasks[0];
+
+  for (const [start, duration, due] of [
+    ['DTSTART;TZID=Europe/Helsinki:20260328T090000', 'P1D', '2026-03-29T06:00:00.000Z'],
+    ['DTSTART;TZID=Europe/Helsinki:20260328T090000', 'PT24H', '2026-03-29T07:00:00.000Z'],
+    ['DTSTART;TZID=Europe/Helsinki:20261024T090000', 'P1DT2H', '2026-10-25T09:00:00.000Z'],
+    ['DTSTART;VALUE=DATE:20261229', 'P1W', '2027-01-05T00:00:00.000Z'],
+    ['DTSTART:20261214T130000Z', '+PT1H15M8S', '2026-12-14T14:15:08.000Z'],
+  ]) assert.equal(parse([start, 'DURATION:' + duration]).dueDate, due);
+
+  for (const duration of ['P', 'PT', 'P0D', '-P1D', 'P1W1D', 'PT1H1S', 'P9999999999999D']) {
+    assert.throws(() => parse(['DTSTART:20261214T130000Z', 'DURATION:' + duration]), /invalid task duration/);
+  }
+  assert.throws(() => parse(['DURATION:PT1H']), /invalid task duration/);
+  assert.throws(() => parse(['DTSTART;VALUE=DATE:20261214', 'DURATION:PT24H']), /invalid task duration/);
+  assert.throws(() => parse(['DTSTART:20261214T130000Z', 'DUE:20261215T130000Z', 'DURATION:P1D']), /conflicting/);
+  assert.equal(parse(['DTSTART:20261214T130000Z']).dueDate, '');
+});
+
+test('Tasks.org CalDAV export creates stable, separate task resources without overwrites', async () => {
+  const { createTasks } = await load('models/lib/apiImport/tasksorgcaldav.js');
+  const { parseExportScope } = require('../models/lib/exportFields');
+  for (const prefix of ['sync-', 'sync-replacement-']) {
+    const cardId = prefix + 'a'.repeat(64);
+    assert.deepEqual(parseExportScope({ cardId }), { cardId });
+    assert.deepEqual(parseExportScope({ listId: cardId }), {});
+  }
+  assert.deepEqual(parseExportScope({ cardId: 'sync-' + 'a'.repeat(65) }), {});
+  const { parseTasksOrgCalDav } = await load('models/lib/externalParsers.js');
+  const credentials = { url: 'https://calendar.example.test/dav/alice/tasks', username: 'alice', token: 'fixture-secret' };
+  const title = 'Review ' + 'ä'.repeat(65) + '\r\nBEGIN:VEVENT';
+  const cards = [
+    { cardId: 'parent', title, description: 'First\nSecond', dueAt: new Date('2026-12-15T13:00:00Z') },
+    { cardId: 'child', title: 'Child', dueComplete: true, endAt: new Date('2026-12-14T13:00:00Z'), parentId: 'parent' },
+  ];
+  const requests = [];
+  const first = await createTasks(credentials, 'calendar', cards, async (url, options) => {
+    requests.push({ url, options });
+    assert.equal(options.method, 'PUT');
+    assert.equal(options.headers['If-None-Match'], '*');
+    assert.equal(options.emptyStatus, 201);
+    assert.ok(options.body.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
+    assert.match(url, /^https:\/\/calendar\.example\.test\/dav\/alice\/tasks\/wekan-[a-f0-9]{64}\.ics$/);
+  }, async () => true);
+  assert.equal(first.created.length, 2);
+  const { tasks } = parseTasksOrgCalDav({ name: 'tasks', calendarData: requests.map(row => row.options.body) });
+  assert.equal(tasks[0].title, title.replace('\r\n', '\n'));
+  assert.equal(tasks[0].date_due, '2026-12-15T13:00:00.000Z');
+  assert.equal(tasks[1].parent_ref, tasks[0].externalId);
+  assert.equal(tasks[1].due_complete, true);
+  const rejected = await createTasks(credentials, 'calendar', cards, async (url) => {
+    assert.equal(url, requests[0].url);
+    throw Object.assign(new Error('Already exists'), { status: 412 });
+  }, async () => true);
+  assert.deepEqual(rejected, { created: [], stoppedAt: 'parent', status: 412, outcome: 'rejected', remaining: 1 });
+  const denied = await createTasks(credentials, 'calendar', cards, async () => assert.fail('Unexpected write'), async () => false);
+  assert.equal(denied.status, 403);
 });

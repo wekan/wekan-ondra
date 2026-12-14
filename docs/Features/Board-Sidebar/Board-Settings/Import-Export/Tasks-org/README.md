@@ -1,5 +1,40 @@
 # Tasks.org
 
+## CalDAV import and List Sync
+
+On the import page, select **Tasks.org (CalDAV)** and enter the task
+collection URL, username, and CalDAV password. Use the URL of the individual
+task list, including its path. Select the collection and fetch it before
+confirming import.
+
+To keep a WeKan list current, choose **Tasks.org (CalDAV)** from its Sync
+menu and enter the same collection URL and credentials. You can also use
+**Board Settings → Sync** to look up the collection and assign it to a list.
+Select the fields to sync in the list's Sync settings. WeKan identifies each
+task by its iCalendar UID, so renaming it keeps the same card. The source
+supports titles, descriptions, start and due dates, completion, and parent
+links. When a task supplies a start and duration, WeKan computes its due
+date. Calendar days follow the task's time zone. Hours, minutes and seconds
+use elapsed time. WeKan converts named IANA time zones to UTC with
+daylight-saving adjustments, interprets floating times as UTC, and reports
+unrecognized zones as invalid dates. A task missing from a later report stays
+in WeKan. CalDAV Sync is read-only.
+
+When a recurring task has skipped, additional, or rescheduled occurrences,
+WeKan imports one card and flags the exceptions in the import report. The
+card keeps the original series UID.
+
+To export cards as tasks, open **Export** and choose **Tasks.org (CalDAV)**
+under the API export options. Enter the destination task collection URL and
+credentials. Choose which descriptions, dates, and parent links to send.
+Parent links are included when both cards are in the export. An export
+creates one calendar object per card and returns the created task UIDs.
+If the destination already has an object at a card's export URL, WeKan
+reports the conflict and leaves that object untouched.
+
+See [Tasks.org CalDAV setup](https://tasks.org/docs/sync_caldav/) and
+[RFC 4791 conditional creation](https://www.rfc-editor.org/rfc/rfc4791#section-5.3.2).
+
 ## What it is
 
 WeKan imports boards from a [Tasks.org](https://tasks.org) backup and exports

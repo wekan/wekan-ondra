@@ -67,17 +67,12 @@ details; WeKan's are below.
   release while keeping v13.53 in the s390x Snap Store channels.
   All four staged v13.51 ARMHF and s390x Snaps matched their SHA-256
   checksum files on December 12.
-  The v13.51
-  [RISC-V Launchpad build](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-fff919ba874d8cb00b34d633aa5d8664/+build/3381574)
-  was still queued on December 12. Recover it after Launchpad finishes. The current workflow's Launchpad
-  retry and variant planner fixtures both pass.
-- Finish the remaining v13.52 release assets. Both RISC-V Snap packages
-  remain at 13.37 in the Store. The v13.52
-  [RISC-V Launchpad build](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-f224133ad03562c95ec8c41b3301f879/+build/3383783)
-  was still queued on December 12. The
-  [hosted job](https://github.com/wekan/wekan/actions/runs/48802125238/job/150060444844)
-  ended without a Snap and skipped Store and GitHub publishing. Rerun
-  the job after Launchpad finishes to recover and publish that build.
+  Attach the strict-tested v13.51 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.51-riscv64-snap/` to the GitHub release.
+- Finish the remaining v13.52 release assets. Attach the strict-tested
+  RISC-V WeKan and Ondra Snaps and their SHA-256 files from
+  `.tools/recovery/v13.52-riscv64-snap/` to the
+  [v13.52 release](https://github.com/wekan/wekan/releases/tag/v13.52).
   Attach the two staged v13.52 Flatpaks and their checksum files from
   `.tools/recovery/v13.52-flatpak/` to the GitHub release. Both staged
   Flatpaks and the ARMHF AppImage passed SHA-256 and MD5 verification
@@ -101,35 +96,82 @@ details; WeKan's are below.
   Attach the staged v13.52 ARMHF AppImage and its two checksum files
   from `.tools/recovery/v13.52-armhf-appimage/` to the GitHub release.
   Use Release All Missing to recover the v13.52 Windows Bun single-file
-  executables for x64 and ARM64. Both v13.52 input ZIPs passed local
-  verification. The original jobs exited 127 during staging and the
-  executables still need to be attached to v13.52.
+  executables for x64 and ARM64. Both published input ZIPs and checksums
+  are staged in `.tools/recovery/v13.52-bun-windows/`. Both ZIPs passed
+  SHA-256 and CRC checks, and each embedded Bun executable matched its
+  target PE architecture. The original jobs exited 127 during staging.
+  Build and smoke-test both executables on their Windows runners before
+  attaching them to v13.52.
   The staged v13.52 Android
   ARMv7 recovery ZIP with native Sharp
   and its checksum are in `.tools/recovery/v13.52-android-armv7-native/`.
   The ZIP passed CRC and SHA-256 verification again on December 12.
   Attach both to the GitHub release.
-- Finish the v13.53 RISC-V WeKan and Ondra Snaps. Both stable Store
-  channels reported 13.37 and neither v13.53 RISC-V Snap was listed in
-  the [GitHub assets](https://github.com/wekan/wekan/releases/expanded_assets/v13.53)
-  on December 12. The [RISC-V release job](https://github.com/wekan/wekan/actions/runs/48941507513/job/150534327365)
-  was still waiting for Launchpad. Publish both packages when the build
-  is available.
-- Verify v13.54 AppImage and LoongArch recovery on hosted runners. The
-  [v13.54 run](https://github.com/wekan/wekan/actions/runs/48997247304) stopped
-  both AppImage planners before scheduling jobs and hit a LoongArch SIGSEGV
-  during npm setup. AppImage selection passes locally. The LoongArch npm
-  bootstrap passes with jitless mode under the ARM64 and amd64 QEMU binaries
-  in Docker Desktop. In the LoongArch container, the v13.54 bundle rebuilt
-  bcrypt using verified local Node headers, and bcrypt hashed and verified a
-  password successfully.
-- Verify that a hosted CodeQL scan of the new caddy-wekan-plugin history
-  selector closes alerts 176, 177 and 178. The December 12 snapshot lists
-  all three as open. On December 11, the latest hosted main build was still
-  [the December 10 Tests run](https://github.com/wekan/caddy-wekan-plugin/actions/runs/48481256898)
-  on a revision that does not contain the fix. The local Go 1.27.4 tests
-  passed for date-field history filtering, invalid fields, and time-correction
-  history. The alert API requires authenticated access to verify closure.
+- Attach the strict-tested v13.53 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.53-riscv64-snap/` to the
+  [v13.53 release](https://github.com/wekan/wekan/releases/tag/v13.53).
+- Publish the staged v13.54 AppImages, LoongArch ZIP and single-file
+  executable, and their checksums from `.tools/recovery/v13.54-appimage-output/`
+  and `.tools/recovery/v13.54-loong64/`. The
+  [v13.54 release](https://github.com/wekan/wekan/releases/tag/v13.54)
+  still lacked those assets on December 13. Verify default startup on native
+  LoongArch before uploading its two packages. The release also lacks the WeKan and Ondra Snaps for armhf, ppc64el, s390x
+  and riscv64 after the [Launchpad matrix was skipped](https://github.com/wekan/wekan/actions/runs/48997247304/job/150713502898).
+  All eight rebuilt Snaps passed strict snapd startup and are staged with
+  their verified checksums in `.tools/recovery/v13.54-snap/`. Attach the
+  packages and checksums to the GitHub release. Keep newer builds in the Store.
+- Attach the strict-tested v13.55 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.55-riscv64-snap/` to the
+  [v13.55 release](https://github.com/wekan/wekan/releases/tag/v13.55).
+- Attach the strict-tested v13.56 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.56-riscv64-snap/` to the
+  [v13.56 release](https://github.com/wekan/wekan/releases/tag/v13.56).
+- Verify and replace the published v13.55 and v13.56 LoongArch single-file
+  executables. Both crashed at startup under QEMU. The replacements and
+  SHA-256 files are staged in `.tools/recovery/v13.55-loong64/` and
+  `.tools/recovery/v13.56-loong64/`. Both served the health and sign-in
+  endpoints under QEMU with Node.js JIT disabled. Verify startup on native
+  LoongArch before replacing the executables and checksums for
+  [v13.55](https://github.com/wekan/wekan/releases/tag/v13.55) and
+  [v13.56](https://github.com/wekan/wekan/releases/tag/v13.56).
+- Publish the v13.56 standard FreeBSD ARM64 ZIP and single-file executable
+  from `.tools/recovery/v13.56-standard-freebsd-arm64/` with their SHA-256
+  files. Both started with bundled FerretDB on FreeBSD 14.5 ARM64.
+- Publish the staged v13.56 Bun ZIPs and single-file executables for macOS
+  and Linux ARM64 and x64, plus the Android and FreeBSD ARM64 and x64 ZIPs.
+  The [v13.56 release workflow](https://github.com/wekan/wekan/actions/runs/49150430507)
+  finished on December 14 with failures in all ten of these Bun target jobs.
+  All sixteen replacement ZIPs and single-file executables matched their
+  SHA-256 files again on December 14. Attach them to the GitHub release.
+
+  - macOS in `.tools/recovery/v13.56-bun-macos-arm64/` and
+    `.tools/recovery/v13.56-bun-macos-x64/`.
+  - Linux glibc in `.tools/recovery/v13.56-bun-linux-arm64/` and
+    `.tools/recovery/v13.56-bun-linux-x64/`.
+  - Linux musl in `.tools/recovery/v13.56-bun-linux-arm64-musl/` and
+    `.tools/recovery/v13.56-bun-linux-x64-musl/`.
+  - Android in `.tools/recovery/v13.56-bun-android-arm64/` and
+    `.tools/recovery/v13.56-bun-android-x64/`.
+  - FreeBSD in `.tools/recovery/v13.56-bun-freebsd-arm64/` and
+    `.tools/recovery/v13.56-bun-freebsd-x64/`.
+- Finish replacing the published v13.56 Windows ARM64 and x64 Bun packages
+  and single-file executables. Dependency-updated ZIP inputs and checksums
+  are staged for native tests in `.tools/recovery/v13.56-bun-windows-native-test/`.
+  Run the Windows native addon and startup checks, package the tested
+  bundles, then build and test their single-file executables before upload.
+- Restore the v13.56 Helm chart on GitHub Pages. The
+  [Pages deployment](https://github.com/wekan/charts/actions/runs/49154294034/job/151208250741)
+  timed out while syncing files. The charts repository’s gh-pages branch
+  contains the v13.56.0 chart and a matching index SHA-256. The public
+  Helm index still lists v13.55.0 first, and the v13.56.0 archive URL
+  returns HTTP 404. Release All Missing now preserves the existing package
+  on gh-pages in this case. Redeploy Pages and run
+  `python3 releases/verify-published-chart.py 13.56` to verify both public URLs.
+- Verify CodeQL closure for caddy-wekan-plugin alerts 176–179 after hosted
+  scans cover the local history selector and date-picker fixes. The
+  December 14 18:41 alert snapshot still lists all four as open, and
+  hosted `main` was at `aee3fb07` before the date-picker fix. Check the
+  alert states with authenticated access after scanning the fixed revision.
 - Dependabot reports returned HTTP 403 in 15 repositories: migratemongo,
   minio-express, waxe, we, webhook, wedos, wekan-aws,
   wekan-ondra, wekan-openstore, wekan-openstore2, wekan-prometheus-exporter,
@@ -163,19 +205,11 @@ details; WeKan's are below.
 
 - [#6943](https://github.com/wekan/wekan/issues/6943#issuecomment-7190880990):
   investigate the reporter's desktop Chrome settings changes failing while
-  Brave on a phone works. On 2026-12-08, the Board Settings / Card test
-  saved both minicard controls and retained the settings after reload in
-  desktop Chromium and WebKit. The December 10 Everything runs also passed
-  the per-board and Admin Panel minicard controls tests in Chromium, WebKit
-  and Docker Firefox. On December 11, desktop Chromium also passed all three
-  compact-layout cases, including both control visibility states and the drag
-  handle. The compact spacing fix is recorded in the
-  [November changelog](old-CHANGELOG/2026/11.md). On December 11, Google
-  Chrome for Testing 159.0.8154.59 on macOS arm64 also saved both settings
-  from the board's Card popup and kept them after reload. The test ran
-  headless with a fresh browser profile. A separate Chromium regression
-  passed with desktop and narrow tabs open together. Each tab could save
-  a setting and see changes from the other without a reload. The reporter's
+  Brave on a phone works. The current controls pass in Chrome for Testing
+  158.0.8127.89 and 159.0.8154.59 on macOS ARM64. The
+  [upcoming changelog](CHANGELOG-big.md#upcoming-wekan--release) records the
+  browser verification and the [November changelog](old-CHANGELOG/2026/11.md)
+  records the compact spacing changes. The reporter's
   failure still needs their Chrome version, affected popup, board role,
   and any console error. With that browser executable available, run
   `WEKAN_PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome ./build.sh --playwright-spec minicard-controls-6943 chromium`
@@ -196,44 +230,82 @@ Completed import, export and sync changes are recorded in the
   Import, Export and Sync with any program that can, choosing the program and
   typing its API key, token or password in the popup. Extend board-wide
   mapping to additional provider-specific filters.
+  - **Jira Cloud and Data Center** need live verification of moves between
+    mapped statuses. Change an issue to another mapped status and run
+    Sync on the origin first. Verify that the destination keeps the same
+    WeKan card ID and local data after a source read with reduced visibility.
   - **Zenkit** needs a live API import and List Sync check with a
     collection containing more than one page of entries. Use the
     `zenkit-import` [live check](releases/live-tests/README.md#zenkit-import-and-sync). Verify a rename
     updates the existing card and reduced source visibility keeps it.
     Check mappings across multiple category fields, including same-name
-    categories and explicitly empty values. Check dates, labels,
+    categories and explicitly empty values. Verify that changing the
+    category moves the same card between mappings for that field. Check dates, labels,
     and links between cards in separate stage mappings in a
     [live synced list](docs/Features/Board-Sidebar/Board-Settings/Import-Export/ZenKit/README.md#sync-a-collection-with-a-wekan-list).
-  - **Focalboard** still needs live API import and List Sync verification
-    against a standalone server and the Mattermost Boards plugin. Run the
-    `focalboardapi-import` [live check](releases/live-tests/README.md#focalboard-import-and-sync)
-    and verify that a source rename updates the existing card and that
-    a source comment edit updates the existing comment in WeKan. Verify
-    column discovery, separate mappings for columns with the same name,
-    mapping cards with no column value, and filtering by a secondary
-    select or multi-select property.
   - **YouTrack** needs live verification of project discovery, issue
     pagination, label updates, resolved and reopened issues, issue renames,
-    comment import and updates, and workflow mappings for same-name states
-    and explicitly empty state fields on an account with limited visibility.
+    comment import and updates, and card moves between same-name states and
+    explicitly empty values of one workflow field. Check separate workflow
+    fields and repeat with an account that has limited visibility.
     Use the [read-only YouTrack check](releases/live-tests/README.md#youtrack-import-and-sync).
+  - **Microsoft Lists** needs live SharePoint verification. Use a list
+    with more than one page of items. Start with
+    `node releases/live-tests/run.mjs mslistsapi-import`. Import the list,
+    rename one item, clear a
+    date and run List Sync. Check that the existing card ID stays the same.
+    Repeat with a token that cannot see one of the imported items and
+    confirm that its card stays in place. Map two values from a choice
+    column to different WeKan lists and verify a source choice change moves
+    the existing card. Use the [read-only choice check](releases/live-tests/README.md#microsoft-lists-import-and-sync)
+    for case-sensitive values and the empty mapping.
+    Verify API export of titles,
+    plain-text descriptions and dates into writable columns of a scratch
+    list, including the item IDs and skipped-field counts. Verify title,
+    description and date write-back, including date clears, a read-only
+    column and an edit that makes the item ETag stale. See the
+    [Microsoft Lists guide](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Microsoft-Lists/README.md#api-import-and-list-sync).
+  - **KanbanFlow** needs live verification of moves between mapped columns.
+    Check a board with multiple swimlanes and a paginated destination
+    column. Use the [read-only destination check](releases/live-tests/README.md#kanbanflow-mapped-columns),
+    then verify that the card keeps its ID and local checklist in WeKan.
+  - **Tasks.org CalDAV** needs a live check against Tasks.org Cloud using
+    an authorized account with shared and recurring tasks. Verify the
+    reported local times and the card IDs after renames and reduced access.
+    Verify direct export to a scratch collection and a repeated export that
+    leaves the already-created task in place.
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
   - **Jira Cloud and Data Center** still need additional rich formatting
     in write-back. Verify that a live Jira Cloud project accepts edits to
     descriptions containing inline media, embedded links, Jira-managed
-    links with metadata, or a block link card inside an expandable section. Use the [read-only Jira Cloud description check](releases/live-tests/README.md#jira-cloud-description)
-    to verify the outgoing document before testing the write.
+    links with metadata, or a block link card inside an expandable section
+    or table cell. Include an embedded link next to media in an expandable
+    section. Verify centered and end-aligned headings and paragraphs,
+    including text in table cells. Use the [read-only Jira Cloud description check](releases/live-tests/README.md#jira-cloud-description)
+    with the alignment issue to verify the outgoing document before testing
+    the write. Use its indentation issue option to verify the outgoing
+    description before testing indented headings, paragraphs and table
+    cells in a live write.
+    Use its panel issue option to verify outgoing code blocks, dividers and
+    block link cards in panels, and dividers in table disclosures, before
+    testing the write.
+    Use its external media issue option to verify the outgoing media blocks
+    in an expandable section and a table cell before testing the write.
+    Include a media group with an external image and an uploaded file.
     For Data Center,
     [Atlassian documents multiline quotes and complex markup](https://confluence.atlassian.com/spaces/JIRA042/pages/231932484/Editing%2BRich-Text%2BFields).
     Nested multiline quote macros still need a Data Center renderer test
-    before WeKan writes that combination.
+    before WeKan writes that combination. Use the optional nested quote issue in
+    the [read-only Data Center description check](releases/live-tests/README.md#jira-data-center-description).
     Verify that a live Data Center project accepts description edits around
     an inline image with a Unicode filename, spaces, a thumbnail, a colored
-    border, and a hover title. Check a clickable image in a table cell.
-    Verify inline comment images and file references from a live Data Center
-    export with attachments, including duplicate filenames.
+    border, and a hover title. Check a clickable image in a table cell with
+    the [read-only Data Center description check](releases/live-tests/README.md#jira-data-center-description).
+    Use the Data Center check’s optional attachment issue to verify
+    exact attachment URLs and a clickable table thumbnail together in an
+    original Jira comment.
 - **More Jira project records**: verify supplied SprintOpenClose events with
   a real Jira Data Center audit export. Verify supplied sprint dates,
   membership events, status intervals, and historical estimates from a
@@ -252,8 +324,6 @@ Completed import, export and sync changes are recorded in the
   Verify classification configuration import on
   a live Jira Cloud project with data classification enabled, including the
   project default, organization default, and permitted levels.
-  Verify project avatar metadata on live Jira Cloud and Data Center projects
-  with a selected custom avatar. Use the [read-only Jira metadata check](releases/live-tests/README.md#jira-project-metadata).
 - **Export to the service**: support more fields in both services. Verify Jira Cloud hierarchy export
   against a live project with levels above Epic.
   Jira issue descriptions link back to the original WeKan files. Linking
@@ -265,8 +335,22 @@ Completed import, export and sync changes are recorded in the
 - **The rest of their data shown in WeKan**: preserve the remaining
   OpenProject work package fields across import, card or board display,
   JSON export, and Sync. Verify the read-only custom-field object mapping
-  against a live OpenProject workspace using the [List Sync verification steps](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#openproject-source-custom-field-objects). Add typed API export and write-back
-  for remaining fields whose destination forms permit edits.
+  against a live OpenProject workspace. Start with
+  `node releases/live-tests/run.mjs openproject-custom-field-objects`, then
+  follow the [List Sync verification steps](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#openproject-source-custom-field-objects)
+  in the running app. For the calculated-field case, use the
+  [read-only recovery check](releases/live-tests/README.md#openproject-calculation-recovery)
+  before correcting a live calculation. Confirm that the next List Sync
+  clears the error on the existing card.
+  Verify summarized cost import with
+  `node releases/live-tests/run.mjs openproject-cost-summary`. Set the
+  expected project and own costs to JSON maps from cost type ID to spent
+  units, such as `{"8":12.5,"9":6}`. Use one work package and two
+  credentials with different cost visibility. Then verify List Sync in
+  WeKan using the same work package. The public workspace returned HTTP 403
+  for the report.
+  Add typed API export and write-back for remaining fields whose destination
+  forms permit edits.
 
 ## Need accounts on the tools, or a running copy of one
 
@@ -283,40 +367,50 @@ color, Blocked), and a WeKan board's every field by
 not have:
 
 - Verify Azure DevOps Boards API import and List Sync against a live
-  organization. Check work item types with custom states, date and tag
-  changes, and a work item that the token can no longer read. See the
+  organization. Check custom states, including same-name states mapped from
+  different work item types in Board Settings. Set
+  `WEKAN_LIVE_AZURE_DEVOPS_REQUIRE_SHARED_STATE=1` to require both mappings
+  in the read-only comparison. Check date and tag changes and verify that
+  a move between mapped states keeps the card ID and local data. Check that
+  an item the token can no longer read stays in place. See the
   [Azure DevOps live checklist](releases/live-tests/README.md#azure-devops-boards-import-and-sync).
 - Verify TickTick API import and List Sync against a live Kanban project
-  with several columns. Check task column IDs, unassigned tasks, and the
-  behavior when a task is completed or moved to another column. See the
+  with several columns. Check task column IDs, unassigned tasks, and
+  completion on undated tasks with `WEKAN_LIVE_TICKTICK_UNDATED_COMPLETED_TASK`.
+  Verify that a task moved to another mapped
+  column keeps its WeKan card ID and local data. See the
   [TickTick live checklist](releases/live-tests/README.md#ticktick-import-and-sync).
-- Verify Fizzy API import and List Sync against an account with published,
-  closed, and postponed cards, including steps, comments, and assignees.
-  Verify that column mappings follow the current column IDs when cards
-  are moved or when a column is renamed.
-  Verify attachment import and Sync against live Fizzy disk and CDN storage.
-  Verify assignee discovery against a live board with more than five
-  assignees per card and accounts missing from the board access directory.
-  See the [Fizzy live checklist](releases/live-tests/README.md#fizzy-import-and-sync).
+- Verify attachments in Fizzy API import and List Sync against a publicly
+  reachable CDN. Check that the copied files open in WeKan and match the
+  originals. The local SeaweedFS check verified Fizzy's signed S3 redirect
+  and exact bytes from the storage endpoint. Move an attached card between
+  mapped columns and check that its card ID, steps, and file copies are retained.
+  Set `WEKAN_LIVE_FIZZY_ATTACHMENT_CARD` to compare attachment inventories
+  in the board and mapped column reads before and after the move. See the
+  [Fizzy live checklist](releases/live-tests/README.md#fizzy-import-and-sync).
 - Verify Teamwork project import, assignee and subtask Sync, and title and
   completion write-back against a live account. The v3 update schema lists
   `descriptionContentType`, `startAt`, and `dueAt`. Verify which rich-text
   content types Teamwork accepts and how it clears dates before enabling
   write-back for those fields. Docker Firefox passed the project import,
   subtask Sync, and title and completion write-back cases with the API fixture.
-  Verify task-list mappings on a live project with duplicate list names
-  and tasks that move between lists. See the
+  Verify task-list mappings on a live project with duplicate list names.
+  Move a task with subtasks and sync the old list first. Confirm that the
+  destination keeps the card IDs and links and handles later write-back.
+  See the
   [Teamwork live checklist](releases/live-tests/README.md#teamwork-import-and-sync).
 - Verify MeisterTask API import and List Sync against a live account with
   multiple projects, sections, completed tasks, nested subtasks, labels,
   discussions, and work intervals. Verify write-back for titles, notes,
   completion, and due dates against the same account. Verify how the API
   clears a due date before enabling clear write-back. Verify section
-  mapping against a live project with duplicate section names and tasks
-  moved between sections.
+  mappings on a live project with duplicate section names. Move a subtask
+  independently and run Sync for the old section first. Check that the
+  destination keeps the card ID, parent link, and later write-back.
 - Verify Quire API import and List Sync against a live project with multiple
-  task pages, nested subtasks, and custom completion statuses. Verify
-  separate mappings for completed statuses with different numeric values.
+  task pages, nested subtasks, and custom completion statuses. Move a
+  subtask between completed statuses with different values, then reopen it.
+  Verify the card ID, parent, dependency, and comment history through both moves.
   Use the [Quire live check](releases/live-tests/README.md#quire-import-and-sync).
 - Verify Microsoft Planner API import and List Sync against a live basic
   plan shared with a work or school account. Check paginated buckets and
@@ -325,8 +419,10 @@ not have:
   profiles and explicit unassignment. Verify checklist Sync with edits,
   removals and incomplete task details. Verify write-back for titles, plain-text
   descriptions, start and due dates, completion and concurrent edits.
-  Verify direct export to a selected bucket, creation receipts, and checklist
-  ordering, completion and skipped-item counts.
+  Move a task between mapped buckets. Confirm that it keeps the same card
+  and checklist items, that local checklist edits survive, and that later
+  write-back uses the destination. Verify direct export to a selected bucket,
+  creation receipts, and checklist ordering, completion and skipped-item counts.
 - Verify Businessmap API import and List Sync against a live board with
   multiple card pages, workflows, lanes, tags, plain comments, subtasks, and
   completed, reopened and archived cards. Verify card and subtask owner mapping,
@@ -334,26 +430,44 @@ not have:
   subtask import to copy file contents after verifying the download
   authentication on a live account. Verify checklist Sync against the
   same account, including remote removals and local edits. Verify imports
-  and Sync of parent cards and dependencies. Verify column mappings on
-  a live board with duplicate column names and cards in several swimlanes.
+  and Sync of parent cards and dependencies. On a live board with duplicate
+  column names and several swimlanes, move a card between mapped columns.
+  Check that its ID, local edits, parent link, and dependencies survive and
+  that it lands in the configured WeKan swimlane.
 - Verify OneNote section mappings on a live notebook with nested section
-  groups, duplicate section names, and pages moved between sections.
-- Verify Notion status mappings on a live data source with renamed
-  statuses, pages that move between statuses, and page relations across
-  mapped lists.
+  groups and duplicate section names. Record the Graph page ID before and
+  after a user-interface move. If Graph keeps the ID, verify the same WeKan
+  card moves with its local edits. Verify a copy with a new ID gets its own
+  card and that a missing page stays in place.
+- Verify Notion status mappings on a live data source with renamed statuses.
+  Move a page between mapped statuses and sync the old status first.
+  Check the card ID, local edits, and relations from both mapped lists.
+  Repeat with a connection that cannot see the page.
 - Verify Wrike status mappings on a live account with account-wide and
-  space-specific workflows, descendant folders, and task status changes.
-- Verify Linear workflow state mappings on a live team with renamed
-  states and issues that move between states.
+  space-specific workflows. Move a descendant task between mapped statuses
+  and sync the old status first. Check that the destination keeps its card
+  ID, parent link, and local edits while another folder mapping stays put.
+- Verify Linear workflow state mappings on a live team with renamed states.
+  Move an issue and sync the old state first. Check that the destination
+  keeps the card ID, local edits, parent link, and dependencies. Repeat with
+  a token that cannot see the issue and check that its card stays in place.
 - Verify monday.com group mappings on a live board with paginated items,
-  subitems, duplicate group names, and items moved between groups.
-- Verify ClickUp status mappings on a live list, including closed tasks,
-  status changes, and tasks shared across lists with different workflows.
-- Verify Asana section mappings on a live project in both list and board
-  views, including tasks in several projects and moves between sections.
-- Verify Plane workflow state mappings on live API v2 and Community
-  Edition instances. Check state renames and work items moved between
-  states.
+  subitems, and duplicate group names. Move an item with a subitem and
+  sync the old group first. Check that the destination keeps both card IDs,
+  their parent link, and local edits. Confirm that a hidden item stays put.
+- Verify ClickUp status mappings on a live list with closed tasks. Move a
+  task between mapped statuses and check its card ID, parent link, and
+  local edits. Share a task across lists with different workflows and
+  verify the home-list status mapping and whole-list visibility.
+- Verify Asana section mappings on live projects in list and board views.
+  Move a task with inherited subtasks and memberships in several projects.
+  Sync the old section first. Check that the destination keeps the card
+  IDs, parent link, and local edits, and that other projects' cards stay put.
+- Verify Plane workflow state mappings against a live API v2 workspace.
+  Rename a state and move a work item between mapped states. Sync the old
+  state first, then confirm the destination keeps the card ID, local edits,
+  and parent link. Use the [read-only Plane check](releases/live-tests/README.md#plane-import-and-sync)
+  to compare both mappings and verify restricted visibility.
 - Verify Basecamp List Sync against a live account with card tables and
   to-do lists, including both visible and redacted assignee email addresses.
   Check comment pages, edits, removals and restricted discussions. Check card
@@ -363,9 +477,12 @@ not have:
   due-date write-back, including date clears, permission errors, and a
   concurrent edit between the source read and update. Verify attachment import
   and Sync with real Basecamp download redirects, restricted file inventories,
-  and repeated attachment references.
+  and repeated attachment references. Move a card between mapped columns
+  and confirm it keeps the same card ID, steps, and copied files.
 - Verify Todoist section mappings on a live project with duplicate section
-  names, subtasks, recurring tasks, and tasks moved between sections.
+  names. Move a recurring subtask and sync the old section first. Check that
+  the destination keeps its card ID and parent link. Complete a separate
+  task and verify that section Sync archives it only when archiving is enabled.
 - Verify Todoist member Sync against a live shared project, including
   collaborator visibility and task unassignment.
 - Verify KanbanFlow member Sync against a live board with responsible
@@ -381,15 +498,9 @@ not have:
   including a conflicting local goal and a non-UTC Jira timestamp.
   Verify manual write-back from a board administrator for a future sprint,
   and check Jira’s behavior when clearing a sprint date.
-- Verify time tracking totals and progress on live Jira Cloud and Data
-  Center projects with work logged on subtasks and with tracking disabled.
-- Verify Jira status category change timestamps on a live Jira Cloud project
-  with transitions within the same category and between categories.
-- Verify Jira assignee List Sync against live Cloud and Data Center projects,
-  including Cloud accounts with hidden email addresses.
-- Verify custom action detail import and Sync against a live OpenProject
-  workspace with actions enabled, including an API account that can see the
-  work package but cannot read its actions.
+- Verify that a Jira Cloud project with hidden time tracking fields omits
+  them when explicitly requested. Verify behavior when tracking is disabled
+  on Jira Data Center.
 - Verify scalar custom-field write-back against a live OpenProject form
   that exposes a read-only field. The unit test covers a read-only field
   alongside a permitted edit. A calculated field seeded in a disposable
@@ -399,35 +510,34 @@ not have:
   a supported read-only custom field.
 - Verify hierarchy and weighted dropdown write-back against a live
   OpenProject workspace, including destination option restrictions and
-  optional clears.
-- Verify reviewer and other principal custom-field export against a live
-  OpenProject form whose allowed choices span multiple pages or are
-  embedded in the form schema.
+  optional clears. Local fixtures cover prefixed catalog import, form and
+  save confirmations, and optional clears.
 - Verify hierarchy choice export on a live OpenProject workspace with duplicate
   leaf labels in different branches and destination IDs that differ from the
-  source. The local API fixture confirmed that the selected branch is retained.
+  source. The local API fixture confirmed branch selection with a URL prefix.
 - Verify category label write-back on a live OpenProject workspace with
-  multiple categories per work package. The API fixture covers that shape.
+  multiple categories per work package. Chromium covers this with a prefixed
+  API fixture, including preservation of concurrent upstream changes.
   OpenProject 18.0.2 exposed a single category per work package.
-  Verify target and observed version export against a live destination
-  that returns a paginated version catalog. The API fixture covers this
-  response shape. OpenProject 18.0.2 returned all 127 versions at once,
-  even when asked for pages of 50.
-  Verify List Sync of source version references on a live workspace with
-  same-title versions and an explicitly cleared version collection.
+- Verify target and observed version API export against a live destination
+  with a paginated version catalog. Both the disposable OpenProject 18.0.2
+  workspace and the public OpenProject Community workspace returned the
+  complete catalog with the page limit set to three. The API fixture covers
+  pagination.
 - Verify shared-sprint List Sync against a live OpenProject response that
   identifies the sprint by title alone. The Chromium fixture covers that
   response shape. OpenProject 18.0.2 returned both the title and ID link.
-- Jira attachment List Sync still needs a way to identify files restricted to
-  private comments before copying them into a shared WeKan board. Jira's
-  [attachment API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-attachments/)
-  applies comment visibility when serving a file, but the attachment metadata
-  does not expose that visibility.
+- Verify that Jira attachment List Sync skips files restricted to private
+  comments or private projects. Use the
+  [read-only Jira Cloud attachment check](releases/live-tests/README.md#jira-cloud-attachment-visibility)
+  with a public issue containing a private-comment file and a credential
+  that can read it. Also confirm that Sync skips a file on a private project
+  when Jira denies its anonymous download.
 - Verify issue type screen schemes, operation screens, tabs, and fields
-  against a live company-managed Jira Cloud project with both granted and
-  denied Jira administrator permissions.
+  against a live company-managed Jira Cloud project with administrator
+  access to the scheme.
 - Verify issue type scheme import against a live company-managed Jira Cloud
-  project with and without Jira administrator permission.
+  project with administrator access to the scheme.
 - Verify feature catalog import on live Jira Software Cloud team-managed and
   company-managed projects, including disabled features and locked toggles.
 - Verify issue type hierarchy import on a live Jira Cloud team-managed project,
@@ -439,9 +549,11 @@ not have:
 - Verify notification scheme import on live Jira Cloud and Data Center projects.
   Check which Data Center versions return event details and how they expose them.
 - Verify project role detail import on live Jira Cloud and Data Center
-  projects using credentials with and without access to role details.
+  projects using credentials with access to role details.
 - Verify project priority import against live Jira Cloud and Data Center
   projects with a restricted priority catalog and a configured default.
+  The public projects checked returned HTTP 401 for the priority metadata
+  endpoints. Use credentials that can read the project's priority settings.
 - Verify workflow scheme import against live Jira Cloud and Data Center
   projects using a default scheme and a project-specific scheme.
 - Verify dated worklog export against live Jira Cloud and Data Center projects
@@ -469,11 +581,6 @@ not have:
   saved links.
 - Verify that live Jira Cloud and Data Center projects accept release date
   clears through the version API and explicitly confirm both fields.
-- Jira Server and Data Center, checked with a real instance: WeKan's Jira
-  import was compared on 2026-11-28 with OpenProject's Jira Migrator
-  (opf/openproject `app/workers/import/jira_*`, which reads
-  `/rest/api/2/search?fields=*all&expand=changelog`) without one; what is
-  not imported yet is in the feature requests above.
 - Each tool's newest release, checked with a real export file of it: Planner,
   Wrike, Teamwork, Businessmap, MeisterTask, Quire and Jira - the
   proprietary ones, whose current export is only seen with an account

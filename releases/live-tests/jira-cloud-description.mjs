@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { adfPlainText } from '../../models/lib/externalParsers.js';
-import { jiraAdfLinkMetadata, jiraTextToMarkdown } from '../../models/lib/jiraWikiMarkup.js';
+import { jiraAdfLinkMetadata, jiraAdfTextLayout, jiraTextToMarkdown } from '../../models/lib/jiraWikiMarkup.js';
 import jiraDescription from '../../models/lib/jiraDescriptionWriteBack.js';
 
 async function readJson(address, headers) {
@@ -17,13 +17,40 @@ function protectedParts(node) {
   return [...own, ...links, ...(node.content || []).flatMap(protectedParts)];
 }
 
+function positionedNodes(parent, matches, path = []) {
+  return (parent.content || []).flatMap((node, index) => {
+    const position = [...path, { index, type: parent.type, attrs: parent.attrs }];
+    return matches(node, parent)
+      ? [{ parent: parent.type, position, node }, ...positionedNodes(node, matches, position)]
+      : positionedNodes(node, matches, position);
+  });
+}
+
+const blockLinks = node => positionedNodes(node, (child, parent) =>
+  child.type === 'blockCard' && ['expand', 'tableCell', 'tableHeader'].includes(parent.type));
+const embeddedLinks = node => positionedNodes(node, child => child.type === 'embedCard');
+const externalMedia = node => positionedNodes(node, child =>
+  ['mediaSingle', 'mediaGroup'].includes(child.type) && Array.isArray(child.content) &&
+  child.content.some(media => media?.type === 'media' && media.attrs?.type === 'external'));
+const positionedTextLayout = node => positionedNodes(node, jiraAdfTextLayout);
+const panelBlockTypes = ['codeBlock', 'rule', 'blockCard'];
+const positionedPanelBlocks = node => positionedNodes(node, (child, parent) =>
+  parent.type === 'panel' && panelBlockTypes.includes(child.type) ||
+  parent.type === 'nestedExpand' && child.type === 'rule');
+const inTableCell = ({ position }) => position.some(step => ['tableCell', 'tableHeader'].includes(step.type));
+
 export default async function run({ log = console.log, read = readJson, env = process.env } = {}) {
   const url = env.WEKAN_LIVE_JIRA_URL?.trim();
   const token = env.WEKAN_LIVE_JIRA_TOKEN?.trim();
   const username = env.WEKAN_LIVE_JIRA_USERNAME?.trim();
-  const key = env.WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE?.trim().toUpperCase();
+  const alignmentIssue = env.WEKAN_LIVE_JIRA_ALIGNMENT_ISSUE?.trim();
+  const indentationIssue = env.WEKAN_LIVE_JIRA_INDENTATION_ISSUE?.trim();
+  const panelIssue = env.WEKAN_LIVE_JIRA_PANEL_ISSUE?.trim();
+  const externalMediaIssue = env.WEKAN_LIVE_JIRA_EXTERNAL_MEDIA_ISSUE?.trim();
+  const key = (externalMediaIssue || panelIssue || indentationIssue || alignmentIssue ||
+    env.WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE?.trim())?.toUpperCase();
   if (!url || !token || !username || !key) {
-    log('SKIP jira-cloud-description: set WEKAN_LIVE_JIRA_URL, WEKAN_LIVE_JIRA_TOKEN, WEKAN_LIVE_JIRA_USERNAME and WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE');
+    log('SKIP jira-cloud-description: set the Jira Cloud URL, credentials and a description, alignment, indentation, panel or external media issue key.');
     return 'skipped';
   }
 
@@ -41,16 +68,66 @@ export default async function run({ log = console.log, read = readJson, env = pr
     'The issue must have a Jira Cloud description');
   const before = issue.fields.description;
   const protectedBefore = protectedParts(before);
-  assert.ok(protectedBefore.some(node => node.type === 'embedCard') &&
-    protectedBefore.some(node => node.type === 'mediaInline') &&
-    protectedBefore.some(node => node.type === 'link'),
-  'Use a description with an embedded link, inline media and a Jira-managed link mark');
+  const positionedLinks = blockLinks(before);
+  const layoutBefore = positionedTextLayout(before);
+  const panelBlocks = positionedPanelBlocks(before);
+  const markType = indentationIssue ? 'indentation' : alignmentIssue ? 'alignment' : undefined;
+  const mediaBefore = externalMedia(before);
+  if (externalMediaIssue) {
+    assert.ok(mediaBefore.some(row => row.parent === 'expand') && mediaBefore.some(inTableCell),
+      'Use external media both inside an expandable section and in a table cell');
+  } else if (panelIssue) {
+    const panelChildren = panelBlocks.filter(row => row.parent === 'panel');
+    assert.ok(panelBlockTypes.every(type =>
+      panelChildren.some(row => row.node.type === type && inTableCell(row)) &&
+      panelChildren.some(row => row.node.type === type && !inTableCell(row))) &&
+      panelBlocks.some(row => row.parent === 'nestedExpand' && inTableCell(row)),
+    'Use code, a divider and a block link card in panels both inside and outside a table, plus a divider in a table disclosure');
+  } else if (markType) {
+    const samples = layoutBefore.filter(row => jiraAdfTextLayout(row.node)?.type === markType);
+    const variants = new Set(samples.map(({ node }) => {
+      const { align, level } = jiraAdfTextLayout(node).attrs;
+      return align ?? level;
+    }));
+    assert.ok(variants.size >= 2 && ['heading', 'paragraph'].every(type => samples.some(row => row.node.type === type)) &&
+      samples.some(inTableCell),
+    indentationIssue
+      ? 'Use at least two indentation levels, including an indented heading, paragraph and text in a table cell'
+      : 'Use a description with centered and end-aligned text, including a heading, a paragraph and text in a table cell');
+  } else {
+    assert.ok(protectedBefore.some(node => node.type === 'embedCard') &&
+      protectedBefore.some(node => node.type === 'mediaInline') &&
+      protectedBefore.some(node => node.type === 'link'),
+    'Use a description with an embedded link, inline media and a Jira-managed link mark');
+    assert.ok(positionedLinks.some(link => link.parent === 'expand'),
+      'Use a description with a block link card inside an expandable section');
+    assert.ok(positionedLinks.some(link => link.parent === 'tableCell' || link.parent === 'tableHeader'),
+      'Use a description with a block link card inside a table cell');
+  }
 
   const edit = jiraTextToMarkdown(before, adfPlainText).trimEnd() + '\n\nWeKan verification paragraph.';
   const after = jiraDescription.jiraCloudDescription(edit, before);
   assert.ok(isDeepStrictEqual(protectedParts(after), protectedBefore),
     'The edit must preserve the protected Jira nodes');
+  assert.ok(isDeepStrictEqual(externalMedia(after), mediaBefore),
+    'The edit must keep external media in its original positions');
+  assert.ok(isDeepStrictEqual(embeddedLinks(after), embeddedLinks(before)),
+    'The edit must keep each embedded link in its original container');
+  assert.ok(isDeepStrictEqual(blockLinks(after), positionedLinks),
+    'The edit must keep each block link in its original expandable section or table cell');
+  assert.ok(isDeepStrictEqual(positionedTextLayout(after), layoutBefore),
+    'The edit must preserve ADF text layout in its original positions');
+  assert.ok(isDeepStrictEqual(positionedPanelBlocks(after), panelBlocks),
+    'The edit must preserve Jira panel blocks and disclosure dividers in their original positions');
   jiraDescription.assertEquivalentDescription(edit, jiraTextToMarkdown(after, adfPlainText));
-  log('PASS jira-cloud-description: the local edit preserves embedded links, inline media and link metadata');
+  log(externalMediaIssue
+    ? 'PASS jira-cloud-description: the local edit preserves external media in expandable sections and tables'
+    : panelIssue
+    ? 'PASS jira-cloud-description: the local edit preserves panel blocks and table disclosure dividers'
+    : indentationIssue
+    ? 'PASS jira-cloud-description: the local edit preserves indented headings, paragraphs and table text'
+    : alignmentIssue
+    ? 'PASS jira-cloud-description: the local edit preserves aligned headings, paragraphs and table text'
+    : 'PASS jira-cloud-description: the local edit preserves embedded links, inline media, link metadata and block links in expandable sections and tables');
   return 'passed';
 }

@@ -89,7 +89,9 @@ and enter the person's exact display name on the card. Select **People** in
 the card, list, swimlane or board export and choose **OpenProject API**.
 The destination form must allow the field and list exactly one eligible user
 with that name. WeKan skips the field on anonymized exports and when the
-destination match is missing or ambiguous.
+destination match is missing or ambiguous. For assignees, WeKan also skips
+the assignment when the offered login belongs to someone with a different
+display name.
 
 ### How to export all boards at once
 
@@ -260,6 +262,17 @@ What the current code does (`parseOpenProject` in
   list.
 - Type, category, priority (`priority:<name>`) and version (`version:<name>`)
   become labels.
+- Repository revisions advertised by the work package appear in
+  **OpenProject source revisions**. Import, List Sync, and OpenProject JSON
+  export preserve the revision author, project, and source references on
+  servers installed under a URL prefix. The repository-view path keeps
+  that prefix.
+- External file links advertised by the work package are kept as metadata
+  in **OpenProject source file link records** and included in OpenProject
+  JSON export. API import and List Sync support OpenProject servers installed
+  under a URL prefix, such as `/openproject`.
+  Sync keeps the saved records if the collection is unavailable and clears
+  them when OpenProject returns a complete empty collection.
 - The work package's `duration` becomes the **OpenProject scheduled duration**
   text field. JSON export preserves its ISO 8601 units, and List Sync can
   mirror the value into a text field with that name.

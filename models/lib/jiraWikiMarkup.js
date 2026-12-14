@@ -19,7 +19,7 @@ import { mapMarkdownDestinations, mapMarkdownOutsideCode } from './portableAttac
 // Pure, no Meteor: tests/jiraServerImport.test.cjs.
 
 // Kept text stands in as \u0000<index>\u0000 until the lines are converted.
-export const JIRA_WIKI_LITERAL_BLOCK = /(?<!\\)\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\1\}/g;
+export const JIRA_WIKI_LITERAL_BLOCK = /(?<!\\)(^[ \t]+)?\{(code|noformat)(?::([^}]*))?\}([\s\S]*?)\{\2\}/gm;
 export const JIRA_WIKI_INLINE_LITERAL = /(?<!\\)\{\{([^\n]*?)\}\}/g;
 const PLACEHOLDER = '\u0000';
 const anchorName = /^[\p{L}\p{M}\p{N}_.-]+$/u;
@@ -31,6 +31,14 @@ const jiraWikiAttachmentFilename = new RegExp(`^${jiraWikiAttachmentCharacters}$
 export function jiraWikiAttachmentName(name) {
   return typeof name === 'string' && name.trim() === name &&
     jiraWikiAttachmentFilename.test(name) && /[\p{L}\p{N}]/u.test(name);
+}
+
+// Jira may use a decomposed filename in its attachment inventory and a
+// composed spelling in the wiki text. Keep the original name for display.
+export function jiraWikiAttachmentNameKey(name) {
+  if (!jiraWikiAttachmentName(name)) return undefined;
+  const normalized = name.normalize('NFC');
+  return jiraWikiAttachmentName(normalized) ? normalized : name;
 }
 
 const anchorMacro = /\{anchor:([\p{L}\p{M}\p{N}_.-]+)\}/gu;
@@ -163,7 +171,7 @@ function wikiBlockAdjacency(source, start, end) {
   const previousLine = source.slice(previousLineStart, start - 1);
   const nextLineEnd = source[end] === '\n' ? source.indexOf('\n', end + 1) : end;
   const nextLine = source.slice(end + 1, nextLineEnd === -1 ? undefined : nextLineEnd);
-  const startsProse = /^[^\s{\u0000]/;
+  const startsProse = /^[ \t]*[^\s{\u0000]/;
   const joinBefore = startsProse.test(previousLine) || /\{(?:panel|color|code|noformat)\}$/.test(previousLine);
   const joinAfter = startsProse.test(nextLine) || /^\{(?:(?:panel|code|noformat)(?=[:}])|color:)/.test(nextLine);
   return (joinBefore ? ':join' : '') + (joinAfter ? ':join-after' : '');
@@ -244,15 +252,18 @@ function inline(line, keep, baseUrl) {
   let out = line;
   out = out.replace(jiraWikiLinkedImage, (all, src, options, url) => {
     const image = wikiImageMarkdown(src, options);
-    if (!image) return all;
-    const destination = escapeMarkdownUrlEntities(url).replace(/[()]/g, character => '\\' + character);
+    const href = url.startsWith('/') && jiraWikiRelativeAttachment.test(url)
+      ? resolveJiraRelativeUrl(url, baseUrl) : url;
+    if (!image || !/^https?:\/\//i.test(href || '')) return all;
+    const destination = escapeMarkdownUrlEntities(href).replace(/[()]/g, character => '\\' + character);
     return keep(`[${image}](${destination})`);
   });
   // [text|url], [url], [~username], [mailto:x], and an anchor [#name].
   out = out.replace(/\[([^\[\]|\n]*)\|([^\[\]\n]+)\]/g, (all, label, target) => {
     const crossIssue = issueAnchorLink(target.trim(), label.trim(), baseUrl);
     if (crossIssue) return keep(crossIssue);
-    const url = target.split('|')[0].trim();
+    let url = target.split('|')[0].trim();
+    if (jiraWikiRelativeAttachment.test(url)) url = resolveJiraRelativeUrl(url, baseUrl) || url;
     if (!/^(https?:|mailto:|ftp:|#)/i.test(url)) return all;
     const fragment = url.startsWith('#') && anchorName.test(url.slice(1));
     const escapedUrl = escapeMarkdownUrlEntities(url);
@@ -315,24 +326,40 @@ function escapeTableCell(text) {
 
 const jiraWikiImagePattern = /!([^!\s|][^!|\n]*?)(?:\|([^!\n]*))?!/g;
 
-const jiraWikiLinkedImage = /\[!([^!\s|][^!|\n]*?)(?:\|([^!\n]*))?!\|(https?:\/\/[^\s\[\]|<>\\]+)\]/gi;
+const jiraWikiRelativeAttachment = /^\/(?!\/)(?:[^/\s\\<>]+\/)*secure\/attachment\/[^\s\\<>]+$/i;
+function resolveJiraRelativeUrl(url, baseUrl) {
+  if (!baseUrl || !/^\/(?![\\/])/.test(url) || /[\\\s]/.test(url)) return undefined;
+  try {
+    const destination = new URL(url, baseUrl);
+    if (/^https?:$/.test(destination.protocol) && !destination.username && !destination.password) {
+      return destination.href;
+    }
+  } catch {
+    // An invalid issue URL cannot establish an origin.
+  }
+  return undefined;
+}
+
+const jiraWikiLinkedImage = /\[!([^!\s|][^!|\n]*?)(?:\|([^!\n]*))?!\|((?:https?:\/\/|\/(?!\/))[^\s\[\]|<>\\]+)\]/gi;
 
 function wikiImageMarkdown(src, options) {
   const name = src.trim();
   if (!jiraWikiImageSource(name)) return undefined;
   const attributes = jiraWikiImageOptions(options, name);
   const alt = attributes?.alt;
-  const label = escapeAdfSpanText(alt ?? name.split('/').pop());
+  const filename = (jiraWikiRelativeAttachment.test(name) ? name.split(/[?#]/, 1)[0] : name).split('/').pop();
+  const label = escapeAdfSpanText(alt ?? filename);
   const escapedName = jiraWikiImageName.test(name)
     ? wikiImageDestination(name) : escapeMarkdownUrlEntities(name);
   const destination = /[()]/.test(escapedName) ? `<${escapedName}>` : escapedName;
-  const title = attributes && (options !== `alt=${alt}` || alt === name.split('/').pop())
+  const title = attributes && (options !== `alt=${alt}` || alt === filename)
     ? ` "${JIRA_WIKI_IMAGE_OPTIONS_PREFIX}${encodeURIComponent(options)}"` : '';
   return `![${label}](${destination}${title})`;
 }
 
 function jiraWikiImageSource(source) {
-  return /\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(source) || /^https?:\/\//i.test(source);
+  const path = jiraWikiRelativeAttachment.test(source) ? source.split(/[?#]/, 1)[0] : source;
+  return /\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(path) || /^https?:\/\//i.test(source);
 }
 
 function tableRow(line, renderInline, preserveTableLiterals) {
@@ -340,6 +367,8 @@ function tableRow(line, renderInline, preserveTableLiterals) {
   const protectedCells = line.trim().replace(/^\|\|?/, '').replace(/\|\|?$/, '')
     .replace(jiraWikiLinkedImage, renderInline)
     .replace(/\[[^\[\]|\n]*\|(?:https?:|mailto:|ftp:|#|[A-Z][A-Z0-9_]*-\d+#)[^\[\]|\n]+\]/gi, renderInline)
+    .replace(/\[[^\[\]|\n]*\|([^\[\]|\n]+)\]/g,
+      (link, url) => jiraWikiRelativeAttachment.test(url.trim()) ? renderInline(link) : link)
     .replace(jiraWikiImagePattern, (image, name) => jiraWikiImageSource(name.trim()) ? renderInline(image) : image);
   const cells = protectedCells.split(/\|\|?/)
     .map(cell => preserveTableLiterals(escapeTableCell(renderInline(cell.trim()))));
@@ -390,8 +419,9 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
   };
   let text = value.replace(/\r\n?/g, '\n');
   // Blocks whose content is literal, first.
-  text = text.replace(JIRA_WIKI_LITERAL_BLOCK, (all, macro, options, body, offset, source) => {
-    const adjacency = wikiBlockAdjacency(source, offset, offset + all.length);
+  text = text.replace(JIRA_WIKI_LITERAL_BLOCK, (all, indent, macro, options, body, offset, source) => {
+    const adjacency = (indent ? ':indent=' + encodeURIComponent(indent) : '') +
+      wikiBlockAdjacency(source, offset, offset + all.length);
     const literalFence = (content, info, settings) => fence(content,
       adjacency ? [info, 'jira-adjacency' + adjacency].filter(Boolean).join(' ') : info, settings);
     if (body && !body.includes('\n')) {
@@ -443,15 +473,18 @@ export function jiraWikiToMarkdown(value, { baseUrl } = {}) {
     if (body.includes('{quote}')) return all;
     if (options !== undefined && !jiraCodeMacroLanguage(options, 'noformat')) return all;
     const oneLine = !body.includes('\n') && /^([ \t]*)(\S(?:.*?\S)?)([ \t]*)$/.exec(body);
-    if (!oneLine && !(body.startsWith('\n') && body.endsWith('\n'))) return all;
-    const content = restore(renderBlocks(oneLine ? oneLine[2] : body)).trim();
+    const multiline = !oneLine && /^\n([ \t]*)([\s\S]*?)\n([ \t]*)$/.exec(body);
+    if (!oneLine && !multiline) return all;
+    const content = restore(renderBlocks(oneLine ? oneLine[2] : multiline[2])).trim();
     if (!content) return all;
     const encodedOptions = encodeURIComponent(options || '');
     const marker = oneLine
       ? `jira-panel-inline:${encodedOptions}:${encodeURIComponent(oneLine[1])}:${encodeURIComponent(oneLine[3])}`
       : `jira-panel:${encodedOptions}`;
+    const edges = multiline && (multiline[1] || multiline[3])
+      ? ':edges=' + [multiline[1], multiline[3]].map(encodeURIComponent).join(':') : '';
     const adjacency = wikiBlockAdjacency(source, offset, offset + all.length);
-    return `\n${keepBlock(`<!-- ${marker}${adjacency} -->\n\n${content}\n\n<!-- /jira-panel -->`)}\n`;
+    return `\n${keepBlock(`<!-- ${marker}${edges}${adjacency} -->\n\n${content}\n\n<!-- /jira-panel -->`)}\n`;
   });
   // Protect panels inside quotes first. Panels containing quotes can be
   // converted after the quote's body has been replaced by a placeholder.
@@ -562,8 +595,9 @@ function wikiBlocks(text, renderInline, preserveTableLiterals) {
     let match;
     if ((match = /^\s*h([1-6])\.([ \t]*)(\S.*)$/.exec(line))) {
       const [, level, spacing, heading] = match;
-      const before = Boolean(lines[index - 1]?.trim());
-      const after = Boolean(lines[index + 1]?.trim());
+      // Markdown treats spaces and tabs as blank, but renders a non-breaking space.
+      const before = /[^ \t]/.test(lines[index - 1] ?? '');
+      const after = /[^ \t]/.test(lines[index + 1] ?? '');
       if (spacing !== ' ' || before || after) {
         out.push(`<!-- jira-wiki-heading:${encodeURIComponent(spacing)}:${Number(before)}:${Number(after)} -->`);
       }
@@ -576,14 +610,17 @@ function wikiBlocks(text, renderInline, preserveTableLiterals) {
       if (before || after) out.push(`> <div data-jira-quote-paragraph="${Number(before)}:${Number(after)}"></div>`, '>');
       out.push(`> ${renderInline(match[1])}`);
       if (after) out.push('');
-    } else if ((match = /^\s*([*#-]+)\s+(.*)$/.exec(line)) && !/^-{2,}$/.test(match[1])
-      && (match[1].length === 1 || /^[*#]+$/.test(match[1]))) {
+    } else if ((match = /^([ \t]*)([*#-]+)([ \t]+)(.*)$/.exec(line)) && !/^-{2,}$/.test(match[2])
+      && (match[2].length === 1 || /^[*#]+$/.test(match[2]))) {
       // * bullet, # numbered, ** and #* nested: each level by the last mark.
-      const marks = match[1];
+      const [, leading, marks, spacing, item] = match;
       const indent = '   '.repeat(marks.length - 1);
       // A Markdown plus bullet retains Jira's alternate dash marker.
       const bullet = { '#': '1.', '*': '-', '-': '+' }[marks.at(-1)];
-      out.push(`${indent}${bullet} ${renderInline(match[2])}`);
+      const trailing = /[ \t]*$/.exec(item)[0];
+      const sourceSpacing = leading || spacing !== ' ' || trailing
+        ? '<span data-jira-wiki-list-spacing="' + [leading, spacing, trailing].map(encodeURIComponent).join(':') + '"></span>' : '';
+      out.push(`${indent}${bullet} ${sourceSpacing}${renderInline(item.slice(0, item.length - trailing.length))}`);
     } else if (/^\s*-{4,}\s*$/.test(line)) {
       const before = Boolean(lines[index - 1]?.trim());
       const after = Boolean(lines[index + 1]?.trim());
@@ -591,6 +628,15 @@ function wikiBlocks(text, renderInline, preserveTableLiterals) {
         out.push(`<!-- jira-wiki-rule:${Number(before)}:${Number(after)} -->`);
       }
       out.push('---');
+    } else if ((match = /^([ \t]*)!([^!\n|]+)(?:\|([^!\n]*))?!([ \t]*)$/.exec(line)) &&
+        (match[1] || match[4]) && wikiImageMarkdown(match[2], match[3])) {
+      const [, leading, , , trailing] = match;
+      const spacing = [leading, trailing].map(encodeURIComponent).join(':');
+      out.push('<span data-jira-wiki-image-spacing="' + spacing + '"></span>' + renderInline(line.trim()));
+    } else if ((match = /^([ \t]*)(\S(?:.*?\S)?)([ \t]*)$/.exec(line)) && (match[1] || match[3])) {
+      const [, leading, prose, trailing] = match;
+      const spacing = value => value ? '<span data-jira-wiki-prose-spacing="' + encodeURIComponent(value) + '"></span>' : '';
+      out.push(spacing(leading) + renderInline(prose) + spacing(trailing));
     } else {
       out.push(renderInline(line));
     }
@@ -652,7 +698,8 @@ function adfMarkedText(text, marks, wrapLink = true, htmlEmphasis = false) {
 }
 
 function isEmptyAdfParagraph(node) {
-  return node?.type === 'paragraph' && !node.content?.length && !validJiraAdfLocalId(node.attrs?.localId);
+  return node?.type === 'paragraph' && !node.content?.length &&
+    !validJiraAdfLocalId(node.attrs?.localId) && !jiraAdfTextLayout(node);
 }
 
 function adfListToMarkdown(node, readText, alternateMarker = false) {
@@ -696,20 +743,48 @@ function adfListToMarkdown(node, readText, alternateMarker = false) {
     }).join('');
     const [first = '', ...rest] = body.split('\n');
     const indent = ' '.repeat(marker.length);
-    if (listId || itemId) {
+    const nestedFirst = (startsWithNestedList && firstContent === 0) || undefined;
+    if (listId || itemId || nestedFirst) {
       const codeFirst = visibleChildren[0]?.type === 'codeBlock' || undefined;
-      const metadata = encodeURIComponent(JSON.stringify({ listId, itemId, codeFirst }));
+      const metadata = encodeURIComponent(JSON.stringify({ listId, itemId, codeFirst, nestedFirst }));
       const ids = `<span data-jira-list-ids="${metadata}"></span>`;
-      return codeFirst ? [marker + ids, '', ...[first, ...rest].map(line => line ? indent + line : '')].join('\n')
+      return codeFirst || nestedFirst ? [marker + ids, '', ...[first, ...rest].map(line => line ? indent + line : '')].join('\n')
         : [marker + ids + first, ...rest.map(line => line ? indent + line : '')].join('\n');
     }
     return [marker + first, ...rest.map(line => line ? indent + line : '')].join('\n');
   }).join('\n');
 }
 
+function adfUrlCardMarkdown(type, attrs) {
+  const prefix = type === 'blockCard' ? 'jira-block-card' : 'jira-inline-card';
+  const title = prefix + (attrs.localId ? ':' + encodeURIComponent(attrs.localId) : '');
+  return markdownLink(escapeAdfSpanText(attrs.url), { href: attrs.url, title });
+}
+
+export function jiraAdfTextLayout(node) {
+  const blockMarks = node?.marks;
+  if (!['paragraph', 'heading'].includes(node?.type) ||
+      !Array.isArray(blockMarks) || blockMarks.length !== 1) return undefined;
+  const [mark] = blockMarks;
+  if (!mark?.attrs || Object.keys(mark).length !== 2 || Object.keys(mark.attrs).length !== 1) return undefined;
+  if (mark.type === 'alignment' && ['center', 'end'].includes(mark.attrs.align)) return mark;
+  if (mark.type === 'indentation' && Number.isInteger(mark.attrs.level) &&
+      mark.attrs.level >= 1 && mark.attrs.level <= 6) return mark;
+}
+
+function jiraAdfTextLayoutAttribute(node) {
+  const mark = jiraAdfTextLayout(node);
+  if (!mark) return '';
+  return mark.type === 'alignment' ? ` data-jira-text-align="${mark.attrs.align}"`
+    : ` data-jira-text-indent="${mark.attrs.level}"`;
+}
+
 function adfTableCellMarkdown(cell, readText) {
   function blockMarkup(block) {
     if (block?.[mediaMarker]) return `<span data-jira-cell-block="p">${block[mediaMarker]}</span>`;
+    if (block.type === 'blockCard') {
+      return `<span data-jira-cell-block="card">${adfUrlCardMarkdown(block.type, block.attrs)}</span>`;
+    }
     if (isList(block)) {
       const tag = block.type === 'orderedList' ? 'ol' : 'ul';
       const order = block.attrs?.order;
@@ -747,23 +822,27 @@ function adfTableCellMarkdown(cell, readText) {
     const kind = block.type === 'heading' ? `h${block.attrs.level}` : 'p';
     const body = readText({ type: 'doc', content: adfMarkdownContent(block.content || [], readText) });
     const localId = validJiraAdfLocalId(block.attrs?.localId) ? '~' + encodeURIComponent(block.attrs.localId) : '';
-    return `<span data-jira-cell-block="${kind}${localId}">${body}</span>`;
+    return `<span data-jira-cell-block="${kind}${localId}"${jiraAdfTextLayoutAttribute(block)}>${body}</span>`;
   }
   const isList = block => ['bulletList', 'orderedList'].includes(block?.type);
   const isCellBlock = block => ['paragraph', 'codeBlock'].includes(block?.type) ||
     (block?.type === 'heading' && /^[1-6]$/.test(block.attrs?.level)) ||
     (isList(block) && Array.isArray(block.content) && block.content.every(item =>
       item?.type === 'listItem' && Array.isArray(item.content) && item.content.every(child => child?.[mediaMarker] || isCellBlock(child))));
+  const isBlockCard = block => block?.type === 'blockCard' && jiraAdfUrlCardAttributes(block.attrs);
   const isPanel = block => block?.type === 'panel' && jiraAdfPanelTypes.includes(block.attrs?.panelType) &&
     Array.isArray(block.content) && block.content.length > 0 &&
-    block.content.every(child => child?.[mediaMarker] || (jiraAdfPanelBlocks.includes(child?.type) && isCellBlock(child)));
+    block.content.every(child => child?.[mediaMarker] ||
+      (jiraAdfPanelBlocks.includes(child?.type) && (child.type === 'rule' || isBlockCard(child) || isCellBlock(child))));
   const isQuote = block => block?.type === 'blockquote' && Array.isArray(block.content) &&
     block.content.length > 0 && block.content.every(child => child?.[mediaMarker] || (jiraAdfQuoteBlocks.includes(child?.type) && isCellBlock(child)));
   const isSupportedBlock = block => Boolean(block?.[mediaMarker]) || isCellBlock(block) || isPanel(block) || isQuote(block) ||
-    block?.type === 'rule' || (block?.type === 'nestedExpand' &&
-      Array.isArray(block.content) && block.content.every(child => child?.[mediaMarker] || isCellBlock(child) || isPanel(child) || isQuote(child)));
+    block?.type === 'rule' || isBlockCard(block) ||
+    (block?.type === 'nestedExpand' &&
+      Array.isArray(block.content) && block.content.every(child => child?.[mediaMarker] || child?.type === 'rule' || isCellBlock(child) || isPanel(child) || isQuote(child)));
   if (Array.isArray(cell.content) && cell.content.length &&
-      (cell.content.length > 1 || cell.content[0]?.type !== 'paragraph' || validJiraAdfLocalId(cell.content[0].attrs?.localId)) &&
+      (cell.content.length > 1 || cell.content[0]?.type !== 'paragraph' ||
+        validJiraAdfLocalId(cell.content[0].attrs?.localId) || jiraAdfTextLayout(cell.content[0])) &&
       cell.content.every(isSupportedBlock)) {
     return cell.content.map(blockMarkup).join('');
   }
@@ -1045,7 +1124,19 @@ export function jiraAdfExpandTitle(attrs) {
 export function jiraAdfMediaBlock(node) {
   return ['mediaSingle', 'mediaGroup'].includes(node?.type) && Array.isArray(node.content) &&
     node.content.length > 0 && (node.type !== 'mediaSingle' || node.content.length === 1) &&
-    node.content.every(child => child?.type === 'media' && typeof child.attrs?.id === 'string');
+    node.content.every(child => {
+      if (child?.type !== 'media') return false;
+      const attrs = child.attrs;
+      if (attrs?.type !== 'external') return typeof attrs?.id === 'string';
+      return !child.content &&
+        Boolean(jiraAdfUrlCardAttributes({ url: attrs.url })) &&
+        Object.keys(attrs).every(key => {
+          if (key === 'type' || key === 'url') return true;
+          if (key === 'localId') return validJiraAdfLocalId(attrs.localId);
+          if (key === 'alt') return typeof attrs.alt === 'string' && !/[\x00-\x1f\x7f]/.test(attrs.alt);
+          return ['width', 'height'].includes(key) && Number.isFinite(attrs[key]) && attrs[key] > 0;
+        });
+    });
 }
 
 export function jiraAdfEmbeddedLink(node) {
@@ -1088,7 +1179,7 @@ export function jiraAdfPanelOverrides(attrs) {
 }
 
 export const jiraAdfQuoteBlocks = Object.freeze(['paragraph', 'bulletList', 'orderedList', 'codeBlock']);
-export const jiraAdfPanelBlocks = Object.freeze(['paragraph', 'heading', 'bulletList', 'orderedList']);
+export const jiraAdfPanelBlocks = Object.freeze(['paragraph', 'heading', 'bulletList', 'orderedList', 'codeBlock', 'rule', 'blockCard']);
 
 function jiraAdfQuoteOpenTag(attrs) {
   return validJiraAdfLocalId(attrs?.localId)
@@ -1146,9 +1237,7 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   if (node.type === 'blockCard' || node.type === 'inlineCard') {
     const attrs = jiraAdfUrlCardAttributes(node.attrs);
     if (attrs) {
-      const prefix = node.type === 'blockCard' ? 'jira-block-card' : 'jira-inline-card';
-      const title = prefix + (attrs.localId ? ':' + encodeURIComponent(attrs.localId) : '');
-      const link = markdownLink(escapeAdfSpanText(attrs.url), { href: attrs.url, title });
+      const link = adfUrlCardMarkdown(node.type, attrs);
       return { type: 'text', text: node.type === 'blockCard' ? '\n\n' + link + '\n\n' : link };
     }
   }
@@ -1178,7 +1267,8 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   }
   const textBlockId = ['heading', 'paragraph'].includes(node.type) && validJiraAdfLocalId(node.attrs?.localId)
     ? encodeURIComponent(node.attrs.localId) : undefined;
-  if (!Array.isArray(node.content) && !textBlockId) return node;
+  const textLayout = jiraAdfTextLayoutAttribute(node);
+  if (!Array.isArray(node.content) && !textBlockId && !textLayout) return node;
   if (node.type === 'table') {
     const table = adfTableToMarkdown(node, readText);
     if (table !== null) {
@@ -1192,14 +1282,17 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   }
   let mediaIndex = 0;
   const children = ['doc', 'expand'].includes(node.type) ? node.content.map(child => {
-    const embed = node.type === 'doc' && jiraAdfEmbeddedLink(child);
+    const embed = jiraAdfEmbeddedLink(child);
     if (!embed && !jiraAdfMediaBlock(child)) return child;
     mediaIndex += 1;
-    const marker = embed ? embeddedLinkMarkdown(child, 'root', mediaIndex) : '\x60[Jira media ' + mediaIndex + ']\x60';
+    const marker = embed ? embeddedLinkMarkdown(child, node.type === 'doc' ? 'root' : 'expand', mediaIndex) : '\x60[Jira media ' + mediaIndex + ']\x60';
     return { [mediaMarker]: node.type === 'doc' ? `\n${marker}\n\n` : marker };
   }) : node.content || [];
   const content = adfMarkdownContent(children, readText);
-  if (textBlockId) content.unshift({ type: 'text', text: `<span data-jira-text-block-id="${textBlockId}"></span>` });
+  if (textBlockId || textLayout) {
+    const id = textBlockId ? ` data-jira-text-block-id="${textBlockId}"` : '';
+    content.unshift({ type: 'text', text: `<span${id}${textLayout}></span>` });
+  }
   if (node.type === 'panel' && jiraAdfPanelTypes.includes(node.attrs?.panelType)) {
     const body = content.map(child => readText(child).replace(/^\n+|\n+$/g, '')).join('\n\n');
     return { type: 'text', text: `\n${jiraAdfPanelOpenTag(node.attrs)}\n\n${body}\n\n</div>\n\n` };
@@ -1268,14 +1361,28 @@ export function jiraTextIsMarkdown(data) {
   return !!data && !Array.isArray(data) && data.wekanTextFormat === 'markdown';
 }
 
+function importedJiraFilenameLookup(files) {
+  const names = new Map();
+  for (const [name, url] of Object.entries(files)) {
+    const key = jiraWikiAttachmentNameKey(name);
+    if (key) names.set(key, names.has(key) ? null : url);
+  }
+  return name => names.get(jiraWikiAttachmentNameKey(name));
+}
+
 // `!name.png!` of the markup names the issue's attachment of that name: once
 // the import has stored those files, the image shows the stored file.
 // `files` is { name: url }; an image of no imported file is left as it is.
 export function linkImportedImages(markdown, files) {
   if (typeof markdown !== 'string' || !markdown || !files) return markdown;
+  return rewriteImportedImages(markdown, files, importedJiraFilenameLookup(files));
+}
+
+function rewriteImportedImages(markdown, files, findFilename) {
   return mapMarkdownDestinations(markdown, destination => {
     const filename = jiraWikiImageFilename(destination) ?? destination;
-    const url = Object.hasOwn(files, filename) ? files[filename] : null;
+    const url = jiraWikiAttachmentName(filename) ? findFilename(filename)
+      : Object.hasOwn(files, filename) ? files[filename] : null;
     return typeof url === 'string' && url ? url : undefined;
   }, /(!\[[^\]\n]*\]\(<?)([^\s)>]+)/g);
 }
@@ -1286,11 +1393,29 @@ const importedJiraFileReference = new RegExp(
   `(?<![!\\\\])${JIRA_WIKI_ATTACHMENT.source}(?![\\[(])`, 'gu',
 );
 
-export function linkImportedJiraAttachments(markdown, files) {
+export function linkImportedJiraAttachments(markdown, files, { baseUrl } = {}) {
   if (!files) return markdown;
-  const images = linkImportedImages(markdown, files);
-  return mapMarkdownOutsideCode(images, text => text.replace(importedJiraFileReference, (reference, name) => {
-    const url = jiraWikiAttachmentName(name) && Object.hasOwn(files, name) && files[name];
-    return url ? `[${escapeAdfSpanText(name)}](${url})` : reference;
-  }));
+  const lookup = destination => {
+    let url = destination.replace(/\\([()])/g, '$1')
+      .replace(/&amp;(?=(?:#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]+);)/g, '&');
+    if (url.startsWith('/')) url = resolveJiraRelativeUrl(url, baseUrl);
+    return url && Object.hasOwn(files, url) ? files[url] : undefined;
+  };
+  const angleWrappedLinks = mapMarkdownDestinations(markdown, lookup, /(\]\(<)((?:https?:\/\/|\/(?!\/))[^<>\s]+)(?=>)/gi);
+  const inlineLinks = mapMarkdownDestinations(angleWrappedLinks, lookup, /(\]\()((?:https?:\/\/|\/(?!\/))(?:\\[()]|[^\\\s<>()])+)(?=[)\s])/gi);
+  const findFilename = importedJiraFilenameLookup(files);
+  const images = rewriteImportedImages(inlineLinks, files, findFilename);
+  return mapMarkdownOutsideCode(images, text => text
+    .replace(/(?<![!\\])\[([^\[\]\n|]+)\|(\/(?![\\/])[^\[\]\n|]+)\]/g, (reference, caption, destination) => {
+      const url = lookup(destination.trim());
+      return url ? `[${caption}](${url})` : reference;
+    })
+    .replace(/(?<![\\(])<(https?:\/\/[^<>\s]+)>/gi, (reference, destination) => {
+      const url = Object.hasOwn(files, destination) && files[destination];
+      return url ? `[${escapeAdfSpanText(destination)}](${url})` : reference;
+    })
+    .replace(importedJiraFileReference, (reference, name) => {
+      const url = findFilename(name);
+      return url ? `[${escapeAdfSpanText(name)}](${url})` : reference;
+    }));
 }
