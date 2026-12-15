@@ -145,6 +145,8 @@ details; WeKan's are below.
   [node-patches release](https://github.com/wekan/node-patches/releases/tag/v26.15.0).
   The [v13.57 standard BSD job](https://github.com/wekan/wekan/actions/runs/49358681827/job/151908563637)
   skipped FreeBSD ARM64 because the exact Node.js runtime was unavailable.
+  The [v13.58 standard BSD job](https://github.com/wekan/wekan/actions/runs/49443141739/job/152202750564)
+  also skipped that target after checking all three runtime sources.
   The
   [node-patches recovery job](https://github.com/wekan/node-patches/actions/runs/49358216054/job/151898041883)
   was cancelled during compilation at its 355-minute limit on December
@@ -154,13 +156,14 @@ details; WeKan's are below.
   handling, resume without configure, and archive timestamp preservation.
   Verify the staged path on Actions, or attach the locally staged
   native-tested runtime.
-  After publishing the runtime, run Release All Missing for v13.57.
-  Verify the recovered FreeBSD ARM64 ZIP and standard single-file
-  executable with their SHA-256 files. For a local rebuild, the published
-  amd64 source ZIP, FreeBSD ARM64 FerretDB v1.121.0, Node.js v26.15.0,
-  and npm 12.2.3 are staged with verified checksums in
-  `.tools/recovery/v13.57-standard-freebsd-arm64-inputs/`.
-  Native addon compilation and startup still need a FreeBSD ARM64 guest.
+- Attach the recovered v13.57 standard FreeBSD ARM64 ZIP and single-file
+  executable with their SHA-256 files from
+  `.tools/recovery/v13.57-standard-freebsd-arm64/` to the
+  [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
+- Attach the recovered v13.58 standard FreeBSD ARM64 ZIP and single-file
+  executable with their SHA-256 files from
+  `.tools/recovery/v13.58-standard-freebsd-arm64/` to the
+  [v13.58 release](https://github.com/wekan/wekan/releases/tag/v13.58).
 - Publish the staged v13.56 Bun ZIPs and single-file executables for macOS
   and Linux ARM64 and x64, plus the Android and FreeBSD ARM64 and x64 ZIPs.
   The [v13.56 release workflow](https://github.com/wekan/wekan/actions/runs/49150430507)
@@ -174,6 +177,14 @@ details; WeKan's are below.
   The x64 single file also served both endpoints under Rosetta on macOS
   ARM64 with a temporary local FerretDB database.
   Both macOS executables also completed a DDP version 1 handshake.
+  Both Linux ARM64 single files passed health, sign-in and DDP on their
+  respective Ubuntu and Alpine runtimes.
+  Both Linux x64 single files passed the same checks in a full x64 VM
+  with Debian glibc and an Alpine musl userspace.
+  Both Android ZIPs passed Termux HTTP, DDP and Chromium checks. ARM64
+  ran in its native container and x64 ran in a full x64 VM.
+  Both FreeBSD ZIPs passed health, sign-in, DDP and Chromium checks
+  with MongoDB on FreeBSD 14.5 ARM64 and x64.
   Attach the tested artifacts to the GitHub release. The December 15
   asset inventory still lists only the Windows Bun packages.
 
@@ -195,43 +206,35 @@ details; WeKan's are below.
   Run the Windows native addon checker from the current checkout so it
   includes Canvas for the staged ZIPs. Run the startup checks, package the tested
   bundles, then build and test their single-file executables before upload.
-- Verify publication of the v13.57 WeKan and Ondra RISC-V Snaps. Both
-  were absent from the December 15 GitHub asset inventory. The
-  [GitHub waiter](https://github.com/wekan/wekan/actions/runs/49358681827/job/151923051278)
-  ended successfully after handing off the pending build, with all
-  publication steps skipped. The linked
-  [Launchpad build 3387159](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-e369c2776d556e5a14d5661a2a339fbf/+build/3387159)
-  still reports `Needs building`. The last estimated finish was December 17.
-  When Launchpad finishes, rerun the RISC-V matrix job to reconnect to that
-  build. Verify both release assets and their Snap Store channels.
-- Verify and attach the v13.57 ARMHF AppImage and its checksums. The
-  [hosted job](https://github.com/wekan/wekan/actions/runs/49358681827/job/151923779144)
-  packed the AppImage, but the smoke-test container could not execute its
-  ARM shell. The workflow installs the emulator before registering Docker
-  ARM emulation and starts the shell through the mounted emulator. Verify
-  both startup checks on the hosted runner. For a local rebuild, the
-  published ARMHF bundle and its checksum are staged in
-  `.tools/recovery/v13.57-armhf-appimage-input/`. The ZIP passed SHA-256
-  and CRC verification, and its bundled Node.js is v26.15.0. Node.js and
-  FerretDB are both 32-bit ARM ELF executables. The updated smoke job
-  checks the bundled Node.js before launching the packed AppImage.
-- Verify hosted Dependabot closure of ferretdb-test alert 96. The
-  MongoDB 3.2 fixture now pins compatible driver 3.2.7 in the Node, Bun,
-  and Deno lockfiles. It passed live insert and read checks on all three
-  runtimes against MongoDB 3.2.22. Check the alert after GitHub scans the
-  updated locks.
-- Verify CodeQL closure for Caddy plugin database query alerts 118, 176,
-  177, and 185–205. The December 15 alert export lists them as open on
-  the earlier [CodeQL run](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49346392307).
-  Check the hosted results after the current query changes are scanned.
-- Verify hosted closure of Caddy plugin PFM thumbnail alerts 180–183.
-  The December 15 report still lists them as open. Run CodeQL on the
-  updated decoder and check each alert in the hosted results.
-- Verify hosted closure of Caddy plugin webhook quoting alert 184.
-  The December 15 CodeQL report still lists it as open. Check the
-  hosted alert after the updated formatter is scanned.
-- Verify hosted closure of Caddy plugin template CSS alert 206 after
-  CodeQL scans the updated sign-in template.
+- Attach the recovered v13.57 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.57-riscv64-snap/` to the
+  [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
+  The [original Launchpad build](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-e369c2776d556e5a14d5661a2a339fbf/+build/3387159)
+  is still queued. Keep newer revisions in the Store channels.
+- Verify publication of the v13.58 RISC-V WeKan and Ondra Snaps. The
+  [hosted job](https://github.com/wekan/wekan/actions/runs/49443141739/job/152209520339)
+  is waiting for Launchpad. If it does not publish the pair, use the
+  strict-tested packages and SHA-256 files staged in
+  `.tools/recovery/v13.58-riscv64-snap/`. Verify both GitHub release assets
+  and the RISC-V Snap Store channels.
+- Verify native startup and publication of the v13.58 standard Windows
+  single-file executables for x64, ARM64 and x86 with Release All Missing.
+  The [release smoke jobs](https://github.com/wekan/wekan/actions/runs/49443141739)
+  stopped at checksum verification. Rebuilt executables and checksums from
+  the published ZIPs are in `.tools/recovery/v13.58-windows-single-file/`.
+  Run the patched checksum gate and native smoke tests before publication.
+- Attach the recovered v13.57 ARMHF AppImage and both checksums from
+  `.tools/recovery/v13.57-armhf-appimage/` to the
+  [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
+- Verify the rebuilt Docker image in Artifact Hub. The v13.58 report
+  found 19 issues in the standalone Caddy executable and one in bcrypt’s
+  development copy of glob 7. Check that the image omits both and that
+  password sign-in still works.
+- Verify hosted CodeQL results for Caddy WeKan after the history selector
+  changes. The December 15 afternoon report covers commit 12bc19d2 and
+  lists history alerts 176–177, 189–190 and 192–199 plus webhook alert 207.
+  The subsequent local fixes passed the Go suite on macOS ARM64. Confirm
+  the remaining alerts against the new commit before closing this item.
 - Verify the Caddy WeKan plugin's Windows tests after the Excel thumbnail
   fixture fix. The [December 15 matrix](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49440810012)
   passed on Linux and macOS. Windows rejected a colon in a generated
@@ -247,20 +250,18 @@ details; WeKan's are below.
   says Dependency Review is unsupported for the repository and points to
   the dependency graph setting. Enable the graph in the repository's
   security settings, then rerun the check on that pull request.
-- wena: run Release All Missing to verify aros-i386 and haiku-amd64 on
-  the hosted runners. In the [v0.09 release run](https://github.com/wekan/wena/actions/runs/37212647032),
-  AROS i386 failed while compiling SDL because the cross SDK lacked
-  `devices/ahi.h`. Haiku compiled and failed while creating the smoke-test
-  SQLite workspace. Wena's current source prepares AROS SDL with AHI
-  disabled and uses a reservation and rename for workspace creation on
-  Haiku. The prepared i386 source and both SQLite workspace test paths
-  passed on macOS. On December 11, the current recovery planner returned
-  exactly these two targets from the published v0.09 asset list. The AROS
-  source preparation and both SQLite workspace paths passed again with the
-  release’s cached sources. The two targets still need a clean hosted run.
+- wena: attach the native-tested v0.09 AROS i386 and Haiku amd64
+  recoveries staged in `.tools/recovery/wena-v0.09-desktop/` and verify
+  the two published checksums. The [original release run](https://github.com/wekan/wena/actions/runs/37212647032)
+  failed during SDL compilation on AROS and workspace creation on Haiku.
 - weror: decide whether the demo account `user@demo.test` may sign in with any
   password, as its tests ask; restored as tested, and a risk if weror is
   public.
+- Verify Wekango's native and browser jobs after publishing the FerretDB
+  provenance fix. The [last hosted matrix](https://github.com/wekan/wekango/actions/runs/49346483259)
+  stopped before compilation because the imported module did not match
+  its manifest. The local fix passes provenance verification from clean
+  checkouts with Git line-ending conversion enabled and disabled.
 - wekango: confirm the review of the new mongo-tools license notices (only
   permissive attributions changed).
 
@@ -276,9 +277,11 @@ details; WeKan's are below.
 
 - [#6943](https://github.com/wekan/wekan/issues/6943#issuecomment-7190880990):
   investigate the reporter's desktop Chrome settings changes failing while
-  Brave on a phone works. The failure still needs their Chrome version,
-  affected popup, board role,
-  and any console error. With that browser executable available, run
+  Brave on a phone works. Chrome for Testing 159.0.8154.59 on macOS ARM64
+  passed Board Settings and Admin Panel saves, including reload and
+  desktop-to-narrow-tab updates. The reported failure still needs the
+  reporter's Chrome version, affected popup, board role, and any console
+  error. With that browser executable available, run
   `WEKAN_PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome ./build.sh --playwright-spec minicard-controls-6943 chromium`
   to exercise saving and reloading the settings against that version.
   On Windows, set the same variable to the path to `chrome.exe` before
@@ -340,7 +343,10 @@ Completed import, export and sync changes are recorded in the
     an authorized account with shared and recurring tasks. Verify the
     reported local times and the card IDs after renames and reduced access.
     Verify direct export to a scratch collection and a repeated export that
-    leaves the already-created task in place.
+    leaves the already-created task in place. The live Radicale test covered
+    named time zones, recurrence exceptions, stable card IDs, missing tasks,
+    and repeated export. Repeat those checks with Tasks.org Cloud and its
+    shared collection permissions.
   - **Other file-only providers** still need API import and Sync using
     stable external task IDs. See
     [the API package review](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Sync.md#api-packages-on-npm-checked-2026-11-28).
@@ -414,13 +420,6 @@ Completed import, export and sync changes are recorded in the
   [read-only recovery check](releases/live-tests/README.md#openproject-calculation-recovery)
   before correcting a live calculation. Confirm that the next List Sync
   clears the error on the existing card.
-  Verify summarized cost import with
-  `node releases/live-tests/run.mjs openproject-cost-summary`. Set the
-  expected project and own costs to JSON maps from cost type ID to spent
-  units, such as `{"8":12.5,"9":6}`. Use one work package and two
-  credentials with different cost visibility. After the read-only check,
-  verify List Sync in the running WeKan app using that work package. The public workspace returned HTTP 403
-  for the report.
   Add typed API export and write-back for remaining fields whose destination
   forms permit edits.
 
@@ -601,11 +600,6 @@ not have:
   multiple categories per work package. Chromium covers this with a prefixed
   API fixture, including preservation of concurrent upstream changes.
   OpenProject 18.0.2 exposed a single category per work package.
-- Verify target and observed version API export against a live destination
-  with a paginated version catalog. Both the disposable OpenProject 18.0.2
-  workspace and the public OpenProject Community workspace returned the
-  complete catalog with the page limit set to three. The API fixture covers
-  pagination.
 - Verify shared-sprint List Sync against a live OpenProject response that
   identifies the sprint by title alone. The Chromium fixture covers that
   response shape. OpenProject 18.0.2 returned both the title and ID link.

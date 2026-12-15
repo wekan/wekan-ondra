@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { once: waitForEvent } = require('node:events');
 const { ENV_TEMPLATE, buildEnv, readEnvFile } = require('./config.cjs');
 const { ensureFerretdb, ferretdbArgs, sha256File } = require('./ferretdb.cjs');
 const launcher = require('../../server-launch-settings.cjs');
@@ -125,6 +126,7 @@ async function runStack(ctx, layout, { log = console.log, once = false } = {}) {
   let stopping = false;
   let ferret = null;
   let server = null;
+  let recoveryPage = null;
   let proxy = null;
   let proxyError = null;
   const killChild = child => {
@@ -139,6 +141,7 @@ async function runStack(ctx, layout, { log = console.log, once = false } = {}) {
   const finish = () => {
     stopping = true;
     killChild(server);
+    killChild(recoveryPage);
     killChild(ferret);
     killChild(proxy);
   };
@@ -157,6 +160,7 @@ async function runStack(ctx, layout, { log = console.log, once = false } = {}) {
       proxy.stdin.end(caddyConfig);
     }
     while (!stopping) {
+      let ferretExit;
       if (ferretdb && handler === 'sqlite') {
         const recovery = selfCommand(ctx, 'script', ['releases/ferretdb/sqlite-recovery.mjs', 'startup', layout.db, ferretdb], env);
         const rec = spawnSync(recovery.cmd, recovery.args, { env: recovery.env, stdio: 'inherit', cwd: layout.files, windowsHide: true });
@@ -168,29 +172,48 @@ async function runStack(ctx, layout, { log = console.log, once = false } = {}) {
       if (ferretdb) {
         log(`Starting bundled FerretDB v1 (${handler}) on ${cfg.ferretAddr} ...`);
         ferret = spawn(ferretdb, ferretdbArgs(layout.db, cfg.ferretAddr, handler), { env, stdio: 'inherit', cwd: layout.files, windowsHide: true });
+        ferretExit = new Promise(resolve => {
+          ferret.once('exit', (code, signal) => resolve({ process: 'FerretDB', code: signal || code }));
+        });
+        await waitForEvent(ferret, 'spawn');
       } else {
         log(`Using external database at ${cfg.mongoUrl} (not starting bundled FerretDB).`);
       }
 
+      if (stopping) break;
       const inProgress = path.join(layout.db, 'RECOVERY_IN_PROGRESS');
       if (handler === 'sqlite' && fs.existsSync(inProgress)) {
         const grace = Number(env.WEKAN_RECOVERY_BRIDGE_SECONDS || 20);
         log(`Recovery in progress: bridging with the recovery page for up to ${grace}s before starting WeKan.`);
         const bridge = selfCommand(ctx, 'script', ['releases/ferretdb/recovery-bridge.mjs'], { ...env, PRODUCT_NAME: env.PRODUCT_NAME || 'WeKan' });
-        const page = spawn(bridge.cmd, bridge.args, { env: bridge.env, stdio: 'inherit', cwd: layout.files, windowsHide: true });
+        recoveryPage = spawn(bridge.cmd, bridge.args, { env: bridge.env, stdio: 'inherit', cwd: layout.files, windowsHide: true });
+        const pageClosed = new Promise(resolve => recoveryPage.once('close', resolve));
+        await waitForEvent(recoveryPage, 'spawn');
         for (let waited = 0; waited < grace && fs.existsSync(inProgress) && !stopping; waited += 2) {
           await new Promise(r => setTimeout(r, 2000));
         }
-        killChild(page);
+        killChild(recoveryPage);
+        await pageClosed;
+        recoveryPage = null;
       }
 
       if (stopping) break;
       log(`Starting WeKan ${manifest.version} on ${cfg.rootUrl} (port ${cfg.port}), files under ${layout.files} ...`);
       const srv = selfCommand(ctx, 'server', [], env);
       server = spawn(srv.cmd, srv.args, { env: srv.env, stdio: 'inherit', cwd: layout.files, windowsHide: true });
-      const code = await new Promise(resolve => server.on('exit', (c, s) => resolve(s || c)));
+      const serverExit = new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.once('exit', (code, signal) => resolve({ process: 'WeKan', code: signal || code }));
+      });
+      const result = await (ferretExit ? Promise.race([serverExit, ferretExit]) : serverExit);
+      if (result.process === 'FerretDB') {
+        killChild(server);
+        await serverExit;
+        if (!stopping) throw new Error(`Bundled FerretDB exited (${result.code}).`);
+      }
+      const { code } = result;
       killChild(ferret);
-      if (ferret) await new Promise(resolve => (ferret.exitCode !== null || ferret.signalCode !== null ? resolve() : ferret.on('exit', resolve)));
+      if (ferretExit) await ferretExit;
       ferret = null;
       server = null;
       if (stopping || once) {
@@ -202,6 +225,9 @@ async function runStack(ctx, layout, { log = console.log, once = false } = {}) {
     }
     if (proxyError) throw proxyError;
   } finally {
+    process.off('SIGINT', finish);
+    process.off('SIGTERM', finish);
+    if (process.platform !== 'win32') process.off('SIGHUP', finish);
     finish();
     try {
       const info = JSON.parse(fs.readFileSync(layout.pidFile, 'utf8'));

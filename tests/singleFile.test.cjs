@@ -57,6 +57,134 @@ const PAGE_SIZE = process.platform === 'linux'
   ? Number(spawnSync('getconf', ['PAGESIZE'], { encoding: 'utf8' }).stdout) || 4096
   : 4096;
 
+test('a single-file server spawn failure removes its PID file and shutdown handlers', async () => {
+  const dir = tmp('wekan-single-spawn-');
+  const exePath = path.join(dir, 'missing-executable');
+  const paths = layout({ exePath });
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const before = signals.map(signal => process.listeners(signal));
+  try {
+    fs.mkdirSync(paths.files, { recursive: true });
+    fs.writeFileSync(paths.envFile, 'WEKAN_DB=mongodb\n');
+    fs.writeFileSync(path.join(dir, 'single-file.json'), JSON.stringify({ version: '13.58' }));
+    await assert.rejects(lib('stack.cjs').runStack({ exePath, appRoot: dir, self: [exePath] }, paths, {
+      log: () => {},
+      once: true,
+    }), { code: 'ENOENT' });
+    assert.equal(fs.existsSync(paths.pidFile), false);
+    assert.deepEqual(signals.map(signal => process.listeners(signal)), before);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a bundled FerretDB spawn failure stops single-file startup before starting WeKan', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const dir = tmp('wekan-single-db-spawn-');
+  const exePath = path.join(dir, 'wekan');
+  const paths = layout({ exePath });
+  const binary = path.join(dir, 'ferretdb');
+  const messages = [];
+  try {
+    fs.mkdirSync(paths.files, { recursive: true });
+    fs.writeFileSync(paths.envFile, 'WEKAN_DB=ferretdb\nMONGO_URL=mongodb://127.0.0.1:27017/wekan\n');
+    fs.writeFileSync(path.join(paths.files, 'settings.json'), JSON.stringify({
+      database: 'postgresql', connection: 'postgres://localhost/wekan',
+    }));
+    fs.writeFileSync(binary, '#!/wekan-missing-interpreter\n');
+    fs.writeFileSync(path.join(dir, 'single-file.json'), JSON.stringify({
+      version: '13.58', ferretdb: { path: 'ferretdb', sha256: ferret.sha256File(binary) },
+    }));
+    await assert.rejects(lib('stack.cjs').runStack({ exePath, appRoot: dir, self: [exePath] }, paths, {
+      log: message => messages.push(message),
+      once: true,
+    }), { code: 'ENOENT', path: path.join(paths.bin, `ferretdb-${ferret.sha256File(binary).slice(0, 16)}`) });
+    assert.ok(messages.some(message => message.startsWith('Starting bundled FerretDB')));
+    assert.ok(messages.every(message => !message.startsWith('Starting WeKan')));
+    assert.equal(fs.existsSync(paths.pidFile), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('single-file startup waits for the recovery page to close before starting WeKan', {
+  skip: process.platform === 'win32',
+  timeout: 10000,
+}, async () => {
+  const dir = tmp('wekan-single-recovery-handoff-');
+  const exePath = path.join(dir, 'wekan');
+  const paths = layout({ exePath });
+  const binary = path.join(dir, 'ferretdb');
+  const runner = path.join(dir, 'fixture.cjs');
+  const marker = path.join(dir, 'page-closed');
+  const serverStarted = path.join(dir, 'server-started');
+  try {
+    fs.mkdirSync(paths.db, { recursive: true });
+    fs.writeFileSync(paths.envFile, 'WEKAN_DB=ferretdb\nMONGO_URL=mongodb://127.0.0.1:27017/wekan\nWEKAN_RECOVERY_BRIDGE_SECONDS=1\n');
+    fs.writeFileSync(path.join(paths.db, 'RECOVERY_IN_PROGRESS'), 'fixture');
+    fs.writeFileSync(binary, `#!/bin/sh\nexec "${process.execPath}" -e 'setInterval(() => {}, 1000)'\n`);
+    fs.writeFileSync(path.join(dir, 'single-file.json'), JSON.stringify({
+      version: '13.58', ferretdb: { path: 'ferretdb', sha256: ferret.sha256File(binary) },
+    }));
+    fs.writeFileSync(runner, `
+      const fs = require('node:fs');
+      if (process.argv[2]?.endsWith('recovery-bridge.mjs')) {
+        process.on('SIGTERM', () => setTimeout(() => {
+          fs.writeFileSync(${JSON.stringify(marker)}, '');
+          process.exit(0);
+        }, 500));
+        setInterval(() => {}, 1000);
+      } else if (process.env.WEKAN_SINGLE_FILE_ROLE === 'server' && fs.existsSync(${JSON.stringify(marker)})) {
+        fs.writeFileSync(${JSON.stringify(serverStarted)}, '');
+      }
+    `);
+    await lib('stack.cjs').runStack({ exePath, appRoot: dir, self: [process.execPath, runner] }, paths, {
+      log: () => {},
+      once: true,
+    });
+    assert.ok(fs.existsSync(serverStarted));
+    assert.equal(fs.existsSync(paths.pidFile), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('single-file startup stops the server if bundled FerretDB exits unexpectedly', {
+  skip: process.platform === 'win32',
+  timeout: 10000,
+}, async () => {
+  const dir = tmp('wekan-single-db-exit-');
+  const exePath = path.join(dir, 'wekan');
+  const paths = layout({ exePath });
+  const binary = path.join(dir, 'ferretdb');
+  const ready = path.join(dir, 'server-pid');
+  const runner = path.join(dir, 'fixture.cjs');
+  try {
+    fs.mkdirSync(paths.files, { recursive: true });
+    fs.writeFileSync(paths.envFile, 'WEKAN_DB=ferretdb\nMONGO_URL=mongodb://127.0.0.1:27017/wekan\n');
+    fs.writeFileSync(path.join(paths.files, 'settings.json'), JSON.stringify({
+      database: 'postgresql', connection: 'postgres://localhost/wekan',
+    }));
+    fs.writeFileSync(binary, '#!/bin/sh\nwhile [ ! -s ../server-pid ]; do sleep 0.05; done\nexit 17\n');
+    fs.writeFileSync(runner, `
+      require('node:fs').writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+      setTimeout(() => process.exit(0), 4000);
+    `);
+    fs.writeFileSync(path.join(dir, 'single-file.json'), JSON.stringify({
+      version: '13.58', ferretdb: { path: 'ferretdb', sha256: ferret.sha256File(binary) },
+    }));
+    await assert.rejects(lib('stack.cjs').runStack({ exePath, appRoot: dir, self: [process.execPath, runner] }, paths, {
+      log: () => {},
+      once: true,
+    }), /Bundled FerretDB exited \(17\)/);
+    assert.throws(() => process.kill(Number(fs.readFileSync(ready, 'utf8')), 0), { code: 'ESRCH' });
+    assert.equal(fs.existsSync(paths.pidFile), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // --- where files go --------------------------------------------------------
 
 test('WRITABLE_PATH: "files" keeps its old rule exactly, "wekan-files" is a files root too', () => {
@@ -568,6 +696,19 @@ test('waitUntilStarted: true once the pid file names the new process; false if i
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('the single-file builder runs as a CLI through a linked directory', () => {
+  const dir = tmp('single-file-linked-builder-');
+  try {
+    const linked = path.join(dir, 'builder');
+    fs.symlinkSync(SF, linked, 'junction');
+    const result = spawnSync(process.execPath, [path.join(linked, 'build.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 1, result.error?.message || result.stderr);
+    assert.match(result.stderr, /single-file build: --bundle is required/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('build, start, status, version, menu and stop a real single executable', {
   skip: (!HAS_VFS && 'needs --build-sea with useVfs (Node.js 26.11+)')
     || (!HAS_SEA && 'this Node.js was compiled without single executable applications (Homebrew\'s is)')
@@ -725,6 +866,41 @@ test('FreeBSD ARM64 single files must start in FreeBSD before attachment', () =>
   assert.match(workflow, /if: success\(\)[^\n]+[\s\S]*?name: single-file-ok-[^\n]+[\s\S]*?sf\/ok/);
 });
 
+test('Windows single-file smoke verification accepts a binary-mode checksum marker', () => {
+  const workflow = read('.github/workflows/single-file.yml');
+  const step = workflow.split('      - name: Is there one to start here?')[1]
+    .split('      - name: Start the single file in FreeBSD ARM64')[0]
+    .split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const dir = tmp('single-file-windows-checksum-');
+  try {
+    const name = 'wekan-13.58-win64-single-file.exe';
+    const digest = 'a'.repeat(64);
+    fs.mkdirSync(path.join(dir, 'sf'));
+    fs.writeFileSync(path.join(dir, 'sf', name), 'executable');
+    const checksum = path.join(dir, 'sf', name + '.sha256sum');
+    for (const [record, status] of [
+      [`${digest}  ${name}\n`, 0],
+      [`${'b'.repeat(64)}  ${name}\n`, 1],
+      [`${digest}  other.exe\n`, 1],
+    ]) {
+      fs.writeFileSync(checksum, record);
+      const result = spawnSync('bash', ['-c', `
+        TARGET=win64 TAG=v13.58 STEP_GET_OUTCOME=success MATRIX_SMOKE=windows-2025
+        GITHUB_OUTPUT=/dev/stdout
+        sha256sum() {
+          [ "$1" = -b ] && [ -f "$2" ] || return 1
+          printf '%s *%s\\n' '${digest}' "$2"
+        }
+        ${step}
+      `], { cwd: dir, encoding: 'utf8' });
+      assert.equal(result.status, status, result.stderr || result.stdout);
+      assert.match(result.stdout, status === 0 ? /run=true/ : /does not match its SHA-256 checksum/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('single-file recovery plans only incomplete targets with checksummed bundles', () => {
   const workflow = read('.github/workflows/single-file.yml');
   const plan = workflow.match(/      - id: plan\n[\s\S]*?        run: \|\n([\s\S]*?)\n  build:/)[1].replace(/^ {10}/gm, '');
@@ -748,6 +924,23 @@ test('single-file recovery plans only incomplete targets with checksummed bundle
     const matrix = JSON.parse(/^matrix=(.*)$/m.exec(result.stdout)[1]);
     assert.deepEqual(matrix.include.map(row => row.target), expected);
   }
+});
+
+test('release inventory counts the three failed v13.58 Windows single-file smoke targets', () => {
+  const targets = ['win64', 'win-arm64', 'win32'];
+  const expected = (version, omitChecksum) => {
+    const inventory = targets.flatMap(target => {
+      const archive = `wekan-${version}-${target}.zip`;
+      return target === omitChecksum ? [archive] : [archive, archive + '.sha256sum'];
+    }).join('\n');
+    return execFileSync('bash', ['releases/expected-assets.sh', version, '--published-assets'], {
+      cwd: ROOT, encoding: 'utf8', input: inventory,
+    }).split('\n').filter(line => /^single-file win/.test(line)).sort();
+  };
+  const wanted = targets.map(target => `single-file ${target} wekan-13.58-${target}-single-file.exe sums`);
+  assert.deepEqual(expected('13.58'), [...wanted].sort());
+  assert.deepEqual(expected('13.58', 'win64'), wanted.slice(1).sort());
+  assert.deepEqual(expected('13.57'), []);
 });
 
 test('single-file staging retries a published bundle download and reports failure', () => {

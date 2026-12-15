@@ -135,11 +135,13 @@ PYBUN
 # These releases have an exact Node.js build staged for FreeBSD ARM64.
 # Their hosted jobs skipped this target before that runtime was available.
 staged_freebsd_arm64=false
-if [ "$v" = 13.56 ] || [ "$v" = 13.57 ]; then
-    staged_freebsd_arm64=true
-    echo "bsd freebsd-arm64 wekan-${v}-freebsd-arm64.zip sums"
-    echo "single-file freebsd-arm64 wekan-${v}-freebsd-arm64-single-file sums"
-fi
+case "$v" in
+    13.56|13.57|13.58)
+        staged_freebsd_arm64=true
+        echo "bsd freebsd-arm64 wekan-${v}-freebsd-arm64.zip sums"
+        echo "single-file freebsd-arm64 wekan-${v}-freebsd-arm64-single-file sums"
+        ;;
+esac
 
 # When the caller supplies the published inventory on stdin, include the
 # single-file outputs with published inputs, published sidecars or known
@@ -169,6 +171,8 @@ with open(catalog, encoding="utf-8") as source:
 ' "$v" "$(dirname "$0")/bsd/targets.json" "$staged_freebsd_arm64"
     # Node SEA builds may be skipped for an unsupported binary. Count a
     # published single file or checksum as a commitment to publish its pair.
+    # v13.58 built all three Windows targets, then failed their smoke gates.
+    # A verified input pair for those targets also makes recovery actionable.
     printf '%s\n' "$published" | python3 -c '
 import json
 import sys
@@ -182,7 +186,13 @@ with open(catalog, encoding="utf-8") as source:
         name = f"wekan-{version}-{target}-single-file{extension}"
         if staged_freebsd_arm64 == "true" and target == "freebsd-arm64":
             continue
-        if name in published or name + ".sha256sum" in published:
+        archive = row["zip"].format(version=version)
+        windows_recovery = (
+            version == "13.58"
+            and target in {"win64", "win-arm64", "win32"}
+            and {archive, archive + ".sha256sum"} <= published
+        )
+        if windows_recovery or name in published or name + ".sha256sum" in published:
             print(f"single-file {target} {name} sums")
 ' "$v" "$(dirname "$0")/single-file/targets.json" "$staged_freebsd_arm64"
 fi

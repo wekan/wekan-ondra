@@ -27,7 +27,25 @@ async function dbOrder(boardId, listId) {
     .map((c) => c.title);
 }
 
-async function checkWhileMoveIsPending(source, check) {
+async function checkWhileMoveIsPending(page, source, check) {
+  if (await source.evaluate(el => typeof window.Blaze?.getData?.(el)?.move !== 'function')) {
+    let markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route(/\/(?:_methods\/moveBoardObjects|b\/[^/]+\/move)$/, async route => {
+      markStarted();
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await check(true, () => started);
+    } finally {
+      release();
+    }
+    return;
+  }
+
   const release = await source.evaluateHandle(element => {
     const card = Blaze.getData(element);
     const move = card.move.bind(card);
@@ -40,7 +58,7 @@ async function checkWhileMoveIsPending(source, check) {
     return unblock;
   });
   try {
-    await check();
+    await check(false, async () => {});
   } finally {
     await release.evaluate(unblock => unblock());
     await release.dispose();
@@ -190,8 +208,11 @@ test.describe('Card drag-sort reordering', () => {
       const source = list.locator(`.js-minicard[data-card-id="${sourceCard._id}"]`);
       const handle = source.locator('.handle');
       await expect(handle).toBeVisible({ timeout: 20_000 });
-      await expect.poll(() => list.locator('.js-minicards').evaluate(element =>
-        Boolean(window.$(element).data('ui-sortable')))).toBe(true);
+      const usesInteract = await loggedInPage.evaluate(() => typeof window.interact === 'function' && !!document.querySelector('.board-wrapper .js-card-drag-handle'));
+      if (!usesInteract) {
+        await expect.poll(() => list.locator('.js-minicards').evaluate(element =>
+          Boolean(window.$(element).data('ui-sortable')))).toBe(true);
+      }
       const originalSort = sourceCard.sort;
       const { x, y, width, height } = await handle.boundingBox();
       const startX = x + width / 2;
@@ -199,15 +220,20 @@ test.describe('Card drag-sort reordering', () => {
       await loggedInPage.mouse.move(startX, startY);
       await loggedInPage.mouse.down();
       await loggedInPage.mouse.move(startX, startY + 16, { steps: 4 });
-      await expect(list.locator('.ui-sortable-placeholder')).toHaveCount(1);
+      await expect(usesInteract ? source.and(list.locator('.is-dragging')) :
+        list.locator('.ui-sortable-placeholder')).toHaveCount(1);
+      const scrollingList = usesInteract ? loggedInPage.locator('html') : body;
       const bodyBox = await body.boundingBox();
+      const scrollBox = await scrollingList.boundingBox();
       expect(bodyBox).toBeTruthy();
+      expect(scrollBox).toBeTruthy();
       const edgeX = bodyBox.x + bodyBox.width / 2;
       // A list can extend slightly below the viewport (Firefox's scrollbars
       // change its geometry). Keep the gesture at the visible bottom edge:
       // moving outside the browser does not deliver list mousemove events.
       const edgeY = Math.min(
         bodyBox.y + bodyBox.height,
+        scrollBox.y + scrollBox.height,
         loggedInPage.viewportSize().height,
       ) - 8;
       for (let i = 0; i < 45; i += 1) {
@@ -216,7 +242,7 @@ test.describe('Card drag-sort reordering', () => {
         });
         await loggedInPage.waitForTimeout(20);
       }
-      const scrolled = await body.evaluate(element => element.scrollTop);
+      const scrolled = await scrollingList.evaluate(element => element.scrollTop);
       expect(scrolled).toBeGreaterThan(0);
       await loggedInPage.mouse.up();
 
@@ -333,10 +359,11 @@ test.describe('Card drag-sort reordering', () => {
       );
       await source.waitFor({ timeout: 30_000 });
 
-      await checkWhileMoveIsPending(source, async () => {
+      await checkWhileMoveIsPending(loggedInPage, source, async (optimistic, waitForSave) => {
         await dragCardOnto(loggedInPage, source, target, { place: 'center' });
-        await expect(target.locator('[data-card-id]')).toHaveCount(1);
-        await expect(target.locator('.card-drop-preview')).toHaveCount(1);
+        await waitForSave();
+        await expect(target.locator('.js-minicard')).toHaveCount(1);
+        await expect(target.locator('.card-drop-preview')).toHaveCount(optimistic ? 0 : 1);
         // The temporary preview is the only visible copy of the card.
         const sourceList = loggedInPage.locator(`#js-list-${board.listIds[0]}`);
         await expect(
@@ -378,9 +405,10 @@ test.describe('Card drag-sort reordering', () => {
       const target = list.locator('.js-minicard', { hasText: 'Last Card' }).first();
       await source.waitFor({ timeout: 30_000 });
 
-      await checkWhileMoveIsPending(source, async () => {
+      await checkWhileMoveIsPending(loggedInPage, source, async (optimistic, waitForSave) => {
         await dragCardOnto(loggedInPage, source, target, { place: 'after' });
-        await expect(list.locator('.card-drop-preview')).toHaveCount(1);
+        await waitForSave();
+        await expect(list.locator('.card-drop-preview')).toHaveCount(optimistic ? 0 : 1);
         // The preview is a clone, so read its title from the markup.
         const visibleTitles = await list.evaluate(el =>
           Array.from(el.querySelectorAll('.js-minicard'))
@@ -485,18 +513,17 @@ test.describe('Card drag-sort reordering', () => {
     // Enough lists that the lane overflows horizontally, which is the board the
     // report is about, and cards in several of them so one can be found away
     // from the edges.
+    const titles = prefix => Array.from({ length: 10 }, (_, i) => prefix + ' ' + (i + 1));
     const board = db.seedBoard({
       ownerId: user.id,
       title: 'DragNoPan',
       listCount: 12,
       cardTitlesPerList: [
-        ['One', 'Two'],
-        ['Three', 'Four'],
-        ['Five', 'Six'],
-        ['Seven', 'Eight'],
+        titles('First'), titles('Second'), titles('Third'), titles('Fourth'),
       ],
     });
     try {
+      await loggedInPage.setViewportSize({ width: 1200, height: 800 });
       await openBoard(loggedInPage, board.boardId, board.slug);
       await waitForMeteor(loggedInPage);
       await loggedInPage
@@ -504,18 +531,22 @@ test.describe('Card drag-sort reordering', () => {
         .first()
         .waitFor({ timeout: 30_000 });
 
-      // Pan the lane away from its left edge first, so a pan in EITHER direction
-      // during the drag is visible as a change (scrollLeft cannot go below 0).
-      const startScroll = await loggedInPage.evaluate(() => {
+      const scrollState = () => loggedInPage.evaluate(() => {
         const lane = document.querySelector('.js-lists');
         const canvas = document.querySelector('.board-canvas');
-        if (lane) lane.scrollLeft = 120;
-        return {
-          lane: lane ? lane.scrollLeft : null,
-          canvas: canvas ? canvas.scrollTop : null,
-        };
+        return [lane.scrollLeft, lane.scrollTop, canvas.scrollLeft, canvas.scrollTop, window.scrollX, window.scrollY];
       });
-      expect(startScroll.lane).toBeGreaterThan(0);
+      const shifted = await loggedInPage.evaluate(() => {
+        const lane = document.querySelector('.js-lists');
+        const canvas = document.querySelector('.board-canvas');
+        const scroller = [lane, canvas, document.scrollingElement]
+          .find(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX !== 'visible')
+          || document.scrollingElement;
+        scroller.scrollLeft = 120;
+        return scroller.scrollLeft;
+      });
+      expect(shifted).toBeGreaterThan(0);
+      const startScroll = await scrollState();
 
       // The safest card to grab, and how far it may be moved: everything stays
       // MARGIN px inside the lane and the canvas, so the edge auto-scroll never
@@ -528,10 +559,10 @@ test.describe('Card drag-sort reordering', () => {
         const l = lane.getBoundingClientRect();
         const c = canvas.getBoundingClientRect();
         const box = {
-          left: l.left + margin,
-          right: l.right - margin,
-          top: Math.max(l.top, c.top) + margin,
-          bottom: Math.min(l.bottom, c.bottom) - margin,
+          left: Math.max(l.left, c.left, 0) + margin,
+          right: Math.min(l.right, c.right, window.innerWidth) - margin,
+          top: Math.max(l.top, c.top, 0) + margin,
+          bottom: Math.min(l.bottom, c.bottom, window.innerHeight) - margin,
         };
         let best = null;
         for (const el of document.querySelectorAll('.js-minicard')) {
@@ -549,13 +580,7 @@ test.describe('Card drag-sort reordering', () => {
         }
         return best;
       }, MARGIN);
-      // A window too small to hold a drag that stays clear of every edge would
-      // measure the auto-scroll instead of panning, and would say nothing about
-      // the bug. Better skipped than misleading.
-      test.skip(
-        !plan || plan.room < 30,
-        'no card sits far enough from the lane/canvas edges in this viewport',
-      );
+      expect(plan?.room).toBeGreaterThanOrEqual(30);
 
       // A short diagonal, entirely inside the safe box: the gesture that used to
       // drag the card and pan the lane at the same time.
@@ -576,44 +601,17 @@ test.describe('Card drag-sort reordering', () => {
         await loggedInPage.waitForTimeout(15);
       }
 
-      const during = await loggedInPage.evaluate(() => {
-        const lane = document.querySelector('.js-lists');
-        const canvas = document.querySelector('.board-canvas');
-        return {
-          lane: lane ? lane.scrollLeft : null,
-          canvas: canvas ? canvas.scrollTop : null,
-          canvasPans: canvas ? canvas.classList.contains('dragscroll') : null,
-          lanePans: lane ? lane.classList.contains('dragscroll') : null,
-          dragging: !!document.querySelector('.ui-sortable-helper'),
-        };
-      });
-
+      await expect(loggedInPage.locator('.ui-sortable-helper, .js-minicard.is-dragging')).toBeVisible();
+      expect(await scrollState()).toEqual(startScroll);
       await loggedInPage.mouse.up();
-      await loggedInPage.waitForTimeout(400);
-
-      expect(during.dragging).toBe(true); // the card really was being dragged
-      expect(during.canvasPans).toBe(false); // ... and nothing was panning with it
-      expect(during.lanePans).toBe(false);
-      expect(during.lane).toBe(startScroll.lane);
-      expect(during.canvas).toBe(startScroll.canvas);
-
-      // Panning is a feature: it comes back the moment the drag is over.
-      await expect
-        .poll(
-          () =>
-            loggedInPage.evaluate(
-              () => !!document.querySelector('.board-canvas.dragscroll'),
-            ),
-          { timeout: 5_000 },
-        )
-        .toBe(true);
     } finally {
+      await loggedInPage.mouse.up().catch(() => {});
       db.cleanup({ boardIds: [board.boardId] });
     }
   });
 });
 
-// #6705: the list survives collapse, but its listBody and sortable DOM do not.
+// #6705: reopening a collapsed list restores it as a drag source and destination.
 test('#6705 expanded lists accept and release cards after repeated collapse and reload', async ({
   boardPage, board,
 }) => {
@@ -629,11 +627,9 @@ test('#6705 expanded lists accept and release cards after repeated collapse and 
     }
     await listB().locator('.js-collapse').click();
     await expect(listB()).toHaveClass(/list-collapsed/);
-    await expect(listB().locator('.js-minicards')).toHaveCount(0);
+    await expect(listB().locator('.js-minicards')).toBeHidden();
     await listB().locator('.js-collapse').click();
     await expect(beta()).toBeVisible();
-    await expect.poll(() => listB().locator('.js-minicards').evaluate(el =>
-      !!window.$(el).data('ui-sortable'))).toBe(true);
     await dragCardOnto(boardPage, listA().locator('.js-minicard', { hasText: 'Alpha Card' }), beta());
     await expect.poll(() => db.findOne('cards', { _id: alphaId }).listId).toBe(board.listIds[1]);
     // Move a card OUT of the recreated body too, onto the untouched third list.
@@ -641,6 +637,8 @@ test('#6705 expanded lists accept and release cards after repeated collapse and 
     await dragCardOnto(boardPage, listB().locator('.js-minicard', { hasText: 'Alpha Card' }), gamma);
     await expect.poll(() => db.findOne('cards', { _id: alphaId }).listId).toBe(board.listIds[2]);
     db.updateOne('cards', { _id: alphaId }, { $set: { listId: board.listIds[0] } });
+    await boardPage.reload({ waitUntil: 'domcontentloaded' });
+    await waitForMeteor(boardPage);
     await expect(listA().locator('.js-minicard', { hasText: 'Alpha Card' })).toBeVisible();
   }
 });

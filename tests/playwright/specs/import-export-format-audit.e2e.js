@@ -201,7 +201,7 @@ const FIDELITY = {
       const fields = Object.fromEntries(db.find('customFields', { boardIds: card.boardId }).map(f => [f._id, f.name]));
       expect(Object.fromEntries(card.customFields.map(v => [fields[v._id], v.value])))
         .toEqual({
-          'Audit points': 5, 'Audit team': 'Blue',
+          'Audit points': 5, 'Audit team': 'Blue', 'Jira creator': 'Original Author',
           'Jira reporter': 'dummy', 'Jira source status': 'Audit list',
         });
       expect(card.sort).toBe(0);
@@ -265,7 +265,11 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
   try {
     await navigateInApp(page, '/import/openproject');
     await page.locator('#import-textarea').fill(JSON.stringify(doc));
+    const importResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/_methods/importBoard' && response.request().method() === 'POST');
     await page.locator('.js-import-without-mapping').click();
+    const imported = await importResponse;
+    expect(imported.ok(), await imported.text()).toBe(true);
     await waitForImportedBoard(page);
     boardId = page.url().match(/\/b\/([^/]+)/)[1];
     const card = title => db.findOne('cards', { boardId, title });
@@ -297,6 +301,18 @@ test('openproject: parent hierarchy and relations link the imported cards', asyn
       _type: 'Activity::Comment', comment: { raw: 'Parent comment' }, _links: { user: { title: author.username } },
     });
     expect(exportedChild._links).toMatchObject({ status: { title: 'Open' }, parent: { href: `/api/v3/work_packages/${exported.id}` } });
+    const withDependencies = await requestExport('dependencies');
+    expect(withDependencies.status()).toBe(200);
+    const packages = (await withDependencies.json())._embedded.elements;
+    const sourcePath = '/api/v3/work_packages/' + packages.find(row => row.subject === 'Child item').id;
+    const targetPath = '/api/v3/work_packages/' + packages.find(row => row.subject === 'Blocked item').id;
+    const relations = packages.flatMap(row => row._embedded?.relations || []);
+    expect(relations.map(relation => {
+      const { from, to } = relation._links;
+      return relation.type === 'blocked'
+        ? [relation._type, 'blocks', to.href, from.href]
+        : [relation._type, relation.type, from.href, to.href];
+    })).toEqual([['Relation', 'blocks', sourcePath, targetPath]]);
     const filtered = await requestExport('description');
     expect(filtered.status()).toBe(200);
     const selected = (await filtered.json())._embedded.elements;
@@ -312,6 +328,7 @@ for (const [source, want] of Object.entries(FIDELITY)) {
       await navigateInApp(page, `/import/${source}`);
       const input = read(source);
       if (source === 'asana') input.data[0].actual_time_minutes = 75;
+      if (source === 'jira') input.issues[0].fields.creator = { displayName: 'Original Author' };
       if (source === 'openproject') {
         const [workPackage] = input._embedded.elements;
         workPackage.storyPoints = 0;
@@ -1368,7 +1385,7 @@ test('every external export menu link returns text and refuses an unrelated user
   if (await details.getAttribute('aria-checked') !== 'true') await details.click();
   for (const format of ['trello', 'jira', 'kanboard', 'deck', 'openproject', 'github', 'gitlab', 'gitea', 'forgejo', 'asana', 'zenkit', 'markdown', 'leo', 'todotxt', 'taskwarrior', 'focalboard', 'todoist', 'meistertask', 'obsidian', 'linear', 'ticktick', 'clickup', 'nullboard', 'kanri', 'pivotal', 'redmine', 'tasksorg', 'superproductivity', 'taiga', 'quire', 'notion', 'opml', 'orgmode']) {
     await test.step(format, async () => {
-      const anchor = page.locator(`.js-pop-over a[href*="/export/${format}?"]`);
+      const anchor = page.locator(`.js-pop-over a[href*="/export/${format}?"]:not([href*="archived=true"])`);
       await expect(anchor).toBeVisible();
       const href = await anchor.getAttribute('href');
       const response = await page.request.get(href);
@@ -1394,7 +1411,7 @@ test('Jira: the board menu exports issue fields and honors field selection', asy
   await bp.openSidebar();
   await page.locator('.board-sidebar .js-open-board-menu').click();
   await page.locator('.js-pop-over .js-export-board').click();
-  const anchor = page.locator('.js-pop-over a[href*="/export/jira?"]');
+  const anchor = page.locator('.js-pop-over a[href*="/export/jira?"]:not([href*="archived=true"])');
   await expect(anchor).toBeVisible();
   const downloaded = page.waitForEvent('download');
   await anchor.click();

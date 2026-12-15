@@ -30,15 +30,30 @@ test(`board drag columns default checked, persist independently and update sorta
     for (const kind of kinds) {
       const checkbox = page.locator(`.js-board-drag-setting[data-kind="${kind}"]`);
       await expect(checkbox).toBeChecked();
+      const fields = {
+        swimlane: 'allowsSwimlaneDragging', list: 'allowsListDragging', card: 'allowsCardDragging',
+        checklist: 'allowsChecklistDragging', item: 'allowsChecklistItemDragging', subtask: 'allowsSubtaskDragging',
+      };
       await checkbox.uncheck();
+      await expect.poll(() => db.findOne('boards', { _id: board.boardId })[fields[kind]]).toBe(false);
+      // The HTML5 board redraws its settings after saving.
+      await expect.poll(() => page.evaluate(() => window.up?.network?.isBusy() ?? false)).toBe(false);
       await expect(checkbox).toBeEnabled();
       await expect(checkbox).not.toBeChecked();
     }
   }
   await page.reload();
-  await expect.poll(() => page.locator('.js-minicards').first().evaluate(node => $(node).data('uiSortable')?.options.disabled)).toBe(true);
-  await expect.poll(() => page.locator('.js-lists').first().evaluate(node => $(node).data('uiSortable')?.options.disabled)).toBe(true);
-  await expect.poll(() => page.locator('.js-swimlanes').evaluate(node => $(node).data('uiSortable')?.options.items)).toBe('.no-draggable-swimlanes');
+  if (await page.evaluate(() => typeof window.jQuery?.fn?.sortable === 'function')) {
+    await expect.poll(() => page.locator('.js-minicards').first().evaluate(node => $(node).data('uiSortable')?.options.disabled)).toBe(true);
+    await expect.poll(() => page.locator('.js-lists').first().evaluate(node => $(node).data('uiSortable')?.options.disabled)).toBe(true);
+    await expect.poll(() => page.locator('.js-swimlanes').evaluate(node => $(node).data('uiSortable')?.options.items)).toBe('.no-draggable-swimlanes');
+  } else {
+    await expect(page.locator('.board-wrapper')).toHaveAttribute('data-card-drag', 'off');
+    for (const section of ['Swimlane', 'List']) {
+      await openSettings(page, section);
+      await expect(page.locator(`.js-board-drag-setting[data-kind="${section.toLowerCase()}"]`)).not.toBeChecked();
+    }
+  }
   await openSettings(page, 'Card');
   for (const kind of ['card', 'checklist', 'item', 'subtask']) await expect(page.locator(`[data-kind="${kind}"].js-board-drag-setting`)).not.toBeChecked();
   expect(db.findOne('boards', {_id: board.boardId}).allowsCardDragging).toBe(false);
@@ -95,7 +110,8 @@ for (const handles of [false, true]) test(`disabled checklist items stay put on 
       await page.waitForTimeout(150);
       return before === await rowsAt(items);
     }, { timeout: 15000 }).toBe(true);
-    const from = await (handles ? items.first().locator('.checklistitem-handle') : items.first()).boundingBox();
+    const grip = items.first().locator('.checklistitem-handle');
+    const from = await (handles && await grip.isVisible() ? grip : items.first()).boundingBox();
     const to = await items.last().boundingBox();
     await page.mouse.move(from.x+from.width/2, from.y+from.height/2);
     await page.mouse.down();
@@ -115,7 +131,12 @@ for (const handles of [false, true]) test(`disabled checklist items stay put on 
   await drag(items);
   expect(await titles(items)).toEqual(['1','2','3']);
   await page.evaluate(boardId => Meteor.callAsync('setBoardDragging', boardId, 'item', true), board.boardId);
-  await expect.poll(() => items.first().evaluate(node => $(node).closest('.js-checklist-items').sortable('option', 'disabled'))).toBe(false);
+  if (await page.evaluate(() => typeof window.jQuery?.fn?.sortable === 'function')) {
+    await expect.poll(() => items.first().evaluate(node => $(node).closest('.js-checklist-items').sortable('option', 'disabled'))).toBe(false);
+  } else {
+    await expect.poll(() => items.first().evaluate(node => Boolean(node.closest('.js-checklist-items').dataset.sortUrl))).toBe(true);
+    if (handles) await expect(items.first().locator('.checklistitem-handle')).toBeVisible();
+  }
   await drag(items);
   await expect.poll(() => titles(items)).toEqual(['2','3','1']);
 });

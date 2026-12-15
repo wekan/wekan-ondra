@@ -97,6 +97,379 @@ Which databases WeKan supports
 
 </details>
 
+# v13.59 2026-12-15 WeKan ® release
+
+**In short:** The **Unix bundle launcher** now shuts down WeKan and its
+bundled FerretDB when it receives a stop signal. **List permissions** now
+apply when moving entire lists and swimlanes in a selection. WeKan also
+checks **Cloud Panel customer identities**, **OIDC invitations** and
+**Shop order destinations** before granting access.
+
+This release fixes the following CRITICAL SECURITY ISSUES:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c7932ca806ed05a3a34652cbc724104efe743b7c">Verify Cloud Panel customers and Shop order destinations</a>. Thanks to a1barad1 and xet7.</summary>
+
+Local Cloud Panel customers need a verified customer or billing email.
+Accounts from a customer database stay limited to their own domain.
+[CloudCustomerBleed](https://wekan.fi/hall-of-fame/cloudcustomerbleed/)
+([GHSA-r7rm-7pr6-hfjv](https://github.com/wekan/wekan/security/advisories/GHSA-r7rm-7pr6-hfjv)).
+
+Board creation rejects client-supplied Shop settings. The administrator
+who chose the Orders list must still administer both boards at checkout.
+[ShopInsertBleed](https://wekan.fi/hall-of-fame/shopinsertbleed/)
+([GHSA-v3v2-wh4q-7pf2](https://github.com/wekan/wekan/security/advisories/GHSA-v3v2-wh4q-7pf2)).
+
+Admin Panel / Problems records direct requests for unrelated customer
+domains and attempts to set Shop settings during board creation.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/948ea5b45b3766b9478f5bafc7752dadfd7238dc">Check invitations before creating OIDC accounts</a>. Thanks to a1barad1 and xet7.</summary>
+
+On invitation-only instances, new OIDC accounts require a verified email
+and a matching invitation. If the invitation has already been used or
+revoked, WeKan removes the pending account. An ordinary first login can
+reach this refusal, so it does not generate an alert.
+[OidcInviteBleed](https://wekan.fi/hall-of-fame/oidcinvitebleed/)
+([GHSA-wvjg-94fp-mw4g](https://github.com/wekan/wekan/security/advisories/GHSA-wvjg-94fp-mw4g)).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4aa5a2ea27ea79115b5ecb990b234e03a8ea0d37">Respect list permissions when moving selected lists and swimlanes</a>. Thanks to stilwel and xet7.</summary>
+
+If a source list refuses the member's role write access, WeKan cancels
+the entire move before changing anything. This includes lists bound to
+a selected swimlane and shared lists holding its cards. Ordinary moves
+can reach this refusal, so it does not trigger a security alert.
+
+[ListLockSelectionBleed](https://wekan.fi/hall-of-fame/listlockselectionbleed/)
+([GHSA-4f4j-9q5g-3fgg](https://github.com/wekan/wekan/security/advisories/GHSA-4f4j-9q5g-3fgg), moderate severity).
+
+</details>
+
+This release fixes the following bundle behavior:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e7e7f4e7724ac4b7259fb02e6ee61e823a2bb29d">Leave unused components out of the container image</a>. Thanks to xet7.</summary>
+
+The container uses an external reverse proxy, so its build drops the
+standalone Caddy binary. Standalone packages keep Caddy. Native bcrypt
+rebuilds omit development dependencies that brought in glob 7.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/27a5e305582473ef7cf475643fc6da5f4bbe8f67">Track verification of Caddy WeKan history queries</a>. Thanks to xet7.</summary>
+
+[History replay](https://github.com/wekan/caddy-wekan-plugin/commit/559bd8c673206d51d7f0b1d532d8a57a47b49a38)
+uses fixed checklist and voting fields and checks the types
+of work-in-progress limits. The plugin also
+[updates its accessibility tests and translations](https://github.com/wekan/caddy-wekan-plugin/commit/6af933dd514ec022da00ac7225ceb42b5fa5bb41).
+Both Caddy plugins include FerretDB’s PCRE2 and decimal dependencies.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3914b4162897ef48250d71cbf70d0fa672d4f9b7">Stop bundled WeKan and FerretDB together</a>. Thanks to xet7.</summary>
+
+The Unix bundle launcher now forwards shutdown to WeKan and bundled
+FerretDB and waits for them to exit. Sending TERM to the launcher from
+a service manager or smoke test no longer leaves the stack running.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/78b67fcc023fa8ba1f6617d49d399cbc15eb8654">Verify the ARMHF AppImage startup fix in v13.58</a>. Thanks to xet7.</summary>
+
+The [v13.58 ARMHF job](https://github.com/wekan/wekan/actions/runs/49443141739/job/152209738492)
+ran bundled Node.js v26.15.0 and reached the database health and sign-in
+endpoints under QEMU. The attached AppImage matched its published SHA-256
+and MD5 checksums.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f371e2df0f76773940ca582ddf876112d4cb0e27">Clean up when the single-file WeKan server cannot start</a>. Thanks to xet7.</summary>
+
+If the single-file launcher cannot spawn the server, it reports the
+error, stops the stack, removes its PID file, and unregisters its
+shutdown handlers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5c50e3ca67f09e8d0ec28f5e0a30e0918565a787">Report FerretDB startup errors in single-file WeKan</a>. Thanks to xet7.</summary>
+
+The single-file launcher verifies that the bundled FerretDB process can
+start before launching the server. If the operating system cannot run
+FerretDB, the launcher reports the error and removes its PID file.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8dbecf5bb6fdc58b0e2b5105fbd9bf061550a4b2">Wait for the single-file recovery page to close before startup</a>. Thanks to xet7.</summary>
+
+The single-file launcher waits for the temporary recovery page to
+release its port before starting WeKan. Stopping the launcher during
+recovery also stops the temporary page.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/593350dc70e5dcccba6e9deeb563439a350cb42b">Stop single-file WeKan when bundled FerretDB exits unexpectedly</a>. Thanks to xet7.</summary>
+
+The single-file launcher stops the WeKan server and reports the
+FerretDB exit status if its bundled database process exits first.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9a926c9c34de2ad2367a265f276295567261974b">Include v13.58 FreeBSD ARM64 in release recovery</a>. Thanks to xet7.</summary>
+
+Release All Missing now includes the FreeBSD ARM64 ZIP and single-file
+executable for v13.58. The planner includes both even before either has
+been attached to the release.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/733e17f6310b8dee1f91cde9974735e92e79ca82">Rebuild and verify the v13.57 ARMHF AppImage</a>. Thanks to xet7.</summary>
+
+The recovered AppImage uses the original v13.57 ARMHF bundle. Under QEMU in
+Ubuntu 24.04 ARMHF, bundled Node.js v26.15.0 and FerretDB started and WeKan
+served the health and sign-in endpoints. The AppImage and its verified
+SHA-256 and MD5 files are staged for attachment to v13.57.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f225d40a319992ff3cb488399331716c16f6783d">Verify Windows single-file executables by digest before smoke tests</a>. Thanks to xet7.</summary>
+
+The release smoke step hashes the executable in binary mode and compares
+the digest and exact filename against the manifest. The checksum program's
+mode marker no longer affects verification. A mismatch identifies the
+affected target.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/87cc0a49fa77612dcb6bddb5a8e1bbfc1d40fe37">List the missing v13.58 Windows single-file executables for recovery</a>. Thanks to xet7.</summary>
+
+Release All Missing recognizes the x64, ARM64 and x86 targets when their
+published input ZIP and checksum are present. It counts the missing
+executables even when neither the executable nor its checksum was attached.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/305e5d89bff212bf38a79064652a88f176cea7ab">Rebuild and verify the v13.58 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+The recovered standard bundle uses Node.js v26.15.0, npm 12.2.3, and
+FerretDB v1.125.0. It passed native addon checks and returned HTTP 200 in a
+FreeBSD 14.5 ARM64 guest under QEMU. The single-file executable served
+health and sign-in there. Both artifacts and their verified SHA-256 files
+are staged for attachment to v13.58.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9ed5c95eb69ee78c534db787477faf74c83a1858">Run the single-file builder through symlinked directories</a>. Thanks to xet7.</summary>
+
+The builder recognizes itself as Node.js's entry point when its script is
+invoked through a symlinked directory. Build and argument errors are
+reported normally in that layout.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a5887b5b58a4e3170f99b3a2dbb2b032de90f90">Rebuild and verify the v13.57 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+The recovered v13.57 bundle uses the original release ZIP, Node.js
+v26.15.0, npm 12.2.3 and FerretDB v1.121.0. It passed the native addon and
+telemetry checks and returned HTTP 200 on FreeBSD 14.5 ARM64 under QEMU.
+The single-file executable served health and sign-in there. Both packages
+and their verified SHA-256 files are staged for attachment to v13.57.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3aadb2ac3cd3f7e60b6dd758df88c619899b4b9f">Rebuild and verify the v13.57 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+WeKan and WeKan Ondra were repacked from the checksummed v13.57 RISC-V
+bundle and the previously tested RISC-V Snap. Both passed health, sign-in,
+desktop registration and AppArmor enforcement checks with strict snapd
+confinement on Ubuntu 24.04 RISC-V under QEMU. The packages and verified
+SHA-256 files are staged for attachment to v13.57.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5e328549f82b4d0a18f422e1f0b3d87593141192">Rebuild and verify the v13.58 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+WeKan and WeKan Ondra were repacked from the checksummed v13.58 RISC-V
+bundle and the previously tested RISC-V Snap. Both passed health, sign-in,
+desktop registration and AppArmor enforcement checks with strict snapd
+confinement on Ubuntu 24.04 RISC-V under QEMU. The packages and verified
+SHA-256 files are staged for release recovery.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b1016ce6d5d2b8a9a1b13dd517bfa298904ad4bf">Verify OpenProject cost visibility in live List Sync</a>. Thanks to xet7.</summary>
+
+A disposable OpenProject 18.0.2 workspace returned two cost types to a
+project-wide reader and only the reader's own entries to a restricted
+account. The read-only check verified import and JSON round trips. In
+Chromium, WeKan v13.58 kept the same card while switching between those
+credentials and exported the restored project-wide totals.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/588c84e6b0f68764fdef11fa88323f609e31abd0">Verify the Wena AROS i386 recovery build</a>. Thanks to xet7.</summary>
+
+The [Wena SDL fix](https://github.com/wekan/wena/commit/4540d52995bf9fd59ed795f5338600a6fe2c93ab)
+removed unresolved audio and atomic symbols. The pinned cross-toolchain
+built and packaged the executable, and its SHA-256 was verified locally.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4e26e8178aca90e37d5328dfc338ff6ee21ce65e">Verify Wena workspace creation on native Haiku</a>. Thanks to xet7.</summary>
+
+The [Wena fix](https://github.com/wekan/wena/commit/6e3e31c37d934478c16eb5fe933853a505db34ed)
+selects Haiku's workspace implementation in C89 builds. Native tests on BFS
+passed, including rollback, concurrent creation and preservation of an
+existing workspace.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/25c9edb0ba77dea05493532097526aa9a285ab69">Stage the tested Wena Haiku amd64 recovery</a>. Thanks to xet7.</summary>
+
+The desktop release smoke test created and reopened the same board in Haiku
+amd64. The packaged executable passed the dependency and license checks, and
+its SHA-256 was verified locally.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/52b05ccd09cae00fdf8aa213abc6c88ddef551f3">Stage the tested Wena AROS i386 recovery</a>. Thanks to xet7.</summary>
+
+The [Wena video fix](https://github.com/wekan/wena/commit/9767f8d6feb7a291723de5091b270a0aa92cb72a)
+restored native SDL startup and software rendering. The packaged desktop
+created and reopened a workspace in AROS 20250313-1, and its SHA-256 was
+verified locally.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6a0f35102c1d01a26b3d1ec280e0e927101156eb">Stage the v13.58 Windows single-file executables</a>. Thanks to xet7.</summary>
+
+Rebuilt the x64, ARM64 and x86 executables from the verified release ZIPs.
+The PE architectures, embedded archive contents, FerretDB and Caddy
+payloads, and SHA-256 files passed local checks. The native startup and
+release publication checks remain on the TODO list.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a7abb4df4219e05a20f67d6909266a9c1860f8ba">Verify both v13.56 Bun Linux ARM64 single files</a>. Thanks to xet7.</summary>
+
+The staged glibc and musl executables served health and sign-in and completed
+a DDP version 1 handshake with a disposable MongoDB on Ubuntu and Alpine.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/36e1834e4f593f744a38c359651e61b528072b09">Verify both v13.56 Bun Linux x64 single files</a>. Thanks to xet7.</summary>
+
+The staged executables passed health, sign-in, and DDP version 1 checks in
+a full x64 VM. The glibc build ran on Debian and the musl build ran in an
+Alpine userspace against a disposable MongoDB.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7054f12e6de0c03031748d7100b679270a4e80d7">Verify both v13.56 Bun Android bundles</a>. Thanks to xet7.</summary>
+
+The staged ARM64 and x64 bundles served health and sign-in and completed a DDP
+version 1 handshake in Termux. Chromium verified signup, private board
+creation and anonymous rejection on both builds. The native ARM64 addon
+checks passed with Termux's libvips installed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9ff459c15189c28f5c58de8e628d01429e59660c">Verify both v13.56 Bun FreeBSD bundles</a>. Thanks to xet7.</summary>
+
+The staged ARM64 and x64 bundles served health and sign-in and completed a DDP
+version 1 handshake on FreeBSD 14.5 with a disposable MongoDB. Chromium
+verified signup, private board creation and anonymous rejection.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/21944b408edf4ce883b76e06217825fda3c5f7f4">Harden Caddy WeKan mail, webhooks and checklist history</a>. Thanks to xet7.</summary>
+
+[Caddy WeKan](https://github.com/wekan/caddy-wekan-plugin/commit/238eae93c474311a133b101142e0af9e8ab44058)
+keeps raw mail delivery errors out of logs and grows webhook replacements
+without calculating capacity from the input map. Checklist history uses
+typed positions and requires an item identity for snapshot writes. A
+database regression verifies that replay preserves concurrent edits and
+other items, and a local CodeQL scan verified the mail and webhook fixes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5b7f507eadb42ca6ecf3e93489fe6cfc8bdd5c18">Verify OpenProject's version catalog for API export</a>. Thanks to xet7.</summary>
+
+OpenProject 18.0.2 saved and returned both target and observed version
+assignments. The public OpenProject Community workspace returned all 365
+versions even with a page size of three, consistent with the
+[unpaginated version catalog in OpenProject 18.0.2](https://github.com/opf/openproject/blob/v18.0.2/lib/api/v3/versions/version_collection_representer.rb).
+WeKan's export regression verifies both assignments across multiple
+catalog pages when supplied by the destination.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0e46cd81d678663421a876441715ab4a3a8ed539">Verify minicard visibility saves in desktop Chrome</a>. Thanks to sirup and xet7.</summary>
+
+Chrome for Testing 159.0.8154.59 on macOS ARM64 passed the minicard
+controls and spacing checks for [#6943](https://github.com/wekan/wekan/issues/6943).
+The Admin Panel test now saves both visibility settings through the UI
+and confirms they apply after a board member reloads. Board Settings
+changes still propagate between desktop and narrow tabs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f493828c77a04272c7f006c4971b2358f0a07ba7">Verify CalDAV import, List Sync and export against Radicale</a>. Thanks to xet7.</summary>
+
+With Radicale 3.9.3, the Tasks.org CalDAV integration imported a task in
+the Europe/Helsinki time zone and kept its recurrence exception from
+becoming a plain weekly schedule. List Sync updated the due date and then
+renamed and completed the same card. Its subtask stayed linked when the
+source stopped returning it. Repeating an export returned HTTP 412 and the
+existing task was unchanged.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/42e401cfe39be3607b2d06676cc3c76b4bf826cd">Preserve absolute OpenProject Markdown and time entry references</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve browser links to Markdown and time entries
+when OpenProject returns absolute URLs under the configured workspace
+address. The source paths survive a JSON export and re-import.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.58 2026-12-15 WeKan ® release
 
 **In short:** **OpenProject** API export and List Sync handle people
