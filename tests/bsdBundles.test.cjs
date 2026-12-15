@@ -46,6 +46,20 @@ test('every piece knows every target: the Node.js resolver, the ELF check, the n
   }
 });
 
+test('BSD recovery installs the exact npm version from the tagged Dockerfile', () => {
+  assert.match(workflow, /npm_version=.*NPM_VERSION.*release_dockerfile/);
+  assert.match(workflow, /WEKAN_RELEASE_NPM_VERSION: \$\{\{ steps\.node\.outputs\.npm_version \}\}/);
+  const run = version => spawnSync('bash', ['releases/use-release-npm.sh', 'printf', '%s\\n'], {
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, WEKAN_RELEASE_NPM_VERSION: version },
+  });
+  const pinned = run('11.9.0');
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.deepEqual(pinned.stdout.trim().split('\n').slice(-3), ['install', '--global', 'npm@11.9.0']);
+  const invalid = run('latest');
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /must be an exact version/);
+});
+
 test('the workflow: skip without a Node.js, verify every download, build and start inside the BSD (negative: no failure for a missing Node.js)', () => {
   assert.match(workflow, /git show FETCH_HEAD:Dockerfile/);
   assert.match(workflow, /bash releases\/resolve-node-source\.sh "\$TARGET" "\$node_version"/);
@@ -67,7 +81,9 @@ test('the workflow: skip without a Node.js, verify every download, build and sta
   if (fs.existsSync(np)) {
     assert.match(fs.readFileSync(np, 'utf8'), new RegExp(`uses: vmactions/freebsd-vm@${pin[1]}`), 'node-patches uses the same commit');
   }
-  assert.match(workflow, /sha256sum -c "wekan-\$\{version\}-amd64\.zip\.sha256sum"/, 'the release bundle is verified');
+  assert.match(workflow, /asset="wekan-\$\{version\}-amd64\.zip"/);
+  assert.match(workflow, /download_release_asset_pair "\$GITHUB_REPOSITORY" "\$TAG" "\$asset"[\s\S]*?sha256sum -c "\$asset\.sha256sum"[\s\S]*?unzip -q "\$asset"/,
+    'stage both release assets with retries and verify the checksum before extracting');
   assert.match(workflow, /echo "\$NODE_SHA256  bsd-tools\/bin\/node" \| sha256sum -c -/, 'Node.js is verified');
   // FerretDB (the SQLite-only ferretdb-sqlite-<bsd>-<arch>, or the full one
   // until a release has it) is downloaded and checksum-verified by the helper.
@@ -172,4 +188,30 @@ test('the resolver answers "not built" for a BSD nobody publishes yet (negative)
   if (res.error || /Could not resolve host|curl: \(6\)/.test(res.stderr)) return; // offline: nothing to check
   assert.ok(res.status === 0 || res.status === 3, res.stderr);
   if (res.status === 3) assert.match(res.stdout, /node_found=false/);
+});
+
+test('the release manifest reports staged v13.56 FreeBSD ARM64 assets and incomplete BSD publications', () => {
+  const expected = (version, inventory) => execFileSync(
+    'bash', ['releases/expected-assets.sh', version, '--published-assets'],
+    { cwd: ROOT, encoding: 'utf8', input: inventory },
+  ).split('\n').filter(line => /^(bsd|single-file) /.test(line));
+  assert.deepEqual(expected('13.56', 'wekan-13.56-freebsd-arm64-single-file.sha256sum\n'), [
+    'bsd freebsd-arm64 wekan-13.56-freebsd-arm64.zip sums',
+    'single-file freebsd-arm64 wekan-13.56-freebsd-arm64-single-file sums',
+  ]);
+  assert.deepEqual(expected('13.57', ''), [
+    'bsd freebsd-arm64 wekan-13.57-freebsd-arm64.zip sums',
+    'single-file freebsd-arm64 wekan-13.57-freebsd-arm64-single-file sums',
+  ]);
+  assert.deepEqual(expected('13.55', 'wekan-13.55-openbsd-arm64.zip.sha256sum\n'), [
+    'bsd openbsd-arm64 wekan-13.55-openbsd-arm64.zip sums',
+  ]);
+  assert.deepEqual(expected('13.55', 'wekan-13.55-bun-freebsd-arm64.zip\n'), []);
+});
+
+test('Release All Missing selects missing BSD targets before planning single-file recovery', () => {
+  const recover = read('.github/workflows/release-all-missing.yml');
+  assert.match(recover, /for kind in extra appimage android bsd /);
+  assert.match(recover, /name: Missing BSD bundles[\s\S]*?needs.plan.outputs.bsd != '\[\]'[\s\S]*?uses: \.\/\.github\/workflows\/bsd.yml[\s\S]*?only: \$\{\{ needs.plan.outputs.bsd \}\}/);
+  assert.match(recover, /name: Missing single-file WeKan\n    needs: \[plan, extra-arches, android, bsd\]/);
 });

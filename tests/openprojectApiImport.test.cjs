@@ -122,12 +122,12 @@ test('OpenProject API import resolves prefixed status and type links from the ma
     if (pathname === prefix + '/api/v3/projects/7') return { id: 7, name: 'Source' };
     if (pathname === prefix + '/api/v3/projects/7/work_packages') return { total: 1, _embedded: { elements: [{
       id: 16, subject: 'References', _links: {
-        self: { href: prefix + self }, status: { href: prefix + status }, type: { href: prefix + type },
-        author: { href: '/other/api/v3/users/9' },
+        self: { href: prefix + self }, status: { href: prefix + status }, type: { href: 'https://example.test' + prefix + type },
+        author: { href: 'https://foreign.example.test/tracker/api/v3/users/9' },
       },
     }] } };
     if (pathname === prefix + status) return statusRow;
-    if (pathname === prefix + type) return { _type: 'Type', id: 5, name: 'Task', _links: { self: { href: prefix + type } } };
+    if (pathname === prefix + type) return { _type: 'Type', id: 5, name: 'Task', _links: { self: { href: 'https://example.test' + prefix + type } } };
     if (pathname === prefix + '/api/v3/statuses') return { _type: 'Collection', total: 1, count: 1, _embedded: { elements: [statusRow] } };
     if (pathname === prefix + '/api/v3/time_entries') throw Object.assign(new Error('Unavailable'), { status: 403 });
     assert.fail('Unexpected request: ' + pathname);
@@ -141,6 +141,24 @@ test('OpenProject API import resolves prefixed status and type links from the ma
     'OpenProject source status path': status,
   });
   assert.ok(requests.every(path => path.startsWith(prefix + '/api/v3/')));
+});
+
+test('OpenProject link title lookup checks the returned resource origin and prefix', async () => {
+  const { readOpenProjectLinkTitles } = await import('../models/lib/apiImport/openproject.js');
+  const base = 'https://example.test/tracker';
+  const user = '/api/v3/users/9';
+  const workPackage = { id: 8, _links: { author: { href: base + user } } };
+  for (const [prefix, title] of [
+    [base, 'Example user'], ['https://foreign.example.test/tracker', undefined],
+    ['https://example.test/other', undefined],
+  ]) {
+    const [result] = await readOpenProjectLinkTitles(async path => {
+      assert.equal(path, user);
+      return { _type: 'User', id: 9, name: 'Example user', _links: { self: { href: prefix + user } } };
+    }, [workPackage], ['author'], { servicePath: '/tracker', base });
+    assert.equal(result._links.author.href, user);
+    assert.equal(result._links.author.title, title);
+  }
 });
 
 test('OpenProject API import fills untitled links from their matching resources', async () => {
@@ -222,6 +240,26 @@ test('OpenProject discovers projects and versions when only workspace routes are
     { sprints: [], versions: [version], unavailable: [] });
 });
 
+test('OpenProject import verifies explicit work package identities before reading details', async () => {
+  const { fetch } = await import('../models/lib/apiImport/openproject.js');
+  const credentials = { url: 'https://example.test/work', token: 'test-key' };
+  const page = row => ({ total: 1, _embedded: { elements: [row] } });
+  for (const fields of [
+    { _type: 'Project' },
+    { _links: { self: { href: '/work/api/v3/work_packages/22' } } },
+    { _links: { self: { href: 'https://other.invalid/work/api/v3/work_packages/2' } } },
+  ]) {
+    const paths = [];
+    await assert.rejects(fetch(credentials, '7', async url => {
+      const { pathname } = new URL(url);
+      paths.push(pathname);
+      if (pathname.endsWith('/projects/7')) return { id: 7, name: 'Selected project' };
+      return page({ id: 2, subject: 'Task', ...fields });
+    }, ['title']), /Invalid OpenProject work package identity/);
+    assert.deepEqual(paths, ['/work/api/v3/projects/7', '/work/api/v3/projects/7/work_packages']);
+  }
+});
+
 test('OpenProject import reads workspace pages when the project collection is unavailable', async () => {
   const { fetch } = await import('../models/lib/apiImport/openproject.js');
   const paths = [];
@@ -286,7 +324,7 @@ test('OpenProject lists projects and imports all pages of the selected project',
   assert.equal(board.board.name, 'Selected project');
   assert.equal(board.scrumTransfer.releases[0].name, 'Project version');
   assert.deepEqual(board.scrumLosses, [{ path: '/_embedded/sprints',
-    reason: "OpenProject did not allow reading the project's sprints catalog." }]);
+    reason: "OpenProject did not provide the complete project sprints catalog." }]);
   assert.deepEqual(board.tasks.map(task => task.title), ['Task 1', 'Task 2']);
   assert.equal(board.tasks[0].spent_hours, 1.5);
   assert.deepEqual(board.tasks[0].worklogs, [{ seconds: 5400, day: '2026-11-30', note: 'Work', author: 'Alice' }]);
@@ -334,6 +372,41 @@ test('OpenProject scopes time entries to work package batches and checks the res
   await assert.rejects(readOpenProjectTimeEntries(async () => response(1, 2), 7, [1]), /Unexpected/);
 });
 
+test('OpenProject time entries must reference a work package on the configured service', async () => {
+  const { readOpenProjectTimeEntries } = await import('../models/lib/apiImport/openproject.js');
+  const base = 'https://openproject.example.test/tracker';
+  const workPackage = '/api/v3/work_packages/9';
+  const accepted = [workPackage, '/tracker' + workPackage, base + workPackage];
+  const rejected = [
+    '/other' + workPackage, 'https://other.example.test/tracker' + workPackage,
+    '//openproject.example.test/tracker' + workPackage, workPackage + '?other=9',
+  ];
+  const entries = [...accepted, ...rejected].map((href, index) => ({
+    id: index + 1, _links: { entity: { href } },
+  }));
+  const page = elements => ({ total: elements.length, _embedded: { elements } });
+  assert.deepEqual(await readOpenProjectTimeEntries(async () => page(entries), 7, undefined, base),
+    entries.slice(0, accepted.length));
+  assert.deepEqual(await readOpenProjectTimeEntries(async () => page(entries.slice(0, accepted.length)), 7, [9], base),
+    entries.slice(0, accepted.length));
+  for (const [prefix, projectId, matches] of [
+    [base, 7, true], [base, 8, false], ['https://other.example.test/tracker', 7, false],
+  ]) {
+    const row = { ...entries[0], _links: { ...entries[0]._links, project: { href: prefix + '/api/v3/workspaces/' + projectId } } };
+    assert.deepEqual(await readOpenProjectTimeEntries(async () => page([row]), 7, undefined, base), matches ? [row] : []);
+    if (matches) {
+      assert.deepEqual(await readOpenProjectTimeEntries(async () => page([row]), 7, [9], base), [row]);
+    } else {
+      await assert.rejects(readOpenProjectTimeEntries(async () => page([row]), 7, [9], base),
+        /Unexpected or repeated OpenProject time entry/);
+    }
+  }
+  for (const entry of entries.slice(accepted.length)) {
+    await assert.rejects(readOpenProjectTimeEntries(async () => page([entry]), 7, [9], base),
+      /Unexpected or repeated OpenProject time entry/);
+  }
+});
+
 test('OpenProject Sync keeps the newest 500 valid entries without failing other cards', async () => {
   const { openProjectTimeEntriesByPackage } = await import('../models/lib/externalParsers.js');
   const make = (id, spentOn, workPackage = 1) => ({
@@ -352,20 +425,62 @@ test('OpenProject Sync keeps the newest 500 valid entries without failing other 
 });
 
 test('OpenProject reports unavailable time entries and keeps importing work packages', async () => {
+  const { fetch, readOpenProjectTimeEntries } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const forbidden = () => { throw Object.assign(new Error('Forbidden'), { status: 403 }); };
+  const repeatedPage = () => ({ total: 2, _embedded: { elements: [{
+    id: 1, hours: 'PT1H', _links: { entity: { href: '/api/v3/work_packages/17' } },
+  }] } });
+  for (const readTimeEntries of [forbidden, repeatedPage]) {
+    const request = async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/time_entries')) return readTimeEntries();
+      if (pathname.endsWith('/projects/1')) return { id: 1, name: 'Project' };
+      return { total: 1, _embedded: { elements: [{ id: 17, subject: 'Task', spentTime: 'PT2H' }] } };
+    };
+    const board = parseOpenProject(await fetch({ url: 'https://example.test', token: 'fixture' }, '1', request, ['dates']));
+    assert.equal(board.tasks[0].spent_hours, 2);
+    assert.equal(board.tasks[0].worklogs, undefined);
+    assert.deepEqual(board.warnings, [{
+      path: '/_embedded/timeEntries', reason: 'OpenProject did not provide the complete project time entry collection.',
+    }]);
+  }
+  await assert.rejects(readOpenProjectTimeEntries(async () => repeatedPage(), '1', ['17']),
+    /Invalid or repeated OpenProject item/);
+});
+
+test('OpenProject import reports skipped time entries without dropping valid ones', async () => {
   const { fetch } = await import('../models/lib/apiImport/openproject.js');
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
-  const request = async url => {
-    const { pathname } = new URL(url);
-    if (pathname.endsWith('/time_entries')) throw Object.assign(new Error('Forbidden'), { status: 403 });
-    if (pathname.endsWith('/projects/1')) return { id: 1, name: 'Project' };
-    return { total: 1, _embedded: { elements: [{ id: 17, subject: 'Task', spentTime: 'PT2H' }] } };
+  const { pruneImportDocument } = await import('../models/lib/importParts.js');
+  const project = href => ({ href });
+  const entity = { href: '/api/v3/work_packages/17' };
+  const entry = (id, links) => ({ id, hours: 'PT1H', _links: { entity, ...links } });
+  const page = elements => ({ total: elements.length, _embedded: { elements } });
+  const request = async address => {
+    const { pathname } = new URL(address);
+    if (pathname === '/tracker/api/v3/projects/1') return { id: 1, name: 'Project' };
+    if (pathname === '/tracker/api/v3/projects/1/work_packages') return page([
+      { id: 17, subject: 'Task' },
+      { id: 18, subject: 'Complete response has no logs', spentTime: 'PT2H',
+        _embedded: { timeEntries: [{ id: 8, hours: 'PT1H' }] } },
+    ]);
+    assert.equal(pathname, '/tracker/api/v3/time_entries');
+    return page([
+      entry(1, { project: project('/tracker/api/v3/projects/1') }),
+      entry(2, { project: project('/tracker/api/v3/projects/2') }),
+      entry(3, { entity: { href: 'https://foreign.example.test/tracker/api/v3/work_packages/17' } }),
+      entry(4, { entity: { href: '/api/v3/work_packages/99' } }),
+    ]);
   };
-  const board = parseOpenProject(await fetch({ url: 'https://example.test', token: 'fixture' }, '1', request, ['dates']));
-  assert.equal(board.tasks[0].spent_hours, 2);
-  assert.equal(board.tasks[0].worklogs, undefined);
-  assert.deepEqual(board.warnings, [{
-    path: '/_embedded/timeEntries', reason: 'OpenProject did not allow reading the project time entries.',
-  }]);
+  const doc = await fetch({ url: 'https://example.test/tracker', token: 'fixture' }, '1', request, ['dates']);
+  const parsed = parseOpenProject(doc);
+  assert.deepEqual(parsed.tasks[0].worklogs, [{ seconds: 3600, day: undefined, author: undefined, note: undefined }]);
+  assert.equal(parsed.tasks[1].worklogs, undefined);
+  assert.equal(parsed.tasks[1].spent_hours, 2);
+  assert.match(parsed.warnings[0].reason, /Skipped 3 OpenProject time entry records/);
+  assert.deepEqual(parseOpenProject(doc, ['title']).warnings, []);
+  assert.equal(pruneImportDocument(structuredClone(doc), ['title'], 'openproject').timeEntriesSkipped, undefined);
 });
 
 test('OpenProject rejects path input and duplicate or incomplete pages', async () => {
@@ -417,7 +532,14 @@ test('OpenProject uses one schema request per work package type and preserves na
     if (pathname.endsWith('/activities_emoji_reactions')) throw Object.assign(new Error('Unavailable'), { status: 404 });
     assert.equal(origin, 'https://example.test');
     if (pathname.endsWith('/projects/1')) return { id: 1, name: 'Project' };
-    if (pathname.endsWith('/work_packages')) return { total: 4, _embedded: { elements: [1, 2, 3, 4].map(id => ({
+    if (pathname.endsWith('/work_packages')) return { total: 5, _embedded: { schemas: [{
+      _links: { self: { href: 'https://other.test/work/api/v3/work_packages/schemas/1-2' } },
+      customField7: { name: 'Other server field', type: 'Integer' },
+    }], elements: [1, 2, 3, 4, 5].map(id => ({
+      ...(id === 1 ? { _embedded: { schema: {
+        _links: { self: { href: '/work/api/v3/work_packages/schemas/1-3' } },
+        customField7: { name: 'Other type field', type: 'Integer' },
+      } } } : {}),
       id, customField7: id === 3 ? '2028-02-29' : id * 2,
       _links: { schema: { href: `https://ignored.test/api/v3/work_packages/schemas/1-${Math.max(id, 2)}` } },
     })) } };
@@ -433,18 +555,23 @@ test('OpenProject uses one schema request per work package type and preserves na
       schemaRequests += 1;
       throw Object.assign(new Error('Forbidden'), { status: 403 });
     }
+    if (pathname.endsWith('/schemas/1-5')) {
+      schemaRequests += 1;
+      return { _links: { self: { href: '/work/api/v3/work_packages/schemas/1-3' } },
+        customField7: { name: 'Wrong response field', type: 'Integer' } };
+    }
     if (pathname.endsWith('/time_entries')) return { total: 0, _embedded: { elements: [] } };
     assert.fail(pathname);
   };
   const result = await client.fetch(credentials, '1', request, ['custom-fields']);
   const tasks = parseOpenProject(result).tasks;
   assert.deepEqual(tasks.map(task => task.custom_fields), [
-    { Effort: 2 }, { Effort: 4 }, { 'Review date': '2028-02-29' }, { customField7: 8 },
+    { Effort: 2 }, { Effort: 4 }, { 'Review date': '2028-02-29' }, { customField7: 8 }, { customField7: 10 },
   ]);
   assert.deepEqual(tasks[2].custom_field_types, { 'Review date': 'openProjectDate' });
-  assert.equal(schemaRequests, 3);
+  assert.equal(schemaRequests, 4);
   await client.fetch(credentials, '1', request, ['dates']);
-  assert.equal(schemaRequests, 3);
+  assert.equal(schemaRequests, 4);
 });
 
 test('OpenProject resolves priority and category names for custom-fields-only API import', async () => {
@@ -570,6 +697,9 @@ test('OpenProject fetches advertised relations and watchers from the configured 
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
   const calls = [];
   let relationsForbidden = false;
+  let malformedRelation = false;
+  let malformedPage = false;
+  let malformedWatchers = false;
   const reverse = { id: 2, type: 'duplicates', _links: {
     from: { href: '/api/v3/work_packages/2' }, to: { href: '/api/v3/work_packages/1' },
   } };
@@ -585,13 +715,16 @@ test('OpenProject fetches advertised relations and watchers from the configured 
     } }, { id: 2, _links: { relations: { href: '/api/v3/work_packages/2/relations' } },
       _embedded: { relations: [reverse] } }]);
     if (pathname === '/api/v3/relations') {
+      if (malformedPage) return { count: 2, ...page([]) };
       if (relationsForbidden) throw Object.assign(new Error('Forbidden'), { status: 403 });
       assert.deepEqual(JSON.parse(searchParams.get('filters')), [{ from: { operator: '=', values: ['1'] } }]);
       return page([{ id: 1, type: 'blocks', _links: {
         from: { href: '/api/v3/work_packages/1' }, to: { href: '/api/v3/work_packages/2' },
-      } }]);
+      } }, ...(malformedRelation ? [{ ...reverse, _links: { ...reverse._links,
+        from: { href: '/api/v3/work_packages/1' }, self: { href: '/api/v3/relations/3' },
+      } }] : [])]);
     }
-    if (pathname.endsWith('/watchers')) return page([{ id: 1, name: 'Alice' }]);
+    if (pathname.endsWith('/watchers')) return malformedWatchers ? { count: 2, ...page([]) } : page([{ id: 1, name: 'Alice' }]);
     assert.fail(pathname);
   };
   const credentials = { url: 'https://example.test', token: 'fixture' };
@@ -612,6 +745,27 @@ test('OpenProject fetches advertised relations and watchers from the configured 
   assert.deepEqual(partial.warnings, [{
     path: '/_embedded/elements/0/_embedded/relations',
     reason: 'OpenProject did not provide all work package relations.',
+  }]);
+  relationsForbidden = false;
+  malformedRelation = true;
+  const mixed = parseOpenProject(await client.fetch(credentials, '1', request, ['dependencies', 'people']));
+  assert.deepEqual(mixed.tasks[0].dependencies, [{ ref: '2', type: 'blocks' }]);
+  assert.deepEqual(mixed.tasks[1].dependencies, [{ ref: '1', type: 'duplicates' }]);
+  assert.deepEqual(mixed.warnings, partial.warnings);
+  malformedPage = true;
+  const unavailable = parseOpenProject(await client.fetch(credentials, '1', request, ['dependencies', 'people']));
+  assert.deepEqual(unavailable.tasks[1].dependencies, [{ ref: '1', type: 'duplicates' }]);
+  assert.deepEqual(unavailable.tasks[0].watchers, ['Alice']);
+  assert.deepEqual(unavailable.warnings, partial.warnings);
+  malformedPage = false;
+  malformedRelation = false;
+  malformedWatchers = true;
+  const watchersMissing = parseOpenProject(await client.fetch(credentials, '1', request, ['dependencies', 'people']));
+  assert.deepEqual(watchersMissing.tasks[0].dependencies, [{ ref: '2', type: 'blocks' }]);
+  assert.equal(watchersMissing.tasks[0].watchers, undefined);
+  assert.deepEqual(watchersMissing.warnings, [{
+    path: '/_embedded/elements/0/_embedded/watchers',
+    reason: 'OpenProject did not provide all work package watchers.',
   }]);
 });
 
@@ -637,6 +791,16 @@ test('OpenProject retains fetched relation records with the configured installat
     },
   }]);
   assert.equal(relation._links.from.href, '/tracker/api/v3/work_packages/1');
+  const origin = 'https://projects.example.test';
+  const base = origin + '/tracker';
+  const absolute = { ...relation, _links: {
+    from: { href: origin + relation._links.from.href }, to: { href: origin + relation._links.to.href },
+  } };
+  const absoluteResult = await readOpenProjectRelations(async () => page(absolute), source, { base });
+  assert.deepEqual(absoluteResult, result);
+  await assert.rejects(() => readOpenProjectRelations(async () => page({
+    ...absolute, _links: { ...absolute._links, to: { href: 'https://foreign.example.test' + relation._links.to.href } },
+  }), source, { base }), /Invalid OpenProject work package relation/);
   const denied = await readOpenProjectRelations(async () => {
     throw Object.assign(new Error('Forbidden'), { status: 403 });
   }, result, { optional: true, servicePath: '/tracker' });
@@ -657,9 +821,12 @@ test('OpenProject imports embedded relation metadata from a subpath installation
     from: { href: '/tracker/api/v3/work_packages/1' },
     to: { href: '/tracker/api/v3/work_packages/3' },
   } };
+  const absolute = { ...relation, _links: Object.fromEntries(Object.entries(relation._links)
+    .map(([key, { href }]) => [key, { href: 'https://example.test' + href }])) };
+  const foreign = { ...relation, _links: { ...relation._links, to: { href: 'https://foreign.example.test' + relation._links.to.href } } };
   const page = elements => ({ total: elements.length, _embedded: { elements } });
   const partial = { total: 2, _embedded: { elements: [relation] } };
-  for (const relations of [[relation], { total: 1, elements: [relation] }, page([relation]), partial]) {
+  for (const relations of [[relation], [absolute], [foreign], { total: 1, elements: [relation] }, page([relation]), partial]) {
     let checkedFullCollection = false;
     const raw = await fetch({ url: 'https://example.test/tracker', token: 'fixture' }, '5', async url => {
       const { pathname } = new URL(url);
@@ -673,6 +840,13 @@ test('OpenProject imports embedded relation metadata from a subpath installation
         _links: { relations: { href: '/tracker/api/v3/work_packages/1/relations' } } }]);
     }, ['dependencies']);
     const { tasks: [task], warnings } = parseOpenProject(raw);
+    if (relations[0] === foreign) {
+      assert.equal(checkedFullCollection, true);
+      assert.deepEqual(task.dependencies, []);
+      assert.equal(task.custom_fields?.['OpenProject source relation records'], undefined);
+      assert.match(warnings[0].reason, /did not provide all work package relations/);
+      continue;
+    }
     assert.deepEqual(task.dependencies, [{ ref: '3', type: 'blocks' }]);
     assert.equal(checkedFullCollection, relations === partial);
     if (relations === partial) {
@@ -739,6 +913,23 @@ test('OpenProject API import resolves shared sprint and version links using the 
   assert.ok(cards.every(card => card.scrum.sprintId && card.scrum.releaseId));
   assert.equal(paths.filter(path => path.endsWith('/sprints/3')).length, 1);
   assert.equal(paths.filter(path => path.endsWith('/versions/2')).length, 1);
+
+  const readIncomplete = async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (!pathname.endsWith('/projects/1/sprints')) return request(url);
+    return { total: 2, _embedded: { elements: [{ id: 9, name: 'Partial sprint' }] },
+      offset: Number(searchParams.get('offset')) };
+  };
+  const partial = parseOpenProject(await client.fetch({ url: 'https://example.test', token: 'fixture' },
+    '1', readIncomplete, ['scrum']));
+  assert.deepEqual(partial.scrumTransfer.sprints.map(sprint => sprint.name), ['Sprint']);
+  assert.deepEqual(partial.scrumTransfer.releases.map(release => release.name), ['Release', 'Unassigned version']);
+  assert.equal(partial.scrumTransfer.cards.length, 2);
+  assert.deepEqual(partial.scrumLosses, [{
+    path: '/_embedded/sprints', reason: 'OpenProject did not provide the complete project sprints catalog.',
+  }]);
+  await assert.rejects(client.readOpenProjectPlanningCatalog(path =>
+    readIncomplete(new URL(path, 'https://example.test')), '1', ['sprint']), /Invalid or repeated OpenProject item/);
 });
 
 test('OpenProject disambiguates custom fields with the same display name', async () => {
@@ -1010,7 +1201,7 @@ test('OpenProject API import and JSON round trips preserve hierarchy metadata an
     if (pathname.endsWith('/work_packages')) return { total: 2, _embedded: { elements: [1, 2].map(id => ({
       id, subject: 'Task', _links: { customField1: { title: 'High (16.7)', href: 'https://different.test' + href } },
     })) } };
-    if (pathname === href) return { label: 'High', weight, _links: { self: { href }, parent: { href: 'https://different.test' + parent } } };
+    if (pathname === href) return { label: 'High', weight, _links: { self: { href }, parent: { href: 'https://example.test' + parent } } };
     assert.fail(pathname);
   };
   const doc = await client.fetch({ url: 'https://example.test', token: 'fixture' }, '1', request, ['custom-fields']);
@@ -1037,7 +1228,7 @@ test('OpenProject imports prefixed hierarchy catalogs and preserves branch ident
   const { fetch } = await import('../models/lib/apiImport/openproject.js');
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
   const prefix = '/tracker';
-  const ref = id => ({ href: prefix + '/api/v3/custom_field_items/' + id });
+  const ref = id => ({ href: 'https://example.test' + prefix + '/api/v3/custom_field_items/' + id });
   const doc = await fetch({ url: 'https://example.test' + prefix, token: 'fixture' }, '1', async url => {
     const { pathname, search } = new URL(url);
     if (pathname === prefix + '/api/v3/projects/1') return { id: 1, name: 'Planning' };
@@ -1059,6 +1250,34 @@ test('OpenProject imports prefixed hierarchy catalogs and preserves branch ident
     title: 'Review (21.50)', href: '/api/v3/custom_field_items/8', label: 'Review',
     weight: '21.50', parent: '/api/v3/custom_field_items/6',
   }]);
+});
+
+test('OpenProject hierarchy import retries selected items when a catalog contains mismatched identities', async () => {
+  const { readOpenProjectHierarchyMetadata } = await import('../models/lib/apiImport/openproject.js');
+  const base = 'https://projects.example.test/tracker';
+  const self = '/api/v3/custom_field_items/8';
+  const catalog = '/api/v3/custom_fields/9/items?project=1';
+  const workPackage = { id: 1, _links: { customField9: { href: self } }, _embedded: {
+    schema: { customField9: { type: 'CustomField::Hierarchy::Item', name: 'Area' } },
+  } };
+  const entry = href => ({ label: 'Selected', weight: '1.50', _links: { self: { href } } });
+  for (const elements of [
+    [entry('https://foreign.example.test/tracker' + self)],
+    [entry('https://projects.example.test/other' + self)],
+    [entry(base + self), entry(self)],
+  ]) {
+    const reads = [];
+    const result = await readOpenProjectHierarchyMetadata(async path => {
+      reads.push(path);
+      if (path === catalog) return { total: elements.length, _embedded: { elements } };
+      assert.equal(path, self);
+      return entry(base + self);
+    }, '1', [workPackage], new Map(), '/tracker', base);
+    assert.deepEqual(reads, [catalog, self]);
+    assert.equal(result.customFieldCatalogsUnavailable, 1);
+    assert.equal(result._embedded.customFieldItems[0].weight, '1.50');
+    assert.equal(result._embedded.customFieldItems[0]._links.self.href, self);
+  }
 });
 
 test('OpenProject warns once for unavailable weight metadata and keeps the selected choices', async () => {
@@ -1697,6 +1916,25 @@ test('OpenProject custom versions read all pages of the linked workspace catalog
   assert.deepEqual(parsed.tasks[0].openProjectHierarchySelections['Release targets'], []);
   assert.equal(await readOpenProjectVersionChoices(get, '/api/v3/workspaces/14/versions', '13'), undefined);
   assert.equal(requests.length, 3);
+  const base = 'https://example.test/tracker';
+  const absolute = async address => {
+    const page = await get(address);
+    for (const row of page._embedded.elements) row._links.self.href = base + row._links.self.href;
+    return page;
+  };
+  const absoluteSchema = { customField7: { ...schema.customField7, _links: { allowedValues: { href: base + catalog } } } };
+  const absolutePackage = { ...workPackage, _embedded: { schema: absoluteSchema } };
+  const absoluteMetadata = await readOpenProjectHierarchyMetadata(absolute, '13', [absolutePackage], new Map(), '/tracker', base);
+  assert.deepEqual(absoluteMetadata, metadata);
+  const mismatch = await readOpenProjectVersionChoices(async address => {
+    const page = await absolute(address);
+    if (new URL(address, base).searchParams.get('offset') === '2') {
+      page._embedded.elements[0]._links.self.href = 'https://foreign.example.test/tracker/api/v3/versions/72';
+    }
+    return page;
+  }, catalog, '13', '/tracker', base);
+  assert.equal(mismatch, undefined);
+
 
   for (const inconsistency of ['total-on-first-page', 'total-on-second-page', 'wrong-resource-type']) {
     const changed = await readOpenProjectHierarchyMetadata(async path => {
@@ -1852,6 +2090,16 @@ test('OpenProject combines selected people roles and keeps partial snapshots', a
     ['4', { emails: [], complete: true }],
   ]));
   assert.deepEqual(lookups, ['/api/v3/users/23', responsible.href]);
+  const origin = 'https://projects.example.test';
+  const base = origin + servicePath;
+  const [first, , , unassigned] = rows;
+  const absolute = { ...first, _links: { ...first._links, assignee: { href: origin + assigned.href } } };
+  const snapshots = await readOpenProjectMemberSnapshots(get, [absolute, unassigned],
+    ['assignee', 'responsible'], servicePath, base);
+  assert.deepEqual(snapshots, new Map([
+    ['1', { emails: ['23@example.test', '24@example.test'], complete: true }],
+    ['4', { emails: [], complete: true }],
+  ]));
   assert.deepEqual(await readOpenProjectMemberSnapshots(get, rows.slice(0, 1), ['responsible'], servicePath), new Map([
     ['1', { emails: ['24@example.test'], complete: true }],
   ]));
@@ -1860,10 +2108,11 @@ test('OpenProject combines selected people roles and keeps partial snapshots', a
 test('OpenProject watcher snapshots distinguish empty, partial and unavailable lists', async () => {
   const { readOpenProjectWatcherSnapshots } = await import('../models/lib/apiImport/openproject.js');
   const servicePath = '/tracker';
+  const base = 'https://projects.example.test' + servicePath;
   const watchPath = id => `/api/v3/work_packages/${id}/watchers`;
-  const watcher = (id, email) => ({ _type: 'User', id, email, _links: { self: { href: `${servicePath}/api/v3/users/${id}` } } });
+  const watcher = (id, email) => ({ _type: 'User', id, email, _links: { self: { href: `${base}/api/v3/users/${id}` } } });
   const workPackages = [1, 2, 3, 4].map(id => ({
-    id, _links: { watchers: { href: (id === 4 ? '/other' : servicePath) + watchPath(id) } },
+    id, _links: { watchers: { href: (id === 4 ? 'https://foreign.example.test/tracker' : base) + watchPath(id) } },
   }));
   const requests = [];
   const snapshots = await readOpenProjectWatcherSnapshots(async url => {
@@ -1874,8 +2123,13 @@ test('OpenProject watcher snapshots distinguish empty, partial and unavailable l
       const row = new URLSearchParams(query).get('offset') === '1' ? watcher(11, ' Known@Example.test ') : watcher(12);
       return { total: 2, _embedded: { elements: [row] } };
     }
+    if (path === '/api/v3/users/12') {
+      return { ...watcher(12, 'foreign@example.test'), _links: {
+        self: { href: 'https://foreign.example.test/tracker/api/v3/users/12' },
+      } };
+    }
     throw Object.assign(new Error('Unavailable'), { status: 403 });
-  }, workPackages, servicePath);
+  }, workPackages, servicePath, base);
   assert.deepEqual(snapshots, new Map([
     ['1', { emails: [], complete: true }],
     ['2', { emails: ['known@example.test'], complete: false }],
@@ -2064,6 +2318,42 @@ test('OpenProject revisions fetch only matching source paths and round-trip as p
   assert.deepEqual(requests, [href, href, href]);
   assert.equal(prefixed._links.revisions.href, '/tracker' + href);
 
+  const origin = 'https://tracker.example';
+  const base = origin + '/tracker';
+  const absolute = record => ({ ...record, _links: Object.fromEntries(Object.entries(record._links)
+    .map(([key, link]) => [key, { ...link, href: origin + link.href }])) });
+  const absoluteRecord = absolute(prefixedRecord);
+  const absoluteSource = absolute(prefixed);
+  const page = { total: 1, count: 1, _embedded: { elements: [absoluteRecord] } };
+  const [synced] = await readOpenProjectWorkPackageDetails(async address => {
+    assert.equal(address.split('?')[0], href);
+    return page;
+  }, [absoluteSource], ['revisionRecords'], { requireComplete: true, servicePath: '/tracker', base });
+  const [imported] = await readOpenProjectWorkPackageDetails(async address => {
+    assert.match(address, /activities_emoji_reactions$/);
+    throw Object.assign(new Error('Unavailable'), { status: 404 });
+  }, [{ ...absoluteSource, _embedded: { revisions: page } }], ['custom-fields'], { servicePath: '/tracker', base });
+  for (const result of [synced, imported]) {
+    const saved = parseOpenProject([result]).tasks[0].custom_fields;
+    assert.equal(saved['OpenProject source revisions path'], href);
+    assert.deepEqual(JSON.parse(saved[field]), [expected]);
+  }
+  for (const target of ['https://foreign.example/tracker', origin + '/other']) {
+    const [rejected] = await readOpenProjectWorkPackageDetails(assert.fail, [{
+      ...absoluteSource, _links: { revisions: { href: target + href } }, _embedded: { revisions: page },
+    }], ['revisionRecords'], { requireComplete: true, servicePath: '/tracker', base });
+    assert.equal(rejected._embedded.revisionsUnavailable, true);
+    assert.equal(parseOpenProject([rejected]).tasks[0].custom_fields?.[field], undefined);
+  }
+
+  const malformedPage = async () => ({ ...page, count: page.total + 1 });
+  const [unavailableImport] = await readOpenProjectWorkPackageDetails(malformedPage, [source], ['custom-fields']);
+  assert.equal(unavailableImport._embedded.revisionsUnavailable, true);
+  assert.match(parseOpenProject([unavailableImport]).warnings.find(warning => warning.path.endsWith('/revisions')).reason,
+    /did not provide the revision collection/);
+  await assert.rejects(readOpenProjectWorkPackageDetails(malformedPage, [source], ['revisionRecords'],
+    { requireComplete: true }), /Invalid OpenProject collection/);
+
   const withEmbedded = { ...source, _embedded: { revisions: [wireRecord] } };
   for (const status of [403, 404]) {
     const [unavailable] = await readOpenProjectWorkPackageDetails(async url => {
@@ -2105,6 +2395,16 @@ test('OpenProject reads full target planning details when only an observed versi
   assert.deepEqual(await readOpenProjectPlanning(async () => {
     throw Object.assign(new Error('Forbidden'), { status: 403 });
   }, workPackages, 'version'), [summary]);
+  const base = 'https://projects.example.test/tracker';
+  const represented = { ...full, _links: { self: { href: base + href } } };
+  assert.deepEqual(await readOpenProjectPlanning(async () => represented, workPackages, 'version', { base }), [represented]);
+  for (const service of ['https://foreign.example.test/tracker', 'https://projects.example.test/other']) {
+    const foreign = { ...full, _links: { self: { href: service + href } } };
+    await assert.rejects(() => readOpenProjectPlanning(async () => foreign, workPackages, 'version', { base }),
+      /Invalid OpenProject planning resource/);
+    const badEmbedded = [{ ...workPackages[0], _embedded: { targetVersions: [foreign] } }];
+    assert.deepEqual(await readOpenProjectPlanning(async () => represented, badEmbedded, 'version', { base }), [represented]);
+  }
   const mismatches = [
     { ...full, _type: 'Sprint' },
     { ...full, _links: { self: { href: '/api/v3/versions/9' } } },
@@ -2180,6 +2480,34 @@ test('OpenProject reads advertised file link records for import and Sync', async
   assert.equal(parsed.tasks[0].custom_fields['OpenProject source file link records'], undefined);
 });
 
+test('OpenProject board import reports incomplete file and repository collections independently', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const path = '/api/v3/work_packages/16';
+  const workPackage = { id: 16, subject: 'Report', _links: {
+    fileLinks: { href: path + '/file_links' },
+    repositoryIssues: { href: path + '/repository_issues' },
+  } };
+  const get = async address => {
+    const { pathname } = new URL(address, 'https://tracker.example');
+    if (pathname === path + '/activities_emoji_reactions') throw Object.assign(new Error('Unavailable'), { status: 404 });
+
+    assert.ok([path + '/file_links', path + '/repository_issues'].includes(pathname));
+    return { total: 2, _embedded: { elements: [{ id: 1 }] } };
+  };
+  const [detail] = await readOpenProjectWorkPackageDetails(get, [workPackage], ['custom-fields']);
+  assert.equal(detail._embedded.fileLinksUnavailable, true);
+  assert.equal(detail._embedded.repositoryIssuesUnavailable, true);
+  const parsed = parseOpenProject([detail]);
+  assert.equal(parsed.tasks[0].title, 'Report');
+  assert.deepEqual(parsed.warnings.map(({ path }) => path).sort(), [
+    '/_embedded/elements/0/_embedded/fileLinks',
+    '/_embedded/elements/0/_embedded/repositoryIssues',
+  ]);
+  await assert.rejects(readOpenProjectWorkPackageDetails(get, [workPackage],
+    ['fileLinkRecords', 'repositoryIssueRecords'], { requireComplete: true }), /Invalid or repeated OpenProject item/);
+});
+
 test('OpenProject preserves file links from an installation under a URL prefix', async () => {
   const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
@@ -2202,23 +2530,37 @@ test('OpenProject preserves file links from an installation under a URL prefix',
   const wireRecord = { ...record, _links: Object.fromEntries(Object.entries(record._links)
     .map(([key, { href }]) => [key, { href: base + href }])) };
   const page = elements => ({ count: elements.length, total: elements.length, _embedded: { elements } });
-  const get = async address => {
+  const get = row => async address => {
     if (address.endsWith('/activities_emoji_reactions')) throw Object.assign(new Error('Unavailable'), { status: 404 });
     assert.equal(address.split('?')[0], path);
-    return page([wireRecord]);
+    return page([row]);
   };
   const field = 'OpenProject source file link records';
   const pathField = 'OpenProject source file links path';
-  for (const [fields, requireComplete] of [[['custom-fields'], false], [['fileLinkRecords'], true]]) {
-    const [detail] = await readOpenProjectWorkPackageDetails(get, [workPackage], fields, {
-      requireComplete, servicePath: base,
+  const origin = 'https://projects.example.test';
+  for (const host of ['', origin]) {
+    const source = { ...workPackage, _links: { fileLinks: { href: host + base + path } } };
+    const row = { ...wireRecord, _links: Object.fromEntries(Object.entries(wireRecord._links)
+      .map(([key, { href }]) => [key, { href: host + href }])) };
+    for (const [fields, requireComplete] of [[['custom-fields'], false], [['fileLinkRecords'], true]]) {
+      const [detail] = await readOpenProjectWorkPackageDetails(get(row), [source], fields, {
+        requireComplete, servicePath: base, ...(host ? { base: host + base } : {}),
+      });
+      const customFields = parseOpenProject([detail]).tasks[0].custom_fields;
+      assert.equal(customFields[pathField], path);
+      assert.deepEqual(JSON.parse(customFields[field]), [record]);
+      const output = formatters.openproject({ items: [{ cardId: 'card', title: workPackage.subject, customFields }] });
+      assert.deepEqual(output._embedded.elements[0]._embedded.fileLinks, [record]);
+      assert.equal(parseOpenProject(output).tasks[0].custom_fields[field], customFields[field]);
+    }
+  }
+  for (const address of ['https://foreign.example.test/tracker', origin + '/other']) {
+    const row = { ...wireRecord, _links: { container: { href: address + workPackagePath } } };
+    const [detail] = await readOpenProjectWorkPackageDetails(get(row), [workPackage], ['fileLinkRecords'], {
+      requireComplete: true, servicePath: base, base: origin + base,
     });
-    const customFields = parseOpenProject([detail]).tasks[0].custom_fields;
-    assert.equal(customFields[pathField], path);
-    assert.deepEqual(JSON.parse(customFields[field]), [record]);
-    const output = formatters.openproject({ items: [{ cardId: 'card', title: workPackage.subject, customFields }] });
-    assert.deepEqual(output._embedded.elements[0]._embedded.fileLinks, [record]);
-    assert.equal(parseOpenProject(output).tasks[0].custom_fields[field], customFields[field]);
+    assert.equal(detail._embedded.fileLinksUnavailable, true);
+    assert.equal(parseOpenProject([detail]).tasks[0].custom_fields[field], undefined);
   }
   assert.equal(workPackage._links.fileLinks.href, base + path);
   assert.equal(wireRecord._links.self.href, base + path + '/1');
@@ -2407,6 +2749,28 @@ test('OpenProject imports and exports pipeline records from complete merge reque
   const exported = formatters.openproject({ items: [{ cardId: 'card', title: source.subject, customFields }] });
   assert.deepEqual(exported._embedded.elements[0]._embedded.repositoryPipelines, loaded._embedded.repositoryPipelines);
   assert.equal(parseOpenProject(exported).tasks[0].custom_fields[field], customFields[field]);
+  const base = 'https://tracker.example/tracker';
+  const absolute = record => ({ ...record, _links: Object.fromEntries(Object.entries(record._links)
+    .map(([key, link]) => [key, { ...link, href: base + link.href }])) });
+  const absoluteGet = async address => {
+    const result = await get(address);
+    return collection(result._embedded.elements.map(absolute), result.total);
+  };
+  const [absoluteDetail] = await readOpenProjectWorkPackageDetails(absoluteGet, [absolute(source)],
+    ['repositoryPipelineRecords'], { requireComplete: true, servicePath: '/tracker', base });
+  assert.deepEqual(absoluteDetail._embedded.repositoryPipelines, loaded._embedded.repositoryPipelines);
+  assert.equal(parseOpenProject([absoluteDetail]).tasks[0].custom_fields[field], customFields[field]);
+  for (const prefix of ['https://other.example/tracker', 'https://tracker.example/other']) {
+    const [unavailable] = await readOpenProjectWorkPackageDetails(async address => {
+      const result = await absoluteGet(address);
+      if (address.startsWith(pipelinePath(id) + '?')) {
+        result._embedded.elements[0]._links.mergeRequest.href = prefix + '/api/v3/repository_merge_requests/21';
+      }
+      return result;
+    }, [absolute(source)], ['repositoryPipelineRecords'], { requireComplete: true, servicePath: '/tracker', base });
+    assert.equal(unavailable._embedded.repositoryPipelines, undefined);
+    assert.equal(unavailable._embedded.repositoryPipelinesUnavailable, true);
+  }
   for (mode of ['foreign', 'denied']) {
     const incomplete = await read();
     assert.equal(incomplete._embedded.repositoryPipelines, undefined);
@@ -2428,12 +2792,48 @@ test('OpenProject attachment Sync requires complete and correctly scoped attachm
     name: 'Report.txt', size: 10, path: '/api/v3/attachments/12/content', revision: '["Report.txt",10,""]',
   }];
   assert.deepEqual(openProjectSyncAttachmentSnapshot([file], 9), expected);
-  for (const [prefix, result] of [['/openproject', expected], ['/other', undefined]]) {
+  const base = 'https://projects.example.test/openproject';
+  for (const [prefix, result] of [
+    ['', expected], ['/openproject', expected], [base, expected],
+    ['/other', undefined], ['https://other.example.test/openproject', undefined],
+  ]) {
     const [row] = await readOpenProjectWorkPackageDetails(async () => ({ total: 1, _embedded: { elements: [{
       ...file, _links: { container: { href: prefix + '/api/v3/work_packages/9' } },
-    }] } }), [{ id: 9 }], ['attachments'], { requireComplete: true, servicePath: '/openproject' });
+    }] } }), [{ id: 9 }], ['attachments'], { requireComplete: true, servicePath: '/openproject', base });
     assert.deepEqual(openProjectSyncAttachmentSnapshot(row._embedded.attachments, 9), result);
   }
+  const path = '/api/v3/work_packages/9';
+  const content = '/api/v3/attachments/12/content';
+  const attachment = owner => ({ ...file, _links: {
+    container: { href: owner }, downloadLocation: { href: content },
+  } });
+  const page = (...elements) => ({ total: elements.length, _embedded: { elements } });
+  const options = { servicePath: '/openproject', base };
+  for (const owner of [base + '/api/v3/work_packages/91', 'https://other.example.test/openproject' + path]) {
+    const source = { id: 9, subject: 'Package', _embedded: { attachments: page(attachment(owner)) } };
+    const [recovered] = await readOpenProjectWorkPackageDetails(async () => page(attachment(base + path)),
+      [source], ['attachments'], options);
+    assert.deepEqual(parseOpenProject([recovered]).tasks[0].attachments, [{ name: file.fileName, path: content }]);
+    const [unavailable] = await readOpenProjectWorkPackageDetails(async () => page(attachment(owner)),
+      [source], ['attachments'], options);
+    const parsed = parseOpenProject([unavailable]);
+    assert.equal(parsed.tasks[0].attachments, undefined);
+    assert.match(parsed.warnings[0].reason, /did not provide attachments for this work package/);
+  }
+  const malformedPage = async () => ({ ...page(attachment(base + path)), count: 2 });
+  const packageWithoutFiles = { id: 9, subject: 'Package' };
+  const [missing] = await readOpenProjectWorkPackageDetails(malformedPage, [packageWithoutFiles], ['attachments'], options);
+  const partial = parseOpenProject([missing]);
+  assert.equal(partial.tasks[0].title, 'Package');
+  assert.equal(partial.tasks[0].attachments, undefined);
+  assert.match(partial.warnings[0].reason, /did not provide attachments for this work package/);
+  await assert.rejects(readOpenProjectWorkPackageDetails(
+    malformedPage, [packageWithoutFiles], ['attachments'], { ...options, requireComplete: true },
+  ), /Invalid OpenProject collection/);
+  const [embedded] = await readOpenProjectWorkPackageDetails(assert.fail, [{
+    id: 9, subject: 'Package', _embedded: { attachments: page(attachment(base + path)) },
+  }], ['attachments'], options);
+  assert.deepEqual(parseOpenProject([embedded]).tasks[0].attachments, [{ name: file.fileName, path: content }]);
   const parse = attachments => parseOpenProject([{ id: 9, subject: 'Package', _embedded: { attachments } }],
     undefined, { forSync: true }).tasks[0].attachments;
   assert.deepEqual(parse([file]), expected);
@@ -2547,7 +2947,7 @@ test('OpenProject imports prefixed custom choice catalogs and exact option ident
 });
 
 test('OpenProject resolves untitled custom principal choices without copying account details', async () => {
-  const { readOpenProjectHierarchyMetadata } = await import('../models/lib/apiImport/openproject.js');
+  const { readOpenProjectHierarchyMetadata, normalizeOpenProjectWorkPackagePaths } = await import('../models/lib/apiImport/openproject.js');
   const { parseOpenProject } = await import('../models/lib/externalParsers.js');
   const user = { href: '/api/v3/users/7' };
   const group = { href: '/api/v3/groups/8' };
@@ -2566,13 +2966,17 @@ test('OpenProject resolves untitled custom principal choices without copying acc
     [group.href, { _type: 'Group', id: 8, name: 'Design', _links: { self: group } }],
     [placeholder.href, { _type: 'PlaceholderUser', id: 9, name: 'Unfilled seat', _links: { self: placeholder } }],
   ]);
+  const base = 'https://projects.example.test/tracker';
+  elements[0]._links.customField1 = { href: base + user.href };
+  elements[0] = normalizeOpenProjectWorkPackagePaths(elements[0], '/tracker', base);
   const calls = [];
   const metadata = await readOpenProjectHierarchyMetadata(async path => {
     calls.push(path);
     if (path === denied.href) throw Object.assign(new Error('Forbidden'), { status: 403 });
     assert.ok(rows.has(path), path);
-    return rows.get(path);
-  }, '5', elements);
+    const row = rows.get(path);
+    return { ...row, _links: { self: { href: base + row._links.self.href } } };
+  }, '5', elements, new Map(), '/tracker', base);
   assert.deepEqual(calls, [user.href, group.href, placeholder.href, denied.href]);
   assert.equal(metadata.customFieldCatalogsUnavailable, 1);
   assert.doesNotMatch(JSON.stringify(metadata), /private@example\.test/);
@@ -2582,6 +2986,44 @@ test('OpenProject resolves untitled custom principal choices without copying acc
   const [synced] = parseOpenProject(document, ['custom-fields'], { forSync: true }).tasks;
   assert.deepEqual(synced.openProjectHierarchySelections.Reviewer, [user.href]);
   assert.equal(synced.openProjectHierarchySelections['Review team'], undefined);
+});
+
+test('OpenProject import and List Sync reject activity belonging to another work package or server', async () => {
+  const { readOpenProjectWorkPackageDetails } = await import('../models/lib/apiImport/openproject.js');
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const base = 'https://projects.example.test/tracker';
+  const owner = '/api/v3/work_packages/8';
+  const activity = href => ({ id: 32, comment: { raw: 'Review complete' }, _links: { workPackage: { href } } });
+  const page = (...elements) => ({ total: elements.length, _embedded: { elements } });
+  const source = { id: 8, subject: 'Review' };
+  const expected = activity(base + owner);
+  const scope = { servicePath: '/tracker', base };
+  for (const href of [base + '/api/v3/work_packages/9', 'https://foreign.example.test/tracker' + owner]) {
+    const wrong = { ...activity(href), id: 33 };
+    const [recovered] = await readOpenProjectWorkPackageDetails(async path => {
+      assert.equal(path.split('?')[0], owner + '/activities');
+      return page(expected);
+    }, [{ ...source, _embedded: { activities: page(wrong) } }], ['comments'], scope);
+    assert.deepEqual(recovered._embedded.activities, [expected]);
+    assert.deepEqual(parseOpenProject([recovered]).tasks[0].comments.map(comment => comment.text), ['Review complete']);
+    await assert.rejects(readOpenProjectWorkPackageDetails(async () => page(expected, wrong),
+      [source], ['comments'], { ...scope, requireComplete: true }), /activity for a different work package/);
+    const [denied] = await readOpenProjectWorkPackageDetails(async () => {
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    }, [{ ...source, _embedded: { activities: page(wrong) } }], ['comments'], scope);
+    assert.equal(denied._embedded.activities, undefined);
+  }
+  const [embedded] = await readOpenProjectWorkPackageDetails(assert.fail,
+    [{ ...source, _embedded: { activities: page(expected) } }], ['comments'], scope);
+  assert.deepEqual(embedded._embedded.activities, page(expected));
+  const malformedPage = async () => ({ ...page(expected), count: 2 });
+  const [unavailable] = await readOpenProjectWorkPackageDetails(malformedPage, [source], ['comments'], scope);
+  const partial = parseOpenProject([unavailable]);
+  assert.equal(partial.tasks[0].title, 'Review');
+  assert.match(partial.warnings[0].reason, /did not provide all work package comments/);
+  await assert.rejects(readOpenProjectWorkPackageDetails(
+    malformedPage, [source], ['comments'], { ...scope, requireComplete: true },
+  ), /Invalid OpenProject collection/);
 });
 
 test('OpenProject activity reactions round-trip as counts and preserve the distinction between empty and unavailable', async () => {
@@ -2612,9 +3054,19 @@ test('OpenProject activity reactions round-trip as counts and preserve the disti
   const empty = await read(async () => response([]));
   assert.equal(openProjectTextValue(empty, selection[0]), '[]');
   const unavailable = await read(async () => { throw Object.assign(new Error('Forbidden'), { status: 403 }); });
+  const base = 'https://projects.example.test/tracker';
+  const refresh = async prefix => (await readOpenProjectWorkPackageDetails(async () => response([{
+    ...row, _links: { ...row._links, reactable: { href: prefix + row._links.reactable.href } },
+  }]), [unavailable], selection, { requireComplete: true, servicePath: '/tracker', base }))[0];
+  const recovered = await refresh(base);
+  assert.equal(recovered._embedded.activityEmojiReactionsUnavailable, undefined);
+  assert.deepEqual(JSON.parse(openProjectTextValue(recovered, selection[0])), records);
+  const foreign = await refresh('https://foreign.example.test/tracker');
+  const notFound = await read(async () => { throw Object.assign(new Error('Unavailable'), { status: 404 }); });
+  assert.equal(notFound._embedded.activityEmojiReactionsUnavailable, true);
   const partial = await read(async () => ({ ...response([row]), total: 2 }));
   const invalid = await read(async () => response([{ ...row, id: '34-thumbs_up' }]));
-  for (const result of [unavailable, partial, invalid]) {
+  for (const result of [unavailable, notFound, foreign, partial, invalid]) {
     assert.equal(openProjectTextValue(result, selection[0]), undefined);
   }
 });
@@ -2644,6 +3096,29 @@ test('OpenProject preserves available custom action descriptions without importi
   const document = formatters.openproject({ items: [{ cardId: 'draft', title: 'Draft', customFields }] });
   assert.deepEqual(document._embedded.elements[0]._embedded.customActions, [expected]);
   assert.equal(parseOpenProject(document).tasks[0].custom_fields[name], customFields[name]);
+
+  const base = 'https://projects.example.test/tracker';
+  const absolute = { ...source, _links: { customActions: [{ href: base + href, title: action.name }] } };
+  const absoluteAction = { ...action, _links: { ...action._links, self: { href: base + href } } };
+  const options = { requireComplete: true, servicePath: '/tracker', base };
+  const [prefixed] = await readOpenProjectWorkPackageDetails(async path => {
+    assert.equal(path, href);
+    return absoluteAction;
+  }, [absolute], fields, options);
+  assert.deepEqual(JSON.parse(openProjectTextValue(prefixed, fields[0])), [expected]);
+  for (const prefix of ['https://foreign.example.test/tracker', 'https://projects.example.test/other']) {
+    const otherAction = { ...absoluteAction, _links: { self: { href: prefix + href } } };
+    const [wrongReceipt] = await readOpenProjectWorkPackageDetails(async () => otherAction, [absolute], fields, options);
+    assert.equal(wrongReceipt._embedded.customActionsUnavailable, true);
+    const [wrongLink] = await readOpenProjectWorkPackageDetails(assert.fail, [{
+      ...source, _links: { customActions: [{ href: prefix + href }] },
+    }], fields, options);
+    assert.equal(wrongLink._embedded.customActionsUnavailable, true);
+  }
+  const [duplicated] = await readOpenProjectWorkPackageDetails(assert.fail, [{
+    ...source, _links: { customActions: [{ href }, { href: base + href }] },
+  }], fields, options);
+  assert.equal(duplicated._embedded.customActionsUnavailable, true);
 
   const blocked = async () => { throw Object.assign(new Error('Unavailable'), { status: 403 }); };
   const [unavailable, empty, invalid] = await readOpenProjectWorkPackageDetails(blocked, [
@@ -2761,6 +3236,22 @@ test('OpenProject preserves read-only status details through import, JSON export
     ...workPackage, _links: { status: { href: '/api/v3/statuses/3' } },
   }], { includeStatusMetadata: true });
   assert.equal(unknown[0].statusMetadata, undefined);
+  const base = 'https://projects.example.test/tracker';
+  const linked = { ...workPackage, _links: { status: { href: base + href, title: 'New' } } };
+  const readAbsolute = prefix => async path => {
+    assert.equal(path, '/api/v3/statuses');
+    return { _type: 'Collection', count: 1, total: 1, _embedded: { elements: [
+      { ...status, isClosed: true, _links: { self: { href: prefix + href } } },
+    ] } };
+  };
+  const options = { base, servicePath: '/tracker', includeStatusMetadata: true };
+  const [closed] = await readOpenProjectCompletion(readAbsolute(base), [linked], options);
+  assert.equal(closed.openProjectStatusClosed, true);
+  assert.deepEqual(closed._links.status, { href, title: 'New' });
+  assert.deepEqual(JSON.parse(closed.statusMetadata), metadata);
+  for (const prefix of ['https://foreign.example.test/tracker', 'https://projects.example.test/other']) {
+    assert.deepEqual(await readOpenProjectCompletion(readAbsolute(prefix), [linked], options), [linked]);
+  }
   assert.equal(parseOpenProject({ _embedded: { elements: [{
     ...workPackage, statusMetadata: '{"privateValue":true}',
   }] } }).tasks[0].custom_fields[field], undefined);

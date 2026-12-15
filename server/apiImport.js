@@ -622,6 +622,7 @@ Meteor.methods({
       return matches.length === 1 ? matches[0]._id : undefined;
     };
     const environmentId = fieldId(JIRA_ENVIRONMENT_FIELD);
+    const { jiraMappedTextExportValue } = require('/models/lib/listSyncTimeEstimates');
     const resolutionId = fieldId(JIRA_RESOLUTION_FIELD);
     const workflowStatusId = fieldId(JIRA_STATUS_FIELD);
     const estimateSelection = new Set(['custom-fields']);
@@ -636,6 +637,9 @@ Meteor.methods({
       fields: { _id: 1, title: 1, ...(includeDescription ? { description: 1, jiraRemoteLinks: 1 } : {}),
         ...(includeDates ? { startAt: 1, dueAt: 1, spentTime: 1 } : {}), ...(includeLabels ? { labelIds: 1 } : {}),
         ...(textNames.length || includeCustomFields ? { customFields: 1 } : {}),
+        ...(environmentId ? { syncSourceType: 1, 'syncLastSource.jiraEnvironment': 1, 'syncLastSource.jiraEnvironmentMapping': 1 } : {}),
+        ...(resolutionId ? { syncSourceType: 1, 'syncLastSource.jiraResolution': 1, 'syncLastSource.jiraResolutionMapping': 1 } : {}),
+        ...(includePeople ? { syncSourceType: 1, 'syncLastSource.jiraAssignee': 1, 'syncLastSource.jiraAssigneeMapping': 1 } : {}),
         ...(includeDependencies ? { cardDependencies: 1 } : {}),
         ...(includeSubtasks ? { parentId: 1, parentIds: 1 } : {}), ...(includeReleases ? { scrum: 1 } : {}) },
       sort: { sort: 1, _id: 1 },
@@ -652,7 +656,7 @@ Meteor.methods({
       return [_id, provenance?.system === 'jira' && provenance.projectId === clean.url && /^[1-9]\d{0,15}$/.test(id)
         ? { id } : name];
     }));
-    const records = cards.map(({ _id, title, description, startAt, dueAt, spentTime, labelIds, customFields, cardDependencies, parentId, parentIds, scrum }) => ({
+    const records = cards.map(({ _id, title, description, startAt, dueAt, spentTime, labelIds, customFields, cardDependencies, parentId, parentIds, scrum, syncSourceType, syncLastSource }) => ({
       cardId: _id, title, description, startAt, dueAt, spentTime, cardDependencies, parentId, parentIds,
       ...(includeReleases && scrum?.sprintId ? { sprint: sprintReferences.get(scrum.sprintId) || {} } : {}),
       ...(includeCustomFields ? {
@@ -661,8 +665,8 @@ Meteor.methods({
       } : {}),
       ...(estimateMapping?.estimateUnit === 'points'
         ? { storyPoints: jiraEstimateExportValue({ customFields }, estimateMapping)[estimateMapping.estimateFieldId] } : {}),
-      ...(environmentId ? { environment: customFields?.find(field => field._id === environmentId)?.value } : {}),
-      ...(resolutionId ? { resolution: customFields?.find(field => field._id === resolutionId)?.value } : {}),
+      ...(environmentId ? { environment: jiraMappedTextExportValue({ customFields, syncSourceType, syncLastSource }, environmentId, 'jiraEnvironment') } : {}),
+      ...(resolutionId ? { resolution: jiraMappedTextExportValue({ customFields, syncSourceType, syncLastSource }, resolutionId, 'jiraResolution') } : {}),
       ...(workflowStatusId ? { workflowStatus: customFields?.find(field => field._id === workflowStatusId)?.value } : {}),
       ...(includeReleases && cardReleaseIds(scrum).length
         ? { fixVersions: cardReleaseIds(scrum).map(id => jiraVersions.get(id) ?? null) } : {}),
@@ -689,8 +693,13 @@ Meteor.methods({
       const peopleMappings = peopleFields.map(({ name, remote }) => [remote, fieldId(name)]).filter(([, id]) => id);
       cards.forEach((card, index) => {
         for (const [remote, id] of peopleMappings) {
-          const values = card.customFields?.filter(field => field._id === id) || [];
-          if (values.length === 1 && typeof values[0].value === 'string') records[index][remote] = values[0].value;
+          if (remote === 'assignee') {
+            const value = jiraMappedTextExportValue(card, id, 'jiraAssignee');
+            if (value === null || typeof value === 'string') records[index].assignee = value;
+          } else {
+            const values = card.customFields?.filter(field => field._id === id) || [];
+            if (values.length === 1 && typeof values[0].value === 'string') records[index][remote] = values[0].value;
+          }
         }
       });
     }

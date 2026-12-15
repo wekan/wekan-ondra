@@ -132,27 +132,59 @@ for item in json.load(open(sys.argv[2])):
     target = item['target']
     print(f'bun {target} wekan-{sys.argv[1]}-bun-{target}.zip sums')
 PYBUN
+# These releases have an exact Node.js build staged for FreeBSD ARM64.
+# Their hosted jobs skipped this target before that runtime was available.
+staged_freebsd_arm64=false
+if [ "$v" = 13.56 ] || [ "$v" = 13.57 ]; then
+    staged_freebsd_arm64=true
+    echo "bsd freebsd-arm64 wekan-${v}-freebsd-arm64.zip sums"
+    echo "single-file freebsd-arm64 wekan-${v}-freebsd-arm64-single-file sums"
+fi
+
 # When the caller supplies the published inventory on stdin, include the
-# single-file outputs whose checksummed Bun ZIP is available.
+# single-file outputs with published inputs, published sidecars or known
+# staged recovery builds.
 if [ "${2:-}" = --published-assets ]; then
     published=$(cat)
     python3 "$(dirname "$0")/bun/assets.py" single-file-expected "v$v" <<< "$published"
+    # BSD builds may be skipped when their Node.js is unavailable. An
+    # already published ZIP or SEA sidecar establishes the ZIP is expected.
+    printf '%s\n' "$published" | python3 -c '
+import json
+import sys
+
+version, catalog, staged_freebsd_arm64 = sys.argv[1:]
+published = set(sys.stdin.read().splitlines())
+with open(catalog, encoding="utf-8") as source:
+    for row in json.load(source):
+        target = row["target"]
+        if staged_freebsd_arm64 == "true" and target == "freebsd-arm64":
+            continue
+        prefix = f"wekan-{version}-{target}"
+        archive = prefix + ".zip"
+        executable = prefix + "-single-file"
+        names = {archive, executable, archive + ".sha256sum", executable + ".sha256sum"}
+        if names & published:
+            print(f"bsd {target} {archive} sums")
+' "$v" "$(dirname "$0")/bsd/targets.json" "$staged_freebsd_arm64"
     # Node SEA builds may be skipped for an unsupported binary. Count a
     # published single file or checksum as a commitment to publish its pair.
     printf '%s\n' "$published" | python3 -c '
 import json
 import sys
 
-version, catalog = sys.argv[1:]
+version, catalog, staged_freebsd_arm64 = sys.argv[1:]
 published = set(sys.stdin.read().splitlines())
 with open(catalog, encoding="utf-8") as source:
     for row in json.load(source):
         target = row["target"]
         extension = ".exe" if target.startswith("win") else ""
         name = f"wekan-{version}-{target}-single-file{extension}"
+        if staged_freebsd_arm64 == "true" and target == "freebsd-arm64":
+            continue
         if name in published or name + ".sha256sum" in published:
             print(f"single-file {target} {name} sums")
-' "$v" "$(dirname "$0")/single-file/targets.json"
+' "$v" "$(dirname "$0")/single-file/targets.json" "$staged_freebsd_arm64"
 fi
 
 # Termux and musl bundles use the same target catalogs as their workflows.

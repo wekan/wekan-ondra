@@ -8,6 +8,7 @@ node releases/live-tests/run.mjs              # every test
 node releases/live-tests/run.mjs planka-import # one
 ```
 
+An unknown test name stops the command before any tests run.
 A test whose login is not set is skipped, not failed. The log goes to
 `.tools/log/<datetime>/live-tests.log`. Keep the variables out of the
 repository, for example in your shell's profile.
@@ -28,11 +29,11 @@ repository, for example in your shell's profile.
 | `jira-cloud-description` | reads a real issue and checks an in-memory ADF edit around embedded links, inline media, managed link metadata and block links in expandable sections and tables | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME`, `WEKAN_LIVE_JIRA_DESCRIPTION_ISSUE` |
 | `jira-data-center-description` | checks a linked image in Jira’s rendered table and preserves its wiki markup in a local edit | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_TOKEN` (Data Center personal access token), `WEKAN_LIVE_JIRA_DC_DESCRIPTION_ISSUE` |
 | `openproject-custom-field-objects` | checks object-valued custom fields through API import, JSON reimport and Sync planning, with an optional [calculation recovery check](#openproject-calculation-recovery) | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_PROJECT` (numeric project ID) |
-| `openproject-cost-summary` | compares project-wide and own cost units on one work package and verifies JSON reimport | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_OWN_COST_TOKEN`, `WEKAN_LIVE_OPENPROJECT_COST_WORK_PACKAGE`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_COSTS`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS` |
+| `openproject-cost-summary` | compares project-wide and own cost units on one work package and verifies JSON reimport and read-only List Sync planning | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_OWN_COST_TOKEN`, `WEKAN_LIVE_OPENPROJECT_COST_WORK_PACKAGE`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_COSTS`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS` |
 | `jira-project-metadata` | verifies the selected custom avatar, Cloud classification and JSON export | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME` (Cloud account email, optional for Data Center bearer authentication) |
 | `teamworkapi-import` | checks subtasks, assignee data and two same-name task-list mappings | `WEKAN_LIVE_TEAMWORK_URL`, `WEKAN_LIVE_TEAMWORK_TOKEN` (API key), `WEKAN_LIVE_TEAMWORK_PROJECT` (numeric project ID) |
 | `trello-members` | checks member Sync for assigned and unassigned cards | `WEKAN_LIVE_TRELLO_KEY`, `WEKAN_LIVE_TRELLO_TOKEN` (read and account scopes), `WEKAN_LIVE_TRELLO_LIST` (list ID) |
-| `basecamp-import` | lists your projects, fetches the first - read only | `WEKAN_LIVE_BASECAMP_ACCOUNT`, `WEKAN_LIVE_BASECAMP_TOKEN` |
+| `basecamp-import` | reads and parses the selected or first project and can compare a List Sync read | `WEKAN_LIVE_BASECAMP_ACCOUNT`, `WEKAN_LIVE_BASECAMP_TOKEN`; optional `WEKAN_LIVE_BASECAMP_PROJECT`, `WEKAN_LIVE_BASECAMP_REQUIRE_BOTH_TOOLS=1`, `WEKAN_LIVE_BASECAMP_COMPARE_SYNC=1`, `WEKAN_LIVE_BASECAMP_SYNC_MAPPING` (column ID or `todos/<list ID>`), `WEKAN_LIVE_BASECAMP_ATTACHMENT_TASK` (task ID for metadata comparison), `WEKAN_LIVE_BASECAMP_CHECKLIST_TASK` (task ID for checklist comparison), `WEKAN_LIVE_BASECAMP_COMMENT_TASK` (task ID for comment comparison), and `WEKAN_LIVE_BASECAMP_MEMBER_TASK` with `WEKAN_LIVE_BASECAMP_MEMBER_VISIBILITY` (`visible`, `partial` for mixed addresses, or `empty`) |
 | `googletasks-import` | all task lists - read only | `WEKAN_LIVE_GOOGLE_TASKS_TOKEN` (tasks.readonly) |
 | `focalboardapi-import` | checks board discovery, imported fields and List Sync planning | `WEKAN_LIVE_FOCALBOARD_URL`, `WEKAN_LIVE_FOCALBOARD_TOKEN`, `WEKAN_LIVE_FOCALBOARD_BOARD` (board ID) |
 | `quireapi-import` | checks cursor pagination, nested subtasks and separate completed status mappings | `WEKAN_LIVE_QUIRE_TOKEN`, `WEKAN_LIVE_QUIRE_PROJECT` (project OID) |
@@ -306,7 +307,12 @@ Set `WEKAN_LIVE_JIRA_EXTERNAL_MEDIA_ISSUE` to check external media separately.
 Use an issue with an external media block inside an expandable section and
 another inside a table cell. The check compares the original media blocks
 and their positions after preparing the edit. The external media issue takes
-precedence over the other issue keys.
+precedence over the panel, indentation, alignment, and main description keys.
+
+Set `WEKAN_LIVE_JIRA_CAPTION_ISSUE` to check captioned images. Use an issue
+with captioned images at the top level, in an expandable section, and in
+a table cell. The check compares the entire image and caption at their
+original positions. This issue key takes precedence over the other keys.
 
 To verify Jira accepts the write, separately use a scratch issue and run
 the write-back from WeKan.

@@ -83,6 +83,49 @@ async function main() {
   const credentials = { account: '999999999', token: 'secret-token' };
 
   {
+    const { default: run } = await import('../releases/live-tests/basecamp-import.mjs');
+    const table = routes();
+    table[ROOT + '/projects.json?page=1'].unshift({ id: 76, name: 'Earlier project' });
+    const { request, calls } = fakeRequest(table);
+    const logs = [];
+    const env = {
+      WEKAN_LIVE_BASECAMP_ACCOUNT: credentials.account,
+      WEKAN_LIVE_BASECAMP_TOKEN: credentials.token,
+      WEKAN_LIVE_BASECAMP_PROJECT: '77',
+      WEKAN_LIVE_BASECAMP_REQUIRE_BOTH_TOOLS: '1',
+      WEKAN_LIVE_BASECAMP_COMPARE_SYNC: '1',
+    };
+    assert.equal(await run({ env, request, log: message => logs.push(message) }), 'passed');
+    assert.ok(calls.some(call => call.url.endsWith('/projects/77.json')));
+    assert.ok(!calls.some(call => call.url.endsWith('/projects/76.json')));
+    assert.doesNotMatch(logs.join('\n'), /Website|999999999|secret-token/);
+    assert.ok(logs.some(message => message.includes('agree on titles, dates and completion')));
+    let columnReads = 0;
+    await assert.rejects(run({ env, log() {}, async request(url, options) {
+      const rows = await request(url, options);
+      if (url.endsWith('/lists/31/cards.json?page=1') && ++columnReads === 2) rows[0].completed = true;
+      return rows;
+    } }), /agree on titles, dates and completion/);
+    await assert.rejects(run({ env: { ...env, WEKAN_LIVE_BASECAMP_PROJECT: '80' }, request, log() {} }),
+      /selected project is visible/);
+    for (const [mapping, listId, endpoints] of [
+      ['31', 31, ['/card_tables/lists/31/cards.json?page=1']],
+      ['todos/41', 41, ['/todolists/41/todos.json?page=1', '/todolists/41/todos.json?completed=true&page=1']],
+    ]) {
+      for (const endpoint of endpoints) table[ROOT + endpoint] = table[ROOT + endpoint].map(item => ({
+        ...item, parent: { id: listId }, bucket: { id: 77 },
+      }));
+      assert.equal(await run({ env: { ...env, WEKAN_LIVE_BASECAMP_SYNC_MAPPING: mapping }, request, log() {} }), 'passed');
+    }
+    await assert.rejects(run({ env: { ...env, WEKAN_LIVE_BASECAMP_SYNC_MAPPING: '32/41' }, request, log() {} }),
+      /mapping is a column ID or todos/);
+    await assert.rejects(run({ env: { ...env, WEKAN_LIVE_BASECAMP_SYNC_MAPPING: '99' }, request, log() {} }),
+      /selected mapping exists once/);
+    table[ROOT + '/projects/77.json'].dock = table[ROOT + '/projects/77.json'].dock.filter(tool => tool.name !== 'todoset');
+    await assert.rejects(run({ env, request, log() {} }), /to-do list contains to-dos/);
+  }
+
+  {
     const { request, calls } = fakeRequest();
     const document = await client.fetchForSync(credentials, '77', request);
     const { tasks } = parseBasecampApi(document);
@@ -105,6 +148,18 @@ async function main() {
       const fixture = fakeRequest({ ...routes(), [ROOT + path]: replacement });
       await assert.rejects(client.fetchForSync(credentials, '77', fixture.request), expected);
     }
+  }
+
+  for (const [path, replacement, expected] of [
+    ['/projects/77.json', { id: 99, dock: [] }, /confirm the project/],
+    ['/card_tables/300.json', { id: 301, lists: [] }, /complete card table/],
+    ['/card_tables/lists/31/cards.json?page=1', [{ id: 501, parent: { id: 32 } }], /outside the selected column/],
+    ['/card_tables/lists/31/cards.json?page=2', [{ id: 501 }], /repeated card or to-do ID/],
+    ['/todolists/41/todos.json?page=1', [{ id: 601, bucket: { id: 78 } }], /outside the selected list/],
+  ]) {
+    const table = { ...routes(), [ROOT + path]: replacement };
+    table[ROOT + '/card_tables/lists/31/cards.json?page=3'] = [];
+    await assert.rejects(client.fetch(credentials, '77', fakeRequest(table).request), expected);
   }
 
   // list: pages until an empty one, headers on every call.
@@ -159,6 +214,25 @@ async function main() {
     ['601', { emails: ['ben@example.com'], complete: true }],
   ]));
 
+  {
+    const { default: run } = await import('../releases/live-tests/basecamp-import.mjs');
+    const { request } = fakeRequest(memberRoutes);
+    const env = {
+      WEKAN_LIVE_BASECAMP_ACCOUNT: credentials.account,
+      WEKAN_LIVE_BASECAMP_TOKEN: credentials.token,
+      WEKAN_LIVE_BASECAMP_PROJECT: '77',
+    };
+    for (const [id, visibility] of [['501', 'partial'], ['502', 'empty'], ['601', 'visible']]) {
+      const logs = [];
+      assert.equal(await run({ request, log: message => logs.push(message),
+        env: { ...env, WEKAN_LIVE_BASECAMP_MEMBER_TASK: id, WEKAN_LIVE_BASECAMP_MEMBER_VISIBILITY: visibility },
+      }), 'passed');
+      assert.doesNotMatch(logs.join('\n'), /example\.com|b••|secret-token/);
+    }
+    await assert.rejects(run({ request, log() {}, env: { ...env, WEKAN_LIVE_BASECAMP_MEMBER_TASK: '501' } }),
+      /expected assignee visibility/);
+  }
+
   // Negative: an error status propagates.
   {
     const table = routes();
@@ -181,7 +255,7 @@ async function main() {
   assert.deepEqual(board.columns.map(c => c.title), ['Triage', 'Done', 'Not now', 'Launch']);
   assert.deepEqual(board.swimlane_columns, { Design: ['Triage', 'Done', 'Not now'], 'To-dos': ['Launch'] });
   assert.deepEqual(board.warnings, []);
-  assert.deepEqual(board.unsupported, []);
+  assert.deepEqual(board.unsupported, [{ path: '/todolists/0/todos/1/comments', reason: 'Basecamp did not provide a complete comment list.' }]);
   const [landing, logo, press, venue] = board.tasks;
   assert.deepEqual(landing, {
     title: 'New landing page',
@@ -243,6 +317,40 @@ async function main() {
   }
 
   {
+    const commentPage = ROOT + '/buckets/77/recordings/501/comments.json?page=';
+    for (const mode of ['denied', 'partial', 'overlap', 'server error', 'wrong recording', 'wrong project']) {
+      const table = routes();
+      const cardPage = ROOT + '/card_tables/lists/31/cards.json?page=1';
+      const card = table[cardPage][0];
+      if (mode === 'wrong recording' || mode === 'wrong project') {
+        const comments_url = mode === 'wrong recording'
+          ? card.comments_url.replace('/501/', '/502/') : card.comments_url.replace('/77/', '/79/');
+        table[cardPage] = [{ ...card, comments_url }];
+        table[comments_url + '?page=1'] = [{ id: 8, content: 'Unrelated comment' }];
+        table[comments_url + '?page=2'] = [];
+      }
+      const fixture = fakeRequest(table);
+      const request = async (url, options) => {
+        if (url === commentPage + '1' && ['denied', 'server error'].includes(mode)) {
+          throw Object.assign(new Error('Unavailable'), { status: mode === 'denied' ? 403 : 503 });
+        }
+        if (url === commentPage + '2' && mode === 'partial') return [];
+        if (url === commentPage + '2' && mode === 'overlap') return fixture.request(commentPage + '1', options);
+        return fixture.request(url, options);
+      };
+      if (mode === 'server error') {
+        await assert.rejects(client.fetch(credentials, '77', request), { status: 503 });
+        continue;
+      }
+      const result = parseBasecampApi(await client.fetch(credentials, '77', request));
+      assert.deepEqual(result.tasks.map(task => task.externalId), ['501', '502', '601', '602']);
+      assert.equal(result.tasks[0].comments?.length, ['partial', 'overlap'].includes(mode) ? 1 : undefined);
+      assert.ok(!fixture.calls.some(({ url }) => url.includes('/recordings/502/') || url.includes('/buckets/79/')));
+      assert.ok(result.unsupported.some(row => row.path === '/cardTables/0/lists/0/cards/0/comments'));
+    }
+  }
+
+  {
     const { planIssueComments } = require('../models/lib/listSyncIssueDetails');
     const cardPath = `${ROOT}/buckets/77/recordings/501/comments.json`;
     const todoPath = `${ROOT}/recordings/601/comments.json`;
@@ -260,6 +368,23 @@ async function main() {
     const [card, empty, todo, unconfirmed] = parsed.tasks;
     assert.deepEqual(card.comments.map(row => row.externalId), ['basecamp:1', 'basecamp:2']);
     assert.deepEqual(empty.comments, []);
+    const { default: run } = await import('../releases/live-tests/basecamp-import.mjs');
+    const env = {
+      WEKAN_LIVE_BASECAMP_ACCOUNT: credentials.account,
+      WEKAN_LIVE_BASECAMP_TOKEN: credentials.token,
+      WEKAN_LIVE_BASECAMP_PROJECT: '77',
+      WEKAN_LIVE_BASECAMP_COMMENT_TASK: '501',
+    };
+    const logs = [];
+    assert.equal(await run({ env, request: fixture.request, log: message => logs.push(message) }), 'passed');
+    assert.doesNotMatch(logs.join('\n'), /Looks good|Ben Jones/);
+    let reads = 0;
+    await assert.rejects(run({ env, log() {}, async request(url, options) {
+      const rows = await fixture.request(url, options);
+      if (url === cardPath + '?page=1' && ++reads === 2) rows[0].content = 'Edited';
+      return rows;
+    } }), /agree on comment text and dates/);
+
     assert.deepEqual(todo.comments, [{ externalId: 'basecamp:8', text: 'To-do note', author: '', date: undefined }]);
     assert.equal(unconfirmed.comments, undefined);
     assert.ok(fixture.calls.every(({ url }) => url.startsWith(ROOT + '/')));
@@ -269,6 +394,16 @@ async function main() {
       removeComments: [saved[1]],
     });
     assert.deepEqual(planIssueComments(empty, saved, 'basecamp').removeComments, saved.slice(0, 2));
+    const noCommentUrl = routes();
+    noCommentUrl[todoPage] = [{ ...noCommentUrl[todoPage][0], description_attachments: [] }];
+    const noComments = fakeRequest(noCommentUrl);
+    const zero = parseBasecampApi(await client.fetchForSync(credentials, '77', noComments.request,
+      ['comments', 'attachments'])).tasks.find(task => task.externalId === '601');
+    assert.deepEqual(zero.comments, []);
+    assert.deepEqual(zero.attachments, []);
+    assert.equal(zero.basecampAttachmentsComplete, true);
+    assert.ok(!noComments.calls.some(({ url }) => url.includes('/601/comments.json')));
+
     for (const mode of ['unavailable', 'partial', 'duplicate', 'mismatched recording', 'missing text']) {
       const bad = { ...table };
       if (mode === 'unavailable') delete bad[cardPath + '?page=1'];
@@ -303,8 +438,89 @@ async function main() {
       { externalId: '10', title: 'Sketch', sort: 1, isFinished: false, dueAt: null },
     ]);
     assert.deepEqual(parsed.tasks[1].basecampSteps, []);
+    const boardImport = parseBasecampApi(await client.fetch(credentials, '77', request));
+    assert.deepEqual(boardImport.tasks[0].checklists[0].items.map(item => item.title), ['Sketch', 'Review']);
+    const duplicatePositions = { ...table, [cardPage]: [{ ...table[cardPage][0],
+      steps: table[cardPage][0].steps.map(step => ({ ...step, position: 1 })) }] };
+    const unsorted = parseBasecampApi(await client.fetch(credentials, '77', fakeRequest(duplicatePositions).request));
+    assert.deepEqual(unsorted.tasks[0].checklists[0].items.map(item => item.title), ['Review', 'Sketch']);
+
     assert.equal(parsed.tasks[2].basecampSteps, undefined, 'to-dos are cards and do not have steps');
     assert.equal(parseBasecampApi(await client.fetchForSync(credentials, '77', request, ['title'])).tasks[0].basecampSteps, undefined);
+    const endpoint = ROOT + '/recordings/501/subtasks.json';
+    const [first, second] = table[cardPage][0].steps.map(step => ({
+      ...step, type: 'Kanban::Step', parent: { id: 501 }, bucket: { id: 77 },
+    }));
+    for (const mode of ['complete', 'stale completion', 'wrong completion', 'wrong card', 'wrong project', 'denied', 'wrong endpoint']) {
+      const fallback = { ...table, [cardPage]: [{ ...table[cardPage][0], steps: mode === 'stale completion' ? [{ ...first, completed: false }, second] : [first],
+        subtasks_count: 2, subtasks_completed_count: 1,
+        subtasks_url: mode === 'wrong endpoint' ? endpoint.replace('/501/', '/502/') : endpoint,
+      }], [endpoint + '?page=1']: [first], [endpoint + '?page=2']: [mode === 'wrong card'
+        ? { ...second, parent: { id: 502 } } : mode === 'wrong project' ? { ...second, bucket: { id: 78 } } :
+          mode === 'wrong completion' ? { ...second, completed: true } : second],
+      [endpoint + '?page=3']: [] };
+      if (mode === 'denied') delete fallback[endpoint + '?page=1'];
+      const fixture = fakeRequest(fallback);
+      const synced = parseBasecampApi(await client.fetchForSync(credentials, '77', fixture.request, ['checklists']));
+      const imported = parseBasecampApi(await client.fetch(credentials, '77', fixture.request));
+      const recovered = ['complete', 'stale completion'].includes(mode);
+      assert.equal(synced.tasks[0].basecampSteps?.length, recovered ? 2 : undefined);
+      if (recovered) assert.equal(synced.tasks[0].basecampSteps[0].isFinished, true);
+      assert.equal(imported.tasks[0].checklists[0].items.length, recovered ? 2 : 1);
+      assert.equal(fixture.calls.some(call => call.url.includes('/subtasks.json')), mode !== 'wrong endpoint');
+    }
+    const todoPage = ROOT + '/todolists/41/todos.json?page=1';
+    const todoSteps = ROOT + '/recordings/601/subtasks.json';
+    const step = { ...first, parent: { id: 601 } };
+    const todoFixture = { ...table, [todoPage]: [{ ...table[todoPage][0], subtasks_count: 1,
+      subtasks_completed_count: 1, subtasks_url: todoSteps }],
+    [todoSteps + '?page=1']: [step], [todoSteps + '?page=2']: [] };
+    const todoImport = parseBasecampApi(await client.fetch(credentials, '77', fakeRequest(todoFixture).request)).tasks[2];
+    assert.deepEqual(todoImport.checklists[0].items, [{ title: 'Review', done: true, due: '2028-02-29T00:00:00.000Z' }]);
+    const todoSync = parseBasecampApi(await client.fetchForSync(credentials, '77', fakeRequest(todoFixture).request,
+      ['checklists'])).tasks[2];
+    assert.equal(todoSync.basecampTodo, true);
+    const limited = fakeRequest(todoFixture);
+    const limitedRaw = await client.fetch(credentials, '77', limited.request, ['description', 'attachments']);
+    const { pruneImportDocument } = require('../models/lib/importParts');
+    const withoutSteps = parseBasecampApi(pruneImportDocument(limitedRaw, ['description', 'attachments']));
+    assert.ok(withoutSteps.tasks.every(task => !task.checklists));
+    assert.ok(!limited.calls.some(call => call.url.includes('/subtasks.json')));
+    assert.ok(!withoutSteps.unsupported.some(row => row.path.endsWith('/steps')));
+
+    assert.deepEqual(todoSync.basecampSteps, [{ externalId: '9', title: 'Review', sort: 2,
+      isFinished: true, dueAt: '2028-02-29T00:00:00.000Z' }]);
+    const { default: run } = await import('../releases/live-tests/basecamp-import.mjs');
+    const env = {
+      WEKAN_LIVE_BASECAMP_ACCOUNT: credentials.account,
+      WEKAN_LIVE_BASECAMP_TOKEN: credentials.token,
+      WEKAN_LIVE_BASECAMP_PROJECT: '77',
+    };
+    for (const id of ['501', '601']) {
+      const fixture = fakeRequest(todoFixture);
+      assert.equal(await run({ env: { ...env, WEKAN_LIVE_BASECAMP_CHECKLIST_TASK: id },
+        request: fixture.request, log() {} }), 'passed');
+    }
+    const checklistFixture = fakeRequest(todoFixture);
+    let stepReads = 0;
+    await assert.rejects(run({ env: { ...env, WEKAN_LIVE_BASECAMP_CHECKLIST_TASK: '501' },
+      log() {}, async request(url, options) {
+        const rows = await checklistFixture.request(url, options);
+        if (url === cardPage && ++stepReads === 2) {
+          rows[0].steps[0].position = 3;
+          rows[0].steps[1].position = 4;
+        }
+        return rows;
+      } }), /agree on checklist order/);
+    for (const counts of [{ subtasks_count: 3 }, { subtasks_completed_count: 2 }]) {
+      const bad = { ...table, [cardPage]: [{ ...table[cardPage][0], ...counts }] };
+      const result = parseBasecampApi(await client.fetchForSync(credentials, '77', fakeRequest(bad).request, ['checklists']));
+      assert.equal(result.tasks[0].basecampSteps, undefined);
+      assert.ok(result.unsupported.some(row => row.path === '/cardTables/0/lists/0/cards/0/steps'));
+      const imported = parseBasecampApi(await client.fetch(credentials, '77', fakeRequest(bad).request));
+      assert.equal(imported.tasks[0].checklists[0].items.length, 2);
+      assert.ok(imported.unsupported.some(row => row.path === '/cardTables/0/lists/0/cards/0/steps'));
+    }
     for (const steps of [undefined, [{ id: 9, title: 'Incomplete' }],
       [{ ...table[cardPage][0].steps[0], parent: { id: 502 } }],
       [table[cardPage][0].steps[0], table[cardPage][0].steps[0]]]) {
@@ -528,6 +744,18 @@ async function main() {
     assert.equal(card.comments, undefined, 'fetching comment attachments does not opt in to comment Sync');
     assert.equal(card.basecampAttachmentsComplete, true);
     assert.deepEqual(card.attachments.map(({ path }) => path), ['basecamp:55', 'basecamp:56']);
+    const { default: run } = await import('../releases/live-tests/basecamp-import.mjs');
+    const env = {
+      WEKAN_LIVE_BASECAMP_ACCOUNT: credentials.account,
+      WEKAN_LIVE_BASECAMP_TOKEN: credentials.token,
+      WEKAN_LIVE_BASECAMP_PROJECT: '77',
+      WEKAN_LIVE_BASECAMP_ATTACHMENT_TASK: '501',
+    };
+    assert.equal(await run({ env, request: fixture.request, log() {} }), 'passed');
+    assert.ok(fixture.calls.every(call => call.url.startsWith(ROOT)));
+    table[commentPage + '2'] = table[commentPage + '2'].map(({ content_attachments, ...comment }) => comment);
+    await assert.rejects(run({ env, request: fixture.request, log() {} }), /complete attachment inventory/);
+    table[commentPage + '2'][0].content_attachments = [];
     const [main] = card.attachments;
     const sourceKey = 'basecamp:77';
     const files = [

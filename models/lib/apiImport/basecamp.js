@@ -15,6 +15,7 @@
 // answers ?page=N, so pages are read N = 1, 2, ... until an empty one, at most
 // MAX_PAGES of them.
 
+import { matchesBasecampStepCounts } from '../basecampApiFormat.js';
 import { distinctTaskListTitles } from '../taskListTitles.js';
 import { assigneeEmailSnapshots } from '../notionSyncMembers.js';
 import { isCalendarDate } from '../listSyncIssueDueDates.js';
@@ -93,7 +94,7 @@ function basecampSyncTarget(id) {
 async function readProjectTools(root, projectId, credentials, request, forSync) {
   const project = await get(`${root}/projects/${projectId}.json`, credentials, request);
   if (!project || typeof project !== 'object' || Array.isArray(project)) throw new Error('Basecamp returned an unexpected project');
-  if (forSync && (idOf(project.id) !== projectId || !Array.isArray(project.dock))) {
+  if (idOf(project.id) !== projectId || !Array.isArray(project.dock)) {
     throw new Error('Basecamp did not confirm the project and its tools.');
   }
   const enabled = (Array.isArray(project.dock) ? project.dock : []).filter(tool => tool && tool.enabled !== false);
@@ -111,8 +112,8 @@ async function readProjectTools(root, projectId, credentials, request, forSync) 
 
 async function readCardTable(root, tool, credentials, request, forSync) {
   const table = await get(`${root}/card_tables/${idOf(tool.id)}.json`, credentials, request);
-  if (forSync && (idOf(table?.id) !== idOf(tool.id) || !Array.isArray(table.lists) || table.lists.length > MAX_LISTS ||
-      table.lists.some(column => !idOf(column?.id)))) {
+  if (idOf(table?.id) !== idOf(tool.id) || !Array.isArray(table.lists) ||
+      (forSync && (table.lists.length > MAX_LISTS || table.lists.some(column => !idOf(column?.id))))) {
     throw new Error('Basecamp did not return a complete card table.');
   }
   return table;
@@ -150,26 +151,52 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
   if (!projectId) throw new Error('Choose a Basecamp project to import');
   const { project, tools } = await readProjectTools(root, projectId, credentials, request, forSync);
   const budget = { items: 0, comments: 0 };
+  const outsideList = (item, listId, requireMembership) =>
+    ((requireMembership || item?.parent != null) && idOf(item?.parent?.id) !== listId) ||
+    ((requireMembership || item?.bucket != null) && idOf(item?.bucket?.id) !== projectId);
+
+
+  const commentsUrl = recording => {
+    const id = idOf(recording.id);
+    const url = ownUrl(recording.comments_url, root);
+    return id && [
+      `${root}/recordings/${id}/comments.json`,
+      `${root}/buckets/${projectId}/recordings/${id}/comments.json`,
+    ].includes(url) ? url : undefined;
+  };
 
   // Comments of a recording, only when it says it has some.
   const commentsOf = async (recording) => {
     const count = Number(recording.comments_count ?? recording.comment_count) || 0;
-    const url = count > 0 ? ownUrl(recording.comments_url, root) : '';
-    if (!url) return [];
-    const comments = await paged(url, credentials, request, MAX_COMMENTS - budget.comments, 'comments');
-    budget.comments += comments.length;
-    return comments;
+    if (count <= 0) return { comments: [] };
+    const url = commentsUrl(recording);
+    if (!url) return { comments: [], commentsUnavailable: true };
+    try {
+      const comments = await paged(url, credentials, request, MAX_COMMENTS - budget.comments, 'comments');
+      budget.comments += comments.length;
+      const seen = new Set();
+      const unique = comments.filter(comment => {
+        const id = idOf(comment?.id);
+        if (!id) return true;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+      const complete = comments.length === count && unique.length === comments.length;
+      return { comments: unique, ...(complete ? {} : { commentsUnavailable: true }) };
+    } catch (error) {
+      if (![403, 404, 410].includes(error.status)) throw error;
+      return { comments: [], commentsUnavailable: true };
+    }
   };
   const includeSyncComments = forSync && fields?.includes('comments');
   const includeSyncAttachments = forSync && fields?.includes('attachments');
+  const includeSteps = fields?.includes('checklists') || (!forSync && !fields?.length);
   const syncCommentsOf = async recording => {
     const count = recording.comments_count ?? recording.comment_count;
-    const id = idOf(recording.id);
-    const url = ownUrl(recording.comments_url, root);
-    if (!Number.isSafeInteger(count) || count < 0 || ![
-      `${root}/recordings/${id}/comments.json`,
-      `${root}/buckets/${projectId}/recordings/${id}/comments.json`,
-    ].includes(url)) return undefined;
+    if (count === 0 && recording.comments_url == null) return [];
+    const url = commentsUrl(recording);
+    if (!Number.isSafeInteger(count) || count < 0 || !url) return undefined;
     if (count === 0) return [];
     try {
       const comments = await paged(url, credentials, request, MAX_COMMENTS - budget.comments, 'comments');
@@ -181,19 +208,42 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
       return undefined;
     }
   };
+  let fetchedSteps = 0;
+  const withSteps = async card => {
+    const count = card.subtasks_count;
+    if (!Number.isSafeInteger(count) || count < 0 ||
+        (Array.isArray(card.steps) && matchesBasecampStepCounts(card, card.steps))) return card;
+    if (count === 0 && card.steps === undefined) return { ...card, steps: [] };
+    const id = idOf(card.id);
+    const url = ownUrl(card.subtasks_url, root);
+    if (!id || url !== `${root}/recordings/${id}/subtasks.json`) return card;
+    try {
+      const steps = await paged(url, credentials, request, MAX_ITEMS - fetchedSteps, 'checklist steps');
+      fetchedSteps += steps.length;
+      const ids = steps.map(step => idOf(step?.id));
+      if (!matchesBasecampStepCounts(card, steps) || !ids.every(Boolean) || new Set(ids).size !== count ||
+          steps.some(step => !step || step.type !== 'Kanban::Step' ||
+            idOf(step.parent?.id) !== id || idOf(step.bucket?.id) !== projectId)) return card;
+      return { ...card, steps };
+    } catch (error) {
+      if (![403, 404, 410].includes(error.status)) throw error;
+      return card;
+    }
+  };
+
   const seen = new Set();
-  const withComments = async (items) => {
+  const readRecordings = async items => {
     budget.items += items.length;
     if (budget.items > MAX_ITEMS) throw new Error(`Basecamp has more than ${MAX_ITEMS} cards and to-dos to import`);
     const out = [];
     for (const item of items) {
-      if (forSync) {
-        const itemId = idOf(item?.id);
-        if (!itemId || seen.has(itemId)) throw new Error('Basecamp returned a missing or repeated card or to-do ID.');
-        seen.add(itemId);
+      const itemId = idOf(item?.id);
+      if ((forSync && !itemId) || seen.has(itemId)) {
+        throw new Error('Basecamp returned a missing or repeated card or to-do ID.');
       }
+      if (itemId) seen.add(itemId);
       if (!item || typeof item !== 'object') continue;
-      const row = { ...item, comments: forSync ? [] : await commentsOf(item) };
+      const row = { ...item, ...(forSync ? { comments: [] } : await commentsOf(item)) };
       if (includeSyncComments || includeSyncAttachments) {
         const comments = await syncCommentsOf(item);
         if (comments) row.syncComments = comments;
@@ -201,7 +251,7 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
           row.syncCommentsUnavailable = true;
         }
       }
-      out.push(row);
+      out.push(includeSteps ? await withSteps(row) : row);
     }
     return out;
   };
@@ -219,10 +269,11 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
         columnFound = true;
       }
       const cards = await paged(`${root}/card_tables/lists/${listId}/cards.json`, credentials, request, MAX_ITEMS - budget.items, 'cards');
-      if (columnId && cards.some(card => idOf(card?.parent?.id) !== columnId || idOf(card?.bucket?.id) !== projectId)) {
+      if (cards.some(card => outsideList(card, listId, Boolean(columnId)))) {
         throw new Error('Basecamp returned a card outside the selected column.');
       }
-      lists.push({ id: listId, title: column.title, type: column.type, color: column.color, cards: await withComments(cards) });
+      lists.push({ id: listId, title: column.title, type: column.type, color: column.color,
+        cards: await readRecordings(cards) });
     }
     if (!columnId || lists.length) cardTables.push({ id: idOf(tool.id), title: (table && table.title) || tool.title, lists });
   }
@@ -239,11 +290,11 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
       const pending = await paged(`${root}/todolists/${listId}/todos.json`, credentials, request, MAX_ITEMS - budget.items, 'to-dos');
       const done = await paged(`${root}/todolists/${listId}/todos.json?completed=true`, credentials, request, MAX_ITEMS - budget.items - pending.length, 'to-dos');
       const todos = [...pending, ...done];
-      if (todoListId && todos.some(todo => idOf(todo?.parent?.id) !== todoListId || idOf(todo?.bucket?.id) !== projectId)) {
+      if (todos.some(todo => outsideList(todo, listId, Boolean(todoListId)))) {
         throw new Error('Basecamp returned a to-do outside the selected list.');
       }
       todolists.push({ id: listId, title: todolist.title || todolist.name, description: todolist.description,
-        todos: await withComments(todos) });
+        todos: await readRecordings(todos) });
     }
   }
 
@@ -261,8 +312,8 @@ async function fetchProject(credentials, id, request, forSync, fields, { columnI
   };
 }
 
-export function fetch(credentials, id, request) {
-  return fetchProject(credentials, id, request, false);
+export function fetch(credentials, id, request, fields) {
+  return fetchProject(credentials, id, request, false, fields);
 }
 
 export async function fetchForSync(credentials, id, request, fields) {

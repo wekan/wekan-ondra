@@ -59,8 +59,20 @@ export function basecampText(html) {
     .trim();
 }
 
+export function matchesBasecampStepCounts(card, steps) {
+  return (card.subtasks_count === undefined || card.subtasks_count === steps.length) &&
+    (card.subtasks_completed_count === undefined ||
+      card.subtasks_completed_count === steps.filter(step => step?.completed === true).length);
+}
+
+function hasUniqueStepPositions(steps) {
+  const positions = steps.map(step => step?.position);
+  return positions.every(position => Number.isSafeInteger(position) && position > 0) &&
+    new Set(positions).size === positions.length;
+}
+
 function basecampCardSteps(card) {
-  if (!Array.isArray(card.steps)) return undefined;
+  if (!Array.isArray(card.steps) || !matchesBasecampStepCounts(card, card.steps)) return undefined;
   const steps = card.steps.map((step, index) => {
     const id = text(step?.id);
     const title = typeof step?.title === 'string' && step.title.trim();
@@ -70,9 +82,8 @@ function basecampCardSteps(card) {
     return { externalId: id, title, sort: index, isFinished: step.completed, ...(due !== undefined ? { dueAt: due } : {}) };
   });
   if (steps.some(step => !step) || new Set(steps.map(step => step.externalId)).size !== steps.length) return undefined;
-  const positions = card.steps.map(step => step.position);
-  if (positions.every(position => Number.isSafeInteger(position) && position > 0) && new Set(positions).size === positions.length) {
-    steps.forEach((step, index) => { step.sort = positions[index]; });
+  if (hasUniqueStepPositions(card.steps)) {
+    steps.forEach((step, index) => { step.sort = card.steps[index].position; });
   }
   return steps;
 }
@@ -184,6 +195,9 @@ export function parseBasecampApi(input) {
       })
       .filter(comment => comment.text);
     if (comments.length) task.comments = comments;
+    if (item.commentsUnavailable === true) {
+      unsupported.push({ path: `${at}/comments`, reason: 'Basecamp did not provide a complete comment list.' });
+    }
     if (data.basecampSync !== true || data.syncBasecampAttachments === true) {
       const forSync = data.syncBasecampAttachments === true;
       const snapshot = basecampFiles(item, bodyKey, forSync ? item.syncComments : item.comments,
@@ -213,6 +227,28 @@ export function parseBasecampApi(input) {
     return task;
   };
 
+  const addSteps = (recording, task, at) => {
+    const rawSteps = Array.isArray(recording.steps) ? recording.steps : [];
+    const ordered = hasUniqueStepPositions(rawSteps)
+      ? [...rawSteps].sort((a, b) => a.position - b.position) : rawSteps;
+    const items = ordered.filter(step => isObject(step) && text(step.title).trim())
+      // A step's own due date and first assignee are its checklist item's.
+      .map(step => {
+        const due = isoDate(step.due_on);
+        const person = (Array.isArray(step.assignees) ? step.assignees : []).map(personName).find(Boolean);
+        return { title: text(step.title).trim(), done: step.completed === true, ...(due ? { due } : {}), ...(person ? { assignee: person } : {}) };
+      });
+    if (items.length) task.checklists = [{ title: STEPS_CHECKLIST, items }];
+    if (data.basecampSync !== true && !matchesBasecampStepCounts(recording, rawSteps)) {
+      unsupported.push({ path: `${at}/steps`, reason: 'Basecamp did not provide a complete step list.' });
+    }
+    if (data.syncCardSteps === true) {
+      const steps = basecampCardSteps(recording);
+      if (steps) task.basecampSteps = steps;
+      else unsupported.push({ path: `${at}/steps`, reason: 'Basecamp did not provide a complete step list.' });
+    }
+  };
+
   cardTables.forEach((table, tableIndex) => {
     const at = `/cardTables/${tableIndex}`;
     if (!isObject(table)) { unsupported.push({ path: at, reason: 'a Basecamp card table that is not an object is not imported' }); return; }
@@ -226,20 +262,7 @@ export function parseBasecampApi(input) {
         if (!isObject(card)) { unsupported.push({ path: cardAt, reason: 'a Basecamp card that is not an object is not imported' }); return; }
         const task = baseTask(card, cardAt, column, lane, basecampText(card.content ?? card.description), card.content == null && card.description != null ? 'description' : 'content');
         if (card.completed === true) task.due_complete = true;
-        const items = (Array.isArray(card.steps) ? card.steps : [])
-          .filter(step => isObject(step) && text(step.title).trim())
-          // A step's own due date and first assignee are its checklist item's.
-          .map(step => {
-            const due = isoDate(step.due_on);
-            const person = (Array.isArray(step.assignees) ? step.assignees : []).map(personName).find(Boolean);
-            return { title: text(step.title).trim(), done: step.completed === true, ...(due ? { due } : {}), ...(person ? { assignee: person } : {}) };
-          });
-        if (items.length) task.checklists = [{ title: STEPS_CHECKLIST, items }];
-        if (data.syncCardSteps === true) {
-          const steps = basecampCardSteps(card);
-          if (steps) task.basecampSteps = steps;
-          else unsupported.push({ path: `${cardAt}/steps`, reason: 'Basecamp did not provide a complete card step list.' });
-        }
+        addSteps(card, task, cardAt);
         tasks.push(task);
       });
     });
@@ -257,6 +280,7 @@ export function parseBasecampApi(input) {
         // A to-do's name is its `content`; `title` is the same text.
         const task = baseTask({ ...todo, title: text(todo.title).trim() || basecampText(todo.content) }, todoAt, column, lane, basecampText(todo.description), 'description');
         if (data.basecampSync === true) task.basecampTodo = true;
+        if (Object.hasOwn(todo, 'steps') || Object.hasOwn(todo, 'subtasks_count')) addSteps(todo, task, todoAt);
         if (todo.completed === true) {
           task.archived = true;
           task.due_complete = true;

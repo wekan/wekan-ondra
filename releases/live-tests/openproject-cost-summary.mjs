@@ -2,6 +2,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { readOpenProjectWorkPackageDetails } from '../../models/lib/apiImport/openproject.js';
 import { parseOpenProject } from '../../models/lib/externalParsers.js';
 import { formatters } from '../../models/lib/externalExportFormatters.js';
+import syncTime from '../../models/lib/listSyncTimeEstimates.js';
+import { planListSyncReconcile } from '../../models/lib/listSyncReconcile.js';
+
+const { addSyncTimeEstimates, syncTimeMappings } = syncTime;
 
 const field = 'OpenProject summarized costs by type';
 
@@ -50,13 +54,14 @@ export default async function run({ log = console.log, readRequest = request, en
   }
   const base = site.href.replace(/\/+$/, '');
   const servicePath = site.pathname.replace(/\/+$/, '');
+  const snapshots = [];
   for (const [token, expected] of [[fullToken, full], [ownToken, own]]) {
     const headers = { Accept: 'application/hal+json', Authorization: 'Basic ' + Buffer.from('apikey:' + token).toString('base64') };
     const get = path => readRequest(base + path, headers);
     const issue = await get('/api/v3/work_packages/' + id);
     if (String(issue?.id) !== id) throw new Error('OpenProject returned a different work package.');
     const document = await readOpenProjectWorkPackageDetails(get, [issue], ['costSummaryRecords'],
-      { requireComplete: true, servicePath });
+      { requireComplete: true, servicePath, base });
     const [task] = parseOpenProject(document).tasks;
     const saved = task?.custom_fields?.[field];
     if (typeof saved !== 'string') throw new Error('The cost summary was unavailable to a supplied credential.');
@@ -67,7 +72,24 @@ export default async function run({ log = console.log, readRequest = request, en
     if (parseOpenProject(exported).tasks[0]?.custom_fields?.[field] !== saved) {
       throw new Error('The OpenProject JSON round trip changed the cost summary.');
     }
+    snapshots.push({ document, saved, title: task.title });
   }
-  log('PASS openproject-cost-summary: verified project and own cost units and the JSON round trips.');
+  const mappings = syncTimeMappings({ type: 'openproject', fields: ['costSummaryRecords'] },
+    [{ _id: 'cost-field', name: field, type: 'text' }]);
+  for (const [index, current] of snapshots.entries()) {
+    const previous = snapshots[1 - index];
+    const plan = planListSyncReconcile({
+      existingCards: [{ _id: 'existing-card', syncExternalId: id, title: previous.title,
+        costSummaryRecords: previous.saved }],
+      externalTasks: addSyncTimeEstimates([{ externalId: id, title: current.title }],
+        { _embedded: { elements: current.document } }, mappings),
+    });
+    if (plan.toCreate.length || plan.toArchive.length || plan.toUpdate.length !== 1 ||
+        plan.toUpdate[0].cardId !== 'existing-card' ||
+        plan.toUpdate[0].changes.costSummaryRecords !== current.saved) {
+      throw new Error('List Sync did not update the existing card with the new cost summary.');
+    }
+  }
+  log('PASS openproject-cost-summary: verified cost visibility, JSON round trips and List Sync reconciliation.');
   return 'passed';
 }

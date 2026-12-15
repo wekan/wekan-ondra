@@ -193,11 +193,45 @@ test('the workflow builds each target on its own platform, with the bundle\'s ow
   assert.match(wf, /uses: actions\/setup-python@/);
   assert.match(wf, /python - "\$zip" "\$bun" <<'PYTHON'/);
   assert.match(read('releases/single-file/bun/build-and-check.sh'), /WEKAN_SINGLE_FILE_OUTPUT="\$OUT" "\$BUN" -e/);
-  assert.match(read('releases/single-file/bun/build-and-check.sh'), /env -u MONGO_URL -u ROOT_URL "\$exe"/);
+  const check = read('releases/single-file/bun/build-and-check.sh');
+  assert.match(check, /env -u MONGO_URL -u ROOT_URL WEKAN_SINGLE_FILE_CACHE="\$cache_for_exe" "\$exe"/);
+  assert.match(check, /grep -Fq 'Set MONGO_URL:' <<< "\$refusal"/);
   const full = read('.github/workflows/release-all.yml').split('  bun-single-file:\n')[1].split('\n  mac-app:')[0];
   assert.match(full, /needs: \[prepare, release, bun\]/);
   assert.match(full, /uses: \.\/\.github\/workflows\/bun-single-file\.yml/);
   assert.match(full, /missing_only: true/);
+});
+
+test('each Bun single-file build attaches only its own tested executable and checksum', () => {
+  const { spawnSync } = require('node:child_process');
+  const wf = read('.github/workflows/bun-single-file.yml');
+  assert.match(wf, /name: bun-single-file-[^\n]+[\s\S]*?if-no-files-found: error/);
+  assert.doesNotMatch(wf, /actions\/download-artifact/);
+  const marker = '      - name: Attach the tested Bun single file and checksum';
+  assert.ok(wf.includes(marker));
+  const step = wf.split(marker)[1];
+  assert.match(step, /always\(\) && inputs.publish && \(steps.native.outcome == 'success' \|\| steps.musl.outcome == 'success'\)/);
+  const script = step.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const dir = fs.mkdtempSync(path.join(ROOT, '.tools', 'tmp', 'bun-publish-'));
+  const out = 'wekan-13.57-bun-windows-x64-single-file.exe';
+  try {
+    fs.mkdirSync(path.join(dir, 'releases'));
+    fs.writeFileSync(path.join(dir, 'releases', 'github-release-upload.sh'), 'printf "%s\\n" "$@"\n');
+    fs.writeFileSync(path.join(dir, out), 'executable');
+    const run = () => spawnSync('bash', ['-s'], {
+      cwd: dir, input: script, encoding: 'utf8',
+      env: { ...process.env, TARGET: 'windows-x64', TAG: 'v13.57', OUT: out, GITHUB_REPOSITORY: 'wekan/wekan' },
+    });
+    const missing = run();
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.match(missing.stdout, /the tested executable or checksum is missing/);
+    fs.writeFileSync(path.join(dir, out + '.sha256sum'), 'checksum');
+    const ready = run();
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.deepEqual(ready.stdout.trim().split('\n'), ['wekan/wekan', 'v13.57', out, out + '.sha256sum']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the workflow verifies a Windows ZIP before copying only its Bun runtime', () => {

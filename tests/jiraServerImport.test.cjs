@@ -948,6 +948,21 @@ require('node:test').test('Jira Cloud emoji preserve Unicode and custom IDs on w
   assert.throws(() => jiraCloudDescription(markdown.replace('shortName', 'unknown'), doc), /formatting/);
 });
 
+require('node:test').test('Jira Data Center write-back keeps blank lines surrounding the description', async () => {
+  const { jiraWikiToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { jiraDataCenterDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const previous = '\nBefore *review*\n\n';
+  const imported = jiraWikiToMarkdown(previous);
+  const edit = imported.replace('Before', 'After');
+  const updated = jiraDataCenterDescription(edit, previous, jiraWikiToMarkdown);
+  assert.equal(updated, '\nAfter *review*\n\n');
+  assertEquivalentDescription(edit, jiraWikiToMarkdown(updated));
+  assert.equal(jiraDataCenterDescription(edit, previous.replaceAll('\n', '\r\n'), jiraWikiToMarkdown), updated);
+  assert.equal(jiraDataCenterDescription('', previous, jiraWikiToMarkdown), null);
+  assert.equal(jiraDataCenterDescription('New', '\n\n', jiraWikiToMarkdown), 'New');
+  assert.throws(() => jiraDataCenterDescription(edit, '\n{include:original}\n', jiraWikiToMarkdown), /formatting/);
+});
+
 require('node:test').test('Jira Cloud expandable sections keep their title and editable blocks', async () => {
   const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
   const { adfPlainText } = await import('../models/lib/externalParsers.js');
@@ -994,6 +1009,26 @@ require('node:test').test('Jira Cloud expandable sections keep their title and e
   assert.throws(() => jiraCloudDescription(markdown.replace('%23deebff', '%23ff0000'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('%23deebff', '%zz'), doc), /formatting/);
   assert.throws(() => jiraCloudDescription(markdown.replace('data-jira-expand=', 'onclick='), doc), /formatting/);
+});
+
+require('node:test').test('Jira Cloud write-back edits untitled expandable sections without attributes', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const card = { type: 'blockCard', attrs: { url: 'https://example.test/guide' } };
+  const doc = { type: 'doc', version: 1, content: [{ type: 'expand', content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Before editing' }] }, card,
+  ] }] };
+  const edited = jiraTextToMarkdown(doc, adfPlainText).replace('Before editing', 'After editing');
+  const updated = jiraCloudDescription(edited, doc);
+  assert.deepEqual(updated.content, [{ type: 'expand', attrs: {}, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'After editing' }] }, card,
+  ] }]);
+  assertEquivalentDescription(edited, jiraTextToMarkdown(updated, adfPlainText));
+  for (const attrs of [null, [], { title: 3 }]) {
+    const invalid = { ...doc, content: [{ ...doc.content[0], attrs }] };
+    assert.throws(() => jiraCloudDescription(edited, invalid), /formatting/);
+  }
 });
 
 require('node:test').test('Jira Cloud table cells retain headings, multiple paragraphs and hard breaks', async () => {
@@ -3099,6 +3134,11 @@ require('node:test').test('editing Jira Cloud text preserves external media in i
       width: 640, height: 480, alt: 'Architecture diagram', localId: 'diagram' },
     marks: [{ type: 'border', attrs: { color: '#091e4224', size: 2 } }],
   }] };
+  image.content.push({ type: 'caption', content: [
+    { type: 'text', text: 'Architecture', marks: [{ type: 'strong' }] },
+    { type: 'hardBreak' },
+    { type: 'text', text: 'Deployment diagram' },
+  ] });
   const group = { type: 'mediaGroup', content: [
     { type: 'media', attrs: { type: 'file', id: 'existing-file', collection: '' } },
     image.content[0],
@@ -3107,18 +3147,23 @@ require('node:test').test('editing Jira Cloud text preserves external media in i
     paragraph('Review this'),
     image,
     group,
-    { type: 'expand', attrs: { title: 'Details' }, content: [paragraph('Review details'), group] },
+    { type: 'expand', attrs: { title: 'Details' }, content: [paragraph('Review details'), image, group] },
     { type: 'table', content: [{ type: 'tableRow', content: [{
-      type: 'tableCell', content: [paragraph('Review table'), group],
+      type: 'tableCell', content: [paragraph('Review table'), image, group],
     }] }] },
   ] };
   const markdown = jiraTextToMarkdown(doc, adfPlainText);
   assert.equal((markdown.match(/\[Jira media 1\]/g) || []).length, 2);
   assert.match(markdown, /\[Jira table media 1\]/);
+  assert.match(markdown, /\[Jira table media 2\]/);
+  assert.doesNotMatch(markdown, /Deployment diagram/);
   assert.match(markdown, /\[Jira media 2\]/);
   assert.doesNotMatch(markdown, /assets\.example\.test/);
   const updated = jiraCloudDescription(markdown.replaceAll('Review', 'Check'), doc);
   assert.deepEqual(updated, JSON.parse(JSON.stringify(doc).replaceAll('Review', 'Check')));
+  const unsupportedCaption = structuredClone(doc);
+  unsupportedCaption.content[1].content[1].content.push({ type: 'paragraph', content: [] });
+  assert.throws(() => jiraCloudDescription(markdown, unsupportedCaption), /formatting/);
   const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
   const env = {
     WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net',
@@ -3140,6 +3185,16 @@ require('node:test').test('editing Jira Cloud text preserves external media in i
   await assert.rejects(liveCheck({ env, log, read: async () => ({
     key: 'TEST-6', fields: { description: missingTableSample },
   }) }), /expandable section and in a table cell/);
+  const captionEnv = { ...env, WEKAN_LIVE_JIRA_CAPTION_ISSUE: 'test-7' };
+  const captionRead = async target => {
+    assert.equal(target, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-7?fields=description');
+    return { key: 'TEST-7', fields: { description: doc } };
+  };
+  assert.equal(await liveCheck({ env: captionEnv, log, read: captionRead }), 'passed');
+  assert.match(logs.at(-1), /preserves captioned images/);
+  await assert.rejects(liveCheck({ env: captionEnv, log, read: async () => ({
+    key: 'TEST-7', fields: { description: missingTableSample },
+  }) }), /captioned images at the top level/);
   assert.throws(() => jiraCloudDescription(markdown.replace('`[Jira media 1]`', ''), doc), /formatting|does not support/);
   const invalid = structuredClone(doc);
   invalid.content[2].content[1].attrs.url = 'invalid-url';

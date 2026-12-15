@@ -1,6 +1,7 @@
 import { jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { jiraCascadeSelection } from './jiraCascadingSelect.js';
 import { exportCardAttachments, rewriteAttachmentComments, sourceAttachmentLinkExporter } from './apiAttachmentExport.js';
+import { wekanAttachmentLinkExporter } from './portableAttachments.js';
 import { isDeepStrictEqual } from 'node:util';
 import { applyJiraStatusTransition } from './jiraStatusTransition.js';
 import { exportDay, planExportDependencies } from './exportFields.js';
@@ -14,7 +15,7 @@ import { importedCustomFieldName, planImportedLinks } from './importedTaskPlan.j
 import { jiraPersonUpdate, jiraResolutionOption, JIRA_SYNC_PEOPLE_FIELDS, validJiraResolution, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 import { isJiraStoryPointsField } from './jiraEstimateMapping.js';
 
-import { isCalendarDate } from './listSyncIssueDueDates.js';
+import { isCalendarDate, sameTimestampInstant } from './listSyncIssueDueDates.js';
 
 import { jiraRemoteLinkRecords, reservedJiraCustomFieldNames, jiraCustomFieldSchemaMatches, validJiraCustomUrl } from './jiraIssueExtras.js';
 
@@ -85,7 +86,10 @@ function jiraCustomFieldValue(value, target, cloud) {
   if (type === 'number') return Number.isFinite(value) ? value : undefined;
   if (type === 'date') return isCalendarDate(value) ? value : undefined;
   if (type === 'jiraDateTime') {
-    return validJiraResolutionTimestamp(value) ? new Date(value).toISOString().replace(/Z$/, '+0000') : undefined;
+    if (!validJiraResolutionTimestamp(value)) return undefined;
+    const utc = new Date(value).toISOString();
+    const fraction = value.match(/\.\d{4,9}/)?.[0];
+    return (fraction ? utc.replace(/\.\d{3}Z$/, fraction + 'Z') : utc).replace(/Z$/, '+0000');
   }
   if (type === 'jiraCascade') {
     if (value === null) return required === false ? null : undefined;
@@ -145,7 +149,10 @@ function jiraCustomFieldAssignments(values, targets, fields, cloud) {
 
 function sameJiraCustomFieldValue(actual, expected, type) {
   if (expected === null) return actual === null;
-  if (type === 'jiraDateTime') return validJiraResolutionTimestamp(actual) && Date.parse(actual) === Date.parse(expected);
+  if (type === 'jiraDateTime') {
+    return validJiraResolutionTimestamp(actual) && validJiraResolutionTimestamp(expected) &&
+      sameTimestampInstant(actual, expected);
+  }
   if (Array.isArray(expected)) {
     if (!Array.isArray(actual) || actual.length !== expected.length) return false;
     if (typeof expected[0] === 'string') return expected.every(label => actual.includes(label));
@@ -189,10 +196,15 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
     if (peopleFields.includes(field) && requested.has(field) && Array.isArray(metadata?.operations) &&
         metadata.operations.includes('set')) {
       available.set(field, metadata);
+    } else if (field === 'environment' && requested.has(field) && canSet) {
+      available.set(field, metadata);
     } else if (optionFields.has(field) && requested.has(field) && canSet && Array.isArray(metadata.allowedValues)) {
       available.set(field, metadata.allowedValues);
     } else if (!optionFields.has(field) && field !== 'startDate' && field !== 'storyPoints' && field !== 'sprint' && !peopleFields.includes(field) && requested.has(field) && canSet) {
       available.set(field, field);
+    }
+    if (field === 'resolution' && requested.has(field) && canSet && metadata?.required === false) {
+      available.set('clearResolution', true);
     }
     if (requested.has('customFieldValues') && jiraCustomFieldId.test(field) && Array.isArray(metadata?.operations) &&
         metadata.operations.includes('set') && typeof metadata.name === 'string' &&
@@ -382,7 +394,7 @@ async function planJiraCloudHierarchy(cards, fallback, levels, issueTypeId, subt
 function jiraCreatePerson(client, base, projectKey, field, id, metadata, lookups) {
   const identity = client.cloud ? 'accountId' : 'name';
   const submitted = jiraPersonUpdate(id, identity, metadata);
-  if (!submitted) return undefined;
+  if (submitted === null || submitted === undefined) return submitted;
   const matches = user => user?.[identity] === id && user.active !== false;
   if (Array.isArray(metadata.allowedValues) && metadata.allowedValues.length) {
     return metadata.allowedValues.some(matches) ? submitted : undefined;
@@ -419,6 +431,7 @@ async function createMissingJiraVersions(client, base, projectKey, candidates) {
   }
   const byName = name => name.trim().toLowerCase();
   const names = new Set(existing.map(row => byName(row.name)));
+  const versionIds = new Set(existing.map(row => String(row.id)));
   const unique = new Map();
   for (const candidate of candidates) {
     const key = byName(candidate.name);
@@ -442,7 +455,8 @@ async function createMissingJiraVersions(client, base, projectKey, candidates) {
     try {
       const result = await post(`${base}/version`, body);
       if (result?.name === version.name && String(result.projectId) === String(projectId) &&
-          typeof result.id === 'string' && /^[1-9]\d{0,15}$/.test(result.id)) {
+          typeof result.id === 'string' && /^[1-9]\d{0,15}$/.test(result.id) && !versionIds.has(result.id)) {
+        versionIds.add(result.id);
         createdVersions += 1;
         if (version.archived) pendingArchives.set(version.name, { id: result.id, projectId });
       } else {
@@ -502,6 +516,7 @@ async function exportIssueStatus(client, base, projectKey, { id, key }, name, re
 async function exportIssueComments(client, base, key, comments, eligibleProject) {
   let skipped = 0;
   let unknown = 0;
+  const receivedIds = new Set();
   for (const { text } of comments) {
     let body;
     try {
@@ -516,7 +531,9 @@ async function exportIssueComments(client, base, key, comments, eligibleProject)
     }
     try {
       const result = await client.post(`${base}/issue/${key}/comment`, { body });
-      if (typeof result?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.id)) unknown += 1;
+      const id = result?.id;
+      if (typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id) || receivedIds.has(id)) unknown += 1;
+      else receivedIds.add(id);
     } catch (error) {
       if (error?.status >= 400 && error.status < 500 && error.status !== 408) skipped += 1;
       else unknown += 1;
@@ -530,6 +547,7 @@ async function exportIssueWebLinks(client, base, key, records) {
   const path = `${base}/issue/${key}/remotelink`;
   let skipped = records.length - links.length;
   let unknown = 0;
+  const receivedIds = new Set();
   for (const { relationship, ...object } of links) {
     let created;
     try {
@@ -540,8 +558,12 @@ async function exportIssueWebLinks(client, base, key, records) {
       continue;
     }
     const id = created?.id;
-    const saved = Number.isSafeInteger(id) && id > 0
-      ? await client.get(`${path}/${id}`).catch(() => undefined) : undefined;
+    if (!Number.isSafeInteger(id) || id < 1 || receivedIds.has(id)) {
+      unknown++;
+      continue;
+    }
+    receivedIds.add(id);
+    const saved = await client.get(`${path}/${id}`).catch(() => undefined);
     if (!saved || saved.id !== id || Object.entries(object).some(([field, value]) => saved.object?.[field] !== value) ||
         (relationship && relationship !== saved.relationship)) unknown++;
   }
@@ -562,15 +584,17 @@ async function exportIssueWorklogs(client, base, key, issueId, entries, spentTim
   }
   let skipped = entries.length - worklogs.length;
   let unknown = 0;
+  const receivedIds = new Set();
   const path = `${base}/issue/${key}/worklog?adjustEstimate=leave${client.cloud ? '&notifyUsers=false' : ''}`;
   for (const body of worklogs) {
     try {
       const result = await client.post(path, body);
-      if (typeof result?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.id) ||
+      if (typeof result?.id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.id) || receivedIds.has(result.id) ||
           result.issueId !== issueId || result.timeSpentSeconds !== body.timeSpentSeconds ||
-          typeof result.started !== 'string' || Date.parse(result.started) !== Date.parse(body.started)) {
+          !validJiraResolutionTimestamp(result.started) || !sameTimestampInstant(result.started, body.started)) {
         unknown++;
       }
+      if (typeof result?.id === 'string' && /^[1-9]\d{0,19}$/.test(result.id)) receivedIds.add(result.id);
     } catch (error) {
       if (error?.status >= 400 && error.status < 500 && error.status !== 408) skipped++;
       else unknown++;
@@ -644,7 +668,8 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       }
     }
   }
-  const { parentOf, order, skippedParents } = hierarchy;
+  const { parentOf, order } = hierarchy;
+  let { skippedParents } = hierarchy;
   const base = `/rest/api/${cloud ? '3' : '2'}`;
   const requestedByType = new Map();
   const requests = cards.map(({ cardId, title, description, dueAt, startAt, labelNames, timetracking, environment, resolution, workflowStatus, assignee, reporter, fixVersions, sprint, storyPoints, customFieldValues = [] }, index) => {
@@ -656,10 +681,14 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     const fields = { project: { key: projectKey }, issuetype: { id: typeId }, summary };
     if (sprint?.id || sprint?.name) requested.add('sprint');
     if (typeof description === 'string' && description.trim()) requested.add('description');
-    if (typeof environment === 'string' && environment.trim()) requested.add('environment');
-    if (validJiraResolution(resolution)) requested.add('resolution');
+    if (environment === null || (typeof environment === 'string' && environment.trim())) requested.add('environment');
+    if (resolution === null || validJiraResolution(resolution)) requested.add('resolution');
     const people = { assignee, reporter };
-    for (const field of peopleFields) if (typeof people[field] === 'string' && people[field]) requested.add(field);
+    for (const field of peopleFields) {
+      if ((field === 'assignee' && people[field] === null) || (typeof people[field] === 'string' && people[field])) {
+        requested.add(field);
+      }
+    }
     const dueDate = exportDay(dueAt);
     if (dueDate) {
       fields.duedate = dueDate;
@@ -710,7 +739,12 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   const sourceLinks = attachmentSourceUrl ? sourceAttachmentLinkExporter(attachmentSourceUrl) : undefined;
   for (const { fields, typeId, description, environment } of requests) {
     for (const [field, value] of Object.entries({ description, environment })) {
-      if (typeof value !== 'string' || !value.trim() || !availableByType.get(typeId).has(field)) continue;
+      const available = availableByType.get(typeId);
+      if (field === 'environment' && value === null && available.get(field)?.required === false) {
+        fields[field] = null;
+        continue;
+      }
+      if (typeof value !== 'string' || !value.trim() || !available.has(field)) continue;
       const text = field === 'description' && sourceLinks ? sourceLinks(value) : value;
       fields[field] = cloud ? jiraCloudDescription(text, null, { mediaReferencesAsText: true })
         : jiraDataCenterDescription(text, null, jiraWikiToMarkdown);
@@ -761,6 +795,9 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
   });
   const created = [];
   const keysByIndex = new Map();
+  const confirmedKeys = new Set();
+  const confirmedIds = new Set();
+  const confirmedAttachmentIds = new Set();
   for (const [position, index] of order.entries()) {
     const { cardId, fields, typeId, startDate, selectedOptions, skippedEstimates, names, description, environment, resolution, workflowStatus, people, fixVersions, sprint, points, customFieldValues } = requests[index];
     const remaining = requests.length - position - 1;
@@ -772,9 +809,10 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     if (points !== undefined && pointField) fields[pointField] = points;
     const skipDueDate = !available.has('duedate') && Boolean(fields.duedate);
     if (skipDueDate) delete fields.duedate;
-    const wantsResolution = validJiraResolution(resolution);
-    const resolutionOption = jiraResolutionOption(resolution, available.get('resolution'));
-    if (resolutionOption) fields.resolution = resolutionOption;
+    const wantsResolution = resolution === null || validJiraResolution(resolution);
+    const resolutionOption = resolution === null && available.has('clearResolution') ? null
+      : jiraResolutionOption(resolution, available.get('resolution'));
+    if (resolutionOption !== undefined) fields.resolution = resolutionOption;
     const mappedLabels = new Set();
     for (const [field, entries] of Object.entries(selectedOptions)) {
       const ids = new Set();
@@ -811,9 +849,9 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     if (unavailableEstimates) delete fields.timetracking;
     let omittedPeople = 0;
     for (const field of peopleFields) {
-      if (!people[field]) continue;
+      if (!people[field] && !(field === 'assignee' && people[field] === null)) continue;
       const person = await jiraCreatePerson(client, base, projectKey, field, people[field], available.get(field), peopleLookups);
-      if (person) fields[field] = person;
+      if (person !== undefined) fields[field] = person;
       else omittedPeople += 1;
     }
     const sprintField = available.get('sprint');
@@ -844,16 +882,31 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       return { created, stoppedAt: cardId, outcome, status, remaining, ...omissions() };
     }
     const key = result?.key;
+    const issueId = result?.id == null ? undefined : String(result.id);
     if (typeof key !== 'string' || !/^[A-Z][A-Z0-9_]{0,99}-[1-9]\d*$/i.test(key) ||
-        key.slice(0, key.lastIndexOf('-')).toUpperCase() !== projectKey.toUpperCase()) {
+        key.slice(0, key.lastIndexOf('-')).toUpperCase() !== projectKey.toUpperCase() ||
+        confirmedKeys.has(key.toUpperCase()) || confirmedIds.has(issueId)) {
       return { created, stoppedAt: cardId, outcome: 'unknown', status: 0, remaining, ...omissions() };
     }
     created.push({ cardId, id: key });
     keysByIndex.set(index, key);
+    confirmedKeys.add(key.toUpperCase());
+    if (issueId !== undefined) confirmedIds.add(issueId);
     skippedWorkFields += customFieldValues.length - assignments.length;
     const fieldsToConfirm = assignments.map(([id]) => id);
     if (selectedSprint) fieldsToConfirm.push(sprintField);
     if (fields.priority) fieldsToConfirm.push('priority');
+    if (fields.timetracking) fieldsToConfirm.push('timetracking');
+    if (fields.duedate) fieldsToConfirm.push('duedate');
+    if (fields.parent) fieldsToConfirm.push('parent');
+    const peopleToConfirm = peopleFields.filter(field => Object.hasOwn(fields, field));
+    fieldsToConfirm.push(...peopleToConfirm);
+    if (fields.labels?.length) fieldsToConfirm.push('labels');
+    const richFieldsToConfirm = ['description', 'environment'].filter(field => fields[field] !== undefined);
+    let descriptionConfirmed = false;
+    fieldsToConfirm.push(...richFieldsToConfirm);
+    if (startDate && startField) fieldsToConfirm.push(startField);
+    if (points !== undefined && pointField) fieldsToConfirm.push(pointField);
     const optionListsToConfirm = Object.keys(optionLabels).filter(field => fields[field]?.length);
     fieldsToConfirm.push(...optionListsToConfirm);
     if (fieldsToConfirm.length) {
@@ -863,6 +916,39 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
         typeof savedProjectKey === 'string' && savedProjectKey.toUpperCase() === projectKey.toUpperCase();
       skippedWorkFields += assignments.filter(([id, value, type]) => !confirmed || !sameJiraCustomFieldValue(saved.fields?.[id], value, type)).length;
       if (fields.priority && (!confirmed || saved.fields?.priority?.id !== fields.priority.id)) skippedWorkFields += 1;
+      const personKey = cloud ? 'accountId' : 'name';
+      for (const field of peopleToConfirm) {
+        const expected = fields[field];
+        const actual = saved?.fields?.[field];
+        if (!confirmed || (expected === null ? actual !== null : actual?.[personKey] !== expected[personKey])) {
+          skippedPeople += 1;
+        }
+      }
+      if (fields.duedate && (!confirmed || saved.fields?.duedate !== fields.duedate)) skippedDueDates += 1;
+      if (fields.parent) {
+        const parentKey = saved?.fields?.parent?.key;
+        if (!confirmed || typeof parentKey !== 'string' || parentKey.toUpperCase() !== fields.parent.key.toUpperCase()) {
+          skippedParents += 1;
+        }
+      }
+      if (startDate && startField && (!confirmed || saved.fields?.[startField] !== startDate)) skippedStartDates += 1;
+      if (points !== undefined && pointField && (!confirmed || saved.fields?.[pointField] !== points)) {
+        skippedWorkFields += 1;
+      }
+      for (const [field, minutes] of Object.entries(fields.timetracking || {})) {
+        const seconds = Number(minutes.slice(0, -1)) * 60;
+        if (!confirmed || saved.fields?.timetracking?.[field + 'Seconds'] !== seconds) skippedTimeEstimates += 1;
+      }
+      for (const field of richFieldsToConfirm) {
+        const fieldConfirmed = confirmed && sameJiraRichText(saved.fields?.[field], fields[field], cloud, isDeepStrictEqual);
+        if (!fieldConfirmed) skippedWorkFields += 1;
+        if (field === 'description') descriptionConfirmed = fieldConfirmed;
+      }
+      if (fields.labels?.length) {
+        const labels = confirmed ? saved.fields?.labels : undefined;
+        const savedLabels = new Set(Array.isArray(labels) ? labels : []);
+        skippedLabels += fields.labels.filter(label => !savedLabels.has(label)).length;
+      }
       for (const field of optionListsToConfirm) {
         const selected = confirmed ? saved.fields?.[field] : undefined;
         const savedIds = new Set(Array.isArray(selected) ? selected.map(option => option?.id) : []);
@@ -880,7 +966,10 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
         confirmed: (result, { fileName, size }) => {
           if (!Array.isArray(result) || result.length !== 1) return undefined;
           const file = result[0];
-          if (!/^[1-9]\d{0,19}$/.test(String(file?.id)) || file.filename !== fileName || file.size !== size) return undefined;
+          const id = String(file?.id);
+          if (!/^[1-9]\d{0,19}$/.test(id) || confirmedAttachmentIds.has(id) ||
+              file.filename !== fileName || file.size !== size) return undefined;
+          confirmedAttachmentIds.add(id);
           if (cloud) return `${credentials.url}${base}/attachment/content/${file.id}`;
           const name = encodeURIComponent(fileName).replace(/[()]/g, character => character === '(' ? '%28' : '%29');
           return `${credentials.url}/secure/attachment/${file.id}/${name}`;
@@ -889,6 +978,10 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
       skippedAttachments += files.skipped;
       unknownAttachments += files.unknown;
       attachmentLinks = files.links;
+      if (descriptionConfirmed && attachmentSourceUrl && attachmentLinks.size) {
+        const rewrite = wekanAttachmentLinkExporter(attachmentSourceUrl, id => attachmentLinks.get(id));
+        if (rewrite(description) !== description) skippedWorkFields += 1;
+      }
     }
     const commentRecords = rewriteAttachmentComments(cards[index].comments || [], attachmentSourceUrl, attachmentLinks);
     const comments = await exportIssueComments(client, base, key, commentRecords, eligibleCommentProject);
@@ -917,22 +1010,29 @@ export async function createJiraIssues(credentials, projectKey, issueTypeId, car
     }
     const archivesToConfirm = (fixVersions || []).filter(name => pendingArchives.has(name));
     if (archivesToConfirm.length) {
-      const issue = await client.get(`${base}/issue/${key}?fields=fixVersions`).catch(() => undefined);
-      const confirmed = issue?.key === key && Array.isArray(issue.fields?.fixVersions) ? issue.fields.fixVersions : [];
-      const ids = new Set(confirmed.map(version => version?.id));
+      const issue = await client.get(`${base}/issue/${key}?fields=project,fixVersions`).catch(() => undefined);
+      const savedProjectKey = issue?.fields?.project?.key;
+      const confirmed = issueId !== undefined && String(issue?.id) === issueId && issue?.key === key &&
+        typeof savedProjectKey === 'string' && savedProjectKey.toUpperCase() === projectKey.toUpperCase();
+      const savedVersions = confirmed && Array.isArray(issue.fields.fixVersions) ? issue.fields.fixVersions : [];
+      const submittedIds = new Set((fields.fixVersions || []).map(version => version.id));
+      const savedIds = new Set(savedVersions.map(version => version?.id));
       for (const name of archivesToConfirm) {
-        if (!ids.has(pendingArchives.get(name).id)) versionsWithUnconfirmedIssues.add(name);
+        const { id } = pendingArchives.get(name);
+        if (!submittedIds.has(id) || !savedIds.has(id)) versionsWithUnconfirmedIssues.add(name);
       }
     }
     for (const [field, value] of Object.entries({ description, environment })) {
-      if (typeof value === 'string' && value.trim() && !available.has(field)) skippedWorkFields += 1;
+      const requested = (field === 'environment' && value === null) || (typeof value === 'string' && value.trim());
+      if (requested && !Object.hasOwn(fields, field)) skippedWorkFields += 1;
     }
-    if (resolutionOption) {
+    if (resolutionOption !== undefined) {
       const issue = await client.get(`${base}/issue/${key}?fields=project,resolution`).catch(() => undefined);
       const savedProjectKey = issue?.fields?.project?.key;
       if (typeof result.id !== 'string' || issue?.id !== result.id || issue.key !== key ||
           typeof savedProjectKey !== 'string' || savedProjectKey.toUpperCase() !== projectKey.toUpperCase() ||
-          issue.fields?.resolution?.id !== resolutionOption.id) skippedWorkFields += 1;
+          (resolutionOption === null ? issue.fields?.resolution !== null
+            : issue.fields?.resolution?.id !== resolutionOption.id)) skippedWorkFields += 1;
     } else if (wantsResolution && !transitionedResolution) skippedWorkFields += 1;
     if (points !== undefined && !pointField) skippedWorkFields += 1;
     skippedWorkFields += skippedVersions;

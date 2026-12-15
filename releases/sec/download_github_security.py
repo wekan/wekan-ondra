@@ -240,7 +240,10 @@ def download_builds(org, repo, run_dir, runs_limit, log):
                     # The log endpoint answers with a redirect to storage that
                     # some gh versions and tokens do not follow; `gh run view`
                     # reads the same log through the run's archive.
-                    proc = subprocess.run(["gh", "run", "view", str(run["id"]), "--job", str(job["id"]), "--log-failed",
+                    # Cancelled jobs can have no failed steps, so --log-failed
+                    # returns empty output even when the archive has their log.
+                    log_flag = "--log" if job_conclusion == "cancelled" else "--log-failed"
+                    proc = subprocess.run(["gh", "run", "view", str(run["id"]), "--job", str(job["id"]), log_flag,
                                            "-R", f"{org}/{repo}"], capture_output=True)
                     if proc.returncode != 0 or not proc.stdout.strip():
                         raise GhError(f"{first}; gh run view: "
@@ -259,6 +262,18 @@ def download_builds(org, repo, run_dir, runs_limit, log):
                 log(f"  builds: {row['workflow']} job {job['id']}: log not available ({e.status or 'error'})")
                 with open(os.path.join(rdir, f"{name}.log-error.txt"), "w", encoding="utf-8") as fh:
                     fh.write(f"The log was not downloaded: {e}\n")
+                    try:
+                        annotations = gh_api(
+                            f"/repos/{org}/{repo}/check-runs/{job['id']}/annotations?per_page=100",
+                            paginate=False,
+                        )
+                    except GhError as annotation_error:
+                        fh.write(f"Check annotations were not downloaded: {annotation_error}\n")
+                    else:
+                        for annotation in annotations:
+                            message = annotation.get("message") if isinstance(annotation, dict) else None
+                            if isinstance(message, str) and message.strip():
+                                fh.write(f"\nGitHub check annotation:\n{message.strip()}\n")
                 entry["log"] = f"log not available ({e.status or 'error'}): " + os.path.relpath(
                     os.path.join(rdir, f"{name}.log-error.txt"), run_dir)
             row["jobs"].append(entry)

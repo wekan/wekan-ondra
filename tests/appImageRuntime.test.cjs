@@ -43,8 +43,8 @@ test('AppImage smoke test probes the bundled runtime, not only its wrapper', () 
 
 test('a runnable inner Node is still followed by the real HTTP smoke test', () => {
   const probe = workflow.indexOf('AppDir/usr/lib/wekan/bundle/node --version');
-  const launch = workflow.indexOf('APPIMAGE_EXTRACT_AND_RUN=1 "$app" > smoke.log');
-  const curl = workflow.indexOf('http://localhost:8080/sign-in');
+  const launch = workflow.indexOf('APPIMAGE_EXTRACT_AND_RUN=1 "$app" > smoke-logs/wekan.log');
+  const curl = workflow.indexOf('http://127.0.0.1:8080/sign-in', launch);
   assert.ok(probe >= 0 && probe < launch && launch < curl);
 });
 
@@ -125,12 +125,35 @@ test('armhf AppImages use the native aarch64 packer and embed the armhf runtime'
 });
 
 test('armhf AppImages must start under QEMU before they can be attached', () => {
-  const smoke = workflow.slice(workflow.indexOf('- name: Register QEMU for ARMHF'));
+  const install = workflow.indexOf('- name: Install an explicit ARMHF runtime emulator');
+  const register = workflow.indexOf('- name: Register QEMU for ARMHF');
+  const startup = workflow.indexOf('- name: Check that it starts');
+  assert.ok(install >= 0 && install < register && register < startup);
+  const smoke = workflow.slice(register);
   assert.match(smoke, /matrix\.appimage_arch == 'armhf'[\s\S]+platforms: arm/);
   assert.match(smoke, /if \[ "\$MATRIX_APPIMAGE_ARCH" = armhf \]; then[\s\S]+--platform linux\/arm\/v7/);
+  assert.match(smoke, /--entrypoint \/emulator\/qemu-arm-static[\s\S]+ubuntu:24\.04 \/bin\/bash -ec/);
+  assert.match(smoke, /AppDir\/usr\/lib\/wekan\/bundle:\/bundle:ro/);
+  assert.match(smoke, /if ! LD_LIBRARY_PATH="\/bundle\/node-runtime\$\{LD_LIBRARY_PATH:\+:\$LD_LIBRARY_PATH\}" \/bundle\/node --version; then[\s\S]+exit 1[\s\S]+APPIMAGE_EXTRACT_AND_RUN=1 \/emulator/);
+  assert.match(smoke, /if ! \/bin\/true; then[\s\S]+binfmt cannot run its ARM subprocesses[\s\S]+exit 1[\s\S]+apt-install.sh/);
+  assert.match(smoke, /curl -fsS --max-time 3 -o \/dev\/null http:\/\/127\.0\.0\.1:8080\/healthz/);
+  assert.match(smoke, /curl -fsS --max-time 3 -o \/dev\/null http:\/\/127\.0\.0\.1:8080\/sign-in/);
   assert.match(smoke, /APPIMAGE_EXTRACT_AND_RUN=1 \/emulator\/qemu-arm-static \/input\/WeKan\.AppImage/);
   assert.match(smoke, /127\.0\.0\.1:8080\/healthz[\s\S]+127\.0\.0\.1:8080\/sign-in[\s\S]+exit 1/);
   assert.match(smoke, /steps\.smoke\.outcome == 'success'/);
+});
+
+test('native and musl AppImage startup checks require both health and sign-in with bounded requests', () => {
+  const smoke = workflow.slice(workflow.indexOf('- name: Check that it starts'), workflow.indexOf('name: appimage-unverified'));
+  const armStart = smoke.indexOf('if [ "$MATRIX_APPIMAGE_ARCH" = armhf ]');
+  const nativeStart = smoke.indexOf('# Check that the runner can execute');
+  assert.ok(armStart > 0 && nativeStart > armStart);
+  const musl = smoke.slice(0, armStart);
+  assert.match(musl, /docker run --rm -v/);
+  assert.doesNotMatch(musl, /--network host/);
+  for (const section of [musl, smoke.slice(nativeStart)]) {
+    assert.match(section, /curl -fsS --max-time 3 [^\n]+\/healthz[^\n]*&&\s+curl -fsS --max-time 3 [^\n]+\/sign-in/);
+  }
 });
 
 test('recovery plans all AppImage variants when their release supported them', () => {
@@ -166,4 +189,97 @@ test('AppImage workflow schedules only requested architectures', () => {
   const unknown = plan('["nonexistent-arch"]');
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.stderr, /unknown architecture/);
+});
+
+test('failed startup keeps a checksummed AppImage available for diagnosis without publishing it', () => {
+  const pack = workflow.slice(workflow.indexOf('- name: Pack the AppImage'),
+    workflow.indexOf('- name: Install an explicit ARMHF runtime emulator'));
+  assert.match(pack, /id: pack/);
+  assert.match(pack, /md5sum[\s\S]+sha256sum/);
+  const diagnostic = workflow.slice(workflow.indexOf('- name: Save the packed AppImage for diagnosis'),
+    workflow.indexOf('- name: Attach this AppImage to the release'));
+  assert.match(diagnostic, /failure\(\) && steps\.pack\.outcome == 'success' && steps\.smoke\.outcome != 'success'/);
+  assert.match(diagnostic, /name: appimage-unverified-[\s\S]+path: \|\s+dist\/\s+smoke-logs\//);
+  assert.match(workflow, /-v "\$PWD\/smoke-logs:\/smoke-logs"/);
+  assert.match(workflow, /2>&1 \| tee smoke-logs\/container\.log/);
+  assert.match(workflow, /Attach this AppImage to the release\s+if: .*steps\.smoke\.outcome == 'success'/);
+});
+
+
+test('the ARMHF smoke step preserves Docker failures and captures their output', () => {
+  const { spawnSync } = require('node:child_process');
+  const path = require('node:path');
+  const step = workflow.split('      - name: Check that it starts')[1]
+    .split('      - uses: actions/upload-artifact')[0].split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const tmpRoot = path.resolve('.tools/tmp');
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  for (const [status, message] of [[0, 'ARMHF WeKan answered'], [126, 'exec format error']]) {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'appimage-smoke-'));
+    try {
+      const result = spawnSync('bash', ['-c', `
+        docker() { echo '${message}'; return ${status}; }
+        qemu-arm-static() { :; }
+        ${step}
+      `], { cwd: dir, encoding: 'utf8', env: { ...process.env, NEEDS_RELEASE_VERSION: '13.57',
+        NAME_ARCH: 'armhf', MATRIX_MUSL: 'false', MATRIX_APPIMAGE_ARCH: 'armhf' } });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(fs.readFileSync(path.join(dir, 'smoke-logs/container.log'), 'utf8').trim(), message);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('the AppImage attach step checks both sums and uploads only the selected artifact trio', () => {
+  const attach = workflow.slice(workflow.indexOf('- name: Attach this AppImage to the release'),
+    workflow.indexOf('  # The last job'));
+  assert.match(attach, /sha256sum "\$name"[\s\S]+cat "\$name\.sha256sum"/);
+  assert.match(attach, /md5sum "\$name"[\s\S]+cat "\$name\.md5sum"/);
+  assert.match(attach, /files=\("dist\/\$name" "dist\/\$name\.sha256sum" "dist\/\$name\.md5sum"\)/);
+  assert.doesNotMatch(attach, /dist\/\*/);
+});
+
+
+test('the publication summary verifies AppImage files even after the source ZIP is removed', () => {
+  const { spawnSync } = require('node:child_process');
+  const summary = workflow.slice(workflow.indexOf('- name: Say what was built, and what was not'));
+  const code = summary.split("python3 -c '\n")[1].split("\n          ' <<<")[0].replace(/^ {10}/gm, '');
+  const app = 'WeKan-13.57-x86_64.AppImage';
+  const base = 'wekan-13.57-amd64.zip';
+  const matrix = { include: [{ appimage_arch: 'x86_64', bundle_arch: 'amd64' }] };
+  for (const [assets, status, message] of [
+    [[], 0, /has no .*skipped/],
+    [[base], 1, /::error::.*missing/],
+    [[app], 1, /::error::.*missing/],
+    [[app + '.md5sum'], 1, /::error::.*missing/],
+    [[app, app + '.sha256sum', app + '.md5sum'], 0, /checksums are published/],
+  ]) {
+    const result = spawnSync('python3', ['-c', code], {
+      encoding: 'utf8',
+      input: assets.join('\n'),
+      env: { ...process.env, NEEDS_RELEASE_VERSION: '13.57', NEEDS_RELEASE_TAG: 'v13.57',
+        NEEDS_BUILD_RESULT: 'success', NEEDS_RELEASE_MATRIX: JSON.stringify(matrix) },
+    });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stdout, message);
+  }
+});
+
+
+test('the AppImage stages AppStream metadata matching its desktop entry', () => {
+  const { spawnSync } = require('node:child_process');
+  const appId = 'fi.wekan.WeKan';
+  const file = 'releases/appimage/' + appId + '.appdata.xml';
+  const metadata = spawnSync('python3', ['-c', [
+    'import sys, xml.etree.ElementTree as ET',
+    'root = ET.parse(sys.argv[1]).getroot()',
+    'assert root.attrib["type"] == "desktop-application"',
+    'assert root.findtext("id") == sys.argv[2]',
+    'assert root.findtext("launchable") == sys.argv[2] + ".desktop"',
+    'assert root.findtext("metadata_license") == "MIT"',
+    'assert root.findtext("project_license") == "MIT"',
+  ].join('\n'), file, appId], { encoding: 'utf8' });
+  assert.equal(metadata.status, 0, metadata.stderr);
+  assert.ok(workflow.includes('cp ' + file + ' AppDir/usr/share/metainfo/'));
+  assert.ok(workflow.includes('AppDir/usr/share/applications/' + appId + '.desktop AppDir/' + appId + '.desktop'));
 });

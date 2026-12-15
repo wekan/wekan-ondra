@@ -97,6 +97,1911 @@ Which databases WeKan supports
 
 </details>
 
+# v13.58 2026-12-15 WeKan ® release
+
+**In short:** **OpenProject** API export and List Sync handle people
+assignments on servers installed under a URL prefix. Export resolves
+assignees and responsible users from the destination catalog, and List
+Sync checks that the edit form and saved work package confirm the change.
+Export also preserves workspace label IDs when labels share a name.
+The database guide and Compose cover Amazon DocumentDB and Azure Cosmos DB.
+Security reports can recover cancelled build logs from GitHub Actions archives.
+
+This release fixes the following import, export and Sync behavior:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fcf5ecb056734446fafc035b5d97d53dc8416fd0">Preserve OpenProject people assignments under URL prefixes</a>. Thanks to xet7.</summary>
+
+The assignment fix entered the v13.57 preparation commit. Local tests
+cover prefixed assignment catalogs, login matching, and people fields
+confirmed by both the edit form and the saved work package.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e058e24e97d4f5e2027f0729e786e066f3637aeb">Preserve OpenProject workspace label export under URL prefixes</a>. Thanks to xet7.</summary>
+
+API export reads prefixed destination label catalogs and confirms assigned
+labels in the form and saved work package. Same-name labels retain their
+distinct IDs when the destination catalog includes both.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/53d49eb42f3d7213c149a3d912e63a5a638e5494">Preserve OpenProject sprint assignments under URL prefixes</a>. Thanks to xet7.</summary>
+
+API export reads prefixed shared and project sprint catalogs and verifies
+the sprint saved on the work package. List Sync handles prefixed form and
+save responses and preserves assignments changed upstream.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7501cbe5906c7487793544e1380f8fdcdd8b521b">Load OpenProject List Sync status choices under URL prefixes</a>. Thanks to xet7.</summary>
+
+The List Sync status picker accepts links under the configured OpenProject
+prefix and still checks that each returned ID matches its status link.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4163ac9f6ac38e271665250479e16aed7bc160d4">Preserve concurrent OpenProject people assignments in List Sync</a>. Thanks to xet7.</summary>
+
+List Sync rechecks the assignee and responsible user before saving and
+preserves assignments that changed upstream. An independent confirmed
+edit can still save. The mapped assignment flow passed in Chromium.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/99b89c5dc8267ccb2be1a98d3bbccdaa535f5ec2">Preserve concurrent OpenProject custom-field changes in List Sync</a>. Thanks to xet7.</summary>
+
+List Sync checks custom fields again after the edit form confirms the
+proposed values. Chromium verified that a scalar value changed upstream
+during that interval is preserved and can be selected in conflict preview.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/70ceda3358f11e0563adcb2bde0fcee4c8af98ee">Stop OpenProject type write-back when the remote type changes</a>. Thanks to xet7.</summary>
+
+When a type edit has passed the OpenProject form preview, List Sync
+checks the work package type again. A concurrent type change stops
+the pending update because it may change the workflow or form fields.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5fcbe7a733352b57ae81fe76cb0d9ddfc44987d0">Resolve untitled OpenProject phase choices on API export</a>. Thanks to xet7.</summary>
+
+When the destination form lists a phase by ID alone, export resolves
+its name from the selected project. Duplicate names and unavailable
+choices prevent an ambiguous assignment.
+[List Sync also checks the owning project and active state of untitled
+phases](https://github.com/wekan/wekan/commit/6ef8463d7b5c0d8063c8342db7863b3abb3ae6d3).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d6d5d5a9be6dfdfd7ac9ad7b40408628cda700eb">Keep the OpenProject default type in prefixed export previews</a>. Thanks to xet7.</summary>
+
+When the destination form reports a default work package type under a
+URL prefix, export passes that type to the custom-field preview so
+OpenProject can validate the selected values.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b9a8b0124725a42dec6ca996a5a45afc4d778afe">Confirm OpenProject time entries under URL prefixes</a>. Thanks to xet7.</summary>
+
+Export validates prefixed activity defaults and confirms saved time
+entries. List Sync handles prefixed responses when creating, correcting,
+or removing time entries and checks that action links identify the
+expected entry.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/68e92e1f622dde3b1184a5ef221956196f322d37">Export OpenProject watchers under URL prefixes</a>. Thanks to xet7.</summary>
+
+Export reads pagination and confirms watcher additions when the server
+returns prefixed links. It preserves existing watchers and adds each
+matching destination user at most once.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fc71c83fa0e62a7bfa420eecf2840582d5e73506">Report unconfirmed OpenProject parent relationships on export</a>. Thanks to xet7.</summary>
+
+API export checks whether the saved child confirms the expected parent,
+including on servers under a URL prefix. Missing or different parent
+links are reported as skipped relationships.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4ab8750281c7be32f23ced4120e82f7aa1613554">Confirm OpenProject attachment uploads under URL prefixes</a>. Thanks to xet7.</summary>
+
+Export recognizes saved attachments whose container link uses the
+configured server prefix. Description links can point to the uploaded
+copy after the destination confirms the work package and file size.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e282aaa31208a1df4a0a00d70ff56062ee8bada6">Verify OpenProject comment receipts against the destination work package</a>. Thanks to xet7.</summary>
+
+Export and List Sync verify the exact work package link in the comment
+receipt. They accept the configured server prefix and reject receipts
+that point to another server, prefix, or work package.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4ccbf6bbc76803e155eb03692a91ee174123d62b">Preserve Docker ARM emulation in the AppImage smoke test</a>. Thanks to xet7.</summary>
+
+Install the explicit emulator before registering Docker ARM emulation.
+The v13.57 ARMHF smoke job had packed the AppImage but failed to start
+the ARM container shell.
+[Launch the shell through the mounted emulator](https://github.com/wekan/wekan/commit/12f18598809d0447e9731524d11a3c444cd58b6c)
+and keep both HTTP startup checks before upload.
+[Check ARM subprocess emulation before startup](https://github.com/wekan/wekan/commit/55ad0549c840b3dbd27456099e663aeb33fd04ab)
+and bound the time each HTTP probe can wait for a response.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/50357802c3e4666c0a53a117358d967949de5849">Validate OpenProject time entry work package links</a>. Thanks to xet7.</summary>
+
+API import and List Sync recognize work package links from the configured
+OpenProject server, including installations under a URL prefix. Import
+skips entries linked outside that server or prefix. List Sync rejects an
+unexpected entry before applying the batch.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fa721e38c16c704e3336e31cf4292fd7b8674e4c">Verified public Helm charts for WeKan v13.56 and v13.57</a>. Thanks to xet7.</summary>
+
+GitHub Pages now serves the [v13.56.0](https://wekan.github.io/charts/wekan-13.56.0.tgz)
+and [v13.57.0](https://wekan.github.io/charts/wekan-13.57.0.tgz) chart
+archives. Both match the SHA-256 values in the
+[public Helm index](https://wekan.github.io/charts/index.yaml) and contain
+the expected chart and app versions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a260f12564dc2f8eb08cfefa6caaf34f441e46d3">Keep packed AppImages when startup checks fail</a>. Thanks to xet7.</summary>
+
+The workflow keeps the packed AppImage and its checksums in a diagnostic
+artifact for seven days when startup checks fail. Attaching the AppImage
+to a release still requires a successful smoke test.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/35ab084bba981f601edbfcdda18862feb83d0206">Recognize absolute OpenProject attachment owner links in List Sync</a>. Thanks to xet7.</summary>
+
+List Sync accepts attachment metadata that links to its work package on
+the configured server, including absolute links under an installation
+prefix. Downloads still use the OpenProject attachment content endpoint.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8edb85c4c519aa0423dcccac423dabe3f4b1c0b4">Read OpenProject cost summaries with absolute API links</a>. Thanks to xet7.</summary>
+
+Import and List Sync recognize absolute report and cost type links from
+the configured OpenProject server, including installations under a URL
+prefix. A report that identifies itself outside that service is unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9362acda81b00bd1c27100cd150a27aff7adefc9">Preserve absolute OpenProject file links under URL prefixes</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve file link metadata, including open and
+download paths, when OpenProject returns absolute links under its configured
+URL. A collection with an unexpected work package owner is unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f567c2259b5cf2a96026e1a5ecb0f893c4c97414">Edit untitled expandable sections in Jira Cloud descriptions</a>. Thanks to xet7.</summary>
+
+Description write-back can edit text inside a top-level expandable
+section that Jira supplies without attributes. The section and its
+existing link cards are preserved.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7824a19d6ac05ad9e7f923ec914912664b892288">Preserve OpenProject meeting agenda records with absolute links</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve agenda items linked to a work package
+directly or through a meeting outcome when OpenProject supplies absolute
+links under its configured URL. Responses from an unexpected server or
+installation path are treated as unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1bb0a102c158b7dd2578412dc0f6c119c3a396b3">Preserve OpenProject repository metadata with absolute API links</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve repository issues, branches, commits,
+merge requests and pipelines when OpenProject advertises their
+collections with absolute links under its configured URL. Pipeline
+responses that identify an unexpected merge request are unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9d9250ef25f755f95e76c9994ac96744c1652a62">Preserve OpenProject revision records with absolute links</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve revision metadata from installations that
+use absolute links under their configured URL. Links to the revision
+in OpenProject retain the installation prefix.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/15a1fab55e471bfce472de6eaf6f072a90dc8051">Read OpenProject custom action descriptions from absolute API links</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve read-only custom action descriptions when
+the source advertises them with absolute links under its configured URL.
+Each response must identify the action that WeKan requested.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7faa97bbc5a46d3ef65aa419955c9bfa9331e5d1">Preserve OpenProject dependencies with absolute work package links</a>. Thanks to xet7.</summary>
+
+Import and List Sync recognize dependency links from the configured
+OpenProject server, including installations under a URL prefix. Import
+can retry an incomplete embedded relation collection through the source API.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/839f9ef72bc8bc48a63a03dbdb4e236ef18b9c48">Keep OpenProject custom-field schemas scoped to their work package type</a>. Thanks to xet7.</summary>
+
+API import looks up the correct schema when embedded fields identify a
+different work package type. If the correct schema is unavailable,
+import keeps the source field keys and values.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/da6a85e4d8fc4b9eab4b87a5d0afa89977fe44fc">Validate OpenProject write-back schemas against the source</a>. Thanks to xet7.</summary>
+
+List Sync checks that the schema used for write-back comes from the
+configured OpenProject server and identifies the expected work package
+type. Progress edits require a matching schema that reports the field
+as writable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3b787c5f8ca398fa964b6f6215bae6625a0b0401">Recognize absolute OpenProject people links in List Sync</a>. Thanks to xet7.</summary>
+
+List Sync resolves assignees, responsible users, and watchers when the
+configured OpenProject server returns absolute links. Incomplete watcher
+lists remain distinct from lists confirmed to be empty.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/472a57466247a1a2d2bab129f3ca852a3e5b9748">Resolve absolute OpenProject field links during import and Sync</a>. Thanks to xet7.</summary>
+
+Import and List Sync resolve names for untitled field references, such
+as work package types and authors, when OpenProject returns absolute
+links under the configured server URL.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a6590942ad8a169c12ded9f2252dc75f20f5009d">Read OpenProject version catalogs with absolute service links</a>. Thanks to xet7.</summary>
+
+Import, export, and List Sync read paginated version choices when
+OpenProject uses absolute links under its configured URL. A page
+containing a version linked outside the configured service makes
+the catalog unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4e5ba2fe4d31bb701ed535934e3e2ef2dd3982b7">Resolve absolute OpenProject custom-field choices</a>. Thanks to xet7.</summary>
+
+API import and export resolve untitled custom options, version choices,
+and people from absolute links under the configured OpenProject URL.
+Each lookup checks that the returned resource matches the reference.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e0e32ce3217fc0cc00970b14d407a58fc1ee9f9a">Preserve OpenProject hierarchy choice branches with absolute links</a>. Thanks to xet7.</summary>
+
+API import and export use absolute hierarchy choice and parent links
+under the configured OpenProject URL. Choices with the same name can
+still be distinguished by their parent branch.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/efa693f1fc049d3f50bfafa051ddb8caecefe0df">Confirm OpenProject planning assignments with absolute service links</a>. Thanks to xet7.</summary>
+
+API export and List Sync recognize absolute version links from the
+configured OpenProject server when checking an edit form, a saved work
+package, or the assignments on a work package before updating it.
+
+Chromium tests on a fresh build verified observed-version write-back
+and concurrent edits, assignee and responsible-user edits, hierarchy and
+allocation references, and the conflict preview for same-name choices.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2cfa6e6ca0e39697c9c5b559e7b6f2d9d66e0d1b">Confirm absolute OpenProject people links in Sync edit forms</a>. Thanks to xet7.</summary>
+
+List Sync accepts assignee and responsible-user confirmations when the
+edit form returns absolute links under the configured OpenProject URL.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2a81624042b51f6cd5ed77765661e317124085b1">Confirm absolute OpenProject status, label and sprint links</a>. Thanks to xet7.</summary>
+
+API export recognizes status, label and sprint links from the configured
+OpenProject server in create-form responses. List Sync uses the same
+source URL when confirming status and type changes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b1bdd0ecf754e96e2ab1ea33fb966ec496e8c36f">Read OpenProject budget and category catalogs with absolute links</a>. Thanks to xet7.</summary>
+
+API export and List Sync resolve budget and category choices from
+catalogs advertised with absolute links under the configured OpenProject
+URL. Category choices that identify another project are excluded.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/37dad1dc9b8972e7ef72a37d0f6db7374d015e48">Resolve OpenProject phase and sprint choices with absolute links</a>. Thanks to xet7.</summary>
+
+WeKan reads sprint catalogs and resolves project phase choices when
+OpenProject supplies absolute links under its configured URL. Export
+still checks the selected project's phase and sprint choices.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5d747b4b998510ad3aa720cfdd02eeee01c6005a">Preserve Jira Cloud media captions during description write-back</a>. Thanks to xet7.</summary>
+
+Editing description text around Jira Cloud images preserves their
+captions, including text formatting and line breaks. This also applies
+to images inside expandable sections and table cells. The
+[read-only description check](https://github.com/wekan/wekan/commit/e1c6652950b4a4814718fffff8b41644dccef2f7)
+can compare captioned images before and after a proposed edit.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b1b470dc1f245a8974be5a8fda8e70091fbb3377">Read OpenProject completion from absolute status links</a>. Thanks to xet7.</summary>
+
+Import and List Sync read completion and status metadata when
+OpenProject supplies absolute status links under its configured URL.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/186003f52323e3e173bb7055630df5e698d25198">Reject mismatched OpenProject hierarchy catalog identities</a>. Thanks to xet7.</summary>
+
+Import and List Sync reject a hierarchy catalog with duplicate choices
+or links outside the configured server URL. WeKan can still look up the
+selected choices individually.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0aace407577bdd6226b38e2ae23dd44f5cd05e86">Verify OpenProject sprint and version detail links against the source</a>. Thanks to xet7.</summary>
+
+Import and List Sync verify that sprint and version details identify a
+record on the configured OpenProject server, including servers installed
+under a URL prefix.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/552b4da7558b8ecc89945dd65b1d8f4a641981ba">Preserve OpenProject reaction counts on prefixed server URLs</a>. Thanks to xet7.</summary>
+
+Import and List Sync preserve activity reaction counts when OpenProject
+returns absolute activity links under its configured URL. A complete
+response clears the earlier unavailable state.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e9d06fe2846f90e2a930bba9b42c532250ba6117">Check OpenProject comment activity against its work package</a>. Thanks to xet7.</summary>
+
+Import and List Sync check activity links against the requested work
+package and configured server. Import retries the collection when
+embedded activity points to a different work package or server.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8d57c560c7dbefa0400df26163dfa68fd92ead28">Resolve OpenProject export people from absolute catalog links</a>. Thanks to xet7.</summary>
+
+API export resolves assignees and responsible users when OpenProject
+advertises its project people catalog and choices with absolute links
+under the configured URL. Login matching still distinguishes people
+with the same display name.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c920e5c01428f795de65299a1e9959d593a74bc9">Download OpenProject imports from the configured installation path</a>. Thanks to xet7.</summary>
+
+Attachment import and List Sync use the configured OpenProject
+installation prefix for API content paths. Links that already include
+the prefix keep it once.
+
+Chromium tests on a fresh build verified attachment replacement and
+preservation after denied reads. They also verified comment delivery
+and work package project checks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1d3e15059cb832f25ac7d1c02632d6dd2734c4ad">Preserve blank lines around Jira Data Center descriptions</a>. Thanks to xet7.</summary>
+
+Description write-back preserves blank lines before and after the
+existing wiki markup. WeKan still checks that the rest of the
+description survives conversion before sending the edit.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5cd590607274de6b1aa9c2016c0842a66172f94f">Verify attachment ownership during OpenProject API import</a>. Thanks to xet7.</summary>
+
+Import retries an embedded attachment collection when a file points to
+another work package or server. If the source still cannot provide the
+correct collection, WeKan reports that its attachments are unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5df50057fc6c5a463c9957b5ba6f7b3548b042d7">Check OpenProject time entries against their requested project</a>. Thanks to xet7.</summary>
+
+Import skips time entries that identify a different project than the
+one requested. List Sync rejects a batch containing an unexpected
+project link before applying it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d4d9583235b481373dfd8b98b8a8722cca8d226c">Report OpenProject time entries skipped during API import</a>. Thanks to xet7.</summary>
+
+When time entry links identify an unexpected server, project, or resource,
+OpenProject import reports how many entries it skipped and still imports
+the valid entries. The
+[project time-entry response takes precedence](https://github.com/wekan/wekan/commit/14464ce9df0f2908c6b4499d461ac18a1b3f3801)
+over embedded work logs. Entries for work packages outside the import
+are also reported as skipped.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3837cd904e63871b29c925e0c1bec2ef13359aab">Verify OpenProject project lookup responses before using their IDs</a>. Thanks to xet7.</summary>
+
+Import and List Sync reject project lookup responses that identify a
+different project, resource type, or server. They also
+[reject structured or out-of-range project IDs](https://github.com/wekan/wekan/commit/294bdb848170f5df0b44c22e757dc73df0fc6f59)
+before making reads scoped to the returned ID.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ea3a6998df0a8ab3bec79a43288224a4453882f2">Find OpenProject saved queries with string project IDs</a>. Thanks to xet7.</summary>
+
+Board Settings can list saved queries when OpenProject returns the
+selected project's numeric ID as text. List Sync also
+[checks the saved query response type and ID](https://github.com/wekan/wekan/commit/4ab240193913dc9a3e10edcf34d6a3021c8d2564)
+before importing results.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5d82882459f29aa60997711dc19be4ee31a0d8d5">Verify work package statuses in mapped OpenProject List Sync</a>. Thanks to xet7.</summary>
+
+When a status-filtered response explicitly identifies a different or
+invalid status, List Sync stops before applying the snapshot.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ae6634d57c89bb439c0cf932e956a6da6ca0b0f6">Verify OpenProject work package identities during import and Sync</a>. Thanks to xet7.</summary>
+
+Import and List Sync reject a work package response with an explicit
+type or self link that identifies a different resource.
+[API export verifies creation receipts](https://github.com/wekan/wekan/commit/6cb743952c746eb69745899549a7dd5fd7959e6a)
+and stops with an unknown outcome if a receipt repeats an ID from the
+same export or identifies a different work package.
+[List Sync write-back checks the work package identity](https://github.com/wekan/wekan/commit/a7ef1f0d4eb98c1371ed2be0faab1000019acefd)
+before updating it and when confirming the saved changes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d2b8aa326780d41b6e81a0d9842cbd4994bd0aa0">Report missing Bun single-file executables in release jobs</a>. Thanks to xet7.</summary>
+
+A build fails if it produces no uploadable files.
+[Each target attaches its tested executable and checksum from its own job](https://github.com/wekan/wekan/commit/bdd25932249df36325214a6cdfcfab8a2b32bbdb),
+so a slow or cancelled sibling does not hold up finished targets.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ff6d9795abaa09bd7b98f6f4f33c1f536a44ec87">Report missing BSD packages in release asset audits</a>. Thanks to xet7.</summary>
+
+The audit lists the recovered v13.56 FreeBSD ARM64 ZIP and single-file
+executable until they are attached. It also checks the ZIP and checksum
+when a release already contains a matching BSD asset.
+[Release All Missing rebuilds missing BSD ZIPs](https://github.com/wekan/wekan/commit/615b0dede5060329b2f47793c1fb3fd2f9cf7aa0)
+before looking for single-file outputs. Its manifest also includes the
+v13.57 FreeBSD ARM64 target, which uses the same staged Node.js version.
+[BSD builds retry downloads of the source ZIP and its checksum](https://github.com/wekan/wekan/commit/f4ffb9669c4fbacb2e5411a7521a4409e342dd31)
+and verify the download before unpacking it.
+[The FreeBSD ARM64 single file must serve both health and sign-in](https://github.com/wekan/wekan/commit/42b552566c4461f3407ae249627c96bccefb2b6e)
+in a FreeBSD VM before the workflow attaches it.
+[The ARM64 ZIP and single-file jobs both use FreeBSD 14.5](https://github.com/wekan/wekan/commit/7c8a5cb300baee83e690992b704506c2ccc93c46),
+the version used to build and verify the staged Node.js runtime.
+
+The staged v13.56 FreeBSD ARM64 artifacts passed checksum verification.
+The ZIP contains the staged Node.js runtime byte for byte, and the
+single-file executable contains a Node SEA note.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/faddda1b8148c89894d8083cd426c6de70cf3a2c">Verify the OpenProject project before sending comments and time entries</a>. Thanks to xet7.</summary>
+
+Write-back accepts links to the same project through the projects and
+workspaces API paths, including absolute links under an installation
+prefix. It checks the current work package before sending the write.
+[Comment export and write-back verify the activity type and self link](https://github.com/wekan/wekan/commit/c5962efd392a684c2da6fae03ac92812761e9591)
+when the API includes them.
+[Export treats a repeated comment activity ID as an unconfirmed write](https://github.com/wekan/wekan/commit/2845489999835c3c5e44035e372196d8d452a31d).
+[Editing and removing sent time entries verify the same project](https://github.com/wekan/wekan/commit/125bfca22d3407f17c3406e7cf38df65d6e8d83c)
+and accept absolute action links on the configured server.
+[Time-entry export accepts absolute links in forms and creation receipts](https://github.com/wekan/wekan/commit/ca0b34625d4e3d20cf771ccf46298e45c5e01030)
+when they resolve to the requested resources on that server.
+[Export reports repeated receipt IDs and mismatched self links as unconfirmed](https://github.com/wekan/wekan/commit/c1bc346e8d1f8af3d910f102b4b09c94cad62418).
+[List Sync verifies a time entry's self link and the project on creation receipts](https://github.com/wekan/wekan/commit/9968e5ac9dea7df1bb26a4107ecb5085342a970a)
+when the API includes those links.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/702a52f0bcd93623ea3cebf0d8c178c51e37d55f">Verify OpenProject dependency creation receipts</a>. Thanks to xet7.</summary>
+
+Export accepts absolute work package links on the configured server.
+A duplicate relation ID or a self link to a different relation stops
+dependency export and preserves the confirmed work packages.
+[Parent links in creation receipts accept the same absolute URL format](https://github.com/wekan/wekan/commit/66bd932789085b89dbf1ca8dc5744ef28b23e095)
+when the link identifies the expected parent on the configured server.
+[Import and List Sync verify relation types and self links when present](https://github.com/wekan/wekan/commit/7f63604a77c876268e949cc642731139bd50a78d)
+before attaching dependency records to cards.
+[Import keeps valid dependencies and warns when a relation is malformed](https://github.com/wekan/wekan/commit/9ed21fd29b07bdb3555e30f235a4c97b85da5415).
+[Invalid relation pagination leaves the board import running with a warning](https://github.com/wekan/wekan/commit/be32894447508fbde65e014848c28714718b62d4).
+[Invalid watcher pagination also produces an import warning](https://github.com/wekan/wekan/commit/e218e50261c3ec98798b4d7e20107481dc8394d0)
+while the other board data is imported.
+[Board import also warns when attachment pagination is invalid](https://github.com/wekan/wekan/commit/7cb28d5bf070baab36db73d6f8a6a2bdfd46b539)
+and continues without the affected work package's attachments.
+[Invalid comment pagination produces an import warning](https://github.com/wekan/wekan/commit/1e8488d17aa8de9740b3c1572c157887d8107115)
+while the work package and its other data are imported.
+[Invalid revision pagination also produces a warning during board import](https://github.com/wekan/wekan/commit/59db3ee353cfcb04d34a2c2219220d56ed5e6214).
+List Sync still rejects the incomplete snapshot to preserve saved links.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0401c6f6088799e5cad6a2dffecb69346723d2eb">Verify OpenProject attachment receipts before rewriting links</a>. Thanks to xet7.</summary>
+
+Export accepts absolute work package links on the configured server.
+A receipt whose self link identifies a different attachment leaves the
+original file link in the exported description or comment.
+[Description updates verify the work package identity before and after saving](https://github.com/wekan/wekan/commit/c80eb5087fa0cf297f30783f7b8aaab636d31b33)
+and retain the existing check for concurrent edits.
+[Repeated attachment IDs leave the later upload unconfirmed](https://github.com/wekan/wekan/commit/e03394e9770ed306ff42bad07a9e69ac0abf740c),
+so its description and comment links continue to point to the source file.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2e0d24f5ccb3060553ccb5180a8a52a2dc0dbe20">Verify OpenProject watcher links and user identities in export</a>. Thanks to xet7.</summary>
+
+Watcher export accepts absolute links on the configured server. It
+rejects links to an unrelated watcher collection and user records
+whose ID conflicts with their self link.
+[Watcher catalogs with duplicate user identities are skipped](https://github.com/wekan/wekan/commit/53ce3792632c357a90ce3aec1d0152b634598d4f)
+before any watcher is added.
+[Paginated export catalogs with inconsistent row counts are rejected](https://github.com/wekan/wekan/commit/e4a8395486339c6bf6db70a61d68544ca5bae27c)
+before selecting destination values.
+[User and group choices for custom fields accept same-server absolute links](https://github.com/wekan/wekan/commit/7f00ef84e41c6a859d6af712954c1b7462e6a75c)
+and reject records whose ID conflicts with their self link.
+[Absolute principal catalog links retain their filters](https://github.com/wekan/wekan/commit/4590c1b1c22b1e613a287a8cc160e5b29c103949)
+when the catalog is on the configured server.
+[Assignee and responsible-person catalogs also verify record identities](https://github.com/wekan/wekan/commit/51db41acceedb250a4a2de1e14678c992d382604)
+before selecting a destination user or group.
+[The same check applies to choices embedded in the create form](https://github.com/wekan/wekan/commit/2720310cc4aa8920751497d749ceb985cf25ad6d),
+including assignees matched by login.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5eb1315827d0b7fc825b31bc579e39e45862fa79">Accept absolute category and observed version choices in OpenProject Sync</a>. Thanks to xet7.</summary>
+
+List Sync resolves absolute category and observed version links offered
+by an edit form when they point to the configured OpenProject server.
+[Export accepts the same absolute links in create forms](https://github.com/wekan/wekan/commit/25a093350e57114db33cf4ac0f741ab4fc7a36bc)
+for categories, phases, versions, and other linked fields.
+[Version creation and status updates verify absolute version and project links](https://github.com/wekan/wekan/commit/a44e7f8d423af97e4da0779d19880a8aab34a80b)
+when the API returns them on the destination server.
+[Export verifies new version IDs, requested dates, and notes in creation receipts](https://github.com/wekan/wekan/commit/2b3fe394fc3f437f6a1619cca35cc3e2515febfa)
+before reporting the version as created. It also
+[checks that the new version is open before assigning work packages](https://github.com/wekan/wekan/commit/10c1f97e168c2729382c92ed9ecc869e357a98c9).
+[Status, priority and type catalogs accept absolute links](https://github.com/wekan/wekan/commit/2c45d4457249adb8bab34fefcd159de8ce07bc7b)
+when they identify the expected resources on the configured server.
+[Export follows the absolute type catalog link offered by the create form](https://github.com/wekan/wekan/commit/1623ac0cfe0693dd851d44d6e944a456e0b8a32c)
+when it belongs to the selected destination project.
+[If the create preview overrides the requested type, export uses the original form](https://github.com/wekan/wekan/commit/016a42af12fd9dbbbea4aba66f917ad2f6ea198d)
+and reports the type as skipped.
+[HTTP 400 and 422 validation responses use the same fallback](https://github.com/wekan/wekan/commit/a937585a4759fc7695e59210e24b83672fa8f62d).
+[List Sync skips inactive priorities in embedded choices and lookup results](https://github.com/wekan/wekan/commit/2b99746ec8b919f080eabd1f257194605bcd6f83)
+before writing a priority change.
+[A titled link cannot override an inactive priority in the same form](https://github.com/wekan/wekan/commit/0cf8efebcd19896ad98ae552bf7ee253983c216f).
+[Export skips an inactive priority even if the form offers a titled link for it](https://github.com/wekan/wekan/commit/585f15b8b378c054d588536dea5225f20dc643e9).
+[Workspace label export also resolves absolute catalog and record links](https://github.com/wekan/wekan/commit/07fddec6c637a290126972cfad8433910bcecee6)
+on the configured server.
+[Label and status previews must match the selected project when they identify one](https://github.com/wekan/wekan/commit/85e5dc672d5258465efef7415401495e51b20965).
+[The same project check applies to create forms and type, custom field, author, and sprint previews](https://github.com/wekan/wekan/commit/9737128659df46acd607df47937d202272f847dd).
+[Target and observed version assignment previews also check the destination project](https://github.com/wekan/wekan/commit/c79e2296e657ce7577fdc43346b7ca44e0b22d3f).
+[Export verifies embedded phase choices against the destination project](https://github.com/wekan/wekan/commit/365947caf3afe771358601d27d32fbde7171c2f5)
+before using their names.
+[List Sync also verifies embedded phase choices](https://github.com/wekan/wekan/commit/764a7649997a51e6bac93c483328cdeffddae13a)
+before using them in a write-back.
+
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7bc03aea8a58e59b183fe5895ec7909469cdcb32">Verify automatic scheduling previews in OpenProject export</a>. Thanks to xet7.</summary>
+
+Export skips the automatic scheduling update if the preview keeps
+manual scheduling or identifies another work package. It also checks
+the work package identity in the saved response.
+[List Sync also verifies the work package in edit previews](https://github.com/wekan/wekan/commit/858e8ffd93771f14f338b89d54ba0a39a752ea0f)
+before writing planning and custom field changes. The same check applies
+[to people assignments, status transitions, and type changes](https://github.com/wekan/wekan/commit/1c7e4226dc5a80963a21a9031743aaa241cefd6c).
+[An edit preview that identifies a different project cannot confirm the write](https://github.com/wekan/wekan/commit/9e6f9e0577e3f0abc2b05abff2d370eb63ed3018).
+[List Sync stops when the pre-save read shows a project move](https://github.com/wekan/wekan/commit/c7b2c5fdae8c03aed25601132b19e219b806a147)
+and reports a mismatched save receipt as unconfirmed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f0276badc3615986afe05c4e70b85a3b1758b664">Keep OpenProject board imports running with incomplete planning catalogs</a>. Thanks to xet7.</summary>
+
+When OpenProject returns invalid pagination for a sprint or release catalog,
+board import keeps the work packages and individually resolved planning
+records. It reports which catalog could not be read completely. List Sync
+continues to reject invalid pagination.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7219b42ca61928caa4d3b9a691adb0ca22804422">Preserve OpenProject board imports with incomplete time entry pagination</a>. Thanks to xet7.</summary>
+
+Board import keeps the work packages and available spent-time totals if
+OpenProject returns invalid time entry pagination. The import report records
+that the worklog collection could not be read completely.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5ada93bae360c6cab8a9ab1f660a4c208f4cc32b">Keep OpenProject board imports running with incomplete linked records</a>. Thanks to xet7.</summary>
+
+Board import keeps the work packages when a file link, repository record,
+or pipeline collection returns invalid pagination. The import report
+identifies the missing records.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/745f7667f329b9ce291f92b675b924829e06c440">Confirm absolute OpenProject custom choice links during API export</a>. Thanks to xet7.</summary>
+
+OpenProject export keeps a custom choice assignment when the destination
+create form confirms it with an absolute URL on the configured instance.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7b8ec40e244c0758ac8d0f5093f8549d75e0bc4a">Verify default OpenProject type before exporting custom fields</a>. Thanks to xet7.</summary>
+
+OpenProject export recognizes absolute default type links on the configured
+instance and omits custom fields when their create form rejects or changes
+the requested type.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a01991d48b4758dc854a295858ebf3242401a274">Verify absolute OpenProject field links in create responses</a>. Thanks to xet7.</summary>
+
+OpenProject export recognizes same-instance absolute links when confirming
+work package fields, authors and completion status. Links to other
+instances remain unconfirmed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/799be1aed0028c43e1b85d5996930270c77dfd0d">Report uncertain OpenProject release status updates</a>. Thanks to xet7.</summary>
+
+When OpenProject returns a mismatched version or omits its status after
+a close or lock request, export reports the update as uncertain and stops
+sending further release status updates.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ce856aa00fc20f1018e0b99460b154235a450b17">Verify destination project for OpenProject export follow-up updates</a>. Thanks to xet7.</summary>
+
+OpenProject export checks the destination project before rewriting uploaded
+attachment links or enabling automatic scheduling. It reports either update
+as unconfirmed if the save response identifies another project.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9de4ae1306e2b87ce5fd1a7126ceeecba62552ec">Stop Jira exports on duplicate issue creation receipts</a>. Thanks to xet7.</summary>
+
+Jira API export stops with an uncertain outcome if a create response
+reuses a confirmed issue key or ID. It preserves the confirmed export
+progress and avoids adding the next card's data to an earlier issue.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0890d133cc617f8aa5826ec47e6e2bdc8c912bc6">Keep original links for duplicate Jira attachment receipts</a>. Thanks to xet7.</summary>
+
+Jira Cloud and Data Center export report an upload as unconfirmed if its
+response repeats a previously confirmed attachment ID. Comments keep the
+original WeKan file link for the unconfirmed upload.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3fe123a3b5482f175242cbe4b9c38d6186a4bd1e">Report repeated Jira worklog IDs as unconfirmed</a>. Thanks to xet7.</summary>
+
+Jira Cloud and Data Center export report an uncertain worklog write if
+the destination returns an ID already seen for that issue during export.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/21dd65e9ae2d777fa457dbfc9005c0ebf8941f13">Report repeated Jira comment and web link IDs as unconfirmed</a>. Thanks to xet7.</summary>
+
+Jira Cloud and Data Center export report an uncertain write when a comment
+or web link creation response repeats an ID already seen for that issue.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ea40bcfd2392feb602bd6f45904ad9554c89f96c">Stop Jira release version creation on reused IDs</a>. Thanks to xet7.</summary>
+
+Jira export stops creating release versions if Jira returns an ID that
+belongs to an existing or previously confirmed version. The export
+reports the uncertain version creation and continues exporting issues.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/323803c1d15e60fda30997210b006b6c513bbe78">Verify Jira issue identity before archiving exported versions</a>. Thanks to xet7.</summary>
+
+Jira export archives a newly created version after confirming that the
+destination issues saved the submitted fix version assignments. The
+confirmation checks each issue's ID, key and project.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1c2e48e227653751f698f0e85d9a94c594ccc7d1">Require AppImage health and sign-in smoke checks</a>. Thanks to xet7.</summary>
+
+Native and musl AppImage startup tests now require both health and sign-in
+responses and bound each HTTP request. The musl test checks the server
+inside its Alpine container without sharing the runner's network.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/38dcba76be4ea1e39bcea0aaa66c2c2881eb65a3">Retry AppImage release inventory reads before skipping bundles</a>. Thanks to xet7.</summary>
+
+AppImage builds and their publication summary retry failed release
+inventory reads. A build skips a missing bundle only after a successful
+inventory read establishes that it is absent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05d42ff70737292aed3ecbcf70bfc2dcdddbe341">Verify AppImage checksum pairs before release attachment</a>. Thanks to xet7.</summary>
+
+AppImage release jobs verify the packed image against its SHA-256 and MD5
+checksums after the startup test and attach only that architecture's three
+verified files.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8ac8812392fd2f2409092086d595bbe3eca4f382">Check published AppImage checksums even without the source bundle</a>. Thanks to xet7.</summary>
+
+The AppImage publication summary checks the full artifact set whenever
+any of its files are present, including releases where the source ZIP
+was removed. It reports incomplete image and checksum sets.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/617b63d81429cf23b7c3032fadf19cbb3cfb60c7">Reuse active full release before retrying a failed dispatch</a>. Thanks to xet7.</summary>
+
+Release All Missing waits for a matching full release that is still active,
+even if a newer dispatch for the same version has already failed. This
+avoids starting duplicate builds while recovery inventories the release.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5173e82ceba4f1a896d25c4cc3d8a84d6fa8dc81">Recover cancelled GitHub Actions job logs in security reports</a>. Thanks to xet7.</summary>
+
+When the job log endpoint fails, the downloader requests the full log
+of a cancelled job from the run archive. A cancelled job can have no
+failed steps to include in a failure-only log.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0b944316ed8230b65d7e6ae7663d0912cf63d8a8">Smoke-test the exact checksummed single-file release artifact</a>. Thanks to xet7.</summary>
+
+Single-file release workflows verify the executable for the selected
+version and architecture before startup and before publication.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a1f998049b483f33d94237c0dd8835b6317e5a42">Bind single-file publication to its verified checksum</a>. Thanks to xet7.</summary>
+
+Single-file publication compares the executable's checksum with the
+checksum recorded by its verification job before uploading the asset.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9b3498ef0d0ca3393bd1ff5a6c627cb2aa67624d">Use the tagged Node version and require checksums for BSD builds</a>. Thanks to xet7.</summary>
+
+Full and BSD release workflows read the exact Node.js version from the
+release tag across major versions. BSD bundles require the resolved
+runtime's SHA-256 checksum before downloading and verifying the binary.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a2f14ebbd99797aeefe625941e9f6a0ece8abbda">Use the exact Dockerfile Node version in Sandstorm workflows</a>. Thanks to xet7.</summary>
+
+The Sandstorm and Meteor SPK build workflows read the exact Node.js
+version from the selected checkout's Dockerfile across major versions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bfd3bfed6f770a5d2d4296d15c79c9421f4a43eb">Classify standalone benchmark dependency audit hints</a>. Thanks to xet7.</summary>
+
+The release audit identifies the exact Sentry and OpenTelemetry dependency
+entries in the standalone database benchmark as outside the release
+runtime. New or changed dependency entries still produce advisory hints.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4a5928d856793a2004e81b202d3a9f59d1795290">Target a populated Basecamp project in the live import check</a>. Thanks to xet7.</summary>
+
+The read-only Basecamp import check accepts a project ID and can require
+both card-table cards and to-dos before reporting success.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5ebbb88d11371f1bef38c9d6abadea140cee673f">Compare Basecamp board import and List Sync source reads</a>. Thanks to xet7.</summary>
+
+The read-only Basecamp check can compare separate import and List Sync
+reads for task IDs, titles, dates and completion without writing to
+either service.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b1e9ce9ad5b61e9ddfeefdc2dc84ed2f98b1613d">Compare mapped Basecamp columns and to-do lists in the live check</a>. Thanks to xet7.</summary>
+
+The read-only Basecamp check can compare a mapped card-table column or
+to-do list with the corresponding items from a full project import.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/802753197d6cc463167fedc5a730259fd14ecd38">Compare Basecamp attachment inventories in the read-only live check</a>. Thanks to xet7.</summary>
+
+The Basecamp check can compare attachment IDs and metadata for a selected
+task, including attachments repeated in comments. It requires a complete
+List Sync inventory and leaves file downloads to the running app check.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/804be0204e69ec2e4838c12d5de410a68dcd4951">Recognize explicit empty Basecamp discussions without a URL</a>. Thanks to xet7.</summary>
+
+Basecamp List Sync recognizes an explicit zero comment count when the
+recording omits its discussion URL. This lets Sync reconcile removed
+comments and verify the recording's own attachment inventory.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/525c140ea1a793f697aaf7659406b409e98ac96f">Keep Basecamp board imports running with restricted discussions</a>. Thanks to xet7.</summary>
+
+Basecamp board import keeps cards and to-dos when a discussion is
+restricted or missing. It imports available comments from a partial
+read and reports that the discussion is incomplete.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cfd7522f23c1de141900bc4342907d25662c4423">Match Basecamp import comment URLs to their recording</a>. Thanks to xet7.</summary>
+
+Basecamp board import reads comments only from URLs for the card or to-do
+being imported. Project-scoped URLs must match the selected project, as
+they do in List Sync.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0789d1fb567eab5a2de8f2282d6baf0dfd8aef60">Deduplicate overlapping Basecamp import comments</a>. Thanks to xet7.</summary>
+
+Board import keeps one copy per Basecamp comment ID and reports an
+incomplete discussion when comment pages overlap.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1f2a2aae6f004430658daed202ccce9048c07590">Verify Basecamp board import project and item membership</a>. Thanks to xet7.</summary>
+
+Basecamp import verifies the selected project and card tables. When
+Basecamp supplies parent or project information for a card or to-do,
+import and List Sync reject an item that belongs to another list or project.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1ebf22602710b2acf76ca739bb14c252c49c9462">Reject duplicate Basecamp task IDs during board import</a>. Thanks to xet7.</summary>
+
+Basecamp board import reports repeated card or to-do IDs before creating
+the board, preventing duplicate cards when source pages overlap.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dac2d9fd4ed2162b970f006c052e58b0550dcab4">Check Basecamp assignee visibility in the read-only live check</a>. Thanks to xet7.</summary>
+
+The Basecamp check can verify visible, mixed visible and redacted, or
+empty assignee snapshots from List Sync without printing email addresses.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c586f37baa24eb0c2799f24f5904db8478347bb5">Check Basecamp checklist snapshots against reported step counts</a>. Thanks to xet7.</summary>
+
+Basecamp List Sync preserves the existing checklist when the supplied
+steps disagree with the reported total or completed count. Board import
+keeps the available steps and reports the incomplete list.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a536a7d6dda2b12f1583092bc8fc652dcf732b9a">Recover missing Basecamp card steps from the paginated subtask API</a>. Thanks to xet7.</summary>
+
+Basecamp import and List Sync read the card's subtask endpoint when
+embedded steps are missing or incomplete. WeKan accepts the returned
+steps only after checking their IDs, card, project and count.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/740839acbf7c2570ec5b5184d392b00b124f8d14">Import and sync Basecamp to-do subtasks as checklists</a>. Thanks to xet7.</summary>
+
+Basecamp to-dos now import their subtasks as WeKan checklists. List Sync
+mirrors confirmed subtasks and reads additional pages when the embedded
+steps are incomplete.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/52483bcc9d4beb2b901d02dbdb50e5af5871cb2b">Respect excluded Basecamp checklists during board import</a>. Thanks to xet7.</summary>
+
+When checklists are excluded from a Basecamp import, WeKan skips the
+subtask API and removes embedded steps from cards and to-dos.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/33c56a1d57ce3ca8f508edd03f21458c6509bb80">Preserve Basecamp checklist order on board import</a>. Thanks to xet7.</summary>
+
+Basecamp board import orders checklist items by their reported step
+positions when those positions are valid and unique. Otherwise, it keeps
+the order in which the source returned the steps.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a4ad8b2d01d8b0d9786e3914f6d9cf43caa06458">Refresh stale Basecamp checklist completion snapshots</a>. Thanks to xet7.</summary>
+
+Basecamp import and List Sync read the subtask endpoint when embedded
+steps disagree with the reported completed count. The replacement steps
+must match both the total and completed counts.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9f374a425fffcb70533e6910a2069507447ab90c">Compare Basecamp checklist order and dates in the live check</a>. Thanks to xet7.</summary>
+
+The read-only Basecamp check can compare checklist order, completion and
+due dates between board import and List Sync for a selected card or to-do.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9051f7743a8051ed44020e7c20a73d2429410626">Compare Basecamp discussion reads without printing comments</a>. Thanks to xet7.</summary>
+
+The read-only Basecamp check can compare comment text and dates between
+board import and List Sync without writing comment contents to its log.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d6f527e405be9e67fba2c0b22ff242c6dc6d4ee9">Include AppStream metadata in WeKan AppImages</a>. Thanks to xet7.</summary>
+
+WeKan AppImages include AppStream metadata matched to their desktop
+launcher, so software catalogs can read the application details and the
+packer can find the metadata.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/31a776d71e69546bc2a95dd41c67dde3cae1e5be">Keep AppImage startup logs with failed release artifacts</a>. Thanks to xet7.</summary>
+
+Failed AppImage startup checks retain the available server logs with
+the packed image. The ARMHF job also retains Docker output even if the
+emulated shell fails to start.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6ca59bdd3680c41908f31a166f5165814735fea5">Retry and report FreeBSD ARM64 smoke VM package failures</a>. Thanks to xet7.</summary>
+
+FreeBSD ARM64 single-file startup tests retry installing curl up to five
+times and report package setup failures separately from startup failures.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8478bd8387e25d41c034a2d136a0fc1067fe02fa">Record hosted Caddy CodeQL and test workflow results</a>. Thanks to xet7.</summary>
+
+The Caddy plugin test workflow uses the nested project's Go dependency
+lockfile for its cache instead of searching at the workflow checkout root.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/722a0ed98417fa43b1444f90d46d3a2489f45c0e">Record Caddy settings and translation test fixes</a>. Thanks to xet7.</summary>
+
+The Caddy plugin checks nested feature settings against WeKan's feature
+catalog and includes the six missing interface strings from WeKan's
+language catalogs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a49d9b959ad13212040db3e1033369cf485de3ab">Allow the Basecamp account URL in the release audit</a>. Thanks to xet7.</summary>
+
+The release audit accepts the documented Basecamp List Sync URL examples
+in the two source files that use them. The audit still flags unexpected
+URLs in those files.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/11053d7aac73f9c20981545a555bbdced01114c4">Complete the Caddy plugin query audit</a>. Thanks to xet7.</summary>
+
+The Caddy plugin applies explicit database comparisons to board, lane, label,
+checklist and user query values. The local selector audit passes and now
+distinguishes stored documents and response payloads from query filters.
+[Plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/96d515e6130de1649a3bd9846bc83ef5c9d4fade).
+
+The Caddy plugin also uses typed maps when building imported flow and Scrum
+records, and reads nested BSON fields through the existing conversion helper
+during bulk edits.
+[Plugin BSON change](https://github.com/wekan/caddy-wekan-plugin/commit/bc122e8c45060b0a705509368254870247ea086f).
+
+The plugin verifies that a bulk edit refuses a locked card and updates an open
+card in the same request. Its source checks recognize the existing guards for
+constructed database paths and the Scrum view audience check.
+[Plugin permission checks](https://github.com/wekan/caddy-wekan-plugin/commit/6fecd160c51730287bbd33cb4ce63bcb8f595f22).
+
+The Caddy plugin checks Excel export with a valid image, minicard covers
+with a stored attachment, card labels with accessible tooltips, and ZIP
+imports that reuse a matching destination label. It also checks list
+creation after both shared and swimlane-specific lists and verifies that a
+current REST revision still cannot authorize a protected field edit.
+Jira import updates Scrum snapshots through the Scrum persistence code.
+[Plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/1758ac709a67b9d57063e19b3630127e84797f86).
+
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/16a37126a541da878638b266337619bf91789e0e">Preserve completion in Asana and Pivotal imports</a>. Thanks to xet7.</summary>
+
+Asana exports include the project name and section IDs. Asana imports keep
+explicit completion states, and Pivotal imports mark accepted stories as
+complete. The Caddy plugin also preserves Kanboard task IDs, normalized
+dates, and estimates and matches WeKan's fixtures for these formats.
+[Plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/e874b2f66816f999792d94050dd11efe4cdae589).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e393c9920219d70f474daaaa44581f857d4aaa5e">Preserve Jira resolution dates in board exports</a>. Thanks to xet7.</summary>
+
+Jira exports use the card end date as the resolution date when the card has
+no stored Jira resolution timestamp. The Caddy plugin matches current
+WeKan Jira and OpenProject exports, including local list names when they
+differ from source statuses. Its OpenProject parser fixtures now cover
+preserved project and card metadata.
+[Plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/6a50b372d64f049d5eb99ef6b429dc8eb6e86251).
+
+Caddy imports retain validated OpenProject source references for authors,
+reporters, work package types, statuses, priorities, and attachments, as
+well as the original creation and update timestamps.
+[Plugin import change](https://github.com/wekan/caddy-wekan-plugin/commit/56b3fbb8cfec7dae9bb26d688f5987cafc8c6c2c).
+
+The plugin normalizes OpenProject card colors and preserves completion,
+time spent, and the source priority label in the parsed card.
+[Plugin card fields](https://github.com/wekan/caddy-wekan-plugin/commit/46e0c5c37b6b1048cd0f3e36856508ddcb8b228d).
+
+The plugin keeps the original offsets on valid OpenProject timestamps and
+omits end, received, and reminder dates when the import excludes dates.
+[Plugin timestamp change](https://github.com/wekan/caddy-wekan-plugin/commit/8c4016fd781b8af762ab684299abc8b59e18bb46).
+
+The plugin imports OpenProject multi-select fields when the export includes
+selected options without a full catalog. It keeps distinct options with
+the same title and removes repeated selections of the same option.
+[Plugin choice import](https://github.com/wekan/caddy-wekan-plugin/commit/64996ff0332aabf4bcc2d22b32b36764e161eda4).
+
+OpenProject imports normalize valid label colors, keep label names when
+their colors are invalid, and omit absent comment and catalog metadata.
+[Plugin import metadata](https://github.com/wekan/caddy-wekan-plugin/commit/18fd5abc8f47c06be5d1ec4f0c0a34619ed2f4ac).
+
+OpenProject imports retain board labels, list colors and work-in-progress
+limits, swimlane colors, and explicit card color inheritance settings.
+[Plugin container settings](https://github.com/wekan/caddy-wekan-plugin/commit/9e2a305ac11c485ddb631cd06bac916fdaf4c8a4).
+
+The plugin's OpenProject parser preserves a status ID for a list when every
+work package in the list agrees and no other imported list uses that ID.
+[Plugin status mapping](https://github.com/wekan/caddy-wekan-plugin/commit/33475ef87f1d28625f73b7d07de9f6b405136baf).
+
+OpenProject imports retain the display names and source links of selected
+dropdown options. Local selections resolve by source link, so two options
+with the same display name remain distinct.
+[Plugin choice metadata](https://github.com/wekan/caddy-wekan-plugin/commit/aa084c989af80ebecec3b0f171b5b8c63473df5b).
+
+OpenProject imports retain scalar field types and source keys, report
+invalid values, and store date fields as dates on imported cards.
+[Plugin scalar metadata](https://github.com/wekan/caddy-wekan-plugin/commit/b7e39d31fba0218dd17a09c158ee83d078765c20).
+
+The Caddy plugin's native and round-trip OpenProject fixtures match WeKan's
+shared parser output. Separate import tests cover Caddy's dropdown
+definitions, Scrum estimates, and empty checklist handling. The full local
+Caddy test suite and Go vet passed.
+[Plugin parser tests](https://github.com/wekan/caddy-wekan-plugin/commit/fbac7ffe2b4be0507eddf37d66a7da67a938b8d2).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/450d5fa5ff470cdab607a85c0e175c4fd9fd45d7">Verify OpenProject cost visibility in List Sync planning</a>. Thanks to xet7.</summary>
+
+The read-only OpenProject cost check now compares List Sync plans in both
+directions between project-wide and own cost views. It verifies that the
+new summary updates the existing card without creating or archiving a card.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d7d3a5987e5ae7c35b77b810a0d46bba77aaaec1">Check bundled ARMHF Node.js before AppImage startup</a>. Thanks to xet7.</summary>
+
+The ARMHF smoke job checks the bundled Node.js inside the emulated Ubuntu
+container before starting the AppImage and probing its HTTP endpoints.
+The startup log identifies whether the shell, bundled runtime, or packed
+application failed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b9399b57b8856d435daf98a07c523ef45f03a25e">Report staged and partial Bun executables in release audits</a>. Thanks to xet7.</summary>
+
+Release audits list the six staged v13.56 Bun single-file executables
+even while their ZIPs are missing. They also report an incomplete
+executable and checksum pair if either file is published. Recovery
+builds still require a published, checksummed ZIP.
+
+The v13.56 staged Bun ZIPs and single-file executables passed checksum
+verification, and all ten ZIPs passed CRC checks. The macOS ARM64 single
+file extracted successfully and matched the staged ZIP's hash and entry
+point. It started against a temporary local FerretDB database and
+returned HTTP 200 for both health and sign-in on macOS ARM64.
+The x64 single file served both endpoints under Rosetta.
+Both macOS single files also opened a DDP version 1 session.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/78052a8861b051b71a640c968e510998b594967d">Test Canvas rendering in Windows Bun builds</a>. Thanks to xet7.</summary>
+
+Windows Bun package checks now test drawing and PNG encoding with Canvas
+when the addon is present. The same probe passed using the staged macOS
+ARM64 Bun runtime and Canvas addon.
+
+[Recovery checks include Canvas in older Windows ZIPs](https://github.com/wekan/wekan/commit/5d17ad050fb3e47df4e1f1de944fb80640ed4d7e)
+when the addon is present and the ZIP's native-package manifest omits it.
+
+[Single-file recovery checks use a disposable extraction cache](https://github.com/wekan/wekan/commit/6ce301a6e38644b4c55092dfe30a62537c32410d)
+and confirm that startup fails for the expected missing database setting.
+The updated build and checks passed with the staged v13.56 macOS ARM64 ZIP.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8805640e1493f1e54d15599dcc0e3321130c4c17">Reject unknown live test names</a>. Thanks to xet7.</summary>
+
+The live test runner reports unknown test names and exits before making
+any service requests. This prevents a mistyped name from reporting success
+with zero checks or running only part of the requested selection.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/255809d6f71df173a5cf5b624fafaf41d827083f">Verify OpenProject DateTime values at full precision</a>. Thanks to xet7.</summary>
+
+OpenProject API export and List Sync compare all fractional second digits
+when checking a DateTime field. Equivalent timestamps with different
+timezone offsets still match.
+
+[The write-back regression check](https://github.com/wekan/wekan/commit/88b9312bff8591eade4b6e902c308cffe0fe934d)
+confirms that List Sync preserves a newer remote timestamp while still
+sending an unrelated edit in the same update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f8d7de5a2d5369fcdd3e9801e4185f51bebeb956">Verify Jira DateTime exports at full fractional precision</a>. Thanks to xet7.</summary>
+
+Jira export reports a saved custom DateTime field as unconfirmed if its
+value differs by less than a millisecond. Equivalent timestamps with
+different UTC offsets or trailing zeroes still verify successfully.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b4f7f37c8295d7383ef4366e3368aeab69d28431">Verify Jira worklog start timestamps at full precision</a>. Thanks to xet7.</summary>
+
+Jira worklog export reports an uncertain receipt if the returned start
+timestamp is missing a time or differs by even a fraction of a
+millisecond. Equivalent timestamps with different UTC offsets verify.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5567fd48af61a4a4279e571e6755a4911c4ec167">Preserve supplied fractional precision in Jira DateTime exports</a>. Thanks to xet7.</summary>
+
+Jira API export preserves up to nine fractional digits when a custom
+DateTime value is supplied as a timestamp string. It sends the timestamp
+in UTC and reports a field as unconfirmed if Jira returns a rounded value.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9bc9ef9b455d1d727e75decec927ce7237b186e1">Use bundled libraries in the ARMHF AppImage Node probe</a>. Thanks to xet7.</summary>
+
+The ARMHF AppImage smoke test gives its Node.js version probe access
+to the bundled runtime libraries, as the WeKan launcher does.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4280d550b269342a3b3a86fbebdd5904a8a775dc">Verify embedded v13.56 Bun recovery bundles</a>. Thanks to xet7.</summary>
+
+Verified the embedded ZIP of each staged macOS and Linux Bun single-file
+replacement against the corresponding ZIP's SHA-256. The executable
+headers match ARM64 and x64, and the Linux interpreters match the glibc
+and musl targets.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4313c052e93e94b4e7c3d42871c1b4aac98cc1e1">Verify that Jira saved exported time estimates</a>. Thanks to xet7.</summary>
+
+Jira API export reads back original and remaining estimates after issue
+creation. The export receipt counts each missing or changed estimate
+among the skipped fields, including when Jira silently omits a zero.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8ca24cf31f60cbedc3bdaa3c6ef09a9e9a478cd4">Verify that Jira saved exported start and due dates</a>. Thanks to xet7.</summary>
+
+Jira API export reads back the start and due dates it sends when
+creating an issue and includes any missing or changed dates in the
+export receipt.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ae3987438bba09c6460a83e1579bb384674083a1">Verify that Jira saved exported hierarchy links</a>. Thanks to xet7.</summary>
+
+Jira API export reads back the parent of each newly created child issue.
+The receipt counts missing or changed parents as skipped, including in
+Cloud hierarchies with issue types above Epic.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f0c686d6fd90b8e50effbe699dd9750dd68fab2e">Verify that Jira saved exported issue labels</a>. Thanks to xet7.</summary>
+
+Jira API export reads back issue labels and reports each missing or
+changed label in the export receipt. Additional destination labels
+and changes to label order are accepted.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4b1c740b514c0da88e7b784f1ab517c24b143faa">Verify that Jira saved exported story points</a>. Thanks to xet7.</summary>
+
+Jira API export reads back the destination's story points field and
+reports missing or changed values in the export receipt. An explicitly
+saved zero verifies successfully.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2926a78b48cd374152297bd93e63e653119c1543">Verify that Jira saved the exported Environment field</a>. Thanks to xet7.</summary>
+
+Jira API export reads back Environment and reports when the destination
+omits or changes it. Cloud rich text and Data Center wiki markup use
+their existing comparison rules.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/48daac0f25124fd8d96db790a0d63b1e4f566f48">Verify that Jira saved the exported issue description</a>. Thanks to xet7.</summary>
+
+Jira API export reads back the new issue's description and reports
+missing or changed content. The comparison covers Cloud rich text and
+Data Center wiki markup, including links back to WeKan attachments.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/774373329ef23d77c0b1e1b2e841d4dd27d334ff">Verify that OpenProject saved the exported description</a>. Thanks to xet7.</summary>
+
+OpenProject API export checks the saved work package description and
+reports missing or changed text. When attachment links are rewritten,
+the receipt reflects the result of the guarded description update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2383e3c8a04b24083b3203f289d0c77ecf609faf">Report OpenProject work package titles changed on export</a>. Thanks to xet7.</summary>
+
+When OpenProject returns a work package subject in the creation
+response, WeKan compares it with the submitted title. If the response
+omits the subject but identifies the work package by its self link,
+WeKan reads it back and reports a changed or unconfirmed title.
+
+[Read-back verification](https://github.com/wekan/wekan/commit/c9b2ead90603db7cce9953c975685c55897612ee).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3fb58ba6c7522e9a483019e9cb798b5612b2d798">Report Jira description links that still point to WeKan</a>. Thanks to xet7.</summary>
+
+The Jira export receipt flags a description when its attachment links
+still point back to WeKan even though matching copies were uploaded.
+Comments can link directly to the confirmed copies.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/47c2f0c90985b05d4e8fa318b8d4a7e9e694c632">Confirm the duration OpenProject derives from exported dates</a>. Thanks to xet7.</summary>
+
+When WeKan exports both scheduling dates, OpenProject calculates the
+work package duration. The export receipt accepts a matching calculated
+duration and reports a missing or different value. For automatic
+scheduling, verification uses the final schedule after relationships
+have been created. The receipt also verifies start, due, and milestone
+dates against that final schedule.
+
+[Verify the final automatic schedule](https://github.com/wekan/wekan/commit/8746342db206b40f408ee40140189173b9682b07). [Verify exported dates](https://github.com/wekan/wekan/commit/105cb38cfddcaa477af61eae3f4657ca8a31034f).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/11d89fa4b186f9f960e838b63b06d275ebbf68cf">Bound PFM dimensions before thumbnail allocation in the Caddy plugin</a>. Thanks to xet7.</summary>
+
+PFM thumbnail decoding checks positive dimensions and the pixel limit
+before multiplying the dimensions or allocating an image.
+
+[Caddy plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/73db188b48c560051e39cb8ae595cb03e2a68e05).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/25418fd3c1f3c74ff6ca027888f34ab2ad504266">Escape quoted values in Caddy webhook messages</a>. Thanks to xet7.</summary>
+
+Webhook messages escape quotes within substituted names and titles.
+Placeholder-shaped text in a substituted value stays literal, and the
+structured JSON fields still carry the original values.
+
+[Caddy plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/3625c4c47eeee4201cc275b3c6d3ebae50881ca5).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ec7fca22747cdb850f1d1786d8c9744b12039d4b">Keep Caddy sign-in colors under template escaping</a>. Thanks to xet7.</summary>
+
+The sign-in template renders fixed CSS declarations and escapes each
+validated color value. Invalid background settings are ignored.
+
+[Caddy plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/c46e3c2acc3107e70cef8b8ead86becacaddc48a).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fb1317bfcfbc233ccf451928aa65b790d7b7dc08">Verify closure of two Caddy plugin CodeQL alerts</a>. Thanks to xet7.</summary>
+
+The December 15 GitHub CodeQL export marks alerts 178 and 179 fixed.
+[Alert 178](https://github.com/wekan/caddy-wekan-plugin/security/code-scanning/178)
+and [alert 179](https://github.com/wekan/caddy-wekan-plugin/security/code-scanning/179)
+were removed from the verification backlog.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6680e8fcb87cff9c60b980e156cf45934d223f7a">Verify closure of ferretdb-test Dependabot alerts 99–101</a>. Thanks to xet7.</summary>
+
+The December 15 GitHub Dependabot export confirms that alerts 99–101
+are fixed. The published Node, Bun, and Deno lockfiles no longer contain
+the reported dependency.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cf7aa67aa7142df6fae95aa50d2704703f6ebaab">Use one scoped lookup for Caddy REST card reads</a>. Thanks to xet7.</summary>
+
+Caddy reads the card response with one board- and list-scoped query.
+A card moved or deleted before that lookup now returns the usual
+missing-card response.
+
+[Caddy plugin change](https://github.com/wekan/caddy-wekan-plugin/commit/72748b91c3a245cce8fcc76928d68c4790c6b6b3).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4e1cf5ea63fb7ec71c087261c52cefdf377cec1e">Restore the MongoDB 3.2 fixture with a compatible driver</a>. Thanks to xet7.</summary>
+
+The ferretdb-test fixture pins driver 3.2.7 for MongoDB 3.2. Driver
+4.17.2 rejected the server's wire protocol version. Node, Bun, and Deno
+all passed a live insert and read against MongoDB 3.2.22 on loopback.
+The modern driver remains the choice for DNS SRV connections.
+
+[Fixture change](https://github.com/wekan/ferretdb-test/commit/bb3c2669e689ef19e6e26de02e6d04c9655193d4).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7d2b93d2c59fb8022ac45b9e0f4d16c71c439c41">Resume FreeBSD ARM64 Node runtime builds across CI stages</a>. Thanks to xet7.</summary>
+
+The Node runtime workflow now saves the FreeBSD ARM64 build before the
+runner's time limit and resumes it in the staged BSD build chain. The
+finished binary still has to pass the runtime checks before publication.
+[Local stage handoff verification](https://github.com/wekan/wekan/commit/82036552d7adb086ade4ff695a0b827edd616b92)
+covers the deadline, resume, and restored timestamps.
+
+[Node runtime workflow change](https://github.com/wekan/node-patches/commit/96760ce17afcbb38a32707f7154d6208798f181d).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7fb6d4620557a2764bcbcff4b46ee5728d4f500d">Verify v13.57 FreeBSD ARM64 recovery inputs</a>. Thanks to xet7.</summary>
+
+Verified the published v13.57 source bundle's SHA-256 and ZIP integrity,
+the checksum of the exact Node.js v26.15.0 runtime, and the checksum and
+architecture of FreeBSD ARM64 FerretDB v1.121.0.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1ed13891c2d25190d809df4619629cc78fb4ab95">Use the tagged npm version when rebuilding BSD bundles</a>. Thanks to xet7.</summary>
+
+BSD bundle recovery reads Node.js and npm versions from the release
+tag. The v13.57 FreeBSD ARM64 recovery inputs now include the verified
+npm 12.2.3 archive and the exact Node.js runtime.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a94bb524fc2980a05d925e982dbb76de6400cec">Align the Caddy FerretDB plugin with its FerretDB dependency</a>. Thanks to xet7.</summary>
+
+The plugin uses the Go version and module dependencies required by the
+current FerretDB fork. Its test workflow caches dependencies using the
+nested plugin's go.sum. The CGO-disabled local test suite passed on
+macOS ARM64, and both test packages cross-compiled for Linux and
+Windows amd64.
+
+[Plugin change](https://github.com/wekan/caddy-ferretdb-plugin/commit/af951342f5eaf62f128aaf4e2e661a5fc87ba41a).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d06d50c36cf5adb4c172e68f484f9ede0c8b3516">Preserve explicit Jira Environment clears on export</a>. Thanks to xet7.</summary>
+
+Jira API export sends an explicit Environment clear when the destination
+create field is writable and optional. The receipt reports clears that
+cannot be sent or verified. A synced card retains the clear on export
+when its saved source state identifies the same Environment field.
+
+[Preserve synced clears in card export](https://github.com/wekan/wekan/commit/b1eb67657c5e1ab29a0f4cdae06bcca89863f6e0).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/709f00afa45a1ddf6acd07445766ea6b010c7d94">Preserve explicit Jira Resolution clears on export</a>. Thanks to xet7.</summary>
+
+Jira API export retains an explicit Resolution clear, including one
+recorded in a synced card's source state. It sends a clear only to a
+writable, optional create field and can also confirm a clear performed
+by a workflow transition.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4258c042a9954d97916b1d8f7f58fda88599ec00">Submit optional Jira Resolution clears during workflow transitions</a>. Thanks to xet7.</summary>
+
+Jira List Sync and API export can send an explicit Resolution clear
+during a transition when the transition screen marks the field writable
+and optional. WeKan reads back the result, including clears done by
+Jira's workflow rules.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e27a9f208a70d99e62887de6b775082c02534776">Preserve explicitly unassigned Jira cards on export</a>. Thanks to xet7.</summary>
+
+Jira API export can send an explicit unassigned value when the
+destination's Assignee field is optional and writable. The receipt
+reports when Jira assigns the issue anyway or the unassigned state
+cannot be verified.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/333b047709dd6bf1dc817e3f2cb586322b15595b">Verify assignees and reporters saved by Jira export</a>. Thanks to xet7.</summary>
+
+Jira API export reads back the assignee and reporter of the created
+issue. The receipt reports missing or changed assignments using
+account IDs on Jira Cloud and usernames on Data Center.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cfe2c9020fdba8e16b209094ff7f239d060f002a">Check Jira due date edit permissions before List Sync writes</a>. Thanks to xet7.</summary>
+
+Jira List Sync checks the issue's edit metadata before sending a due
+date change. A hidden or read-only date, or a requested clear of a
+required date, is skipped while permitted edits can still be saved.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6f85a67ca0fb0e7de979315fe762c7b64921d6e4">Keep current Jira edits when a date changed upstream</a>. Thanks to xet7.</summary>
+
+Jira List Sync skips a start or due date whose source value changed
+before write-back. Other edits on the card can still be saved when their
+source values are current.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8173421ce1012b982d038ea94f2b9966b06d4c02">Check Jira time tracking edit metadata before List Sync writes</a>. Thanks to xet7.</summary>
+
+Jira List Sync checks that the issue's Time Tracking field permits the
+edit operation before sending original or remaining estimates. It
+reports omitted estimates and still saves other permitted edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4f211ed109084089fcfef934166389e5ab56cdda">Preserve Jira estimates changed upstream during List Sync</a>. Thanks to xet7.</summary>
+
+Jira List Sync checks original and remaining estimates independently
+before write-back. It reports an estimate that changed upstream or
+could not be read, while saving other eligible edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/44a8773f52d38b37bfbef44da79edfe6c60e555d">Verify Jira custom estimate edit permissions before List Sync writes</a>. Thanks to xet7.</summary>
+
+Jira List Sync checks that the mapped estimate is still a writable
+numeric field. It only clears an optional field and reports unavailable
+estimate edits while allowing other eligible edits to proceed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b450b31406477639cd5c4bc708260165c91bdffd">Verify minicard settings in desktop Brave</a>. Thanks to xet7.</summary>
+
+On macOS ARM64, all three #6943 Playwright tests passed with Brave
+159.1.101.63 against the local Meteor release bundle. They cover Board
+Settings, saving and reloading across two board tabs, and the site-wide
+Admin Panel setting. The board controls also passed in Chrome for Testing
+159.0.8154.59.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/616234d7b3fde77aec88e782323876b01ea92631">Confirm Jira priority edits during List Sync</a>. Thanks to xet7.</summary>
+
+List Sync checks the saved Jira issue after setting or clearing its
+priority. If Jira returns a different value or the saved issue cannot
+be verified, WeKan keeps the local edit pending and reports the failed
+confirmation.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/23cbaddd1f11fbbf983e5efa420f98ba8361253c">Confirm Jira component and version changes during List Sync</a>. Thanks to xet7.</summary>
+
+List Sync reads the saved component, fix version, and affected version
+assignments after writing them. Missing or different values are reported
+as unconfirmed, leaving the local label edits pending.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f443f01c4937df7c36ef399dd90e68a5a14b6a2b">Confirm Jira label additions and removals during List Sync</a>. Thanks to xet7.</summary>
+
+WeKan reads the saved Jira labels after an update to confirm every
+requested addition and removal. Unconfirmed edits remain pending.
+Unrelated Jira labels can still change while the update runs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c21e3c275c410793a09b436772370e758cd5f278">Preserve changed Jira story points during List Sync</a>. Thanks to xet7.</summary>
+
+When the Jira issue's mapped story-point field has changed or is
+no longer visible, List Sync skips the estimate edit and still sends
+eligible edits such as a title change.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b5209d22a2f4d84f71c9264503710818c6b9cca3">Preserve concurrent Jira description and environment edits</a>. Thanks to xet7.</summary>
+
+Jira List Sync skips a description or Environment edit if the field
+changed upstream or became unavailable. Other eligible fields can
+still be saved in the same sync.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0ed17d02ab1da2ef8ce2a78228eccda60a3cf198">Preserve concurrent Jira title and fix version edits</a>. Thanks to xet7.</summary>
+
+Jira List Sync preserves a title or fix version assignment that changed
+upstream while continuing to send other eligible field edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/33314911fd83c9e433abeb8816b32c0bf2100f1f">Preserve concurrent Jira assignee and reporter edits</a>. Thanks to xet7.</summary>
+
+Jira List Sync skips a changed or unavailable assignee or reporter
+field while continuing to send other eligible edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8c8eaff66a047d1f1d84cc7aebe0fd0cf7685143">Preserve concurrent Jira resolution edits</a>. Thanks to xet7.</summary>
+
+Jira List Sync skips a resolution correction when the resolution
+changed upstream or became unavailable. Other eligible issue edits
+can still be saved in the same sync.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ae0d8c41edcb2928ec550ddae4d3943b413ca3d1">Stop Jira workflow write-back when the issue type changes</a>. Thanks to xet7.</summary>
+
+If Jira changes or hides the issue type while WeKan is preparing a
+type edit, List Sync reports the conflict and skips the pending edit
+and any accompanying workflow transition.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/411207d2dba9423bf8cf0867416014361b86f231">Recheck OpenProject work package type before saving custom fields</a>. Thanks to xet7.</summary>
+
+List Sync checks the work package type again after form validation.
+If the type changed or disappeared, WeKan reports the conflict and
+skips the pending update because the edit form may have changed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a24d17b03bdf5dae79b7dcac7456f81724ac14ca">Require matching OpenProject work package before write-back</a>. Thanks to xet7.</summary>
+
+When the pre-write check returns a different work package or omits its
+ID, List Sync reports the mismatch and skips the entire pending update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8e50d98d5fdbe0b87ced2d305ee7c37ca46608f7">Require OpenProject project confirmation before write-back</a>. Thanks to xet7.</summary>
+
+When WeKan knows the original project, the pre-write check must
+confirm it. A missing or unrecognized project reference leaves
+the pending update unsent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/327f80cc8a362009e1c9f87f6ee9668db5c37b69">Stop OpenProject write-back when the lock version changed</a>. Thanks to xet7.</summary>
+
+If the pre-write check returns a different work package lock version,
+List Sync reports the concurrent edit before sending the pending update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/41ad9dc36c632ee9b735bd50e7cec5fc08057aac">Check OpenProject lock version in edit form previews</a>. Thanks to xet7.</summary>
+
+When an OpenProject edit form includes a lock version, List Sync
+only accepts the preview if it matches the version being edited.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/50a5503f6e241f9a1b662d633cfccf53473b944c">Validate OpenProject assignment schema previews</a>. Thanks to xet7.</summary>
+
+When an assignment form includes a preview, List Sync checks that it
+matches the work package, project, and lock version being edited before
+using the form to determine writable fields or allowed assignments.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7ae32ccb61076a40de05db4ba3b4518e1280d468">Check OpenProject scheduling preview revision during export</a>. Thanks to xet7.</summary>
+
+When the scheduling form previews a different lock version, API export
+keeps the work package it created and reports the automatic scheduling
+change as skipped.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5e525f14e561e73909b97c7695f208b37ecf6097">Detect reused OpenProject version identities from catalog links</a>. Thanks to xet7.</summary>
+
+API export checks new version responses against the version links already
+in the destination catalog. A response that reuses an existing identity
+is reported as unconfirmed even if the catalog omitted the numeric ID.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7e031e837b23e6df076b10856a5044bcf231795f">Validate the first OpenProject version catalog response</a>. Thanks to xet7.</summary>
+
+WeKan checks version identities in the initial catalog response as
+well as the paginated results. An inconsistent ID or resource type
+leaves version assignments unconfirmed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/49dc7d84a809ce53f0a1253fb0816642f525bce1">Check Jira project before direct List Sync writes</a>. Thanks to xet7.</summary>
+
+List Sync asks Jira for the current project before applying a direct
+issue edit. If Jira reports a different or invalid project, WeKan leaves
+the edit unsent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bd9a49c1eaa8e0ff6ecb707e915184307aee6838">Save GitHub check annotations when job logs are unavailable</a>. Thanks to xet7.</summary>
+
+When GitHub cannot supply a failed or cancelled job log, the security
+report downloader saves available check annotations alongside the log
+error. The summary still identifies the log as unavailable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4aa189fdbb930700b7620b70739229ed9bfc9e38">Verify the hosted Caddy FerretDB plugin test matrix</a>. Thanks to xet7.</summary>
+
+The [updated test matrix](https://github.com/wekan/caddy-ferretdb-plugin/actions/runs/49440815506)
+passed Go vet and tests on Linux, macOS, and Windows at Caddy FerretDB
+plugin commit `2cfa9220db`, which includes the module and cache path fix
+and the S2 geometry dependency.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d471f105233f5c4036486fd45652bcff1b6ebf7a">Fix Windows filenames in the Caddy Excel thumbnail test</a>. Thanks to xet7.</summary>
+
+The [Caddy WeKan fixture](https://github.com/wekan/caddy-wekan-plugin/commit/1535cec07a91a921d96ed8bd9952d4d0f738cdc1)
+uses decimal attachment IDs so Windows accepts every thumbnail filename.
+The previous hosted matrix passed on Linux and macOS. The corrected test
+passed on macOS ARM64 and cross-compiled for Windows amd64.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
+This release updates Docker Compose:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2d22673f3789ef6374b2a4704947dba820ecfbf1">Document the Amazon DocumentDB proxy in Docker Compose</a>. Thanks to xet7.</summary>
+
+The commented example shows the FerretDB proxy, the AWS CA bundle mount,
+and the WeKan connection settings for an existing cluster.
+
+</details>
+
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a79e2eb5bb6db803a2fb7250d54dadef4d7457d0">List Amazon DocumentDB as a FerretDB proxy option</a>. Thanks to xet7.</summary>
+
+The database guide links to the deployment steps and documents the
+verification status separately from the live database test matrix.
+
+</details>
+
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e60bcc1037e38a57d62cfc9f26a1e9a2298ef585">Document Azure Cosmos DB for MongoDB in Compose</a>. Thanks to xet7.</summary>
+
+The commented example connects directly over TLS and uses polling for
+Meteor reactivity. The database guide links to the setup and records
+the verification status.
+
+</details>
+
 # v13.57 2026-12-14 WeKan ® release
 
 **In short:** The Jira Cloud description check verifies block link cards
@@ -4623,1971 +6528,3 @@ branch names so users can distinguish the local and source values. Resolving
 the conflict still uses the selected option's stable ID.
 
 </details>
-
-# v13.51 2026-12-10 WeKan ® release
-
-**In short:** WeKan release bundles use **Node.js 26.15.0** with
-**npm 12.2.3** for dependency installs and **Meteor 3.6.2** for compilation.
-The **standalone launcher** configures databases, HTTPS and startup
-services, and updates WeKan, FerretDB and Caddy. Both Mac architectures
-ship as drag-install **DMGs**.
-The MongoDB snap uses **MongoDB 7.0.50**. **FerretDB v1** adds
-Turso Database, DuckDB, remote libSQL and a SQL-table
-backend for SAP HANA Express, with SQLite still the default in the unified
-Compose file. The **MongoDB migration tools** validate DNS SRV targets with
-an updated driver, and security reports show cancelled jobs. **Jira** and
-**OpenProject** sync release dates and status in both directions, and
-**OneNote**, **Teams** and **Google Keep** can sync into WeKan lists.
-
-This release fixes the following CRITICAL SECURITY ISSUE in a dependency:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/5cf27e23ea7f6dd8a9f1615f9686f2744b1c830c">Update the standalone migration MongoDB driver</a>. Thanks to dependabot and xet7.</summary>
-
-[GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c)
-affects the driver's DNS SRV target validation. The standalone tools now
-require MongoDB driver 7.9.1 or later in the 7.x series. This driver line
-requires MongoDB Server 4.4 or newer. For an older source, restore its dump
-into a supported MongoDB version before migrating.
-
-</details>
-
-This release adds the following standalone features:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/016c579e902ffdba1a7740020f851ead2c12e015">Configure and update standalone WeKan from a shared browser launcher</a>. Thanks to xet7.</summary>
-
-Configure ROOT_URL, ports, Caddy HTTPS, FerretDB v1 storage and startup
-services from a local browser. SQLite remains the default. The settings
-include connection examples and show which handlers the installed
-FerretDB build provides. Windows portable packages include WinSW for
-service installation. The Intel and Apple Silicon Mac DMGs open with a
-WeKan app icon and an Applications shortcut, and use Platypus to open
-the same browser settings.
-
-Check for updates and download them manually, or enable automatic checks
-at startup separately for WeKan, FerretDB v1 and Caddy. WeKan reads
-the same version feed as the Admin Panel. The launcher checks the platform
-and SHA-256 before staging a GitHub release for the next startup. A missing
-platform asset leaves the installed component available.
-
-</details>
-
-This release updates the following runtimes and dependencies:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/8575d51c1db141ff3d4181fb08237e86008ea65c">Use Node.js 26.15.0 across WeKan release builds</a>. Thanks to xet7 and the Node.js team.</summary>
-
-Release jobs use the exact Node.js version selected for the tag. A platform
-without the matching binary and checksum waits for the asset to be published.
-The development container uses the release Node.js and npm pins. The npm
-lockfile refresh includes Rspack, SWC, the MongoDB driver, sharp, the S3 SDK
-and mail packages. A macOS ARM64 bundle built with the refreshed dependencies
-returned HTTP 200 from its health endpoint on Node.js 26.15.0 with FerretDB
-SQLite.
-
-</details>
-
-This release expands the following FerretDB v1 storage options and checks:
-
-<details>
-<summary><a href="https://github.com/wekan/FerretDB/commit/83ac26e0bbcb47cab02adf483fa25934f631888b">Add Turso Database, DuckDB and remote libSQL handlers</a>. Thanks to xet7.</summary>
-
-FerretDB v1.120.0 adds optional embedded Turso Database and DuckDB builds.
-Its full portable binary includes handlers for libSQL Server and Turso Cloud.
-[WeKan's database test menu](https://github.com/wekan/wekan/commit/24221d31d30cc0ba0446b7b0ed777dc5dcd5fdc5)
-verified all 115 query cases against SQLite for local Turso Database,
-DuckDB and libSQL Server. The Turso Cloud transport passed a local HTTPS
-test with bearer authentication. Live Turso Cloud checks require a hosted
-test database and a token.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/FerretDB/commit/1298a6fc2240b373cfdc672c69e50e9ee91c2a97">Add a SQL-table backend for SAP HANA Express</a>. Thanks to xet7.</summary>
-
-The `hana-sql` handler matched SQLite across all 115 WeKan query cases.
-FerretDB's full portable build also includes Oracle Database, Microsoft SQL
-Server and [Firebird](https://github.com/wekan/FerretDB/commit/1a82453fd0ec3a2aeaa1c78357190e66aad8fb94).
-The WeKan test matrix verifies indexed results on Percona Server 8.0 and
-8.4 and YugabyteDB YSQL 2025.2 and 2026.1. FerretDB
-[v1.121.0](https://github.com/wekan/FerretDB/commit/9385ff174af30093ee48daf93d3d685e00c66822)
-fixes the release preflight check for the enterprise SQL build tags.
-
-</details>
-
-and fixes the following build and test checks:
-
-- [Reuse repository clones and clean up task scratch directories](https://github.com/wekan/wekan/commit/a713f7d51ad9fc3a29afd336e6b556f8cd087b6d).
-  The repository instructions require cleanup after successful and failed
-  runs. Thanks to xet7.
-
-- [Verify Jira code fence metadata in List Sync](https://github.com/wekan/wekan/commit/1e2b98df8db0ec88034e3e65f370a2e1f4a63a89).
-  Chromium verified that regular and nested Jira code blocks preserve a
-  missing trailing newline. Thanks to xet7.
-
-- [Keep Jira time import tests focused on estimate fields](https://github.com/wekan/wekan/commit/1b13217b2916d3e200669cf69d6eadb137e654c5).
-  Chromium verified that source status can coexist with both estimate
-  fields and that the estimates survive export. Thanks to xet7.
-
-- [Show cancelled jobs in security build reports](https://github.com/wekan/wekan/commit/1b5fcbe37f9f2cc693fc8c4697f9ddd8fe775ef2).
-  Include the steps and log paths GitHub provides. Thanks to xet7.
-
-- [Keep active database test containers across PID namespaces](https://github.com/wekan/wekan/commit/acc62a99d83da7fdffd72a327ce0d3cc54f7b90b).
-  Use a shared lock to keep one test run from removing another run's
-  containers and network. Thanks to xet7.
-
-- [Wait for pgrust to create the test database](https://github.com/wekan/wekan/commit/e034dd394d671905542900a16c1ee4159d35f68f).
-  Check the database catalog after the permanent server starts. Thanks to xet7.
-
-- [Check Turso, DuckDB and libSQL from the FerretDB test menu](https://github.com/wekan/wekan/commit/24221d31d30cc0ba0446b7b0ed777dc5dcd5fdc5).
-  Turso Database, DuckDB and the libSQL container match SQLite in all 115
-  WeKan query cases. Turso Cloud can be selected with a disposable hosted
-  database and a token. Thanks to xet7.
-
-- [Fix Dolt readiness checks and speed report version labels](https://github.com/wekan/wekan/commit/a5c5753a131c1b628db5f9d7e4477aa7d240dd0d).
-  Use Dolt's client to wait for the test database and read the version from
-  the FerretDB binary used in the run. Thanks to xet7.
-
-- [Unify database deployments in Docker Compose](https://github.com/wekan/wekan/commit/abee2f07dcea64791af4978e62773e70b3fecc1a).
-  One file now contains the SQLite default, alternate database versions,
-  external connection examples, and the optional multitenancy profile.
-  Thanks to xet7.
-
-- [Add Percona Server and YugabyteDB to the database checks](https://github.com/wekan/wekan/commit/58bd34abb51d5626f64419a8209debb5228058a2).
-  Verify exact card query results and index use on two releases of each
-  database. Thanks to xet7.
-
-- [Isolate temporary directories for concurrent database tests](https://github.com/wekan/wekan/commit/e79cf082bd2fb68fa45cd779877e043dc9e5335b).
-  Each run owns its container's temporary directory, so another run can
-  finish and clean up without interrupting database startup. Thanks to xet7.
-
-- [Add versioned database checks and a short speed ranking](https://github.com/wekan/wekan/commit/5faa565e79c6c4122cd4d546193d59ed6732d386).
-  The FerretDB Tests submenu runs selected container versions, checks exact
-  query results and index use, and saves live output with the ranked timings.
-  Thanks to xet7.
-
-- [Repair anonymization and FerretDB companion test setup](https://github.com/wekan/wekan/commit/102c4ca4031eb72eb602688ce5431340a8cec957).
-  The anonymization tests load the module with its dependencies, and the
-  companion test checks the current checkout and log paths. All 2,392
-  Node suites passed in a fresh run, including the 17 that failed in the
-  December 9 Everything run. Thanks to xet7.
-
-- [Update Compose transport and OpenProject journal test coverage](https://github.com/wekan/wekan/commit/b0974aa8aeb27c6a1c6541014ff731efa10b83eb).
-  The transport check covers the unified Compose file, and the Sync journal
-  test verifies structured OpenProject references. Thanks to xet7.
-
-- [Keep attachment listings out of the single-item REST assertion](https://github.com/wekan/wekan/commit/7a797a939688373e77f5b3697c15d2fb11cc85a9).
-  The check recognizes the shared attachment collection handler and still
-  requires a not-found branch in single-item routes. Thanks to xet7.
-
-- [Recognize the fixed Jira attachment pattern in the regex audit](https://github.com/wekan/wekan/commit/318c7e76e3bde7a514776f40927c6c52c0a48356).
-  The audit checks the constant used for wiki attachments and still scans
-  the rest of the write-back module. Thanks to xet7.
-
-- [Update import and Compose regression assertions](https://github.com/wekan/wekan/commit/9c47883218fdb9fc70988214bda7d585b7fad88b).
-  Tests check import run stamps and sanitized parser input, as well as both
-  FerretDB services and the database URL default in Compose. Thanks to xet7.
-
-- [Align Helm reference and database suite assertions](https://github.com/wekan/wekan/commit/74d500d558551be90c11475a41da3204617fcd49).
-  The reference test checks settings from the main Compose service, and
-  the database tests cover targeted quick runs. The Helm chart's settings
-  reference now includes `MONGO_OPLOG_URL`. Thanks to xet7.
-
-- [Update Everything assertions for Card Settings and database builds](https://github.com/wekan/wekan/commit/cfbe8ae0776c578f86f7d7d9e22bb5892d5ac8f1).
-  The tests check the accessible field toggle and the default FerretDB build
-  action used by database conformance. Thanks to xet7.
-
-- [Preserve Jira Data Center wiki images inside tables](https://github.com/wekan/wekan/commit/70791c3e1254e5a549a38f5718ca1348191e6810).
-  Image references and supported options stay in their table cells during
-  description import and write-back. A [List Sync browser regression](https://github.com/wekan/wekan/commit/4fd54828257e5a61027d76402ed6e0c0c52d354f)
-  verified the exact wiki sent to a Jira fixture after editing the adjacent
-  table cell in Chromium and WebKit. Thanks to xet7.
-
-- [Verify rich Jira wiki write-back through List Sync](https://github.com/wekan/wekan/commit/fb4503fc0cae70ab89fa67c15cdd47f94f4f37e0).
-  The browser fixture checks the exact wiki sent back for formatted
-  attachment references, image options, and dash lists. Thanks to xet7.
-
-- [Tighten Jira import and export test assertions](https://github.com/wekan/wekan/commit/e725b5d33e1082ebd63101165b1344504fba567c).
-  Check the full Jira API URLs and replace all matching markers in the
-  malformed import fixtures. Thanks to xet7.
-
-- [Fix Android staging portability and reconcile import and Sync checks](https://github.com/wekan/wekan/commit/c5cf7dc0b8bdf00a9ba27b72b72f79b8f7d3777d).
-  Use the shared temporary directory and a portable header edit for
-  Android staging. Make repository matching literal and update the
-  import, permission, and Sync tests for current behavior. Thanks to xet7.
-
-- [Verify named Board Settings Sync mappings in Chromium](https://github.com/wekan/wekan/commit/dbf137de528d00bc24b9f1eea9cee629f78ed459).
-  Check GitLab milestone lookup and Sync into separate lists, and check
-  that switching from status mapping clears the old suggestions before
-  loading Jira saved filters or OpenProject saved queries. Thanks to xet7.
-
-- [Verify Basecamp URL allowances in the release audit](https://github.com/wekan/wekan/commit/6809519d3dc60fa90dbc314e7fae17580628eaf7).
-  Remove a duplicate policy key and test the two allowed URL literals.
-  Thanks to xet7.
-
-- [Recalculate the drop target after starting a Card Settings drag](https://github.com/wekan/wekan/commit/838c6cebf61d04c1d07fb63e58a5fb8b5425b42b).
-  The browser test measures the destination after the sortable placeholder
-  appears. The focused Card and Minicard cases passed in WebKit, and both
-  Card drag cases passed in Chromium. Thanks to xet7.
-
-- [Retry a busy pause in the activity recovery browser test](https://github.com/wekan/wekan/commit/e3195a3199aa87b69237102264a5d9694e678d63).
-  The test retries when automatic recovery holds the lease and still
-  checks that the notification is delivered exactly once. It passed in
-  Chromium. Thanks to xet7.
-
-- [Wait for both uploaded PDFs before testing viewer navigation](https://github.com/wekan/wekan/commit/79a6ed9ac2797ab685382f5cee8df198a5fc9c64).
-  The browser test waits for both preview tiles to appear before navigating
-  between them. The test passed in Chromium and WebKit. Thanks to xet7.
-
-- [Install PDFKit with isolated Playwright test dependencies](https://github.com/wekan/wekan/commit/f9d443b20b22b6f7ad304e79d5239dff9cf978cb).
-  The single-file release browser job can generate PDF attachments from
-  its own clean test install. A fresh Playwright install generated a PDF,
-  and the PDF viewer regression passed in Chromium against the source server.
-  Thanks to xet7.
-
-- [Fix the remaining failures from the December Node sweep](https://github.com/wekan/wekan/commit/2a9ec4e50756502f2c37bb0e1f1fd9cda11b0903).
-  Refresh the checklist, comment, history, and hostname checks. Classify
-  scoped Sync settings in the data inventory and group the Plane and
-  Vikunja API entries with their tools. The full December 9 rerun finished
-  with all 2,392 Node suites passing. Thanks to xet7.
-
-- [Update integration checks for current providers and source fields](https://github.com/wekan/wekan/commit/58d860401686a73a8ed5328f18519b37214cca7a).
-  The checks cover Plane and Vikunja API entries, Jira workflow metadata,
-  and OpenProject hierarchy fields in durable Sync. Thanks to xet7.
-
-- [Verify source workflow status in the Jira import audit](https://github.com/wekan/wekan/commit/491d04c82484e1c9a61b62e451f987241b4be4eb).
-  The browser test checks that the original Jira status survives import
-  alongside the custom fields. Thanks to xet7.
-
-- [Verify mixed drag placement for a collapsed swimlane](https://github.com/wekan/wekan/commit/8802ca75184161971158e09d447aa47e732f30cf).
-  The browser test drops below the target midpoint and waits for the
-  saved swimlane order. Thanks to xet7.
-
-- [Check MongoDB before each bundle test suite](https://github.com/wekan/wekan/commit/5578701035ab7116be565e2e19c0a4a3e2cf5b44).
-  Server-dependent suites report the unavailable database before launching,
-  and the summary omits results from earlier runs. Thanks to xet7.
-
-- [Allow the Basecamp account URL in the release audit](https://github.com/wekan/wekan/commit/a49d9b959ad13212040db3e1033369cf485de3ab).
-  The audit accepts the documented URL in the List Sync validation message.
-  Thanks to xet7.
-
-- [Verify the upstream Node.js checkout in Release All](https://github.com/wekan/node-patches/commit/c116f0dc5c9811e509b2e4faee9b5f3d645506f2).
-  The macOS ARM64 and Android ARMv7 jobs cloned Node.js v26.15.0 before
-  the upstream source audit stopped the builds. Thanks to xet7.
-
-Hosted checks for related projects passed.
-
-- [Fullmoon HTMX CodeQL finding](https://github.com/wekan/hx/security/code-scanning/6)
-  is marked fixed in the December 9 snapshot. Thanks to xet7.
-- [WePica Test suite](https://github.com/wekan/wepica/actions/runs/48063181907)
-  passed with the browser startup retry and required coverage upload.
-  Thanks to xet7.
-
-The related Wena project can test workspace creation on macOS.
-
-- [Allow desktop SQLite flags in workspace tests](https://github.com/wekan/wena/commit/5f4dfdb926a2c3df6d76e18ba63222affae8416d).
-  The POSIX and Haiku workspace code paths passed with a SQLite library
-  that supports the test's failure injection. Thanks to xet7.
-
-The related wekango project passed native build and test checks.
-
-- [Windows x64, macOS Intel, and macOS ARM64](https://github.com/wekan/wekango/actions/runs/45531849182)
-  passed on the same revision, which includes the Windows SQLite URI fix
-  and the macOS loopback alias fix. Thanks to xet7.
-
-The related Caddy plugins passed their hosted Windows checks.
-
-- [Caddy FerretDB plugin](https://github.com/wekan/caddy-ferretdb-plugin/actions/runs/47828086954/job/146659500612)
-  passed Go vet and tests with the SQLite drive-letter URI fix.
-  Thanks to xet7.
-- [Caddy WeKan plugin](https://github.com/wekan/caddy-wekan-plugin/actions/runs/48063166978/job/147466212679)
-  passed Go vet and tests with the Windows Cloud Panel file check.
-  Thanks to xet7.
-
-Both Caddy plugins now have their Dependabot ignore rule on the main branch.
-
-- [Caddy FerretDB configuration](https://github.com/wekan/caddy-ferretdb-plugin/blob/main/.github/dependabot.yml)
-  and [Caddy WeKan configuration](https://github.com/wekan/caddy-wekan-plugin/blob/main/.github/dependabot.yml)
-  exclude the repeatedly failing OpenTelemetry SDK log update.
-  Thanks to xet7.
-
-The related Caddy WeKan plugin matches WeKan's settings.
-
-- [Verified Caddy WeKan settings parity](https://github.com/wekan/caddy-wekan-plugin/commit/653b3368e6542a76e629b212d1e7f73f2a3ef90a).
-  The global scalar fields, card settings table, and board view settings
-  passed their checks against the current WeKan checkout. Thanks to xet7.
-
-The Caddy WeKan plugin hardens history queries and date-picker submissions.
-
-- [Use explicit equality in history selectors](https://github.com/wekan/caddy-wekan-plugin/commit/7475bd6644192fd1ab65ae6eda5a72504ce86673).
-  History reads and updates pass scalar values as operands of fixed
-  query operators. Thanks to xet7.
-
-- [Restrict date-picker submissions to local date routes](https://github.com/wekan/caddy-wekan-plugin/commit/21f683dd510fa36bcd3cebeb8a61a94b6c1dea07).
-  Local checks covered card, checklist, item, and custom-field date routes,
-  preserved the board return parameters, and rejected unrelated URLs.
-  The date and history Go tests passed. Thanks to xet7.
-
-The December 9 dependency snapshots confirm the Babel runtime fixes.
-
-- [we](https://github.com/wekan/we/commit/85c81a791b2f9f15a5e59f80a877c15a3d3d5ab5)
-  and [wekan-sandstorm-meteor3](https://github.com/wekan/wekan-sandstorm-meteor3/commit/b5ba0c13275d42e547a98ea695ecc3e47880830c)
-  both list Babel runtime 7.29.16 in their lockfiles and hosted dependency
-  graphs. No affected version remains in those graphs for
-  [GHSA-968p-4wvh-cqc8](https://github.com/advisories/GHSA-968p-4wvh-cqc8).
-  Thanks to xet7.
-
-The related Nekan project fixes a dependency advisory.
-
-- [Remove vulnerable Zod 3 dependencies from Nekan AI features](https://github.com/wekan/nekan/commit/da33fe0a41d5420cf7f4a1b1fcf90454a53e80c1).
-  Ranking and initial card generation use the Google Gen AI SDK with
-  Zod 4.6.7. The dependency audit no longer reports
-  [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
-  Thanks to xet7.
-
-**Google Keep**
-
-- [Sync Google Keep notes into WeKan lists](https://github.com/wekan/wekan/commit/2005b599e49ded0cf4c2f84ce6a14258752b5b4d).
-  Sync updates cards by note ID and shows note text or checked list items
-  in card descriptions. Existing cards stay when notes disappear from
-  the accessible results. Thanks to xet7.
-
-**Card Settings**
-
-- [Make visibility controls keyboard accessible](https://github.com/wekan/wekan/commit/55b60614fbbc48dd4892a0f6e3a8e7297e58ffb7).
-  Use Tab to reach a visibility control and Space or Enter to change it,
-  including the minicard menu and collapse caret. Thanks to xet7.
-
-This release fixes the following List Sync issue:
-
-- [Find Jira and OpenProject projects with a saved import credential](https://github.com/wekan/wekan/commit/265e58dbd3c42c82c38cb625c8cec658926c5c8e).
-  Project lookup in List Sync uses the board authorized for the current list.
-  Thanks to xet7.
-
-This release adds the following Todoist integration improvement:
-
-- [Complete recorded Todoist occurrences through card and swimlane Sync](https://github.com/wekan/wekan/commit/7071bcfb068cdd97fac026ca13b20719e586cf8f).
-  With archive write-back enabled, scoped Sync can complete a locally
-  archived occurrence and restore the card when Todoist advances it.
-  Thanks to xet7.
-
-This release adds the following scoped Sync improvements:
-
-- [Choose estimate fields for independent card and swimlane Sync](https://github.com/wekan/wekan/commit/131613c634fdaf3c5731bceac6297149bc921d69).
-  Each independent source saves its own estimate mapping, including the
-  choice of weight or time estimate for GitLab. Thanks to xet7.
-
-- [Save board-local field mappings for independent Sync sources](https://github.com/wekan/wekan/commit/d0d9448efda4e26c6f300a810202b03f254d1c28).
-  Card and swimlane settings can bind supported fields to the board.
-  Replacing a mapped field requires saving the scope again. Thanks to xet7.
-
-**Microsoft Teams**
-
-- [Sync Microsoft Teams chats and channels into WeKan lists](https://github.com/wekan/wekan/commit/4b0f839be73486834aca35d020e4fbb11907292c).
-  A conversation becomes one card. Sync can mirror message and reply
-  changes as comments while preserving local comments. Thanks to xet7.
-
-**Microsoft OneNote**
-
-- [Sync Microsoft OneNote notebook pages into WeKan lists](https://github.com/wekan/wekan/commit/bfc02985ed805b5e9e24e40e10b6b9a0e9621bac).
-  The read-only source matches cards by page ID across nested section groups
-  and can mirror page text and subpage relationships. Thanks to xet7.
-
-This release adds the following repository integration improvement:
-
-- [Sync repository issue details at card and swimlane scope](https://github.com/wekan/wekan/commit/4de2b87c74b81aa4397119c19c13a471feba6ce1).
-  Card and swimlane Sync can preview and refresh comments, labels, state,
-  and files using the source list settings. Thanks to xet7.
-
-This release adds the following Taiga integration improvement:
-
-- [Sync Taiga attachments at card and swimlane scope](https://github.com/wekan/wekan/commit/9f1183abefb70c71dd651b245db906ad1e6f6f40).
-  Preview identifies attachment changes. Scoped Sync retains the prior file
-  if a replacement download fails and leaves local files intact. Thanks to xet7.
-
-This release adds the following Jira integration improvements:
-
-- [Keep Jira issue export results when category checks fail](https://github.com/wekan/wekan/commit/3a0cba8439f8f05f1decff0fd56139700f573693).
-  Jira issue IDs remain visible if the category lookup or permission
-  check fails after the issues were created. Thanks to xet7.
-
-- [Assign the destination project category during Jira API export](https://github.com/wekan/wekan/commit/4b2a53cf32f8a85fbf3486e04cb2ebc9bd3947c8).
-  Board admins can opt in during whole-board export. WeKan resolves the
-  category by name on the destination and checks the result. Thanks to xet7.
-
-- [Preserve Jira project categories on imported boards](https://github.com/wekan/wekan/commit/21736b2327a3f6f4fca0c9fd891f0d8cb4554985).
-  The board sidebar shows the category. Whole-board Jira and native WeKan
-  JSON retain its name, ID, and description. Thanks to xet7.
-
-- [Include unassigned WeKan releases in Jira JSON](https://github.com/wekan/wekan/commit/ba8691f4a7edbbd7c7f3024f08935d2b7c382507).
-  Whole-board export includes WeKan releases with no cards. Import keeps
-  their identity, state, and planned and actual timestamps. Thanks to xet7.
-
-- [Include WeKan sprints in Jira JSON export](https://github.com/wekan/wekan/commit/779235668217644e7e9be6150338085335b530be).
-  The round trip preserves WeKan sprint identity, planned and actual
-  dates, and saved snapshots. Thanks to xet7.
-
-- [Preserve archived cards referenced by Jira sprint snapshots](https://github.com/wekan/wekan/commit/2f5cd4626d7676c1dfb2ed07f3d51b6c487eec74).
-  Whole-board Jira JSON keeps archived cards referenced by exported sprint
-  snapshots and restores their archive state on import. Thanks to xet7.
-
-- [Preserve archived Jira sprint snapshot lists](https://github.com/wekan/wekan/commit/5b4f5679148a7fb6c5655899053252440e52150f).
-  Whole-board Jira JSON retains archived lists referenced by exported
-  sprint rows and reinstates them in the archive on import. Thanks to xet7.
-
-- [Preserve Jira sprint snapshot rows from empty historical lists](https://github.com/wekan/wekan/commit/fde511dec411adf8ec87989717fae1c4f74697cd).
-  Whole-board Jira JSON restores the empty lists that exported snapshot
-  rows still reference. Thanks to xet7.
-
-- [Export each compatible Jira sprint snapshot independently](https://github.com/wekan/wekan/commit/e16d7a27a4b2904b11adaf4c1d15f9a5a786448f).
-  A sprint boundary stays in Jira JSON when its estimate mapping is included,
-  even if the other boundary uses an excluded field. Thanks to xet7.
-
-- [Restore saved Jira sprint snapshots at matching boundaries](https://github.com/wekan/wekan/commit/84dc6c1a24e35a13a915af72106612c5a4b3f22d).
-  An exported commitment takes precedence over a reconstruction. Import
-  matches the start and close snapshots independently so a mismatch at
-  one boundary does not discard the other. Thanks to xet7.
-
-- [Preserve inline formatting around Jira attachment references](https://github.com/wekan/wekan/commit/9de432fd3f146c41ea7db460951d54709f47b8f1).
-  Data Center descriptions retain emphasis and color around same-issue
-  attachment references during write-back. Thanks to xet7.
-
-- [Preserve Jira Data Center attachment references](https://github.com/wekan/wekan/commit/232e0e23aedd891d74d0b56d57ad3ca54aa793c2).
-  Same-issue attachment references retain their wiki notation when
-  description text is edited and written back. Thanks to xet7.
-
-- [Preserve Jira Data Center alternate dash lists](https://github.com/wekan/wekan/commit/0b102ef0e639d8beedaa2221ddd12b36f033e8d5).
-  Import and write-back retain dash list markers, including when those
-  lists border standard bullets or numbered lists. Thanks to xet7.
-
-- [Preserve Jira Data Center image formatting during write-back](https://github.com/wekan/wekan/commit/a66f2b45fab27f209112807f67c2f44942fd1023).
-  Editing the text around an imported image preserves its thumbnail,
-  alignment, dimensions, and spacing. Thanks to xet7.
-
-- [Continue Jira and OpenProject release catalog Sync when an update fails](https://github.com/wekan/wekan/commit/208e0c06458a9dd436654545d17adc4ba38f129f).
-  Sync reports the rejected or unconfirmed release edit and continues
-  applying changes to other releases. Thanks to xet7.
-
-- [Continue Jira Sync after an unconfirmed sprint move](https://github.com/wekan/wekan/commit/c21fe7c86552c1582975c656d55c1be39cfd1ed1).
-  Sync verifies the project's assignment and keeps rejected or unconfirmed
-  moves pending while other cards continue syncing. Thanks to xet7.
-
-- [Preserve Jira label edits skipped during Sync](https://github.com/wekan/wekan/commit/328a1918a37798abd0cac453544877ec09f1ce10).
-  Priority and assignment edits stay pending when Jira disallows them.
-  Sync preserves ordinary local labels and sends allowed edits. Thanks to xet7.
-
-- [Continue Jira Sync after a label update is rejected](https://github.com/wekan/wekan/commit/df956f02ea41ecdd5fb2ef6d394642866cdaa24a).
-  Rejected label edits stay pending while independent card edits continue.
-  Thanks to xet7.
-
-- [Confirm Jira titles before normalizing local card names](https://github.com/wekan/wekan/commit/8f5333ad036b48589edc13a5c3c6e21379d9654c).
-  Sync preserves the exact local title if Jira does not confirm the edit.
-  Thanks to xet7.
-
-- [Continue Jira Sync after an unconfirmed workflow transition](https://github.com/wekan/wekan/commit/fc6a8599d0afe9a742cb9d93e652f7640d73dbc2).
-  An unconfirmed status change stays pending in WeKan while Sync sends
-  independent updates to other issues. Thanks to xet7.
-
-- [Continue Jira Sync after an individual issue update is rejected](https://github.com/wekan/wekan/commit/dd7fff8a95786bde32b292af27fc5c173e6b1101).
-  A validation error or conflict leaves the edit in WeKan while Sync sends
-  independent updates to other issues. Thanks to xet7.
-
-- [Confirm Jira fix version assignments after Sync writes](https://github.com/wekan/wekan/commit/9dc6314dc22d2e4c721c70248d55d2958fcfcb59).
-  Sync reads back the full assignment and reports an unconfirmed change or
-  clear. Thanks to xet7.
-
-- [Verify estimates written by Jira Sync](https://github.com/wekan/wekan/commit/ed511ad81f0b27e0fefa6e5ab668f10f2719d693).
-  Sync reads back mapped numeric, original time and remaining time estimates
-  and reports changes Jira did not confirm. Thanks to xet7.
-
-- [Verify assignee and reporter write-back in Jira Sync](https://github.com/wekan/wekan/commit/b17d7c9fe6fe6bc8ed0f83c96e338a43a75d287a).
-  Sync checks the saved Jira identities and reports each unconfirmed change
-  or clear. Thanks to xet7.
-
-- [Confirm Jira description and Environment writes independently](https://github.com/wekan/wekan/commit/92c623d799847ebc46e3a1e3dc6ff40a20dee34d).
-  Sync checks the saved rich text and reports edits Jira did not confirm.
-  Thanks to xet7.
-
-- [Confirm Jira Start date and due date writes independently](https://github.com/wekan/wekan/commit/df6a33484e5a3dfeb37e039fa6dd099bc406d8c1).
-  Sync reads back both dates and reports edits the destination did not confirm,
-  including clears. Thanks to xet7.
-
-- [Confirm Jira issue type changes before workflow transitions](https://github.com/wekan/wekan/commit/136077395303a6ba65ca97514db9aca153b3c3b6).
-  Sync verifies the new type on the same issue and project before sending a
-  status edit from the same run. If Jira has already moved the issue to the
-  requested status, [Sync confirms it without posting a second transition](https://github.com/wekan/wekan/commit/864eef35eedad1a5d1b1d3f3bdb61c15cc1bcd62).
-  Thanks to xet7.
-
-- [Set Jira resolution through supported export transitions](https://github.com/wekan/wekan/commit/4d13d12a8c27257023bb3f963e20e2444c8c7ec1).
-  When the create form leaves out Resolution, export can set it on the workflow
-  transition and verify the saved value.
-  [Sync can send local status and resolution edits together](https://github.com/wekan/wekan/commit/0baaf75d6433dcc4ca0ff57244e62e648de94237).
-  [Sync verifies when a reopening workflow clears the resolution](https://github.com/wekan/wekan/commit/05b87a92ca08a5beb9534ee6fbd8345a53bec472).
-  [Standalone resolution corrections also require confirmation from Jira](https://github.com/wekan/wekan/commit/127835d74f745a4ad632ae47379aff6084a998cf).
-  Thanks to xet7.
-
-- [Sync Jira source history at card and swimlane scope](https://github.com/wekan/wekan/commit/f4473ca89a2b5869411a5d378111586dd62c5555).
-  Card and swimlane Sync preview and apply complete changelogs for the
-  selected cards. Thanks to xet7.
-
-- [Export selected card comments to Jira Cloud and Data Center](https://github.com/wekan/wekan/commit/61c693f30fe53d099cb1996f7b679ef26fbd8aa6).
-  API export posts selected comments on new issues in software and business
-  projects and reports skipped or unconfirmed posts. Thanks to xet7.
-
-- [Round-trip forced Jira Data Center line breaks](https://github.com/wekan/wekan/commit/4f352400145338fee44b5001cbd51935e9497016).
-  Import and write-back preserve breaks at paragraph edges, repeated breaks,
-  and breaks inside lists and table cells. Thanks to xet7.
-
-- [Preserve Jira Data Center HTML line breaks during export](https://github.com/wekan/wekan/commit/75f16e5a2f9ecfcb8265ae6277a0e6eb852b3df8).
-  API export retains explicit line breaks in descriptions and environment
-  fields when converting them to Jira wiki markup. Thanks to xet7.
-
-- [Preserve Jira Cloud media inside list items](https://github.com/wekan/wekan/commit/b8439eaae3e4d3b0433bf20d59ab79ca363b40ac).
-  Numbered media references stay in their list items, including nested
-  lists and lists in tables, during Description List Sync. Thanks to xet7.
-
-- [Preserve Jira Data Center inline colors during export](https://github.com/wekan/wekan/commit/6e7f602428e6e371454e7f3da96c38cd7cee3c90).
-  API export retains supported named colors and short hexadecimal colors
-  when rebuilding Jira wiki markup. Thanks to xet7.
-
-- [Preserve Jira Data Center anchors during API export](https://github.com/wekan/wekan/commit/2376e19296011f8fe1d665059c22920f6c68033d).
-  Named anchor targets, including Unicode names, survive description
-  sanitization so links within the issue still work. Thanks to xet7.
-
-- [Preserve Jira Data Center rich macros during export](https://github.com/wekan/wekan/commit/fb7d4b49730d24bd26bd8dbc4a2786ba40994eb5).
-  API export retains adjacent paragraph quotes, compact panels and
-  multiline color sections through sanitization. Thanks to xet7.
-
-- [Preserve Jira Markdown links during API export sanitization](https://github.com/wekan/wekan/commit/da8ec25d5cb99e7bd4ddec4b25c4201ae06ea485).
-  Jira Cloud and Data Center exports keep links with angle-bracketed
-  destinations alongside rich formatting. Thanks to xet7.
-
-- [Preserve Jira blockquotes through API export sanitization](https://github.com/wekan/wekan/commit/af37cada0f0b375fe6266af5727127bf1e7f9e6f).
-  Rich descriptions keep their quote structure when exported to Jira Cloud
-  or Data Center. Thanks to xet7.
-
-- [Preserve Jira Cloud code block unique IDs](https://github.com/wekan/wekan/commit/27923cf36650913e08cd94d4dc4d12838682a7d5).
-  Code blocks retain their optional unique ID alongside the local ID
-  through import, API export and Description List Sync. Thanks to xet7.
-
-- [Preserve Jira Cloud code endings without a local ID](https://github.com/wekan/wekan/commit/bda098ce42495fefafc7255ccdf6421e7b3c2d82).
-  Imported code blocks preserve whether the final line ended with a
-  newline through export and Description List Sync. Thanks to xet7.
-  [Regression coverage](https://github.com/wekan/wekan/commit/2e0beb5d360fb5870fb673224d5e88c0a048e523)
-  checks the Jira API payload and syntax highlighting in the browser.
-
-- [Preserve Jira Cloud media inside table panels and quotes](https://github.com/wekan/wekan/commit/87bb2323f6797b2e66a1cc44666d85767178002b).
-  Import shows numbered references in these containers, and Description
-  List Sync keeps the original media on the same Jira issue. Thanks to xet7.
-
-- [Preserve Jira Cloud media inside table disclosures](https://github.com/wekan/wekan/commit/96c1c2b0f15c56e50494a87fe8af01b3a9aeae1d).
-  Imported table disclosures show numbered media references. Description
-  List Sync keeps the original media when writing back to the same Jira
-  issue. Thanks to xet7.
-
-- [Preserve Jira Cloud media inside panels](https://github.com/wekan/wekan/commit/d93c2809bf16ce533a38d44e349a886c13c35e54).
-  Import shows numbered references in panels. Description List Sync keeps
-  the original media when writing back to the same issue. Thanks to xet7.
-
-- [Protect Jira Cloud status badge IDs during write-back](https://github.com/wekan/wekan/commit/d21f1bb8b4f9bc72156ce3e8b5fe4024e96b6945).
-  Description List Sync keeps the original badge ID when its label is
-  edited and refuses an edit that drops or replaces the ID. Thanks to xet7.
-
-- [Preserve Jira Cloud table row IDs](https://github.com/wekan/wekan/commit/e588a3cfec16047aa851f561a432e721191740bf).
-  Import, API export and Description List Sync preserve row IDs even when
-  a merged cell covers the start of the row. Thanks to xet7.
-
-- [Preserve Jira Cloud media inside table cells](https://github.com/wekan/wekan/commit/a95f8e2b33d4daf41a19ebbd4a2fb07d2005f4ac).
-  Import shows numbered references in table cells. Description List Sync
-  preserves the original media when writing back to the same Jira issue.
-  Thanks to xet7.
-
-- [Preserve Jira Cloud media inside blockquotes](https://github.com/wekan/wekan/commit/cad8ae7a964de7558996ad0ba68f75051b2be11b).
-  Import shows numbered references in quotes. Description List Sync
-  preserves the original media when writing back to the same Jira issue.
-  Thanks to xet7.
-
-- [Preserve literal entities in Jira link destinations](https://github.com/wekan/wekan/commit/b8ee8b66ed37f4362989deaead930a06343ba3c4).
-  Keep entity-like URL text intact when converting Jira Cloud links and
-  Jira Data Center links and images to Markdown. Thanks to xet7.
-
-- [Preserve Jira Cloud hard break text attributes](https://github.com/wekan/wekan/commit/7f0c910951cbac81997094d5c8a6f0c2861f2da1).
-  Import, API export and Description List Sync retain the optional
-  newline value, including in table cells. Thanks to xet7.
-
-- [Preserve Jira Cloud list and list item IDs](https://github.com/wekan/wekan/commit/5581ae2ed8592590fdff9432de8e536ed4bcc065).
-  Import, API export and Description List Sync keep optional local IDs
-  in bulleted and numbered lists, including nested lists and lists in
-  tables. Thanks to xet7.
-
-- [Preserve Jira Cloud paragraph and heading IDs](https://github.com/wekan/wekan/commit/e6775a7b5db9aaf6dbcf45e314c49d2042f9d380).
-  Import, API export and Description List Sync retain local IDs in
-  paragraphs and headings, including those inside tables. Thanks to xet7.
-
-- [Preserve Jira Cloud mention and emoji local IDs](https://github.com/wekan/wekan/commit/4ecac1881798b047f3c1b402d1aee50e81327136).
-  Import, API export and Description List Sync retain local IDs and
-  preserve empty mention access levels. Thanks to xet7.
-
-- [Preserve Jira Cloud inline date IDs](https://github.com/wekan/wekan/commit/17495565d8845cdd93f5b64a94520840c9e1af43).
-  Import, API export and Description List Sync retain the optional local
-  ID alongside the exact timestamp. Thanks to xet7.
-
-- [Preserve Jira Cloud horizontal rule IDs](https://github.com/wekan/wekan/commit/db68b5c7c98a6f12435685103df9b94e3fd8367e).
-  Import, API export and Description List Sync retain rule IDs and
-  preserve rules inside table cells. Thanks to xet7.
-
-- [Preserve Jira source workflow status categories](https://github.com/wekan/wekan/commit/2cda07bfd73642cd617013bef8a99ffe270d62a9).
-  Import, JSON export and List Sync preserve the read-only Jira category
-  independently of the workflow status name and WeKan list. Thanks to xet7.
-
-- [Preserve Jira Cloud code block local IDs](https://github.com/wekan/wekan/commit/a81413c02d1cbaaebe79d38f9daafbe41624f47b).
-  Import, API export and Description List Sync preserve code block IDs
-  and keep code inside tables readable. Thanks to xet7.
-
-- [Preserve inline Jira Cloud Smart Links through export and Sync](https://github.com/wekan/wekan/commit/5d106018351245860178c6a6947c9746164989b2).
-  Inline cards retain their local IDs and remain distinct from ordinary links
-  to the same URL. Thanks to xet7.
-  [Smart Link regression coverage](https://github.com/wekan/wekan/commit/e3b96c0247ce416bdda699048762fdbdda530ed0)
-  checks browser import and the Jira API export payload.
-
-- [Preserve standalone Jira Cloud Smart Links](https://github.com/wekan/wekan/commit/31b98e662542546b7771831f48259900466122f5).
-  Import renders URL-based cards as clickable links. API export and
-  Description List Sync restore the card and its local ID. Thanks to xet7.
-
-- [Preserve Jira watcher counts in import, export and List Sync](https://github.com/wekan/wekan/commit/20e1f4fa8f2989c2db1b71c013f862bceb1d870e).
-  Sync mirrors the count into a board-visible number field, including zero.
-  An omitted count keeps the previous value. Thanks to xet7.
-
-- [Preserve Jira issue creation and update timestamps](https://github.com/wekan/wekan/commit/f7c6ec922aac89a4f87877395fca0661af8a1947).
-  Jira import, JSON export and List Sync preserve the source timestamps with
-  their original offsets. Thanks to xet7.
-
-- [Preserve Jira workflow status separately from WeKan lists](https://github.com/wekan/wekan/commit/fd3bf54374c12d1f9ca04d4e5a8d94fa3f9760c2).
-  Jira import, JSON export and List Sync preserve the source status name
-  independently of the card's WeKan list. Thanks to xet7.
-
-- [Write Jira source status edits through workflow transitions](https://github.com/wekan/wekan/commit/0027b37dc2340c83cfbc23a32eb2c488ce92ee8d).
-  Opt-in write-back uses a single available transition that needs no
-  additional required fields. Thanks to xet7.
-
-- [Apply Jira workflow status during API export](https://github.com/wekan/wekan/commit/e8f29b59df63759c7feb7475d6cc9dac51e118a0).
-  Export with Custom Fields selected applies the card's Jira source status
-  after creating the issue. If Jira cannot confirm a transition, the issue
-  remains in the results and the status is reported as skipped. Thanks to xet7.
-
-This release adds the following Plane integration:
-
-- [Import and sync Plane API v2 projects](https://github.com/wekan/wekan/commit/9ad07fe1b035fe3390481b9846b8417b5f5a2f96).
-  Choose a project with an API key and a workspace URL. Import uses Plane
-  states as lists, and List Sync uses stable work item UUIDs to mirror
-  titles, descriptions, dates, completion, labels and parent links.
-  Thanks to xet7.
-
-- [Sync Plane assignees to verified board members](https://github.com/wekan/wekan/commit/3c54d080e24323f7a19652054cf5c974c0fa9594).
-  The Members option matches visible assignee emails to verified WeKan
-  board-member emails. Missing emails preserve existing assignments.
-  A confirmed unassignment removes only the assignments added by Sync.
-  Thanks to xet7.
-
-- [Support Plane Community Edition API v1](https://github.com/wekan/wekan/commit/24e0ed6bdb03654c75c32c1c5da53917968999ab).
-  WeKan falls back to v1 when the v2 project API is missing and keeps the
-  same work item UUIDs. Verified import and List Sync against Plane
-  Community Edition 1.5.1, including parent links, labels, and verified
-  assignees. Thanks to xet7.
-
-This release adds the following Vikunja import and Sync feature:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/37fd2eb332b1981a8fd3a24937dc6a9fd079c6a2">Import and sync Vikunja projects through the API</a>. Thanks to xet7.</summary>
-
-Choose a project using the instance URL and an API token. WeKan reads
-all task pages from an unfiltered project view, including completed
-tasks. List, card and swimlane Sync can follow task titles, descriptions,
-start dates, due dates and completion by task ID.
-
-[Sync Vikunja labels and task relations](https://github.com/wekan/wekan/commit/3e0fa5016978f226a53c45de0887e0521b695be1).
-Sync also mirrors labels, parent links and dependencies. Confirmed
-removals clear only labels and links created by Sync.
-
-[Import and mirror Vikunja task comments](https://github.com/wekan/wekan/commit/c66b0367ef1b3f74d1e1573155a5a0293512eef8).
-Import reads the task's comment pages, and Sync follows edits and
-deletions by comment ID. Existing copies stay in place when the API
-denies access.
-
-[Write Vikunja titles and schedule dates back through API v2](https://github.com/wekan/wekan/commit/48da5287f6b3803e700ae4622bef7d5ff1091bfd).
-Opt-in write-back sends title, start date and due date changes, including
-date clears. The patch checks the source project and previous field
-values before replacing them.
-
-[Write Vikunja completion changes back for non-repeating tasks](https://github.com/wekan/wekan/commit/4b47c073886e7afd04ec3d14e6e76448da4c9504).
-Opt-in write-back can complete or reopen a task once its repeat settings
-confirm it is non-repeating. Sync reports skipped completion edits
-and still sends other eligible changes.
-
-[Write Vikunja task descriptions back through API v2](https://github.com/wekan/wekan/commit/8049daf040ae452292a303120380a6ccc8e4c67d).
-Description edits and clears retain checklist headings, item text and
-checked states. Checklist formatting is converted to plain text.
-
-Verified the import and Sync API clients against Vikunja 2.8.0 with a
-scoped API token, a filtered default List view and an unfiltered Table view.
-The live API accepted title changes, description and date clears, and
-completion and reopening of non-repeating tasks. Chromium and WebKit
-cover the linked-card write-back flow with a fixture server.
-
-</details>
-
-This release adds the following OpenProject List Sync improvement:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/be52295428cafcc366284c3150705bdff81f224a">Sync OpenProject work package watchers into WeKan</a>. Thanks to xet7.</summary>
-
-Select Watching in List Sync settings to match OpenProject watchers by
-verified email to active board members with full card visibility. Sync
-keeps local subscriptions and removes a subscription it added only when
-the source confirms the watcher is gone.
-
-[Include watcher changes in list and card Sync previews](https://github.com/wekan/wekan/commit/78ae5a7ab2d16deed53dd3f32307862130618688).
-The preview identifies cards whose subscriptions would change without
-displaying watcher identities.
-
-[Sync OpenProject people custom fields by resource ID](https://github.com/wekan/wekan/commit/62e3545c98b6b8b9930b24c34dbc242ff4db888e).
-With custom-field Sync enabled, existing imported dropdowns follow user,
-group and placeholder selections by ID. An explicit clear removes the
-selection, and an unavailable field value preserves it.
-
-</details>
-
-This release adds the following OpenProject integration improvements:
-
-- [Preserve the original OpenProject work package path](https://github.com/wekan/wekan/commit/85a1a89f8a5e7642c317e3f276c2b5fe7a3f68a7).
-  JSON import, export and Sync preserve the source path, even when export
-  assigns a new ID to the work package. Thanks to xet7.
-
-- [Preserve OpenProject custom action references](https://github.com/wekan/wekan/commit/5af404524df54e68cfc4b982a3512e9c61c5a71c).
-  JSON import and export preserve action paths and titles. Sync can display
-  the references in a card text field. Thanks to xet7.
-
-- [Continue OpenProject Sync after an unconfirmed update](https://github.com/wekan/wekan/commit/c537bcd590878dedeab9fc04d7ed7149111ea161).
-  Sync reports which work package failed to confirm the saved values and
-  continues sending independent updates. Thanks to xet7.
-
-- [Continue OpenProject Sync after an individual update is rejected](https://github.com/wekan/wekan/commit/0a5493aab396516007f73138b1e77717dceef144).
-  A work package conflict or validation error is reported while independent
-  card updates continue. The rejected edit stays in WeKan. Thanks to xet7.
-
-- [Sync status separately for read-only OpenProject work packages](https://github.com/wekan/wekan/commit/7a8bf7e19cebc8c8810c236fa5ae142b36ac670a).
-  Sync sends permitted status transitions and preserves other edits in
-  WeKan when the work package is read-only. Thanks to xet7.
-
-- [Honor OpenProject scheduling date restrictions in Sync](https://github.com/wekan/wekan/commit/139a21b7ef67cb4ed91a3d834c8ce14f7aa671ce).
-  Sync preserves read-only and required start, due, and milestone dates
-  when sending other card edits. Thanks to xet7.
-
-- [Compare OpenProject time entries at logged duration precision](https://github.com/wekan/wekan/commit/5630b7ce7e377077cbbe9aa9543e18caf8fedd10).
-  List Sync detects one-second changes to logged durations when confirming
-  writes or checking an entry before editing or deleting it. Thanks to xet7.
-
-- [Import and sync OpenProject work package revision records](https://github.com/wekan/wekan/commit/7b63e0c5c5851e61a50b0176c943e0ffb5e22466).
-  [Revision references](https://github.com/wekan/wekan/commit/eb5ade64298465a6d853f7e643cd9ee1efe4bf43) preserve the source author, project, revision and repository paths.
-  A [Chromium regression](https://github.com/wekan/wekan/commit/e285196ccde7d97d9abf5e193227780baed5c824) verifies those references in List Sync and JSON export. The same test also passed in WebKit and Docker Firefox.
-  WeKan can collect visible revision IDs, timestamps, author names and
-  plain commit messages. JSON export preserves those records and
-  anonymized exports exclude them. The [browser regression](https://github.com/wekan/wekan/commit/575bf34353f02fcec1b00b6d415e559dec76b6bd)
-  verifies Sync, JSON export, and an explicit empty source collection in
-  Chromium, WebKit and Docker Firefox. An [anonymization regression](https://github.com/wekan/wekan/commit/deed3abf4775b291598c0b6d4ba47f3aa84179e6)
-  verifies the records are removed from the custom field and Sync baseline.
-  When the revisions endpoint is unavailable, [List Sync preserves the saved revisions](https://github.com/wekan/wekan/commit/6230723515b31d7183329dfa79ac5b824b303c28)
-  and continues syncing other fields, as verified in [Chromium](https://github.com/wekan/wekan/commit/f44cf15f22e88d377965f84d97e55bf062243d04).
-  Thanks to xet7.
-
-- [Preserve OpenProject work package revisions references](https://github.com/wekan/wekan/commit/59cf2d5d72d64507c23303c5829ff58d72fd35a1).
-  JSON import, JSON export and List Sync preserve the read-only source
-  revisions path as a board-visible text field. The [browser regression](https://github.com/wekan/wekan/commit/9cd365dc02a041a2cd600d2a5189c4d9de8a3c57)
-  passed in Chromium, WebKit and Docker Firefox. It verifies the path
-  persists when a later Sync omits it and appears in the exported work
-  package. Thanks to xet7.
-
-- [Preserve cleared OpenProject effort fields in API export](https://github.com/wekan/wekan/commit/6afc2e5a2cf33e3f334bd92e16fcddfb5f32f390).
-  WeKan sends explicit clears for estimated time, remaining time and progress
-  when the destination's create form marks the field optional and writable.
-  Thanks to xet7.
-
-- [Reject inconsistent OpenProject List Sync pages before applying changes](https://github.com/wekan/wekan/commit/adb61cc80267c920acfc4e77f4779aea31dfb4fb).
-  A repeated or invalid work package ID, or an unexpected page offset,
-  stops Sync before it can apply an incomplete result.
-  [Check reported page offsets and row counts in API import and List Sync](https://github.com/wekan/wekan/commit/8e1c15f3d8ce23a6ea924781179fcce385536108).
-  Thanks to xet7.
-
-- [Export cleared OpenProject numeric custom fields](https://github.com/wekan/wekan/commit/0d1a51f55ce5d81cf55ca367ff456ccd577079b2).
-  Optional Integer and Float fields keep explicit clears when the destination's
-  create form confirms the empty value.
-  [Preserve those clears and their field types in JSON round trips](https://github.com/wekan/wekan/commit/64234d5efdbf010035e694315b09893d374a73f6).
-  [Verify both types and their empty values through the running board API](https://github.com/wekan/wekan/commit/7857fa5744b1f8b188bd5a989f567b827388df99).
-  All ten OpenProject round-trip tests also passed in the Firefox container.
-  [Retain explicit numeric clears in List Sync](https://github.com/wekan/wekan/commit/eaebe70bfc0df19dae2075e9bd280f06785d5ff6).
-  If a later fetch omits the field, its stored empty value is preserved.
-  Docker Firefox verified dropdown and scalar updates and explicit clears
-  against the source server.
-  [Honor the recorded Integer or Float type in List Sync](https://github.com/wekan/wekan/commit/2b9ca5f4acb29e55b2fc21db964b3ce36d691e04).
-  A type mismatch leaves the stored value intact.
-  [Match API export fields by name and recorded numeric type](https://github.com/wekan/wekan/commit/90a54e1c74853af9ec14ea6a244c1aa7b7695996).
-  This distinguishes same-named Integer and Float fields on the destination.
-  [Export explicit clears of optional Boolean and String fields](https://github.com/wekan/wekan/commit/5c9bcb9403aa4d16f6ca7072c8be164cf0f38174)
-  when the destination's create form confirms the empty value.
-  [Preserve cleared Boolean and String values in JSON round trips](https://github.com/wekan/wekan/commit/5bd481ec0ed41e9e317ec12a2dde53a55cf34aaf).
-  False and empty strings retain their original values.
-  [Retain those clears in List Sync](https://github.com/wekan/wekan/commit/bd46eaec00be1c5380558f0192aa1a8ab0777380)
-  when OpenProject sends an explicit empty value.
-  [Verify Boolean and String clears through the board JSON API](https://github.com/wekan/wekan/commit/8a28a918a0cabd1ee350c56804bdab4e4ec8c420).
-  The JSON round trip and List Sync regression passed in Chromium and WebKit
-  against the WeKan source server.
-  [Export explicit clears of optional dates, links and formatted text](https://github.com/wekan/wekan/commit/bbfe6d502635afad519970bbc1683dcd0d36ac4f)
-  when the destination confirms the empty value.
-  [Preserve those clears and their types in JSON round trips](https://github.com/wekan/wekan/commit/96ae467d732f1269178eb670daf0b7220eac840d).
-  The board API regression passed in Chromium and WebKit.
-  [Retain those clears in List Sync](https://github.com/wekan/wekan/commit/64b15d7910e4210cad8153689a67cb071a2c9912).
-  An omitted field preserves its stored value. The Sync regression also passed
-  in Chromium and WebKit.
-  Thanks to xet7.
-
-- [Keep cleared OpenProject effort fields in JSON round trips](https://github.com/wekan/wekan/commit/c49f74d8efda60755fe5c666b01e39896e37b6fe).
-  JSON import and export preserve explicit clears of estimated time, remaining
-  time and progress as numeric fields with no value.
-  [Verify the round trip through the running board API](https://github.com/wekan/wekan/commit/c1b33e651e2b054ab78d3e3913a780913ed9e1e0).
-  All ten OpenProject round-trip tests passed in Chromium. Thanks to xet7.
-
-- [Check the exact duration OpenProject returns after an effort update](https://github.com/wekan/wekan/commit/4bd7ee2fd93d7861c65676bbcb6565a570af9576).
-  List Sync reports a changed estimate even when rounding the response to
-  whole seconds would hide the difference. Thanks to xet7.
-
-- [Honor OpenProject effort field restrictions in Sync](https://github.com/wekan/wekan/commit/c41a0daecfd76363db3987f62022837906cfebc2).
-  Sync reports read-only work, remaining work, and story points, and
-  preserves required values when other card edits can be sent. Thanks to xet7.
-
-- [Preserve OpenProject list and version catalogs in board JSON](https://github.com/wekan/wekan/commit/978ca1cbdb498a2268d40ff70d80dc7ca54d974e).
-  Known choices are available after import even when no card selected them.
-  [Card, list, and swimlane exports include catalogs for fields on the exported cards](https://github.com/wekan/wekan/commit/13ea06d23dcc319f96872ddcb1e808c055b3796f).
-  [Scoped import restores or merges list and version catalogs](https://github.com/wekan/wekan/commit/8706bb53e25b4cb368447a2f4c92b5593b089a46).
-  Thanks to xet7.
-
-- [Preserve explicitly empty OpenProject multi-choice fields in API export](https://github.com/wekan/wekan/commit/7078596bcf13a6bedb2b8fbd47c5a24f22513192).
-  An empty selection carries across when the destination confirms the same
-  optional list, version, or hierarchy field type.
-  [JSON import and export preserve empty selections and their field types](https://github.com/wekan/wekan/commit/d757e3b7625017550ac0add00402046ded9253f6).
-  [Sync keeps explicit empty selections when the source reports a clear](https://github.com/wekan/wekan/commit/bd6ed44f6a4d7ce020a47e34674ac63275c96aa2).
-  [Sync can add the first confirmed choices to an imported empty field](https://github.com/wekan/wekan/commit/1c792dc9b99685589ca25d1b4a36c091e6291568).
-  [Single-choice clears also survive import, export, and Sync](https://github.com/wekan/wekan/commit/b39d776f679232544518f97ad91253c24ead5409).
-  [API export carries confirmed clears for optional people fields when People is selected](https://github.com/wekan/wekan/commit/49aa8cfc9e3d72e464705db38b722cc32bc36046).
-  [The export reports incomplete assignments in custom people fields](https://github.com/wekan/wekan/commit/ba5087e88a7507974ae36ca5f2442a8fa893f486).
-  Thanks to xet7.
-
-- [Preserve cleared OpenProject budget and category links in JSON](https://github.com/wekan/wekan/commit/9f77b1326f5afd3ed9274137a46ab8779bc805ce).
-  JSON export keeps explicit clears from synced cards. Older category labels
-  no longer override a mapped single category.
-  [API export carries those clears to writable, optional fields](https://github.com/wekan/wekan/commit/693ec59b1ed4c4377ce51d7d6380bf81a880cde3).
-  The export [reports clears the destination does not confirm](https://github.com/wekan/wekan/commit/9adf82085b7f3ae4f65fdc757d44a32a1616e6f5).
-  It also [checks that assigned budgets, categories, and phases match the response](https://github.com/wekan/wekan/commit/6c25207720b5bf6103f5df9db452c577e49a5702).
-  Thanks to xet7.
-
-- [Apply People export settings to OpenProject source identities](https://github.com/wekan/wekan/commit/27ba695da0c516b66cba87f81fff5b741e9305f8).
-  Exports omit original author, assignee, and responsible-party references
-  when People is excluded or user anonymization is enabled. Thanks to xet7.
-
-- [Preserve OpenProject source schema references](https://github.com/wekan/wekan/commit/a6cbcf20aa199ee76438176481ded9ef6eecceb5).
-  Import and Sync store the work package's schema reference. JSON export
-  preserves it alongside the generated custom-field definitions.
-  [Sync keeps the saved reference when the source link is unavailable](https://github.com/wekan/wekan/commit/43899b0e4e325fe5a71a68174999bbe9767cd3cd).
-  The Sync report [flags invalid references](https://github.com/wekan/wekan/commit/f912755995).
-  Thanks to xet7.
-
-- [Export OpenProject story points as native estimates](https://github.com/wekan/wekan/commit/d37f3f23389d2f7538bad126cbaa96ca51d8ff7f).
-  JSON export writes whole-number story points, including zero, to the work
-  package's estimate field. Thanks to xet7.
-
-- [Preserve Jira project issue types on imported boards](https://github.com/wekan/wekan/commit/785716f70ebc732982fae72294f608e75db098be).
-  The board sidebar lists the project catalog, including types with no issues.
-  Jira and WeKan board JSON keep type IDs, descriptions, subtask flags and
-  hierarchy levels. The browser regression passed in Chromium and WebKit.
-  Thanks to xet7.
-
-- [Preserve Jira project metadata when detail responses are sparse](https://github.com/wekan/wekan/commit/2d7c01b5b73087cd92c8d19a0591474229d1c6fc).
-  API import fills missing details from matching issue records and honors an
-  explicit category clear. Thanks to xet7.
-
-- [Reject inconsistent Jira issue creation metadata pages](https://github.com/wekan/wekan/commit/cfceed7e2fdb2dc0c42d6715f2d2de00b6332b7d).
-  API export checks issue-type and field metadata for changing totals or
-  premature final pages before using the results.
-  [Read every create-field page and reject repeated field IDs](https://github.com/wekan/wekan/commit/07d683b918090fe6951d5c78c709cd180eb11b0b).
-  Thanks to xet7.
-
-- [Reject duplicate or missing Jira issue keys during List Sync](https://github.com/wekan/wekan/commit/458b2d41baa8c2a180cd316521339441cd13044a).
-  Jira Cloud and Data Center Sync stop when a page repeats an issue key
-  or omits it, before applying the search result.
-  [Reject repeated issue IDs even when the keys differ](https://github.com/wekan/wekan/commit/1b7f9bb52b8a0c97a5e3bf1c0eff8a8502e3c79e)
-  in both API import and List Sync. Thanks to xet7.
-
-- [Prefer observed Jira status for unchanged issues in sprint snapshots](https://github.com/wekan/wekan/commit/ca5b88a5191c9ccc0671ae14a720ea90e7f7db56).
-  If Jira timestamps establish that an issue was unchanged at the boundary,
-  its status takes precedence over conflicting catalog evidence. An explicit
-  unresolved value also takes precedence over an old resolution date when
-  status evidence is absent.
-  [Use the same timestamp evidence when a Jira file omits changelogs](https://github.com/wekan/wekan/commit/b47ec1490c224a95946f942b94a6c3c4a3fa6337).
-  An issue updated after a boundary is excluded from that reconstructed
-  snapshot when the file lacks the history needed to place it.
-  [Apply the same rule to incomplete changelog pages in Jira files](https://github.com/wekan/wekan/commit/2b5ee8f1fc0c1a3b6e143412971b22bcdb7acaa6).
-  [Report incomplete changelogs, including repeated history IDs](https://github.com/wekan/wekan/commit/4b1bc6d0a3fba6e7fa586141692b08b90f793e4e),
-  so the import report explains why a reconstructed snapshot omits issues.
-  Thanks to xet7.
-
-- [Skip daily Scrum observations before an imported sprint starts](https://github.com/wekan/wekan/commit/502d5af8b543f7da9dcbce6963a68ed7ed583ec3).
-  A future start is skipped until that time arrives. Invalid timestamps
-  still produce an error.
-  [Keep shared snapshot rows when captures occur in the same millisecond](https://github.com/wekan/wekan/commit/348146c3900e4d310a90ce490e8b13d0fe60f04b).
-  A retry only cleans up rows that the winning observation does not reference.
-  Thanks to xet7.
-
-- [Preserve Jira sprint snapshot lists absent from current issues](https://github.com/wekan/wekan/commit/22c46105f5444713caf6a9d3fe64b504b0c3ea3f).
-  When the status catalog identifies a list used only by sprint history,
-  the importer creates it as an archived list.
-  [Use the recorded changelog name when the status ID cannot be resolved](https://github.com/wekan/wekan/commit/3b743ccf42760be2833e19ad97830fc458bd535a).
-  [Verify archived lists and their snapshot links survive Jira JSON export and reimport](https://github.com/wekan/wekan/commit/7be021a7efb490242ea2771a4039e1b92e7314fc).
-  All 16 Jira Scrum import tests passed in both Chromium and WebKit.
-  Thanks to xet7.
-
-- [Use historical Jira issue types to interpret sprint statuses](https://github.com/wekan/wekan/commit/423ea3bec457da2df2610c5dc052f9bb34f9e9a6).
-  When workflow records disagree, the type at the sprint boundary can
-  establish whether an issue was done and
-  [which existing list belongs in the snapshot](https://github.com/wekan/wekan/commit/406255411e4b610f05b64c6a65decdfbf2db86e1).
-  Thanks to xet7.
-
-- [Preserve Jira project statuses used in sprint history](https://github.com/wekan/wekan/commit/9b0f012ada52b12f2a8c649c924dd7cf0b7d4621).
-  Whole-board Scrum exports retain the source status IDs, names, and
-  categories used to reconstruct sprint history.
-  [Scrum imports fetch the catalog for empty Jira projects too](https://github.com/wekan/wekan/commit/c6ea42a093bdc1bc10cd84830c67de86482e81a0).
-  [Retain status associations with issue types](https://github.com/wekan/wekan/commit/b00163dba2187d6e781e6873c699c10c2a58012a)
-  when several issue types share a status.
-  [Resolve issue types recorded only by name](https://github.com/wekan/wekan/commit/cb3db15bc51ce02812d7148cd97d183c9d296350)
-  when the project catalogs identify a unique type.
-  [Verify the archived-list round trip with a name-only changelog entry](https://github.com/wekan/wekan/commit/36d62ce18a976deceae8b935960dbe173dd3375c).
-  All 16 Jira Scrum import tests passed against the WeKan source server in
-  Chromium, WebKit and the Firefox container. Thanks to xet7.
-
-- [Preserve Jira project homepage and default assignment mode](https://github.com/wekan/wekan/commit/3127a3b4e5cdc0ebfe7544f9c482b8a2ab6f5446).
-  Both settings survive Jira and native WeKan JSON round trips as
-  source metadata. Thanks to xet7.
-
-- [Preserve Jira project name and management settings](https://github.com/wekan/wekan/commit/adaf5f0633b1911c05f80168870644b8252c95e1).
-  The source name, project style, and simplified flag survive Jira and
-  native WeKan JSON round trips. Thanks to xet7.
-
-- [Preserve Jira project identity on imported boards](https://github.com/wekan/wekan/commit/d6c9f61a95a8fe47ca6e2d70f9f3b8575615486a).
-  The source project ID, key, and type survive Jira and native WeKan JSON
-  round trips. The board sidebar shows the Jira key.
-  [Keep identity when project details are unavailable](https://github.com/wekan/wekan/commit/fc82eef6c3d7f964bb940dcd4895f4a83ddffe39)
-  by using the matching project data in Jira search results. Thanks to xet7.
-
-- [Respect Jira relationship and attachment import selections](https://github.com/wekan/wekan/commit/4134509a9665548ba5434698bbf385d4f527c139).
-  Board imports honor the choices for attachments, checklists,
-  subtask parents, and dependencies. Thanks to xet7.
-
-- [Respect Jira dates, people and labels import selections](https://github.com/wekan/wekan/commit/86aa8024f124aef727e04450986c1e0ff6cb2276).
-  Selective board imports apply the corresponding choices to issue dates,
-  time entries, people, and labels. Thanks to xet7.
-
-- [Respect Jira description and comment import selections](https://github.com/wekan/wekan/commit/b0c58c64af64490134736d9c33399ec9a8240888).
-  Board imports include issue descriptions and remote links under Description,
-  and issue comments and history under Comments. Thanks to xet7.
-
-- [Respect Custom Fields selection in Jira board imports](https://github.com/wekan/wekan/commit/8633b3108d794717f1f659d909a4fb0d8cdeed5c).
-  Selective board imports create Jira custom fields and time-tracking
-  estimate fields only when Custom Fields is selected.
-  [Scrum-only imports preserve mapped sprint estimates](https://github.com/wekan/wekan/commit/e06d81242e7c800ac4f38f3c9c21d6f55361297f).
-  All 16 Jira Scrum import tests passed in both Chromium and WebKit.
-  Thanks to xet7.
-
-- [Verify legacy OpenProject category round trips](https://github.com/wekan/wekan/commit/2dc6b2fb7b92b6546638e3b89a88e35ad2c62a46).
-  The browser test checks that the legacy category returns as both a card
-  field and a label after reimport. All nine OpenProject round-trip cases
-  passed in WebKit. Thanks to xet7.
-
-- [Separate OpenProject label and custom field import selections](https://github.com/wekan/wekan/commit/8b64dd4e8ca5778ea60cf3054aae44be654bcea1).
-  Labels include the source tags and work-package type. Custom Fields
-  controls the separate source metadata stored on the card. Thanks to xet7.
-
-- [Respect OpenProject description and subtask imports](https://github.com/wekan/wekan/commit/786c89d4f67e5882cd7ada70e0a262a26180bb88).
-  Selective imports honor Description for work-package text and Subtasks
-  for parent-card links. Custom Fields can retain the original parent ID
-  independently. Thanks to xet7.
-
-- [Respect Custom Fields selection for OpenProject budgets and phase definitions](https://github.com/wekan/wekan/commit/fe292e7e27b45ec35ec1cc75d1ccd7ef00cdb97a).
-  Selective imports include budget and phase definition names only when
-  Custom Fields is selected. Thanks to xet7.
-
-- [Respect Custom Fields selection for OpenProject backlog positions](https://github.com/wekan/wekan/commit/bc27c966c75903a5fefd097ff2eca61a1ceb8bf1).
-  Selective imports store the original backlog position only when
-  Custom Fields is selected. Thanks to xet7.
-
-- [Respect Custom Fields selection for OpenProject source identifiers](https://github.com/wekan/wekan/commit/4e8f092ade46b2eaa9e7e5ab11858f64ef5ef1c2).
-  Selective imports include the work package display ID and origin metadata
-  only when Custom Fields is selected. Thanks to xet7.
-
-- [Persist OpenProject source work package paths in List Sync](https://github.com/wekan/wekan/commit/071c2705af4cb3bc09c20c1956a1c581f12dbaae).
-  The card retains the source path and its Sync mapping between runs.
-  Verified on a fresh Chromium bundle. Thanks to xet7.
-
-- [Preserve OpenProject custom action resource links](https://github.com/wekan/wekan/commit/f1231df1a7aeab5cefa26e865bcd607ed903aa3a).
-  Import, List Sync, and JSON export carry the action references returned
-  by current OpenProject APIs. Thanks to xet7.
-
-- [Preserve cleared OpenProject parent identifiers in JSON export](https://github.com/wekan/wekan/commit/798a9bd2958222a5137f081f8ad6811e59c113c4).
-  When List Sync clears a source parent identifier, JSON export records the
-  clear. Verified on a fresh Chromium bundle. Thanks to xet7.
-
-- [Preserve OpenProject direct parent display IDs](https://github.com/wekan/wekan/commit/ed42aeedff3b91567a92c9bb801848e6c9ead990).
-  Import and List Sync keep the original parent identifier in a card custom
-  field. JSON export preserves it when local cards are renumbered.
-  The December 9 List Sync browser regression passed in Chromium and WebKit.
-  It also checks ancestor and child display IDs, Markdown paths, and custom
-  action references on the same board. Thanks to xet7.
-
-- [Preserve OpenProject hierarchy display IDs](https://github.com/wekan/wekan/commit/de3238219f92ca3ef4f64297d9fa37065b68fc7e).
-  Ancestor and child references keep their source display IDs through import,
-  List Sync, and OpenProject JSON export. Thanks to xet7.
-
-- [Preserve OpenProject work package Markdown references](https://github.com/wekan/wekan/commit/f869479bec465536b900418dae17b11adb6f455f).
-  Import and List Sync store the source path in a card custom field.
-  OpenProject JSON exports carry that reference through round trips.
-  Thanks to xet7.
-
-- [Preserve OpenProject resource allocation people](https://github.com/wekan/wekan/commit/619a0413e4b7b856d2a3c6786bf9bb73a7669142).
-  Import and Sync preserve visible allocation references, including placeholder
-  users. OpenProject JSON export includes them when People is selected and
-  anonymization is off. Thanks to xet7.
-
-- [Export selected card comments to the OpenProject API](https://github.com/wekan/wekan/commit/b57c5dcd57a12ccc7481a68af186a633466b7e63).
-  Comments selected for export become notes on the new work packages.
-  The export reports rejected or unconfirmed notes. Thanks to xet7.
-
-- [Preserve visible OpenProject ancestor and child references](https://github.com/wekan/wekan/commit/962005a8e121ae31faf28a47e4950fe7c3bf9e03).
-  Import and List Sync store the source references on cards, and OpenProject
-  JSON export restores the link arrays. Chromium tests cover import, export,
-  and list- and card-scoped Sync. Thanks to xet7.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/0861b4844ff87b8db830a996978466899ef07da5">Preserve work package origin metadata</a>. Thanks to xet7.</summary>
-
-Import, JSON export and Sync preserve the read-only origin source,
-identifier, host and URL in board text fields. Card matching continues
-to use the numeric work package ID.
-
-[Preserve OpenProject work package source revisions](https://github.com/wekan/wekan/commit/1964e0d97b12462f3aa3d082c84b2ecd1c5be00f).
-JSON import and export and List Sync preserve the read-only revision in
-a board-visible number field, including zero.
-
-</details>
-
-This release fixes the following OpenProject custom field issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/e70577952c0d159031eefac345268c621baa1833">Apply explicit dropdown clears when the choice catalog is unavailable</a>. Thanks to xet7.</summary>
-
-List, card and swimlane Sync can clear an existing imported dropdown
-when OpenProject confirms an empty selection and its schema identifies a
-single matching field. The local choice list stays available.
-
-[Resolve untitled OpenProject custom list options](https://github.com/wekan/wekan/commit/d17b6fd63548658626a92fb947c2a074be2b8652).
-Import and Sync recover missing labels for selected list options from
-OpenProject while preserving their IDs.
-
-[Add selected OpenProject dropdown options in scoped Sync](https://github.com/wekan/wekan/commit/95f0987b454e7b27278b7a21720385cd1dd4c837).
-Card and swimlane Sync add missing options selected on the cards in
-scope. Preview reports the affected dropdowns, and rerunning Sync
-keeps the existing option IDs.
-
-[Remember matched OpenProject dropdown fields across Sync runs](https://github.com/wekan/wekan/commit/bc928d5358f16d4eb9bc57ce5bb75a07bcbbc504).
-After matching a shared option, Sync remembers the source connection
-and field ID. Later runs can add a resolved selection even when the
-source omits its catalog and the new option has no local match.
-
-</details>
-
-This release fixes the following OpenProject write-back issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/9bc2155470fa5502ef2b0f4a13968357d4dee706">Skip read-only titles and descriptions during OpenProject Sync</a>. Thanks to xet7.</summary>
-
-When the work package schema marks a text field read-only, Sync reports
-the skipped field and still sends the other eligible edits.
-
-</details>
-
-This release fixes the following OpenProject export issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/4963dca39001610b1aac4eb415fc3bcd3de5274b">Preserve existing watchers when OpenProject paginates them</a>. Thanks to xet7.</summary>
-
-Export reads all pages of the existing watcher list before adding any
-missing watchers. This also avoids sending duplicate additions for
-people already watching on a later page.
-
-[Resolve untitled destination options in OpenProject API export](https://github.com/wekan/wekan/commit/895a298f5bc4b3a9d933ec51ad0113adf4738f5d).
-Export looks up labels for destination options offered as IDs and sends
-a selection when its label is unique and the create form confirms it.
-
-</details>
-
-This release adds the following List Sync improvement:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/55e7253c90fee4873d4c095ad9bf8c0d85c4e710">Preview Sync changes from a linked card</a>. Thanks to xet7.</summary>
-
-Open Sync preview from the card menu to see which fields would change,
-whether the card would be archived, or which fields have conflicts.
-The preview uses the list's saved source and leaves card content unchanged.
-
-[Resolve a field conflict from the card preview](https://github.com/wekan/wekan/commit/2cbb0fc60abee5b3e09db13143b0cbdb76e15197).
-Review the current WeKan and source values, choose which to keep, and
-refresh the preview for that card. Other cards keep their pending changes.
-
-[Apply eligible Sync changes to a linked card](https://github.com/wekan/wekan/commit/a62ac3f4d157dd152071f0b3048726374172bcb9).
-The card preview can apply inbound card-field changes and source
-archival using the list's saved source. It leaves the list-wide Sync
-timestamp untouched. Provider write-back and list-wide details still
-run through the list.
-
-[Preview Sync from a swimlane menu](https://github.com/wekan/wekan/commit/baa186e19db2baa1f4ed00c8976a82ef0ea348d3).
-The preview reads each applicable list once and groups the pending
-changes and conflicts for linked cards in that swimlane by list.
-
-[Apply eligible Sync changes from the swimlane preview](https://github.com/wekan/wekan/commit/e85e236d3df9cafbe0383cfb85a616985816f954).
-Sync now applies inbound card changes and archival for linked cards in
-the selected swimlane with eligible saved list settings.
-
-[Show recent Sync runs on cards and swimlanes](https://github.com/wekan/wekan/commit/f4266e569ac6e6c701e1bed0d46f465636429fc0).
-Each menu shows up to 20 scoped reports from the last 30 days, subject
-to the current list write permissions. A swimlane shows each list's
-outcome separately.
-
-[Save Sync settings from the card and swimlane menus](https://github.com/wekan/wekan/commit/4dfb1eb949bdbe47d0698ca9d5eda714dcefd995).
-Choose a subset of the fields selected in the list and optionally
-disable archival for that scope. Its preview and manual runs use those
-preferences with the list's saved source.
-
-[Save separate card and swimlane Sync credentials](https://github.com/wekan/wekan/commit/1581f7f0ff8a8c19b99fdfba8b55700d133df681).
-Board admins can set a separate credential for a scope on the saved
-provider connection. Deleting the scoped credential restores use of the
-list credential.
-
-[Allow linked independent servers and projects in scoped Sync](https://github.com/wekan/wekan/commit/97a377c568fd1b02654a81a9c977d687d343aa81).
-Board admins can select another server or project already linked to cards
-in the scope when it uses the list's provider. The scope uses its own
-credential and updates cards linked to that connection.
-
-[Allow scoped Sync with different or unconfigured list providers](https://github.com/wekan/wekan/commit/a76c23e722543cb1c0a52c89594746ddbaad4a7f).
-A board admin can pick the source of a linked card even when its list uses a
-different provider or has no Sync source. The scope has its own credential
-and settings for the selected provider.
-
-[Sync ClickUp and Asana assignees to verified board members](https://github.com/wekan/wekan/commit/3922179319cd5f4d05799795e557faa20d392955).
-Select Members to match assignees by verified email for list, card and
-swimlane Sync. Missing email addresses preserve existing memberships.
-A complete assignee list can remove members that Sync added.
-
-[Sync Linear and Planka memberships by verified email](https://github.com/wekan/wekan/commit/d1ada020f67856fc957885247345abdfefeba79a).
-The Members option matches Linear assignees and Planka card members to
-active WeKan board members. Hidden emails and missing membership data
-leave existing memberships in place.
-
-[Sync Wrike and monday.com assignees to verified board members](https://github.com/wekan/wekan/commit/2829dbf10b8170dde1b7df9dfc42c88fe1b74040).
-Select Members to match Wrike task assignees and monday.com People columns,
-including on subitems. Missing contact information preserves memberships.
-
-[Sync repository issue assignees to verified board members](https://github.com/wekan/wekan/commit/46700c534f8ef9b9ea1da9222a88bf1942b8b840).
-GitHub, GitLab, Gitea and Forgejo match visible assignee emails to active
-WeKan board members. Missing email data preserves memberships. When a
-GitLab issue becomes confidential, Sync removes memberships it added.
-
-[Sync Taiga and Kanboard assignees to verified board members](https://github.com/wekan/wekan/commit/00b09913f6fe3ef8d5164a82ae82ab16cb002c65).
-The Members option uses Taiga project memberships and Kanboard user
-profiles to match assignees by verified email. An explicit clear removes
-only memberships that Sync added.
-
-[Sync Redmine assignees to verified board members](https://github.com/wekan/wekan/commit/e00027866ecfe1404b832bf24112396dc4adb32c).
-The Members option matches assignees on public issues by verified email.
-Missing profile information preserves existing memberships. Unassigned
-and private issues clear only memberships added by Sync.
-
-[Sync Basecamp assignees to verified board members](https://github.com/wekan/wekan/commit/ca43a292701dbdeb56d03b02dd0b35151ab4f784).
-The Members option uses visible assignee emails from card tables and
-to-dos. Redacted and missing addresses preserve existing memberships.
-An empty assignee list clears only memberships that Sync added.
-
-[Sync Nextcloud Deck assignees to verified board members](https://github.com/wekan/wekan/commit/58e58c820e376b50a7e9ba7d449ba69f0a1bfb24).
-The Members option matches local user assignees through Nextcloud's
-user provisioning API. Unavailable profiles preserve memberships.
-An empty assignee list clears only memberships that Sync added.
-Verified on Nextcloud 35.0.3 with Deck 1.19.3. An administrator's app
-password let WeKan match an assignee by verified email. A regular board
-member's app password left an existing match in place when the profile
-was unavailable, and a confirmed unassignment cleared it.
-
-[Sync Todoist assignees to verified board members](https://github.com/wekan/wekan/commit/107fd32a7a974ed9f2d641be5e84ed0521f7d370).
-The Members option matches assignees through the selected project's
-collaborator list. Missing contact information preserves memberships.
-Unassignment clears only memberships that Sync added.
-
-[Sync KanbanFlow assignees to verified board members](https://github.com/wekan/wekan/commit/a376579457fdd0ae6f00a0966082fb8c54a76b85).
-The Members option matches the responsible user and collaborators by
-verified email through the board's member directory. Missing account
-information preserves memberships. Clearing assignments removes only
-memberships that Sync added.
-
-[Sync the authorized Trello assignee to a verified board member](https://github.com/wekan/wekan/commit/26dd926eb3cf0cb2bd3fec4ca5967b3a49839aaf).
-The Members option can match the assigned token owner when the token
-includes the account scope. Other assignees' emails are unavailable.
-An empty assignee list clears only memberships that Sync added.
-
-[Sync provider people and time entries within a card or swimlane](https://github.com/wekan/wekan/commit/b2d3eecd126525138761cba12753341d6eea5142).
-Manual scoped Sync can apply verified-member changes from Jira,
-OpenProject, Notion, and Teamwork, as well as OpenProject watchers
-and visible time entries. Preview and run counts include these changes.
-
-[Sync provider comments and labels within a card or swimlane](https://github.com/wekan/wekan/commit/e794c21bfa959bfb0693150e43d7a3870af2afcf).
-Scoped runs preserve local comments and labels and update the
-source-owned copies on the selected cards. They add board labels
-needed by those cards without importing unassigned project components.
-
-[Write Jira and OpenProject edits back from a card or swimlane](https://github.com/wekan/wekan/commit/1e6929ec3b18f45e5dfd74685a8054f5a029c61b).
-Manual scoped Sync can send edits for the selected cards when the list
-enables write-back. Card and swimlane settings can turn it off for that
-scope.
-
-[Wait for pending list recovery before scoped write-back](https://github.com/wekan/wekan/commit/191b345462e22e2bc98818d4a02b908ee065a16f).
-Card and swimlane Sync stop before sending remote edits while a stored
-list Sync is pending.
-
-[Write Teamwork and Kanboard edits back from a card or swimlane](https://github.com/wekan/wekan/commit/356dba7fe3680a64ee0df74c1de396026f50d753).
-When the list enables write-back, scoped Sync sends supported task changes
-for its selected cards. Card and swimlane settings can turn write-back off.
-
-[Write Planka and Trello edits back from a card or swimlane](https://github.com/wekan/wekan/commit/9778e319f61fd887a573113c87c5ebc976b90a33).
-Scoped Sync sends selected card fields and supported Planka comments when
-write-back is enabled. Use List Sync to send Trello card archives.
-
-[Write GitLab edits and comments back from a card or swimlane](https://github.com/wekan/wekan/commit/92eef7721ceeb836cd9cc4e2a1ea37bb72262b09).
-When write-back is enabled, scoped Sync sends selected title and
-description edits and eligible new comments for the selected cards.
-List Sync handles closing and reopening GitLab issues.
-
-[Sync Microsoft To Do edits and reminders within a card or swimlane](https://github.com/wekan/wekan/commit/79a82245122a40d3b9d6529ef4d246f92fab958c).
-Scoped Sync sends supported edits for selected cards when write-back is
-enabled. Stored Sync operations can apply reminder changes. List Sync
-handles completion and restoration based on WeKan archive state.
-
-[Write Google Tasks and Todoist edits back from a card or swimlane](https://github.com/wekan/wekan/commit/0bfac7ea9fc0a84733ea7fdac6f576aaefd847d0).
-Scoped Sync sends supported task edits and eligible Todoist comments for
-selected cards. Use List Sync for archive-driven completion and
-restoration.
-
-[Sync Planka checklists within a card or swimlane](https://github.com/wekan/wekan/commit/24f24ce445473c7e1a49636a838989cbcfc85d0f).
-Preview shows incoming checklist changes before applying them. With
-write-back enabled, scoped Sync sends eligible local checklist changes
-for the selected cards.
-
-[Sync Google Tasks parent changes within a card or swimlane](https://github.com/wekan/wekan/commit/51655835948a0814e7e0316edcb131dd0ccc434f).
-Preview shows incoming parent changes for the selected cards. With
-write-back enabled, eligible local parent edits are sent to Google Tasks.
-An existing linked card in the same list can serve as the parent.
-
-[Sync Google Tasks ordering within a card or swimlane](https://github.com/wekan/wekan/commit/2cda8742884418b0002c1213cac54401d9b58827).
-Preview shows which selected cards can move while preserving the order of
-unselected siblings. Write-back uses the last agreed sibling order and
-sends moves for selected tasks.
-
-[Sync OpenProject custom field values within a card or swimlane](https://github.com/wekan/wekan/commit/f0de5f6fea4f8cba7e57bd7c77b1161e6f313a6e).
-Board admins can preview and apply supported values to selected cards
-using existing field definitions. List Sync refreshes shared dropdown
-catalogs.
-
-[Sync Jira voter identities within a card or swimlane](https://github.com/wekan/wekan/commit/8c930a92bcd86993fba5a389d2f11851882f48ba).
-Preview shows which cards have voter changes. Sync updates the mapped
-Jira voters for selected cards and preserves WeKan votes.
-
-[Sync Jira and OpenProject links within a card or swimlane](https://github.com/wekan/wekan/commit/9915cd4b76d1b0034ea3fb9a385746480b82faf4).
-Preview and apply incoming dependency and parent changes for selected
-cards. Linked cards elsewhere in the list can serve as targets, and
-Sync preserves locally owned links.
-
-[Use provider subtask mappings in card and swimlane Sync](https://github.com/wekan/wekan/commit/d88f362f3aa3052222f87b121f331d997ac07bc4).
-Preview and apply parent changes for selected cards when the saved
-provider supports subtask Sync. Parent cards can already be linked
-elsewhere in the same list.
-
-[Sync Linear, Redmine and Notion dependencies within a card or swimlane](https://github.com/wekan/wekan/commit/96a2d81cc7d0dc3d6818a803c9161c34d79c117b).
-Preview and apply source-owned link changes for selected cards. Verified
-Notion relations can link to cards from another source on the same board.
-
-[Sync sprint and release assignments within a card or swimlane](https://github.com/wekan/wekan/commit/77d77fe09f97535e7fe6b9ad529288a3fe14ac47).
-Preview and apply supported sprint and release assignments on selected
-cards. Scoped Sync can create planning records referenced by those
-assignments. List Sync handles project-wide planning catalogs.
-
-[Write OpenProject target version assignments back from Sync](https://github.com/wekan/wekan/commit/b16590564912aacc570f27aaae4df8b33be9a8ac).
-List, card and swimlane Sync can send release changes for versions that
-are linked to the saved OpenProject server. Write-back checks the last
-synced assignment and confirms the change through the work package form.
-
-[Write Jira fix version assignments back from Sync](https://github.com/wekan/wekan/commit/327ca2748353dc3d2afab411e460010ed9865c77).
-When releases and write-back are enabled for an unfiltered Jira source,
-Sync sends linked release assignments to Jira after checking edit
-permissions and the issue's current fix versions.
-
-[Write OpenProject sprint assignments back from Sync](https://github.com/wekan/wekan/commit/ea7593c36a5a873ecea72bc7af6e4f5e8e276b5c).
-List, card and swimlane Sync can assign or clear a linked OpenProject
-sprint. Sync checks that the current assignment matches its baseline
-and that the work package form accepts the change.
-
-[Write Jira sprint assignments back from Sync](https://github.com/wekan/wekan/commit/c5bebdf1e261d5b135f8cf031e55f8a85790b2d9).
-With Sprint and write-back enabled for an unfiltered Jira source, Sync
-can move linked issues to a selected sprint or to the backlog while
-preserving closed-sprint history.
-
-[Refresh linked Jira and OpenProject release names from their catalogs](https://github.com/wekan/wekan/commit/66f38f6b27d4ff13df7ae04489acdc53275aebbd).
-List Sync previews and applies a catalog rename when the linked release
-still has its last synced name. Local renames are preserved.
-
-[Write Jira and OpenProject release catalog names back from List Sync](https://github.com/wekan/wekan/commit/8511549bea68bbb325469a86393e6434c0f5d686).
-When a board admin runs an unfiltered list with Releases and write-back
-enabled, Sync can send a linked release's local rename if the remote
-name still matches its baseline.
-
-[Sync Jira and OpenProject release catalog descriptions in both directions](https://github.com/wekan/wekan/commit/06b83e2c19bdc53a6e2bba2593c0cf6cca787382).
-List Sync tracks description changes independently of release names.
-It can apply remote descriptions or send local edits, including an
-explicit clear, when the other side still matches its baseline.
-
-[Sync Jira and OpenProject release catalog dates](https://github.com/wekan/wekan/commit/a68576575519be9c11a63cb160c0c6291be140da).
-Linked releases can receive and send start and end date changes while
-preserving competing edits and keeping the dates in order. Sync can apply
-explicit clears from either provider and send clears to OpenProject.
-
-[Clear Jira release catalog dates from List Sync](https://github.com/wekan/wekan/commit/b3ca2a44477595b6397ef8c1295903eb3b86c77f).
-Sync can now send clears for either Jira version date. It checks the current
-version before sending the edit and requires Jira to confirm the clear.
-
-[Sync Jira and OpenProject release catalog status](https://github.com/wekan/wekan/commit/3b18dd057c02c14155bbb089ce9d5461b9393694).
-Linked releases can move between Planned and Released when the other side
-still matches the last synced status. Sync preserves WeKan’s Cancelled and
-OpenProject’s Finished states.
-
-[Write back Jira and OpenProject release catalog settings](https://github.com/wekan/wekan/commit/f73e11877cbdde6bfc23754bf9ce8879dd97716c).
-Board admins can edit Jira’s archive flag and OpenProject’s sharing and lock
-settings in the Scrum release editor. A manual unfiltered List Sync sends
-the edits when write-back is enabled and the provider still has the
-expected settings.
-
-</details>
-
-This release fixes the following List Sync permissions issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/c97d4558775d230997682b027d3a0dc2c6e34550">Honor list write permissions in Sync</a>. Thanks to xet7.</summary>
-
-Manual Sync, its settings and history, and scheduled runs now honor the
-list's write policy.
-
-[Check list write permissions when replaying a stored Sync operation](https://github.com/wekan/wekan/commit/2170768465d62776912f5861015785084451550e).
-A pending run checks the original actor's current access before resuming.
-
-</details>
-
-This release fixes the following OpenProject integration issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/becc0cde87003b9492faf15d236e3e7b0f48be2d">Resolve OpenProject workspace names by ID</a>. Thanks to xet7.</summary>
-
-Import and List Sync verify the resource ID before using the workspace
-name in the card field. Both project and workspace link formats work.
-
-[Sync OpenProject assignees to verified board members](https://github.com/wekan/wekan/commit/1c9dd1c985e4467c8f1ac89af5d87d97919b1c1a).
-The Members setting matches a work package's individual assignee by
-verified email. Existing assignments remain when email is unavailable.
-An explicit clear removes only the assignment added by Sync. Thanks to xet7.
-
-[Sync OpenProject responsible people to verified board members](https://github.com/wekan/wekan/commit/1f17beda59f1566bc973ea276486726c01f9db2e).
-Select the responsible person separately or alongside the assignee.
-When both roles are selected, Sync preserves existing assignments
-until both roles are resolved. Both roles passed live checks on
-OpenProject 17.9.10 with visible and withheld email addresses.
-Clearing each role preserved manually assigned members. Thanks to xet7.
-
-[Preserve required OpenProject links during write-back](https://github.com/wekan/wekan/commit/00993860132512a38481415a8ab24960fa4f88d4).
-List Sync clears a budget, single category, or project phase when
-the edit form marks the link writable and optional. It reports skipped
-clears and sends other valid edits. Thanks to xet7.
-
-[Clear optional OpenProject progress during List Sync write-back](https://github.com/wekan/wekan/commit/9f038d24f0233c79a70d2981b677bf59abb99d95).
-Clearing a card's progress sends an empty value when the work package
-schema marks progress writable and optional. For required progress,
-Sync reports the skipped clear and sends other valid edits. Thanks to xet7.
-
-[Normalize whole-day OpenProject duration edits](https://github.com/wekan/wekan/commit/fb2b786a8a42b1e32b94bef6f5e1cbc616138118).
-List Sync sends equivalent durations such as PT48H as whole days.
-It reports unsupported duration edits and still sends other valid
-changes. Thanks to xet7.
-
-[Keep valid OpenProject edits when numeric values cannot be sent](https://github.com/wekan/wekan/commit/98fccbd46d84ae152c6705a5f3d30a184d63dace).
-List Sync reports work estimates that require fractional seconds,
-fractional story points, and progress outside the supported range.
-It sends other valid edits to the work package. Thanks to xet7.
-
-[Honor read-only OpenProject scheduling fields](https://github.com/wekan/wekan/commit/2ac19c661d3e961af9b29046b22dd8ed761a8728).
-List Sync skips manual scheduling, non-working days, or duration edits
-when the work package schema marks the field read-only. It reports the
-skipped fields and sends other valid edits. Thanks to xet7.
-
-[Sync undated OpenProject work package durations](https://github.com/wekan/wekan/commit/b5bb767e9877b8b6c29c4acb68ef4a18aec44196).
-List Sync can set a whole-day duration without schedule dates and clear
-an optional duration when the dates do not determine it. Both changes
-passed against OpenProject 17.9.10. Thanks to xet7.
-
-[Preserve OpenProject status and type from work package names](https://github.com/wekan/wekan/commit/dec3aa2d69b47c78a07948a41e7e92a64d04a8f4).
-Import and List Sync use the work package’s status and type names when
-the corresponding links lack titles. Import, JSON export, and List Sync
-passed in Chromium and WebKit. Thanks to xet7.
-
-[Skip redundant OpenProject status and type resource requests](https://github.com/wekan/wekan/commit/0391a3125bef4e1e8189c0a6d70f9e96d9f989e0).
-Import and List Sync query the linked resources only when a work package
-needs their names. Thanks to xet7.
-
-[Ignore malformed OpenProject work durations](https://github.com/wekan/wekan/commit/fc68e563ea3783b57ef0b2f41a1027754e77a44d).
-Import and List Sync reject incomplete durations and values too large
-to represent as hours. Thanks to xet7.
-
-[Respect read-only OpenProject fields during List Sync write-back](https://github.com/wekan/wekan/commit/ec44fe51fd7fae2309e62eaa66da4514963e47a1).
-Sync still imports values for read-only WeKan fields. Write-back skips
-those fields while sending other selected changes. Thanks to xet7.
-
-[Fix OpenProject export with empty custom fields](https://github.com/wekan/wekan/commit/c6796fc23fdf153e69bb2b9347e7b7d0c5c56ec6).
-Empty custom field values no longer cause the OpenProject JSON export
-to fail, including after a custom date edit. Thanks to xet7.
-
-[Verify OpenProject source people in the import format audit](https://github.com/wekan/wekan/commit/1924d90e333566810eb2ca11bc8bced3f01aea99).
-The browser audit checks the author name and assignee and responsible
-references from the source work package. Thanks to xet7.
-
-[Create missing open releases during OpenProject API export](https://github.com/wekan/wekan/commit/cd97521ad325c27e1dae3351a748d4c03d08fb24).
-The optional release creation setting creates project-only versions
-for assigned open Scrum releases and includes dates and notes when
-selected. The result reports created and skipped versions. Thanks to xet7.
-
-[Finalize locked and closed OpenProject versions after card export](https://github.com/wekan/wekan/commit/2dec60e26f5fe23fe6ab4ef837008568f01f9308).
-New versions stay open until OpenProject confirms the exported card
-assignments. Export reports any version status it could not apply.
-Thanks to xet7.
-
-[Optionally preserve sharing for exported OpenProject versions](https://github.com/wekan/wekan/commit/cd34937b717ce75e31198bff538dc87a91f6b296).
-New versions use project-only sharing by default. Keep Visibility copies
-the source sharing mode when the destination confirms it. Thanks to xet7.
-
-[Export unassigned OpenProject releases from the whole board](https://github.com/wekan/wekan/commit/08137b42e42b48826ab0e83401612877ce5a61c6).
-With release creation enabled, full-board API export includes releases
-without cards. Thanks to xet7.
-
-[Export Scrum release assignments to OpenProject target versions](https://github.com/wekan/wekan/commit/d0486977a57d7289477e3f6cb71fe69bde8e9534).
-With Scrum settings selected, OpenProject API export matches a card's
-assigned releases against the destination's allowed versions. Cards
-without Scrum release assignments can still use version labels. Thanks
-to xet7.
-
-[Match OpenProject export versions by same-server source ID](https://github.com/wekan/wekan/commit/22161abd73c5c53ad171d7ce6ef44f059dcab0ed).
-Same-server export uses the original version IDs when the destination
-form allows them, so equally named versions stay distinct. Thanks to xet7.
-
-[Keep allowed target versions in partial OpenProject exports](https://github.com/wekan/wekan/commit/56f3c7fda065e9f573ff3b5625c9f1602bcb546c).
-A missing or ambiguous version no longer discards other assignments
-that the destination accepts. Export still reports the skipped field.
-Thanks to xet7.
-
-[Preserve target versions confirmed by the OpenProject create form](https://github.com/wekan/wekan/commit/bfd6ed0ae024be0fa3219c9325482b720b82fdf5).
-When OpenProject accepts only some selected versions, export rechecks
-that set and keeps it if the form confirms it. Thanks to xet7.
-
-[Preserve OpenProject version lock and sharing in board transfers](https://github.com/wekan/wekan/commit/5e08f3fb45bd1e69d4c3fc46ba0d88f090716764).
-OpenProject imports retain whether a version was locked and how it was
-shared across projects, and OpenProject JSON exports carry those settings
-back. Thanks to xet7.
-
-[Keep OpenProject version lock and sharing in List Sync](https://github.com/wekan/wekan/commit/b70223896897990ba719d18f662940c9e608cab7).
-List Sync copies these settings when it creates a release and refreshes
-them on releases already linked to the same source. Preview lists pending
-release changes. Thanks to xet7.
-
-[Show OpenProject version lock and sharing on Scrum releases](https://github.com/wekan/wekan/commit/c5bcda7cffb8cb8c584ae89675aef39d1fa052f7).
-The Sprints view shows the source's lock and sharing values for
-OpenProject versions, including versions with no assigned cards. Thanks
-to xet7.
-
-[Show proposed OpenProject version changes in List Sync preview](https://github.com/wekan/wekan/commit/e95292a528d6df50dcd48fccd16116a97a8eb846).
-Preview shows which version lock or sharing settings will change and
-what values Sync will apply. Thanks to xet7.
-
-[Link OpenProject API imported versions to List Sync](https://github.com/wekan/wekan/commit/10cc4e0b97930f208b73e3a975a586917edab4e4).
-List Sync can refresh lock and sharing settings on releases imported
-from the same OpenProject server. Thanks to xet7.
-
-[Preserve OpenProject workspace descriptions in board transfers](https://github.com/wekan/wekan/commit/53ab185c830f708b5ab39244e4de3714031ebdfd).
-With Description selected, OpenProject API import uses the workspace
-description as the WeKan board description. Full-board OpenProject JSON
-export preserves it for reimport.
-
-[OpenProject also fills in untitled people links](https://github.com/wekan/wekan/commit/18d2935af62c0895317e4704c9252102d5bb472c).
-Import can recover assignee, responsible-party and author names. List Sync
-can recover the author name when that field is selected.
-
-[Preserve OpenProject reporter names separately from authors](https://github.com/wekan/wekan/commit/8e8c04f1a3d1ea13142b120a85d1bb2e5730dd8e).
-When OpenProject supplies a reporter, import and List Sync can mirror
-the name into its own card field. JSON export preserves the reporter
-with People selected. Anonymized exports omit the reporter name.
-
-[OpenProject can preserve target-version labels from ID-only links](https://github.com/wekan/wekan/commit/86eb2dea02441793c23ac57bf244f3da4ea4a42d).
-Selecting Labels without Scrum looks up the missing version names
-without reading the full project version catalog.
-
-[OpenProject List Sync also mirrors target-version labels](https://github.com/wekan/wekan/commit/48684979a2424e06d1a0930273514514598cc45d).
-An explicit empty assignment clears synced version labels. If a version
-name cannot be resolved, Sync keeps the previous version labels.
-
-[OpenProject API export reads allowed versions from the destination workspace](https://github.com/wekan/wekan/commit/900ea5b0fc04743cc03189c9d91a825d2343bbbe).
-If the form links to the version collection, export can use it to match
-target and observed versions by name. Ambiguous names are skipped.
-
-[OpenProject API export also resolves types from the destination collection](https://github.com/wekan/wekan/commit/5bfc5b5895a64eafde9428c74078365156e15d88).
-Export can use the destination form's type collection to select a work
-package type before applying fields that depend on that type.
-
-[OpenProject List Sync reads type choices from the destination edit form](https://github.com/wekan/wekan/commit/01f73ee9e1218bf520e9318526048cb3e5071515).
-When the form links to the project's allowed types, Sync matches the
-requested type by name and confirms the change before writing it.
-
-[OpenProject export and List Sync read allowed priorities from the form's collection](https://github.com/wekan/wekan/commit/3efaefbabad544e0b5c0ed9b420b84f232165deb).
-Both match the requested name against active priorities when the form
-links to the collection.
-
-[OpenProject API export preserves statuses from linked collections](https://github.com/wekan/wekan/commit/d3cff3f0d893aa4d07a6fca7f920acf4ba516a52).
-When the create form links to the status collection, export matches the
-requested status by name and submits it only if the form confirms it.
-
-[OpenProject List Sync confirms statuses from linked collections](https://github.com/wekan/wekan/commit/f473b91fb821bdd3d3e88156cba12deaac5ddbfb).
-Sync checks that the versioned edit form accepts the requested
-transition. If it declines the status, independent edits can still sync.
-
-[OpenProject export accepts complete assignee collections](https://github.com/wekan/wekan/commit/5b6a917e24f63d260b12781afe6d94f9a51faac1).
-Workspace APIs can return all assignment choices without a page offset.
-Export verifies the counts before using those choices.
-
-[OpenProject export distinguishes assignees with the same name](https://github.com/wekan/wekan/commit/f7a94afb01f442e79dd609167774fc41e78d71d6).
-When the destination supplies login names, one exact name and login
-match can resolve an otherwise ambiguous assignment.
-
-[Sync OpenProject work package completion from status](https://github.com/wekan/wekan/commit/8c333c3a162d06c24ec15346530075d018489140).
-Selecting Due Complete mirrors the OpenProject status’s closed flag.
-Reopening a work package clears the checkmark. An unreadable or unknown
-status leaves the existing checkmark as it is.
-
-[Write OpenProject completion changes back through the workflow](https://github.com/wekan/wekan/commit/d4cb04e8333211d659bcb551558fabefe493f0f6).
-On unfiltered lists with Write Back and Due Complete enabled, changing
-the checkmark closes or reopens the work package when the edit form
-confirms a unique matching status. Independent edits can still sync
-when OpenProject reports ambiguous or unavailable transitions.
-
-[Preserve OpenProject completion through import and JSON export](https://github.com/wekan/wekan/commit/23da61cc6ac8170c0600b9c43228ba8ae2b019ac).
-API imports that include Dates read the closed-status flag. JSON
-transfers keep the checkmark even for work packages without a due date.
-[The API import regression covers the Dates selection](https://github.com/wekan/wekan/commit/cdd554903bae0a1781a1ea516efc110d894e9e92).
-
-[Preserve completed cards in OpenProject API export](https://github.com/wekan/wekan/commit/9ba569a32a4d461c8a4f1be009e46c4516d72570).
-When Dates are selected and no named status is being exported, a
-completed card uses a unique closed status confirmed by the destination
-form. The export reports completion separately if it cannot be preserved.
-
-[Preserve allowed source timestamps in OpenProject API export](https://github.com/wekan/wekan/commit/27da2cbc4bdd47cf34eb58b6191f6dca7d489e33).
-With Custom Fields selected, export can carry source creation and update
-times through when the destination exposes them as writable and confirms
-the saved values. Otherwise it reports the affected timestamps as skipped.
-
-[Preserve the source author in OpenProject API export](https://github.com/wekan/wekan/commit/3809feb60565254a291fc64f35fe6fc6f2d3fb00).
-With People selected, export can preserve an imported author when one
-destination user matches and the create form accepts the assignment.
-The destination must allow writing the author during creation.
-
-[Export scalar custom fields through the OpenProject create form](https://github.com/wekan/wekan/commit/5820966bfbf663a9e2af392c2cd08e05bf94939d).
-With Custom Fields selected, export can preserve text, long text,
-numbers, checkboxes and dates when the destination confirms a unique
-writable field with the same name and a compatible type. It reports
-skipped fields and continues with the remaining values.
-
-[Export OpenProject dropdown and linked custom choices](https://github.com/wekan/wekan/commit/e353d2c7661d316f6e1051e78b89d4ce0c7dd0f6).
-Custom Fields export also matches list, version and hierarchy selections
-against the destination’s allowed choices. It preserves single and
-multiple selections when the create form confirms every choice, using
-the destination’s IDs.
-
-[Mirror OpenProject custom dropdown and version selections in List Sync](https://github.com/wekan/wekan/commit/a0a5857e6d59195d407e8e50a41143f22ae2e5d8).
-When a board administrator selects Custom Fields, Sync updates matching
-board dropdowns with OpenProject list and version selections. It keeps
-local option labels, applies explicit clears and preserves the card’s
-value when the field is omitted or a choice cannot be matched.
-
-[Read complete OpenProject custom version catalogs](https://github.com/wekan/wekan/commit/c6ab08c119ad43bb3c89b8825b2c809fd102c77a).
-API export and List Sync follow all pages when a custom version field
-links to the project’s version catalog. List Sync can use the catalog
-to retain option labels and apply explicit clears.
-
-[Mirror OpenProject scalar custom fields in List Sync](https://github.com/wekan/wekan/commit/3184fdf2fcbf96954820ce7afc1a9e225f9fb88d).
-Custom Fields also mirrors text, long text, numbers, checkboxes and
-dates into existing fields with matching names and types. An explicit
-null clears the value. Missing and malformed values leave it in place.
-
-[Preserve OpenProject custom URLs in API export and List Sync](https://github.com/wekan/wekan/commit/cd592de8cd70fa2dfb7eee3cd0911b1f4a61ba1d).
-Custom Link fields preserve HTTP and HTTPS URLs with their query strings
-and fragments. List Sync handles explicit clears and retains the current
-value if the incoming URL is invalid.
-
-</details>
-
-This release fixes the following Jira integration issue:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/8507efa5318ba869a187c24523924dbfb545555b">Respect Jira create metadata for due dates and labels</a>. Thanks to xet7.</summary>
-
-API export can still create an issue when its due date or labels are
-visible in the destination metadata but cannot be set.
-
-[Jira API export also respects description field permissions](https://github.com/wekan/wekan/commit/9aadd3891e26f5abc7770fee0e8bde3de5aa8acd).
-When the create screen hides the description or disallows setting it,
-export creates the issue and reports the skipped field.
-
-[Preserve Jira project descriptions in board imports and exports](https://github.com/wekan/wekan/commit/a81666ddcc95ff19ee8990cd113723ea7b50d1b5).
-With Description selected, Jira API import reads the project overview
-into the WeKan board description. Full-board Jira JSON export includes
-it so it can be restored on import.
-
-[Preserve allowed Jira resolutions in API export](https://github.com/wekan/wekan/commit/c827f57a094ed953e64c285a825fff5931d53a1d).
-With Custom Fields selected, export uses the saved resolution if Jira’s
-create metadata offers one writable match. It reports a skipped field if
-the destination hides the resolution or offers no unique match.
-
-[Export saved Jira assignee and reporter references](https://github.com/wekan/wekan/commit/3903a010309c5f26d6a6fab0dab9dc584d628ef5).
-With People selected, export can preserve saved Jira Cloud account IDs
-and Data Center usernames when the create screen permits the field
-and the destination confirms the user. Skipped people are reported
-separately. Identity anonymization excludes these references.
-[The Jira export dialog passes the People selection through](https://github.com/wekan/wekan/commit/66186d1c8141fed9cb68e0d94789dfee85b89942).
-
-[Sync Jira assignees to verified board members](https://github.com/wekan/wekan/commit/0ef50fa6cfa06f4a7d9a537044775f640594b1a8).
-The Members setting matches an unrestricted issue's visible assignee
-email to an active board member. Locally assigned members remain.
-Chromium and WebKit passed the Data Center API fixture. Thanks to xet7.
-
-[Preserve Jira assignee and reporter references through imports](https://github.com/wekan/wekan/commit/dd60b0056b883988b039d3f19245b2ab117b26ec).
-Jira import can retain the original account IDs or usernames for later
-API export. These references survive Jira JSON transfers. People
-selection and identity anonymization control whether they are included.
-
-[Sync allowed corrections to existing Jira resolutions](https://github.com/wekan/wekan/commit/3a114b270a694b8ae111f75dc79dcf0bb467653f).
-With Write Back enabled, a mapped resolution can change on an already
-resolved issue when Jira’s edit screen offers one matching option and
-the issue still has its previous resolution. Jira’s workflow still
-controls resolving and reopening, and the resolution timestamp syncs
-from Jira.
-
-[Jira Cloud import and List Sync can page through the project version catalog](https://github.com/wekan/wekan/commit/dc8ff6d1fab95d707df59131840599fbb403c757).
-They use the paginated endpoint when the full-list endpoint is missing
-or rejects the request as too large. Repeated version IDs are rejected.
-
-[Jira Cloud import follows paginated component catalogs](https://github.com/wekan/wekan/commit/d116afa21e7cab3989c3512fd41be5fa5607de0a).
-Compass-backed projects can return a page from the full-list endpoint.
-Import follows the remaining pages and preserves the component labels
-and descriptions.
-
-[Project-wide Jira List Sync preserves unassigned components](https://github.com/wekan/wekan/commit/80b3f6ce86b7ff4e0331cc926613e56f3eb21f80).
-With Labels selected, Sync adds missing component labels and their
-descriptions even when Jira returns no issues. Filtered lists continue
-to use the labels on the issues in scope.
-
-[Count converted Jira labels in List Sync previews](https://github.com/wekan/wekan/commit/533d8e9a5aef08b768e1f8a580d8396559b78d8e).
-The source coverage report counts project components and valid issue
-priority, component and version selections without exposing their values.
-
-[Show unavailable Jira project catalogs in List Sync previews](https://github.com/wekan/wekan/commit/a40a182c3010903b0536cb34f545cbc2b1df2f02).
-The source report distinguishes unreadable catalogs from empty ones and
-counts sprint and release records that can be synced. Issue labels still
-sync when Jira denies access to the project component catalog.
-
-[Preserve closed Jira sprint metadata in project-wide List Sync](https://github.com/wekan/wekan/commit/e4ce2789e34deac2b5d292e15d22437e3c63f295).
-Newly synced closed sprints keep their name, goal and available dates,
-including in native board transfers. Their commitment and completion
-snapshots remain unavailable when Sync has only the project catalog.
-
-[Keep Jira issues’ closed sprint memberships during List Sync](https://github.com/wekan/wekan/commit/27e5f7157b49af558ab2c96391c4c07f9dae7c14).
-Synced cards keep their past sprint references alongside their current
-sprint. Repeat Sync preserves the existing history without duplicates.
-
-[Use Jira’s actual sprint activation to reconstruct commitments](https://github.com/wekan/wekan/commit/5d611446adb2a432df0ac416a1f26f4408e158b7).
-When Jira supplies an activation date, issues added before it count toward
-the reconstructed commitment. Import, List Sync, and Jira JSON export
-preserve the scheduled start separately.
-
-[Read Jira Software’s named sprint fields](https://github.com/wekan/wekan/commit/12535857c0ef131a478741e9ee51466f6a381500).
-Import and List Sync preserve current and closed memberships from
-responses that supply separate sprint fields without custom-field metadata.
-
-[Recover Jira sprint commitments and completions independently](https://github.com/wekan/wekan/commit/883b05803ea1c9deca4e8494c30d8aca5372bb67).
-A sprint with one usable lifecycle date keeps the snapshot for that date
-through export and reimport. Scrum reports leave missing totals blank
-and Jira’s scheduled end stays separate from its actual close.
-
-[Recover unchanged Jira sprint issues without changelogs](https://github.com/wekan/wekan/commit/06bae700dbdb6bf3186d6ce2d8fd4426ad9f43df).
-Closed-sprint import can use current fields for unrestricted issues
-last updated at or before the sprint start or close. It checks each
-boundary separately and marks the rebuilt snapshots partial. Thanks to xet7.
-
-[Use Jira category change dates for sprint completion](https://github.com/wekan/wekan/commit/2632a6134fc0ce0e8106b4e9c3cc88b9e1f4a205).
-When a snapshot already includes an issue and lacks its historical
-status, Jira's category change date can establish whether it was done
-at the sprint boundary. Thanks to xet7.
-
-[Resolve historical Jira sprint statuses from the project catalog](https://github.com/wekan/wekan/commit/a6d67ce95b0c2fa38f76e4b5955fbc4dd2f8d4aa).
-When a changelog gives only the old status ID, Jira import uses the
-project status catalog to resolve the snapshot row to a matching WeKan
-list when the catalog gives a unique match. Thanks to xet7.
-
-[Recover omitted Jira sprint fields from earlier changelog changes](https://github.com/wekan/wekan/commit/61a60433f6a090c68400c05634785c024abbe798).
-When the current issue omits a status or estimate, sprint reconstruction
-can use the most recent field change at or before the snapshot. It also
-uses recorded resolutions and preserves explicit clears. Thanks to xet7.
-
-[Preserve uncertainty across incomplete Jira sprint changes](https://github.com/wekan/wekan/commit/bcca44ca8a4f4d7e717cebc67e301dc0c53254ee).
-If a change after the sprint boundary omits its previous value, import
-can use the last recorded destination before the boundary. It preserves
-explicit clears and leaves unresolved estimates or membership unknown.
-Thanks to xet7.
-
-[Preserve active Jira sprints with reconstructable commitments](https://github.com/wekan/wekan/commit/4cc13852e35da6f5d48b1ddfc267b6d7f763b7ff).
-Jira import keeps a sprint active when issue data establishes a starting
-commitment. Jira board JSON export and reimport preserve the active state
-and its partial snapshot. Thanks to xet7.
-
-[Combine Jira sprint metadata across issue references](https://github.com/wekan/wekan/commit/946b8749bcb7e3c37d2c31ba61f1677d9a263a10).
-Jira import fills missing sprint dates from other references to the same
-sprint. If one reference establishes that the sprint closed, older active
-assignments become past membership. Thanks to xet7.
-
-[Keep metadata-only Jira sprints through JSON transfer](https://github.com/wekan/wekan/commit/a542b6bf8661e796d5f8b26a7557594f32a848ab).
-WeKan’s Jira export records when a closed sprint has dates but no
-snapshots. Reimport preserves those dates and the existing card links.
-
-[Recover Jira sprint membership from changelog destinations](https://github.com/wekan/wekan/commit/9784b4fb17c2e8589c5e24c8029e6e6eee61096e).
-When Jira omits an issue’s current Sprint field, Scrum import uses recorded
-moves to recover its commitment or completion membership. Explicit empty
-Sprint fields retain their meaning.
-
-[Recover closed sprint links from Jira List Sync changelogs](https://github.com/wekan/wekan/commit/d08ba86f28dae87d412326e67656184aa5678e0d).
-When Sprint and Jira history are selected, List Sync can retain past
-memberships confirmed by the project catalog and a complete changelog.
-
-[Resolve unique sprint names in Jira List Sync history](https://github.com/wekan/wekan/commit/9ef32d259137a743915284ccb56eb40fc188a668).
-A changelog entry that provides only a name can now link a card to
-its closed sprint when the project catalog identifies it uniquely.
-
-[Preserve adjacent Jira Data Center quote macros on write-back](https://github.com/wekan/wekan/commit/709cbdb4a74b53c1687846200cdd0c0fbd846981).
-Edits preserve consecutive quote macros and their original line
-spacing, including inside panels. Thanks to xet7.
-
-[Preserve Jira quote spacing beside block macros](https://github.com/wekan/wekan/commit/bcd4342e4f321b559ca93d03cae878b642e60be3).
-Data Center write-back preserves line breaks between quote macros and
-adjacent panels, color sections, or code blocks. List Sync write-back
-passed in Chromium and WebKit. Thanks to xet7.
-
-[Preserve Jira quote macros that touch adjacent macros](https://github.com/wekan/wekan/commit/d48aae67f10053848974e5271ab96d5b2b29ebd1).
-Data Center write-back also keeps adjacent macros together when their
-delimiters share a line with no intervening space. List Sync write-back
-passed in Chromium and WebKit. Thanks to xet7.
-
-[Preserve horizontal spacing between Jira quote macros](https://github.com/wekan/wekan/commit/69e17a7ddb43f7545bcf13b31919e8ce781b7e95).
-Data Center write-back keeps spaces and tabs between a quote and a
-neighboring macro on the same line. List Sync write-back passed in
-Chromium and WebKit. Thanks to xet7.
-
-[Import Teamwork API priorities and time estimates](https://github.com/wekan/wekan/commit/07b4f6f2c321cff38f02f0950d62f674976563ab).
-When Custom Fields is selected, Teamwork API import keeps task priority
-and converts estimated minutes to hours. The import passed in Chromium
-and WebKit. Thanks to xet7.
-
-[Sync Teamwork time estimates into numeric card fields](https://github.com/wekan/wekan/commit/2e6a176b4dc7a231187dcea73a98b6441017d8dc).
-Teamwork List Sync converts estimated minutes to hours in the selected
-numeric field. Zero, explicit clears, and omitted estimates are handled
-separately. The tests passed in Chromium and WebKit. Thanks to xet7.
-
-[Write Teamwork estimates back as whole minutes](https://github.com/wekan/wekan/commit/ac19546c91cb9ad65f1fcc67a66e4686838f5376).
-When write-back and Estimate are enabled, List Sync confirms the task
-and sends whole-minute edits to Teamwork. Chromium and WebKit passed
-the API fixture tests. Thanks to xet7.
-
-[Keep valid Teamwork edits when estimates use partial minutes](https://github.com/wekan/wekan/commit/dd073a492d138b0ba335f72ccfaa31c6f882169a).
-List Sync reports partial-minute estimates and leaves them on the card
-while sending valid title and completion changes. Thanks to xet7.
-
-[Import and sync Teamwork task tags as card labels](https://github.com/wekan/wekan/commit/d91e03645a84b9d146bac70f6159ec023e5fcc27).
-When Labels is selected, Teamwork API import and List Sync use task
-tags as card labels. Unavailable tag names leave existing synced labels
-in place. Chromium and WebKit passed the fixture tests. Thanks to xet7.
-
-[Import Teamwork task assignees through People mapping](https://github.com/wekan/wekan/commit/a55fbf0a1a625415bfa54c6eea6bd43c849fbd4c).
-With People selected, Teamwork API import keeps individual assignees
-by user ID and uses the available display names in the import flow.
-Chromium and WebKit passed the fixture tests. Thanks to xet7.
-
-[Sync Teamwork assignees to verified board members](https://github.com/wekan/wekan/commit/19b0eed460a1dd6e80d4ea99ce9d7d1a00b4dbbd).
-Select Members to match Teamwork assignees by verified email. Sync
-preserves local assignments and keeps previous assignments when
-Teamwork returns incomplete assignee data. Chromium and WebKit passed
-the fixture tests. Thanks to xet7.
-
-[Complete Teamwork API grouping and regression coverage](https://github.com/wekan/wekan/commit/6265093ffab2c529c6a2dd4861e9ea298120c008).
-Teamwork API appears with the other Kanban tools, and the import
-documentation explains project import, List Sync, and write-back.
-All three Teamwork API fixture cases passed in Docker Firefox. Thanks to xet7.
-
-[Update Node regression checks for current import and viewer paths](https://github.com/wekan/wekan/commit/f5a32c64439a30a29bea6b36d31876bdc0478d6c).
-The checks cover the dynamic PDF viewer, scoped Jira sanitization,
-Kanri completion export, and the mobile list header. Thanks to xet7.
-
-[Verify Jira reporter retention in browser imports](https://github.com/wekan/wekan/commit/04e7e5ce5bb0cf28705555d59fff224819303b84).
-The format audit now checks the reporter account ID alongside the
-imported custom fields. Chromium and WebKit passed the updated test.
-
-[Complete serial site-wide and SMTP browser verification](https://github.com/wekan/wekan/commit/31f6abd1a2a313a84316972aecdc33484ad619cd).
-Chromium, WebKit, and Docker Firefox each passed 104 site-wide and
-shared SMTP cases on Meteor 3.6.2. The greeting, idle, and total SMTP
-deadline cases also passed in all three browsers with the one-second
-test configurations. Thanks to xet7.
-
-[Report Mocha failures in Everything mode](https://github.com/wekan/wekan/commit/2b15611468a86736f865598dd33335b4ff702365).
-The test summary now reports Mocha’s failure count. The Jira Scrum
-regression checks the current missing-date warning. A fresh Meteor
-3.6.2 run passed all 717 server Mocha tests. Thanks to xet7.
-
-[Verify Jira label retries with the project components catalog](https://github.com/wekan/wekan/commit/2b6ecbfc67abcceb426167030c9a6427f287a1d8).
-The browser fixture serves the component catalog requested by List Sync.
-Label write-back and retry checks passed in Chromium and WebKit. Thanks
-to xet7.
-
-[Export Scrum story points to Jira issue fields](https://github.com/wekan/wekan/commit/a671d68ebbdb5c460bb75d0c4b374ec5568008a7).
-When Scrum and custom fields are selected, Jira API export sends mapped
-story points to the destination issue type’s writable story-points field
-when Jira identifies it unambiguously. Thanks to xet7.
-
-[Export Jira story points to standard numeric fields](https://github.com/wekan/wekan/commit/6190a0165d8c17a8eca7413fd0938a63f029a788).
-Jira API export also supports the standard numeric Story Points field
-when it is the only writable match in the destination issue type.
-Thanks to xet7.
-
-[Discover standard Jira Story Points during import](https://github.com/wekan/wekan/commit/752ae9dfb1ffbb49e4f75e232097f8e23e2c8011).
-Jira Scrum import recognizes the standard numeric Story Points field
-when it is the only match. Explicit field mappings take precedence.
-Import and API export passed in Chromium and WebKit. Thanks to xet7.
-
-[Create missing Jira versions during API export](https://github.com/wekan/wekan/commit/473045123f07fca76fa4442461f500f6f00c6422).
-The optional release creation setting copies planned or released
-versions before issue export. Thanks to xet7.
-
-[Archive newly exported Jira versions after confirming issue assignments](https://github.com/wekan/wekan/commit/02b50c5f159a8598bb8b22adaf08dd4ff0e32261).
-Jira API export restores the archive flag after Jira confirms the
-exported issues' fix versions. Thanks to xet7.
-
-[Export Scrum release assignments as Jira fix versions](https://github.com/wekan/wekan/commit/919cbe2f88b295ce78714ab103cb926626b4aaf1).
-Jira API export uses the issue type's allowed versions and preserves
-same-server IDs when names are ambiguous. Thanks to xet7.
-
-[Respect read-only Jira story point mappings](https://github.com/wekan/wekan/commit/c287e70bfdc1059383204e7c030af98509c060e8).
-Jira List Sync imports story points into read-only WeKan fields and
-continues to send other selected edits. Thanks to xet7.
-
-[Preserve prose spacing around Jira Data Center quote macros](https://github.com/wekan/wekan/commit/3934199f6de7f00a5b38feeb419faf3671422572).
-Edits to compact and multiline quotes retain the line breaks between
-the quote and neighboring prose. The [List Sync regression test](https://github.com/wekan/wekan/commit/d37d253ef0bcbe64efa547b09078bb088d3e9d63)
-passed in Chromium and WebKit. Both browsers also passed the full Jira
-Server and Jira Scrum import specs, including formatted descriptions,
-sprint commitments and project descriptions. Thanks to xet7.
-
-[Preserve prose spacing around Jira Data Center panels](https://github.com/wekan/wekan/commit/d4ad4b5e0d5796d48b697575966d299a78005257).
-Description write-back keeps the original line breaks between a panel
-and surrounding prose, including inside multiline quotes. Thanks to xet7.
-
-[Preserve prose spacing around Jira Data Center color blocks](https://github.com/wekan/wekan/commit/4593542df2335e93bace707f401c86c4f018fbfb).
-Description write-back keeps the original line breaks between a color
-block and surrounding prose, including inside quotes, panels, and other
-color blocks. Thanks to xet7.
-
-[Preserve prose spacing around Jira Data Center literal macros](https://github.com/wekan/wekan/commit/e5a7eb412613936c3b4a873cb9a0db15555cd22d).
-Description write-back preserves the line breaks around compact and
-multiline code and noformat blocks, including blocks inside quotes and
-panels. Thanks to xet7.
-
-[Preserve spacing between adjacent Jira Data Center block macros](https://github.com/wekan/wekan/commit/8c6fc69f60e47da07b1b785af8161ccecbca55f3).
-Description write-back keeps line breaks between panels, color blocks,
-code blocks and noformat blocks, including inside multiline quotes.
-Thanks to xet7.
-
-[Keep adjacent prose outside Jira Data Center paragraph quotes](https://github.com/wekan/wekan/commit/14dc82a24b9a51b22d9a3c0c4dddf42542aa08f2).
-Imports display prose outside the short quote, including inside panels
-and longer quotes. Description write-back preserves the original line breaks.
-[Imported cards display the quote without its formatting marker](https://github.com/wekan/wekan/commit/726f67ad6ddfa2fc7479aa3fd8d04daccd1b7ba7).
-
-</details>
-
-This release fixes the following browser test:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/49a037a61b28048419dabff0e951dd464ee5c863">Measure the PDF viewer after opening an attachment</a>. Thanks to xet7.</summary>
-
-The desktop viewport regression test opens an uploaded PDF before checking
-the overlay and preview widths. Chromium and WebKit passed the width,
-navigation and reopening checks on Meteor 3.6.2.
-
-</details>
-
-This release verifies the following Kanboard integration:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/20324ab74c954a44d937a344df89d22d042e37b1">Verify import and List Sync against Kanboard 1.2.58</a>. Thanks to xet7.</summary>
-
-Chromium and WebKit passed API import, due dates, repeat List Sync, and
-title and description write-back against a running Kanboard instance
-with SQLite. Closing the task in Kanboard updated the same WeKan card.
-
-</details>
-
-This release verifies the following Nextcloud Deck integration:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/97136afeec1fff191756ecbb92bd0c96cc27ba02">Verify import and List Sync against Nextcloud Deck 1.19.3</a>. Thanks to xet7.</summary>
-
-Chromium and WebKit passed board discovery, API import and repeat Sync
-against Nextcloud 35.0.3 using an app password. Due-date clears, completion
-and reopening all updated the same WeKan card.
-
-</details>
-
-and updates the following documentation:
-
-- [Verify SAP HANA Express through FerretDB v1](https://github.com/wekan/wekan/commit/1d87b5125b2e36bd037a1489d414c948fddcca66).
-  Add the HANA SQL handler to the database test menu and record the 115
-  query results that matched SQLite. Thanks to xet7.
-
-- [List the FerretDB v1 database versions verified with WeKan](https://github.com/wekan/wekan/commit/04c7649a35960ec082e88d251da2d80dac0b9b21).
-  Include passing results for 12 database families and identify SAP HANA as an
-  opt-in test target. Thanks to xet7.

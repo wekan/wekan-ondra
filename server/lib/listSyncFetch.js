@@ -23,11 +23,11 @@ import { validateAttachmentUrl } from '/models/lib/attachmentUrlValidation';
 import { attachRepositoryComments, repositoryMemberSnapshots, rateLimitWait } from '/models/lib/listSyncIssueDetails';
 // The services' API clients, as the API import uses them (server/apiImport.js).
 import { apiImportRequest } from '/server/lib/apiImportRequest';
-import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, openProjectApiPath, normalizeOpenProjectWorkPackagePaths, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails, readOpenProjectVersionChoices } from '/models/lib/apiImport/openproject';
+import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, confirmsOpenProjectComment, matchesOpenProjectPhase, matchesOpenProjectSchema, normalizeOpenProjectTimeEntryLinks, normalizeOpenProjectWorkPackagePaths, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails, readOpenProjectVersionChoices } from '/models/lib/apiImport/openproject';
 import { JIRA_SPRINT_FIELDS, jiraSprintCatalogValues, catalogReleaseNotes, catalogReleaseState, catalogReleaseDates, catalogDateRangeValid, CATALOG_DATE_KEYS, catalogReleaseProviderMetadata } from '/models/lib/listSyncPlanning';
 import { allowedWorkLink, sameScalarWorkValue, sameCustomChoice } from '/models/lib/openProjectApiExport';
 import { openProjectSprintAssignment, openProjectVersionReferenceLinks, openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId, isOpenProjectCategoryCollection, sameOpenProjectLabels, OPENPROJECT_LABEL_PATH, OPENPROJECT_VERSION_PATH, OPENPROJECT_CATEGORY_PATH, validOpenProjectLabelName } from '/models/lib/openProjectVersions';
-import { openProjectQueryWorkspaceId, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, isoDurationHours, sameOpenProjectDuration, sameOpenProjectEffort } from '/models/lib/openProjectDurations';
+import { openProjectQueryWorkspaceId, openProjectResourcePath, validateOpenProjectWorkPackageIdentity, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_REPOSITORY_FIELDS, isoDurationHours, sameOpenProjectDuration, sameOpenProjectEffort } from '/models/lib/openProjectDurations';
 import { readJiraSyncComments, readJiraSyncWebLinks, readJiraCloudIssueHistories, readJiraDataCenterIssueHistories, readJiraProjectComponents, readJiraProjectSprints, readJiraProjectVersions } from '/models/lib/apiImport/jira';
 import { jiraProjectComponents } from '/models/lib/jiraProjectComponents';
 import { JIRA_COMPUTED_TIME_FIELDS } from '/models/lib/jiraVotes';
@@ -638,12 +638,25 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
   const personFields = ['assignee', 'reporter'].filter(field => Object.hasOwn(fields, field));
   const wantsResolution = Object.hasOwn(fields, 'resolution');
   const wantsFixVersions = Object.hasOwn(fields, 'fixVersions');
-  if (wantsFixVersions || wantsResolution || startDateField || Object.hasOwn(fields, 'environment') || Object.hasOwn(fields, 'issuetype') || personFields.length) {
+  if (timetracking || (estimateField && Object.hasOwn(fields, estimateField)) || wantsFixVersions || wantsResolution || startDateField || Object.hasOwn(fields, 'duedate') || Object.hasOwn(fields, 'environment') || Object.hasOwn(fields, 'issuetype') || personFields.length) {
     const { body: metadata } = await fetchJson(`${url}/editmeta`, { ...auth, Accept: 'application/json' })
       .catch(error => {
         if ([403, 404].includes(error.status)) return {};
         throw error;
       });
+    const timeOperations = metadata?.fields?.timetracking?.operations;
+    if (timetracking && (!Array.isArray(timeOperations) || !timeOperations.includes('edit'))) {
+      skippedEstimates += Object.keys(timetracking).length;
+      timetracking = undefined;
+    }
+    const estimate = metadata?.fields?.[estimateField];
+    if (estimateField && Object.hasOwn(fields, estimateField) &&
+        (estimate?.schema?.type !== 'number' || !Array.isArray(estimate.operations) ||
+          !estimate.operations.includes('set') || (fields[estimateField] === null && estimate.required !== false))) {
+      fields = { ...fields };
+      delete fields[estimateField];
+      skippedEstimates += 1;
+    }
     if (wantsFixVersions) {
       const field = metadata?.fields?.fixVersions;
       const versions = fields.fixVersions;
@@ -665,6 +678,13 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
       fields = { ...fields };
       delete fields[startDateField];
       skippedStartDate = true;
+    }
+    const due = metadata?.fields?.duedate;
+    if (Object.hasOwn(fields, 'duedate') && (due?.schema?.type !== 'date' || !Array.isArray(due.operations) ||
+        !due.operations.includes('set') || (fields.duedate === null && due.required !== false))) {
+      fields = { ...fields };
+      delete fields.duedate;
+      skippedDueDate = true;
     }
     const environment = metadata?.fields?.environment;
     if (Object.hasOwn(fields, 'environment') && (!Array.isArray(environment?.operations) ||
@@ -719,7 +739,7 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
   if (!Object.keys(fields).length && !timetracking) return result(false);
   const selected = Object.keys(fields);
   const sameRichText = (actual, expected) => sameJiraRichText(actual, expected, version === 3, isDeepStrictEqual);
-  const requested = timetracking ? [...selected, 'timetracking'] : selected;
+  const requested = [...selected, ...(timetracking ? ['timetracking'] : []), 'project'];
   const { body: current } = await fetchJson(`${url}?fields=${requested.join(',')}`, { ...auth, Accept: 'application/json' });
   const sameCurrentValue = field => {
     const actual = current.fields[field];
@@ -727,17 +747,48 @@ export async function updateJiraIssue(source, credential, issue, fields, assertC
     return field === 'description' || field === 'environment'
       ? sameRichText(actual, expected) : isDeepStrictEqual(actual, expected);
   };
-  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
-      selected.some(field => !Object.hasOwn(current.fields || {}, field) || !sameCurrentValue(field))) return result(false);
+  if (String(current?.id) !== String(issue.id) || current.key !== issue.key) return result(false);
+  if (source.projectKey && Object.hasOwn(current.fields || {}, 'project')) {
+    const currentProjectKey = current.fields.project?.key;
+    if (typeof currentProjectKey !== 'string' || currentProjectKey.toUpperCase() !== source.projectKey.toUpperCase()) {
+      return result(false);
+    }
+  }
+  const changedFields = selected.filter(field => !Object.hasOwn(current.fields || {}, field) || !sameCurrentValue(field));
+  if (changedFields.includes('issuetype')) {
+    skippedIssueType = true;
+    unconfirmedIssueType = true;
+    return result(false);
+  }
+  if (changedFields.length) {
+    const independentlySkipped = [startDateField, 'duedate', estimateField, 'description',
+      'environment', 'summary', 'fixVersions', 'resolution', ...personFields];
+    if (changedFields.some(field => !independentlySkipped.includes(field))) return result(false);
+    fields = { ...fields };
+    for (const field of changedFields) {
+      delete fields[field];
+      if (field === 'duedate') skippedDueDate = true;
+      else if (field === 'description') skippedDescription = true;
+      else if (field === 'environment') skippedEnvironment = true;
+      else if (field === 'summary') skippedTitle = true;
+      else if (field === 'fixVersions') skippedFixVersions = true;
+      else if (field === 'resolution') skippedResolution = true;
+      else if (field === estimateField) skippedEstimates += 1;
+      else if (personFields.includes(field)) skippedPeople += 1;
+      else skippedStartDate = true;
+    }
+  }
   if (timetracking) {
     const previous = issue.fields?.timetracking;
     const latest = current.fields?.timetracking;
-    const changed = Object.keys(timetracking).some(field => {
+    const eligible = Object.entries(timetracking).filter(([field]) => {
       const seconds = field + 'Seconds';
-      return !Object.hasOwn(previous || {}, seconds) || !Object.hasOwn(latest || {}, seconds) || latest[seconds] !== previous[seconds];
+      return Object.hasOwn(previous || {}, seconds) && Object.hasOwn(latest || {}, seconds) && latest[seconds] === previous[seconds];
     });
-    if (changed) return result(false);
+    skippedEstimates += Object.keys(timetracking).length - eligible.length;
+    timetracking = eligible.length ? Object.fromEntries(eligible) : undefined;
   }
+  if (!Object.keys(fields).length && !timetracking) return result(false);
   if (!await assertCurrent()) return result(false);
   try {
     await writeSyncJson(url, 'PUT', auth, {
@@ -973,7 +1024,13 @@ export async function updateJiraIssuePriority(source, credential, issue, name, a
       jiraPriorityId(current.fields?.priority) !== jiraPriorityId(issue.fields?.priority) ||
       !await assertCurrent()) return undefined;
   await writeSyncJson(url, 'PUT', auth, { fields: { priority: id ? { id } : null } }, true);
-  return jiraPriorityId(id ? { id } : null);
+  const saved = await fetchJson(`${url}?fields=priority,project`, headers)
+    .then(result => result.body).catch(() => undefined);
+  const expected = id || 'none';
+  if (String(saved?.id) !== String(issue.id) || saved.key !== issue.key ||
+      saved.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
+      jiraPriorityId(saved.fields?.priority) !== expected) return undefined;
+  return expected;
 }
 
 export async function updateJiraIssueOptions(source, credential, issue, optionChanges, assertCurrent) {
@@ -1012,10 +1069,21 @@ export async function updateJiraIssueOptions(source, credential, issue, optionCh
       skippedOptions.push(field);
     }
   }
+  const writtenFields = Object.keys(optionIds);
+  if (!writtenFields.length) return { optionIds, skippedOptions };
+  if (!await assertCurrent()) return { optionIds: {}, skippedOptions: [...skippedOptions, ...writtenFields] };
   const fields = Object.fromEntries(Object.entries(optionIds).map(([field, ids]) => [field, ids.map(id => ({ id }))]));
-  if (!Object.keys(fields).length) return { optionIds, skippedOptions };
-  if (!await assertCurrent()) return { optionIds: {}, skippedOptions: [...skippedOptions, ...Object.keys(fields)] };
   await writeSyncJson(url, 'PUT', auth, { fields }, true);
+  const saved = await fetchJson(`${url}?fields=${['project', ...writtenFields].join(',')}`, headers)
+    .then(result => result.body).catch(() => undefined);
+  const sameIssue = String(saved?.id) === String(issue.id) && saved.key === issue.key &&
+    saved.fields?.project?.key?.toUpperCase() === source.projectKey.toUpperCase();
+  for (const field of writtenFields) {
+    if (!sameIssue || JSON.stringify(jiraOptionIds(saved.fields[field])) !== JSON.stringify(optionIds[field])) {
+      delete optionIds[field];
+      skippedOptions.push(field);
+    }
+  }
   return { optionIds, skippedOptions };
 }
 
@@ -1025,15 +1093,24 @@ export async function updateJiraIssueLabels(source, credential, issue, operation
   const base = source.url.replace(/\/+$/, '');
   const url = `${base}/rest/api/${isJiraCloud(base) ? 3 : 2}/issue/${issue.id}`;
   const auth = { Authorization: jiraAuthorization(base, credential) };
-  const { body: current } = await fetchJson(`${url}?fields=labels,project`, { ...auth, Accept: 'application/json' });
-  if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
-      current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
-      !Array.isArray(current.fields?.labels) || current.fields.labels.some(label => typeof label !== 'string')) return false;
-  const labels = new Set(current.fields.labels);
+  const readLabels = async () => {
+    const { body: row } = await fetchJson(`${url}?fields=labels,project`, { ...auth, Accept: 'application/json' });
+    const labels = row?.fields?.labels;
+    if (String(row?.id) !== String(issue.id) || row.key !== issue.key ||
+        row.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
+        !Array.isArray(labels) || labels.some(label => typeof label !== 'string')) return undefined;
+    return labels;
+  };
+  const current = await readLabels();
+  if (!current) return false;
+  const labels = new Set(current);
   const remaining = operations.filter(op => op.add ? !labels.has(op.add) : labels.has(op.remove));
-  if (!await assertCurrent(current.fields.labels)) return false;
-  if (remaining.length) await writeSyncJson(url, 'PUT', auth, { update: { labels: remaining } }, true);
-  return true;
+  if (!await assertCurrent(current)) return false;
+  if (!remaining.length) return true;
+  await writeSyncJson(url, 'PUT', auth, { update: { labels: remaining } }, true);
+  const saved = await readLabels().catch(() => undefined);
+  const { jiraLabelsReflectWriteBack } = require('/models/lib/jiraLabelWriteBack');
+  return !!saved && jiraLabelsReflectWriteBack(saved, operations);
 }
 
 export async function addJiraIssueComment(source, credential, issue, body, claim, deliveryId) {
@@ -1115,20 +1192,26 @@ export async function addJiraServiceRequestComment(source, credential, issue, bo
   return `jira:${comment.id}`;
 }
 
+function openProjectWriteBackProjectId(item, base) {
+  const path = openProjectResourcePath(item?._links?.project?.href, base);
+  return /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d{0,15})$/.exec(path)?.[1];
+}
+
 export async function addOpenProjectComment(source, credential, item, text, claim) {
   if (inGrain()) throw new Error('Writing back to OpenProject is not available in Sandstorm.');
   if (!Number.isSafeInteger(item?.id) || item.id < 1) throw new Error('Invalid OpenProject work package ID.');
-  const projectHref = item._links?.project?.href;
-  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) return null;
-  const url = `${source.url.replace(/\/+$/, '')}/api/v3/work_packages/${item.id}`;
+  const base = source.url.replace(/\/+$/, '');
+  const projectId = openProjectWriteBackProjectId(item, base);
+  if (!projectId) return null;
+  validateOpenProjectWorkPackageIdentity(item, base);
+  const url = `${base}/api/v3/work_packages/${item.id}`;
   const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
   const { body: current } = await fetchJson(url, { ...auth, Accept: 'application/hal+json' });
-  if (current?.id !== item.id || current._links?.project?.href !== projectHref || !await claim()) return null;
+  if (current?.id !== item.id || openProjectWriteBackProjectId(current, base) !== projectId) return null;
+  validateOpenProjectWorkPackageIdentity(current, base);
+  if (!await claim()) return null;
   const comment = await writeSyncJson(`${url}/activities`, 'POST', auth, { comment: { raw: text } });
-  const workPackageHref = comment?._links?.workPackage?.href;
-  if (!Number.isSafeInteger(comment?.id) || comment.id < 1 || comment.internal === true ||
-      comment.comment?.raw !== text || typeof workPackageHref !== 'string' ||
-      !workPackageHref.replace(/\/$/, '').endsWith(`/api/v3/work_packages/${item.id}`)) {
+  if (!confirmsOpenProjectComment(comment, text, base, item.id)) {
     throw new Error('OpenProject did not confirm the comment.');
   }
   return String(comment.id);
@@ -1139,14 +1222,21 @@ export async function addOpenProjectTimeEntry(source, credential, item, entry, a
   const { openProjectTimeEntryPayload, confirmedOpenProjectTimeEntry } = require('/models/lib/openProjectTimeEntryWriteBack');
   const payload = openProjectTimeEntryPayload(entry, source.openProjectTimeSince, item?.id, activityId);
   if (!payload) return null;
-  const projectHref = item._links?.project?.href;
-  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) return null;
   const base = source.url.replace(/\/+$/, '');
+  const servicePath = new URL(base).pathname.replace(/\/+$/, '');
+  const projectId = openProjectWriteBackProjectId(item, base);
+  if (!projectId) return null;
+  validateOpenProjectWorkPackageIdentity(item, base);
   const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
   const { body: current } = await fetchJson(`${base}/api/v3/work_packages/${item.id}`, { ...auth, Accept: 'application/hal+json' });
-  if (current?.id !== item.id || current._links?.project?.href !== projectHref || !await claim()) return null;
+  if (current?.id !== item.id || openProjectWriteBackProjectId(current, base) !== projectId) return null;
+  validateOpenProjectWorkPackageIdentity(current, base);
+  if (!await claim()) return null;
   const saved = await writeSyncJson(`${base}/api/v3/time_entries`, 'POST', auth, payload);
-  return confirmedOpenProjectTimeEntry(saved, payload);
+  if (saved?._links?.project?.href !== undefined && openProjectWriteBackProjectId(saved, base) !== projectId) {
+    throw new Error('OpenProject did not confirm the time entry project.');
+  }
+  return confirmedOpenProjectTimeEntry(normalizeOpenProjectTimeEntryLinks(saved, servicePath, base), payload);
 }
 
 async function readDeliveredOpenProjectTimeEntry(source, credential, item, entry) {
@@ -1159,18 +1249,19 @@ async function readDeliveredOpenProjectTimeEntry(source, credential, item, entry
   }
   const payload = deliveredOpenProjectTimeEntryPayload(entry, item.id);
   if (!payload) throw new Error('The original OpenProject time entry could not be verified.');
-  const projectHref = item._links?.project?.href;
-  if (typeof projectHref !== 'string' || !/\/api\/v3\/(?:projects|workspaces)\/[1-9]\d*\/?$/.test(projectHref)) {
-    throw new Error('Invalid OpenProject work package project.');
-  }
   const base = source.url.replace(/\/+$/, '');
+  const servicePath = new URL(base).pathname.replace(/\/+$/, '');
+  const projectId = openProjectWriteBackProjectId(item, base);
+  if (!projectId) throw new Error('Invalid OpenProject work package project.');
+  validateOpenProjectWorkPackageIdentity(item, base);
   const auth = { Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}` };
   const path = `/api/v3/time_entries/${remoteId}`;
-  const { body: current } = await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' });
-  if (String(current?.id) !== remoteId || current._links?.project?.href !== projectHref) {
+  const { body } = await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' });
+  const current = normalizeOpenProjectTimeEntryLinks(body, servicePath, base);
+  if (String(current?.id) !== remoteId || openProjectWriteBackProjectId(current, base) !== projectId) {
     throw new Error('The OpenProject time entry changed since it was sent.');
   }
-  return { current, payload, path, url: base + path, auth, projectHref };
+  return { current, payload, path, url: base + path, auth, projectId, servicePath, base };
 }
 
 export async function removeOpenProjectTimeEntry(source, credential, item, entry, assertCurrent) {
@@ -1186,7 +1277,7 @@ export async function removeOpenProjectTimeEntry(source, credential, item, entry
 }
 
 export async function updateOpenProjectTimeEntry(source, credential, item, entry, assertCurrent) {
-  const { current, payload, path, url, auth, projectHref } = await readDeliveredOpenProjectTimeEntry(source, credential, item, entry);
+  const { current, payload, path, url, auth, projectId, servicePath, base } = await readDeliveredOpenProjectTimeEntry(source, credential, item, entry);
   const { openProjectTimeEntryPayload, matchesOpenProjectTimeEntry } = require('/models/lib/openProjectTimeEntryWriteBack');
   const next = openProjectTimeEntryPayload(entry, entry.createdAt, item.id, entry.openProjectTimeSentActivityId);
   if (!next) throw new Error('Invalid OpenProject time entry update.');
@@ -1198,10 +1289,10 @@ export async function updateOpenProjectTimeEntry(source, credential, item, entry
     throw new Error('OpenProject does not allow changing this time entry.');
   }
   if (!await assertCurrent()) return false;
-  const saved = await writeSyncJson(url, 'PATCH', auth, {
+  const saved = normalizeOpenProjectTimeEntryLinks(await writeSyncJson(url, 'PATCH', auth, {
     spentOn: next.spentOn, hours: next.hours, comment: next.comment || { raw: '' },
-  });
-  if (saved?.id !== current.id || saved._links?.project?.href !== projectHref || !matchesOpenProjectTimeEntry(saved, next)) {
+  }), servicePath, base);
+  if (saved?.id !== current.id || openProjectWriteBackProjectId(saved, base) !== projectId || !matchesOpenProjectTimeEntry(saved, next)) {
     throw new Error('OpenProject did not confirm the time entry update.');
   }
   return true;
@@ -1215,7 +1306,8 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
   }
   const base = source.url.replace(/\/+$/, '');
   const servicePath = new URL(base).pathname.replace(/\/+$/, '');
-  const normalize = item => normalizeOpenProjectWorkPackagePaths(item, servicePath);
+  const normalize = item => normalizeOpenProjectWorkPackagePaths(item, servicePath, base);
+  validateOpenProjectWorkPackageIdentity(workPackage, base);
   workPackage = normalize(workPackage);
   const warnings = [];
   if (workPackage.readonly === true) {
@@ -1241,9 +1333,10 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
   }
   let schemaPromise;
   const readSchema = () => {
-    const path = workPackage._links?.schema && openProjectSchemaPath(workPackage._links.schema);
-    return path ? (schemaPromise ||= fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })
-      .then(({ body }) => body).catch(error => {
+    const href = openProjectResourcePath(workPackage._links?.schema?.href, base);
+    const path = href && openProjectSchemaPath({ href });
+    return path && path === href ? (schemaPromise ||= fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })
+      .then(({ body }) => matchesOpenProjectSchema(body, path, base) ? body : undefined).catch(error => {
         if (![403, 404, 410].includes(error.status)) throw error;
         return undefined;
       })) : undefined;
@@ -1314,6 +1407,22 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
   if (completion && (typeof fields.dueComplete !== 'boolean' || source.statusId || source.filterId)) {
     throw new Error('OpenProject completion requires a boolean on an unfiltered list.');
   }
+  const projectId = openProjectWriteBackProjectId(workPackage, base);
+  const matchesCurrentProject = response => !projectId || response?._links?.project?.href === undefined ||
+    openProjectWriteBackProjectId(response, base) === projectId;
+  const matchesFormWorkPackage = preview => {
+    if (!preview || (preview.id !== undefined && preview.id !== id) ||
+        (preview.lockVersion !== undefined && preview.lockVersion !== lockVersion) ||
+        !matchesCurrentProject(preview)) return false;
+    try {
+      validateOpenProjectWorkPackageIdentity({ ...preview, id }, base);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const matchesSchemaPreview = form => form?._embedded?.payload === undefined ||
+    matchesFormWorkPackage(form._embedded.payload);
   const linkFields = [
     ['budget', /^\/api\/v3\/budgets\/[1-9]\d*$/],
     ['status', /^\/api\/v3\/statuses\/[1-9]\d*$/],
@@ -1331,6 +1440,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
     const form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, { lockVersion });
     if (stillCurrent && !await stillCurrent()) return;
+    if (!matchesSchemaPreview(form)) return 'OpenProject did not confirm the work package in the edit form.';
     for (const [field, path] of linkFields) {
       const schema = form?._embedded?.schema;
       const currentCategories = workPackage._links?.categories;
@@ -1356,19 +1466,19 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         const project = workPackage._links?.project?.href;
         const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
         const budgetsPath = projectId ? `/api/v3/projects/${projectId}/budgets` : undefined;
-        if (budgetsPath && openProjectApiPath(links?.href, servicePath) === budgetsPath) {
+        if (budgetsPath && openProjectResourcePath(links?.href, base) === budgetsPath) {
           links = await fetchJson(base + budgetsPath, { ...auth, Accept: 'application/hal+json' })
-            .then(({ body }) => openProjectBudgetLinks(body, servicePath)).catch(() => undefined);
+            .then(({ body }) => openProjectBudgetLinks(body, servicePath, base)).catch(() => undefined);
           if (stillCurrent && !await stillCurrent()) return;
         }
       }
       if (field === 'category' && property?.writable === true) {
         const project = workPackage._links?.project?.href;
         const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
-        const categoriesPath = openProjectApiPath(links?.href, servicePath);
+        const categoriesPath = openProjectResourcePath(links?.href, base);
         if (isOpenProjectCategoryCollection(categoriesPath, projectId)) {
           links = await fetchJson(base + categoriesPath, { ...auth, Accept: 'application/hal+json' })
-            .then(({ body }) => openProjectCategoryLinks(body, { servicePath, projectId })).catch(() => undefined);
+            .then(({ body }) => openProjectCategoryLinks(body, { servicePath, projectId, base })).catch(() => undefined);
           if (stillCurrent && !await stillCurrent()) return;
         }
       }
@@ -1376,7 +1486,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       if (field === 'status' && completion) {
         if (form?._type === 'Form' && property?.writable === true) {
           const catalog = await fetchJson(base + '/api/v3/statuses', { ...auth, Accept: 'application/hal+json' })
-            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses', servicePath))
+            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses', servicePath, base))
             .catch(error => {
               if (error?.rateLimited) throw error;
               const status = error?.status;
@@ -1384,7 +1494,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
               throw error;
             });
           if (stillCurrent && !await stillCurrent()) return;
-          const link = openProjectCompletionStatus(property, catalog, fields.dueComplete, fields.status, servicePath);
+          const link = openProjectCompletionStatus(property, catalog, fields.dueComplete, fields.status, servicePath, base);
           if (link) {
             (payload._links ||= {}).status = link;
             previewStatus = true;
@@ -1394,40 +1504,53 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         warnings.push('OpenProject does not report a unique allowed status for the requested completion.');
         continue;
       }
-      if (field === 'status' && property?.writable === true && openProjectApiPath(links?.href, servicePath) === '/api/v3/statuses') {
+      if (field === 'status' && property?.writable === true && openProjectResourcePath(links?.href, base) === '/api/v3/statuses') {
         const choices = await fetchJson(base + '/api/v3/statuses', { ...auth, Accept: 'application/hal+json' })
-          .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses', servicePath)).catch(() => undefined);
+          .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Status', 'statuses', servicePath, base)).catch(() => undefined);
         if (stillCurrent && !await stillCurrent()) return;
         if (choices) {
           embedded = choices;
           previewStatus = true;
         }
       }
-      if (field === 'priority' && property?.writable === true && openProjectApiPath(links?.href, servicePath) === '/api/v3/priorities') {
+      if (field === 'priority' && property?.writable === true && openProjectResourcePath(links?.href, base) === '/api/v3/priorities') {
         const choices = await fetchJson(base + '/api/v3/priorities', { ...auth, Accept: 'application/hal+json' })
-          .then(({ body }) => openProjectPriorityChoices(body, servicePath)).catch(() => undefined);
+          .then(({ body }) => openProjectPriorityChoices(body, servicePath, base)).catch(() => undefined);
         if (stillCurrent && !await stillCurrent()) return;
         if (choices) embedded = choices;
       }
       if (field === 'type' && property?.writable === true) {
         const project = workPackage._links?.project?.href;
         const projectId = typeof project === 'string' && /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d*)$/.exec(project)?.[1];
-        const typesPath = openProjectApiPath(links?.href, servicePath);
+        const typesPath = openProjectResourcePath(links?.href, base);
         if (projectId && (typesPath === `/api/v3/projects/${projectId}/types` ||
             typesPath === `/api/v3/workspaces/${projectId}/types`)) {
           const choices = await fetchJson(base + typesPath, { ...auth, Accept: 'application/hal+json' })
-            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Type', 'types', servicePath)).catch(() => undefined);
+            .then(({ body }) => openProjectWorkspaceResourceChoices(body, 'Type', 'types', servicePath, base)).catch(() => undefined);
           if (stillCurrent && !await stillCurrent()) return;
           if (choices) embedded = choices;
         }
       }
+      const phaseProject = field === 'projectPhase' ? openProjectWriteBackProjectId(workPackage, base) : undefined;
+      const rows = Array.isArray(embedded) ? embedded : [];
+      const inactivePriorities = field === 'priority' ? new Set(rows
+        .filter(row => row?.isActive === false || row?.active === false)
+        .map(row => openProjectResourcePath(row._links?.self?.href, base))) : undefined;
       const candidates = [
         ...(Array.isArray(links) ? links : []),
-        ...(Array.isArray(embedded) ? embedded.map(value => ({ title: field === 'budget' ? value?.subject : value?.name, href: value?._links?.self?.href })) : []),
+        ...rows.map(value => {
+          const href = value?._links?.self?.href;
+          const title = field === 'budget' ? value?.subject : value?.name;
+          if (field === 'projectPhase' &&
+              !matchesOpenProjectPhase(value, openProjectResourcePath(href, base), phaseProject, servicePath, base)) {
+            return { href };
+          }
+          return { title, href };
+        }),
       ];
       const eligible = candidates.flatMap(link => {
-        const href = openProjectApiPath(link?.href, servicePath);
-        return typeof href === 'string' && path.test(href) ? [{ ...link, href }] : [];
+        const href = openProjectResourcePath(link?.href, base);
+        return typeof href === 'string' && path.test(href) && !inactivePriorities?.has(href) ? [{ ...link, href }] : [];
       });
       const hasTitle = link => typeof link.title === 'string' && !!link.title.trim();
       const names = new Set(eligible.filter(hasTitle).map(link => link.href));
@@ -1436,12 +1559,15 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         const choices = await readOpenProjectLinkTitles(
           async href => {
             const { body } = await fetchJson(base + href, { ...auth, Accept: 'application/hal+json' });
-            const self = openProjectApiPath(body?._links?.self?.href, servicePath);
-            return self === href && !(field === 'priority' && body.active === false)
+            if (field === 'projectPhase') {
+              return matchesOpenProjectPhase(body, href, phaseProject, servicePath, base) ? body : undefined;
+            }
+            const self = openProjectResourcePath(body?._links?.self?.href, base);
+            return self === href && !(field === 'priority' && (body.isActive === false || body.active === false))
               ? body : undefined;
           },
           unnamed.map(href => ({ _links: { [field]: { href } } })),
-          [field], { servicePath },
+          [field], { servicePath, base },
         );
         if (stillCurrent && !await stillCurrent()) return;
         for (const choice of choices) {
@@ -1522,10 +1648,10 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     if (stillCurrent && !await stillCurrent()) return;
     const { schema, payload: preview, validationErrors } = form?._embedded || {};
     const property = schema?.[field];
-    const confirmedLink = preview?._links?.[field];
-    const confirmedValue = confirmedLink === null ? null : openProjectApiPath(confirmedLink?.href, servicePath);
+    const confirmedLink = normalize(preview)?._links?.[field];
+    const confirmedValue = confirmedLink === null ? null : confirmedLink?.href;
     if (form?._type === 'Form' && property?.writable === true && (value !== null || property.required === false) &&
-        confirmedValue === value && !Object.keys(validationErrors || {}).length) {
+        matchesFormWorkPackage(preview) && confirmedValue === value && !Object.keys(validationErrors || {}).length) {
       (payload._links ||= {})[field] = link;
     } else {
       warnings.push('OpenProject did not allow this ' + field + ' assignment.');
@@ -1541,7 +1667,8 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       });
     if (stillCurrent && !await stillCurrent()) return;
     const { payload: preview, validationErrors } = form?._embedded || {};
-    if (form?._type !== 'Form' || openProjectApiPath(preview?._links?.status?.href, servicePath) !== status.href ||
+    if (form?._type !== 'Form' || !matchesFormWorkPackage(preview) ||
+        openProjectResourcePath(preview?._links?.status?.href, base) !== status.href ||
         Object.keys(validationErrors || {}).length) {
       delete payload._links.status;
       if (!Object.keys(payload._links).length) delete payload._links;
@@ -1557,7 +1684,8 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const { schema, payload: preview, validationErrors } = form?._embedded || {};
     const compatibleDates = dueField === 'date' ? schema?.date?.type === 'Date'
       : schema?.dueDate?.type === 'Date' && !schema.date;
-    if (form?._type !== 'Form' || !compatibleDates || openProjectApiPath(preview?._links?.type?.href, servicePath) !== type.href ||
+    if (form?._type !== 'Form' || !matchesFormWorkPackage(preview) || !compatibleDates ||
+        openProjectResourcePath(preview?._links?.type?.href, base) !== type.href ||
         Object.keys(validationErrors || {}).length) {
       delete payload._links.type;
       if (!Object.keys(payload._links).length) delete payload._links;
@@ -1575,7 +1703,8 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
     if (stillCurrent && !await stillCurrent()) return;
     const { payload: preview, validationErrors } = form?._embedded || {};
-    const confirmed = form?._type === 'Form' && !Object.keys(validationErrors || {}).length && matches(normalize(preview));
+    const confirmed = form?._type === 'Form' && !Object.keys(validationErrors || {}).length &&
+      matchesFormWorkPackage(preview) && matches(normalize(preview));
     if (confirmed) payload._links = proposed._links;
     return confirmed;
   };
@@ -1625,18 +1754,19 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       if (![403, 404, 405, 422].includes(error.status)) throw error;
     }
     if (stillCurrent && !await stillCurrent()) return;
-    let property = form?._type === 'Form' ? form._embedded?.schema?.[field] : undefined;
-    const allowedPath = openProjectApiPath(property?._links?.allowedValues?.href, servicePath);
+    let property = form?._type === 'Form' && matchesSchemaPreview(form) ? form._embedded?.schema?.[field] : undefined;
+    const allowed = property?._links?.allowedValues?.href;
+    const allowedPath = openProjectResourcePath(allowed, base);
     const projectId = /^\/api\/v3\/(?:projects|workspaces)\/([1-9]\d{0,15})$/.exec(workPackage._links?.project?.href || '')?.[1];
     if (names.length && property?.writable === true && allowedPath) {
       const get = async path => (await fetchJson(base + path, { ...auth, Accept: 'application/hal+json' })).body;
       let allowedValues;
       try {
         if (observed) {
-          allowedValues = await readOpenProjectVersionChoices(get, allowedPath, projectId, servicePath);
+          allowedValues = await readOpenProjectVersionChoices(get, allowedPath, projectId, servicePath, base);
           if (allowedValues) property = { ...property, _embedded: { ...property._embedded, allowedValues } };
         } else if (isOpenProjectCategoryCollection(allowedPath, projectId)) {
-          allowedValues = openProjectCategoryLinks(await get(allowedPath), { servicePath, projectId });
+          allowedValues = openProjectCategoryLinks(await get(allowedPath), { servicePath, projectId, base });
           if (allowedValues) property = { ...property, _links: { ...property._links, allowedValues } };
         }
       } catch (error) {
@@ -1645,7 +1775,7 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       if (stillCurrent && !await stillCurrent()) return;
       if (!allowedValues) property = undefined;
     }
-    const links = names.map(name => allowedWorkLink(name, property, pathPattern, 'name', servicePath));
+    const links = names.map(name => allowedWorkLink(name, property, pathPattern, 'name', servicePath, base));
     if (property?.writable !== true || (!links.length && property.required === true) ||
         links.some(link => !link) || new Set(links.map(link => link.href)).size !== links.length) {
       warnings.push(`OpenProject could not resolve the requested ${nickname}.`);
@@ -1703,7 +1833,9 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
     const proposed = linked ? { ...payload, _links: { ...payload._links, [key]: value } } : { ...payload, [key]: value };
     const clears = linked ? (Array.isArray(value) ? !value.length : value.href === null) : value === null;
-    const matches = item => linked ? sameCustomChoice(item?._links?.[key], value, servicePath) : sameScalarWorkValue(item?.[key], value, type);
+    const matches = (item, expected = value) => linked
+      ? sameCustomChoice(normalize(item)?._links?.[key], expected ?? { href: null }, servicePath)
+      : sameScalarWorkValue(item?.[key], expected, type);
     let form;
     try {
       form = await writeSyncJson(`${base}/api/v3/work_packages/${id}/form`, 'POST', auth, proposed);
@@ -1719,16 +1851,17 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     const property = schema?.[key];
     if (form?._type === 'Form' && property?.type === type && (property.location == null || (linked && property.location === '_links')) &&
         property.writable === true && (!clears || property.required === false) &&
-        !Object.keys(validationErrors || {}).length && matches(preview) &&
-        customUpdates.every(confirm => confirm(preview))) {
+        !Object.keys(validationErrors || {}).length && matchesFormWorkPackage(preview) && matches(preview) &&
+        customUpdates.every(update => update.matches(preview))) {
       if (linked) payload._links = proposed._links;
       else payload[key] = value;
-      customUpdates.push(matches);
+      customUpdates.push({ key, linked, matches });
     } else {
       warnings.push(`OpenProject did not confirm the requested custom field ${key}.`);
     }
   }
-  const scalarAssignments = { budget: 'budget', projectPhase: 'project phase', priority: 'priority', status: 'status' };
+  const scalarAssignments = { budget: 'budget', projectPhase: 'project phase', priority: 'priority', status: 'status',
+    assignee: 'assignee', responsible: 'responsible assignment' };
   const assignmentNames = { labels: 'labels', observedInVersions: 'observed versions',
     version: 'target versions', targetVersions: 'target versions', sprint: 'sprint', ...scalarAssignments };
   if (Object.hasOwn(fields, 'categoryLabels') || Object.hasOwn(fields, 'category')) {
@@ -1742,12 +1875,35 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     if (link?.href !== undefined) return link.href;
     return link?.title ?? item?.[field];
   };
-  if (assignmentFields.length) {
+  if (assignmentFields.length || customUpdates.length || payload._links?.type) {
     // OpenProject may change assignments without incrementing the work
     // package's lock version. Recheck them just before sending the update.
     const { body: currentResponse } = await fetchJson(`${base}/api/v3/work_packages/${id}`, { ...auth, Accept: 'application/hal+json' });
+    if (currentResponse) validateOpenProjectWorkPackageIdentity(currentResponse, base);
     const current = normalize(currentResponse);
     if (stillCurrent && !await stillCurrent()) return;
+    if (current?.id !== id) {
+      warnings.push(`OpenProject did not confirm the identity of work package ${id} before write-back.`);
+      return warnings.join(' ');
+    }
+    if (projectId) {
+      const currentProjectId = openProjectWriteBackProjectId(currentResponse, base);
+      if (currentProjectId !== projectId) {
+        warnings.push(currentProjectId
+          ? 'OpenProject work package moved to a different project before write-back.'
+          : 'OpenProject did not confirm the work package project before write-back.');
+        return warnings.join(' ');
+      }
+    }
+    if (current.lockVersion !== undefined && current.lockVersion !== lockVersion) {
+      warnings.push(`OpenProject work package ${id} changed before write-back; its lock version no longer matches.`);
+      return warnings.join(' ');
+    }
+    if ((payload._links?.type || customUpdates.length) &&
+        scalarAssignment(current, 'type') !== scalarAssignment(workPackage, 'type')) {
+      warnings.push('OpenProject work package type changed before write-back; the edit form may have changed.');
+      return warnings.join(' ');
+    }
     for (const field of assignmentFields) {
       const expected = workPackage._links?.[field];
       const actual = current?._links?.[field];
@@ -1761,11 +1917,18 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
         : Object.hasOwn(scalarAssignments, field)
           ? scalarAssignment(current, field) === scalarAssignment(workPackage, field)
         : sameCustomChoice(actual, expected ?? { href: null });
-      if (current?.id === id && matches) continue;
+      if (matches) continue;
       delete payload._links[field];
       warnings.push(`OpenProject ${assignmentNames[field]} changed before write-back; the remote assignments were preserved.`);
     }
-    if (!Object.keys(payload._links).length) delete payload._links;
+    for (const { key, linked, matches } of customUpdates) {
+      const expected = (linked ? workPackage._links : workPackage)[key];
+      const currentFields = linked ? current?._links : current;
+      if (Object.hasOwn(currentFields || {}, key) && matches(current, expected)) continue;
+      delete (linked ? payload._links : payload)[key];
+      warnings.push(`OpenProject custom field ${key} changed before write-back; the remote value was preserved.`);
+    }
+    if (payload._links && !Object.keys(payload._links).length) delete payload._links;
   }
   if (Object.keys(payload).length === 1) return warnings.join(' ') || undefined;
   let updated;
@@ -1776,9 +1939,17 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     warnings.push(`OpenProject refused the update for work package ${id} with HTTP ${error.status}.`);
     return warnings.join(' ');
   }
-  if (updated?.id !== id || (payload.subject !== undefined && updated.subject !== payload.subject) ||
+  try {
+    if (updated) validateOpenProjectWorkPackageIdentity(updated, base);
+  } catch (error) {
+    warnings.push(`OpenProject did not confirm the update for work package ${id}.`);
+    return warnings.join(' ');
+  }
+  if (updated?.id !== id || !matchesCurrentProject(updated) ||
+      (payload.subject !== undefined && updated.subject !== payload.subject) ||
       (payload.description && updated.description?.raw !== payload.description.raw) ||
-      customUpdates.some(matches => !matches(updated)) ||
+      customUpdates.some(({ key, linked, matches }) =>
+        Object.hasOwn((linked ? payload._links : payload) || {}, key) && !matches(updated)) ||
       ['startDate', dueField, 'storyPoints', 'percentageDone', 'scheduleManually', 'ignoreNonWorkingDays'].some(field => Object.hasOwn(payload, field) && updated[field] !== payload[field]) ||
       (Object.hasOwn(payload, 'duration') && !sameOpenProjectDuration(updated.duration, payload.duration)) ||
       Object.entries(payload._links || {}).some(([field, link]) => {
@@ -1815,8 +1986,8 @@ export async function fetchOpenProjectCardTimeEntries(source, credential, extern
     Authorization: `Basic ${Buffer.from(`apikey:${credential.token}`).toString('base64')}`, Accept: 'application/hal+json',
   };
   const get = async path => (await fetchJson(base + path, headers)).body;
-  const projectId = /^\d+$/.test(project) ? project : (await readOpenProjectProject(get, project))?.id;
-  return readOpenProjectTimeEntries(get, projectId, [externalId]);
+  const projectId = /^\d+$/.test(project) ? project : (await readOpenProjectProject(get, project, base))?.id;
+  return readOpenProjectTimeEntries(get, projectId, [externalId], base);
 }
 
 export async function fetchOpenProjectWorkPackages(syncSource, credential) {
@@ -1839,7 +2010,7 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
   const catalogEligible = !filterId && !statusId && (fields.includes('sprint') || fields.includes('releases'));
   const needsHierarchy = fields.includes('openProjectHierarchy');
   const needsProjectId = filterId || needsTimeEntries || catalogEligible || needsHierarchy;
-  const readProjectId = async () => String((await readOpenProjectProject(get, project))?.id || '');
+  const readProjectId = async () => String((await readOpenProjectProject(get, project, base))?.id || '');
   const projectId = needsProjectId && !/^\d+$/.test(project) ? await readProjectId() : project;
   if (filterId && !/^[1-9]\d*$/.test(projectId)) throw new Error('Invalid OpenProject query project');
   const filters = statusId ? [{ status_id: { operator: '=', values: [statusId] } }] : [];
@@ -1853,7 +2024,11 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
     if (filterId) {
       const query = await get(`/api/v3/queries/${filterId}?${paging}`);
       const owner = openProjectQueryWorkspaceId(query?._links?.project?.href, base);
-      if (String(query?.id) !== filterId || owner !== projectId) throw new Error('The OpenProject query must belong to the configured project');
+      const id = query?.id;
+      if ((typeof id !== 'number' && typeof id !== 'string') || String(id) !== filterId ||
+          (query._type !== undefined && query._type !== 'Query') || owner !== projectId) {
+        throw new Error('The OpenProject query must belong to the configured project');
+      }
       body = query._embedded?.results;
     } else {
       const params = `${paging}&filters=${encodeURIComponent(JSON.stringify(filters))}`;
@@ -1880,11 +2055,17 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
           !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))) {
         throw new Error('Invalid OpenProject work package ID');
       }
+      validateOpenProjectWorkPackageIdentity(row, base);
+      const statusHref = row._links?.status?.href;
+      if (statusId && statusHref !== undefined &&
+          openProjectResourcePath(statusHref, base) !== `/api/v3/statuses/${statusId}`) {
+        throw new Error('OpenProject returned a work package outside the configured status');
+      }
       const key = String(id);
       if (workPackageIds.has(key)) throw new Error('OpenProject returned a repeated work package ID');
       workPackageIds.add(key);
     }
-    elements.push(...rows.map(row => normalizeOpenProjectWorkPackagePaths(row, servicePath)));
+    elements.push(...rows.map(row => normalizeOpenProjectWorkPackagePaths(row, servicePath, base)));
     if (elements.length > total) throw new Error('Invalid OpenProject result count');
     if (elements.length === total) {
       const needsLookup = (item, link, kind) => link?.href === undefined && Boolean(openProjectTitleKey(link?.title)) &&
@@ -1903,27 +2084,27 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
             return undefined;
           }
         }
-        return /^[1-9]\d*$/.test(id) ? readOpenProjectPlanningCatalog(get, id, lookupFields) : undefined;
+        return /^[1-9]\d*$/.test(id) ? readOpenProjectPlanningCatalog(get, id, lookupFields, servicePath, base) : undefined;
       };
       const readTimeEntries = async () => {
         if (!needsTimeEntries) return undefined;
         try {
-          return await readOpenProjectTimeEntries(get, projectId, elements.map(row => row?.id));
+          return await readOpenProjectTimeEntries(get, projectId, elements.map(row => row?.id), base);
         } catch (error) {
           if (![403, 404].includes(error.status)) throw error;
           return null;
         }
       };
       const [sprints, versions, workPackages, timeEntries, openProjectPlanningCatalog, openProjectPlanningLookup] = await Promise.all([
-        fields.includes('sprint') ? readOpenProjectPlanning(get, elements, 'sprint') : [],
+        fields.includes('sprint') ? readOpenProjectPlanning(get, elements, 'sprint', { base }) : [],
         fields.includes('releases') || fields.includes('labels')
-          ? readOpenProjectPlanning(get, elements, 'version', { onlyUntitled: !fields.includes('releases') }) : [],
+          ? readOpenProjectPlanning(get, elements, 'version', { onlyUntitled: !fields.includes('releases'), base }) : [],
         (fields.includes('dependencies') || fields.includes('relationRecords'))
           ? readOpenProjectRelations(get, elements, {
-            optional: !fields.includes('dependencies'), servicePath,
+            optional: !fields.includes('dependencies'), servicePath, base,
           }) : elements,
         readTimeEntries(),
-        catalogEligible ? readOpenProjectPlanningCatalog(get, projectId, fields) : undefined,
+        catalogEligible ? readOpenProjectPlanningCatalog(get, projectId, fields, servicePath, base) : undefined,
         readLookup(),
       ]);
       const detailFields = fields.filter(field => ['comments', 'attachments', 'revisions', 'revisionRecords', 'fileLinks', 'fileLinkRecords', 'activityReactionRecords', 'customActionRecords', 'costSummaryRecords', 'costsByTypeReference', 'meetingAgendaRecords'].includes(field) ||
@@ -1932,6 +2113,7 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
         ? await readOpenProjectWorkPackageDetails(get, workPackages, detailFields, {
           requireComplete: true,
           servicePath,
+          base,
         }) : workPackages;
       const linkFields = fields.includes('labels')
         ? ['labels', 'categories', 'category', 'priority', 'projectPhase', 'observedInVersions'] : [];
@@ -1945,14 +2127,15 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
         linkFields.push('observedInVersions');
       }
       const withLinkTitles = linkFields.length
-        ? await readOpenProjectLinkTitles(get, withDetails, linkFields, { singleCategoryOnly: !fields.includes('labels'), servicePath })
+        ? await readOpenProjectLinkTitles(get, withDetails, linkFields, { singleCategoryOnly: !fields.includes('labels'), servicePath, base })
         : withDetails;
       if (needsHierarchy && !/^[1-9]\d{0,15}$/.test(projectId)) throw new Error('Invalid OpenProject project ID');
       const { _embedded: hierarchyEmbedded, ...hierarchyWarnings } = needsHierarchy
-        ? await readOpenProjectHierarchyMetadata(get, projectId, withLinkTitles, new Map(), servicePath) : {};
+        ? await readOpenProjectHierarchyMetadata(get, projectId, withLinkTitles, new Map(), servicePath, base) : {};
       const withCompletion = fields.includes('dueComplete') || fields.includes('status') || fields.includes('statusMetadata')
         ? await readOpenProjectCompletion(get, withLinkTitles, {
           servicePath,
+          base,
           includeCompletion: fields.includes('dueComplete'),
           includeStatusMetadata: fields.includes('statusMetadata'),
         })
@@ -1960,9 +2143,9 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
       const memberRoles = [];
       if (fields.includes('openProjectPeople')) memberRoles.push('assignee');
       if (fields.includes('openProjectResponsiblePeople')) memberRoles.push('responsible');
-      const memberSnapshots = memberRoles.length ? await readOpenProjectMemberSnapshots(get, withCompletion, memberRoles, servicePath) : undefined;
+      const memberSnapshots = memberRoles.length ? await readOpenProjectMemberSnapshots(get, withCompletion, memberRoles, servicePath, base) : undefined;
       const watcherSnapshots = fields.includes('openProjectWatchers')
-        ? await readOpenProjectWatcherSnapshots(get, withCompletion, servicePath) : undefined;
+        ? await readOpenProjectWatcherSnapshots(get, withCompletion, servicePath, base) : undefined;
       return { _type: 'WorkPackageCollection', total, count: total, ...hierarchyWarnings,
         ...(watcherSnapshots ? { watcherSnapshots } : {}), ...(memberSnapshots ? { memberSnapshots } : {}), ...(timeEntries ? { timeEntries } : {}),
         ...(timeEntries === null ? { timeEntriesUnavailable: true } : {}),

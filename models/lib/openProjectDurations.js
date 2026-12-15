@@ -109,7 +109,7 @@ const validOpenProjectDisplayId = value => typeof value === 'string' && value.le
   value.length > 0 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
 
 const OPENPROJECT_WORKSPACE_PATH = /^\/api\/v3\/(?:projects|workspaces|programs|portfolios)\/([1-9]\d{0,15})$/;
-function openProjectQueryWorkspaceId(href, base) {
+function openProjectResourcePath(href, base) {
   if (typeof href !== 'string' || (!href.startsWith('/') && !/^https?:/i.test(href)) ||
       href.startsWith('//') || /[\\\s]/.test(href)) return undefined;
   try {
@@ -119,9 +119,21 @@ function openProjectQueryWorkspaceId(href, base) {
     const prefix = server.pathname.endsWith('/') ? server.pathname.slice(0, -1) : server.pathname;
     const path = prefix && link.pathname.startsWith(prefix + '/')
       ? link.pathname.slice(prefix.length) : link.pathname;
-    return OPENPROJECT_WORKSPACE_PATH.exec(path.endsWith('/') ? path.slice(0, -1) : path)?.[1];
+    return path.endsWith('/') ? path.slice(0, -1) : path;
   } catch {
     return undefined;
+  }
+}
+
+function openProjectQueryWorkspaceId(href, base) {
+  return OPENPROJECT_WORKSPACE_PATH.exec(openProjectResourcePath(href, base))?.[1];
+}
+
+function validateOpenProjectWorkPackageIdentity(row, base) {
+  const href = row._links?.self?.href;
+  if ((row._type !== undefined && row._type !== 'WorkPackage') ||
+      (href !== undefined && openProjectResourcePath(href, base) !== `/api/v3/work_packages/${row.id}`)) {
+    throw new Error('Invalid OpenProject work package identity');
   }
 }
 
@@ -264,12 +276,12 @@ const openProjectAgendaPaths = {
   workPackage: OPENPROJECT_PACKAGE_PATH,
 };
 
-function openProjectAgendaLinks(row, paths, servicePath) {
+function openProjectAgendaLinks(row, paths, readPath) {
   return Object.fromEntries(Object.entries(paths).flatMap(([key, pattern]) => {
     const link = row._links?.[key];
     const raw = link?.href;
     if (typeof raw !== 'string') return [];
-    const href = servicePath && raw.startsWith(servicePath + '/') ? raw.slice(servicePath.length) : raw;
+    const href = readPath(raw);
     return pattern.test(href) ? [[key, { href, ...(validLinkTitle(link.title) ? { title: link.title } : {}) }]] : [];
   }));
 }
@@ -285,7 +297,7 @@ function openProjectAgendaFields(row) {
   };
 }
 
-function openProjectMeetingAgendaRecords(rows, workPackageId, servicePath = '') {
+function openProjectMeetingAgendaRecords(rows, workPackageId, readPath = href => href) {
   if (!Array.isArray(rows) || rows.length > 100) return undefined;
   const records = [];
   const ids = new Set();
@@ -293,8 +305,8 @@ function openProjectMeetingAgendaRecords(rows, workPackageId, servicePath = '') 
     if (row?._type !== 'MeetingAgendaItem' || !Number.isSafeInteger(row.id) || row.id < 1 ||
         ids.has(row.id) || !['simple', 'work_package'].includes(row.itemType)) return undefined;
     const agendaHref = `/api/v3/meeting_agenda_items/${row.id}`;
-    const links = openProjectAgendaLinks(row, openProjectAgendaPaths, servicePath);
-    if (![agendaHref, servicePath + agendaHref].includes(row._links?.self?.href) || !links.meeting) return undefined;
+    const links = openProjectAgendaLinks(row, openProjectAgendaPaths, readPath);
+    if (readPath(row._links?.self?.href) !== agendaHref || !links.meeting) return undefined;
     const outcomes = row._embedded?.outcomes;
     if (outcomes !== undefined && (!Array.isArray(outcomes) || outcomes.length > 100)) return undefined;
     const recordsForItem = [];
@@ -303,9 +315,9 @@ function openProjectMeetingAgendaRecords(rows, workPackageId, servicePath = '') 
       if (outcome?._type !== 'MeetingOutcome' || !Number.isSafeInteger(outcome.id) || outcome.id < 1 ||
           outcomeIds.has(outcome.id) || !['information', 'work_package'].includes(outcome.kind)) return undefined;
       const outcomeHref = `/api/v3/meeting_outcomes/${outcome.id}`;
-      const outcomeLinks = openProjectAgendaLinks(outcome, { workPackage: OPENPROJECT_PACKAGE_PATH }, servicePath);
-      if (![outcomeHref, servicePath + outcomeHref].includes(outcome._links?.self?.href) ||
-          ![agendaHref, servicePath + agendaHref].includes(outcome._links?.agendaItem?.href)) return undefined;
+      const outcomeLinks = openProjectAgendaLinks(outcome, { workPackage: OPENPROJECT_PACKAGE_PATH }, readPath);
+      if (readPath(outcome._links?.self?.href) !== outcomeHref ||
+          readPath(outcome._links?.agendaItem?.href) !== agendaHref) return undefined;
       recordsForItem.push({ _type: outcome._type, id: outcome.id, kind: outcome.kind, ...openProjectAgendaFields(outcome),
         _links: { self: { href: outcomeHref }, agendaItem: { href: agendaHref }, ...outcomeLinks } });
       outcomeIds.add(outcome.id);
@@ -1124,5 +1136,5 @@ function openProjectBacklogPosition(workPackage) {
   return original === null || validOpenProjectBacklogPosition(original) ? original : workPackage?.position;
 }
 
-module.exports = { OPENPROJECT_MERGE_REQUEST_COUNTS, OPENPROJECT_WORKSPACE_PATH, openProjectQueryWorkspaceId, openProjectStatusMetadata, hasOpenProjectScalarType, isOpenProjectSourceTimestampField, openProjectScopedFieldIdentity, openProjectBacklogPosition, openProjectHasClearedMappedValue, importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS,
+module.exports = { OPENPROJECT_MERGE_REQUEST_COUNTS, OPENPROJECT_WORKSPACE_PATH, openProjectQueryWorkspaceId, openProjectResourcePath, validateOpenProjectWorkPackageIdentity, openProjectStatusMetadata, hasOpenProjectScalarType, isOpenProjectSourceTimestampField, openProjectScopedFieldIdentity, openProjectBacklogPosition, openProjectHasClearedMappedValue, importedOpenProjectJournal, OPENPROJECT_TIME_FIELDS, OPENPROJECT_PROGRESS_FIELD, OPENPROJECT_READ_ONLY_WORK_FIELDS,
   OPENPROJECT_ACTIVITY_HEADING, matchesOpenProjectJournalText, openProjectActivityDetailLengths, OPENPROJECT_BACKLOG_POSITION_FIELD, validOpenProjectBacklogPosition, OPENPROJECT_READ_ONLY_WORK_NAMES, OPENPROJECT_DERIVED_DATES, OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_MILESTONE_FIELD, OPENPROJECT_WORK_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_ORIGIN_FIELDS, OPENPROJECT_COST_TOTAL_FIELDS, OPENPROJECT_PEOPLE_FIELDS, OPENPROJECT_PERSON_FIELD_KEYS, OPENPROJECT_CLEARABLE_METADATA_LINKS, OPENPROJECT_CLEARABLE_JSON_FIELDS, OPENPROJECT_LINK_COLLECTION_FIELDS, OPENPROJECT_LINK_COLLECTION_PATHS, OPENPROJECT_VERSION_REFERENCE_FIELDS, readOpenProjectLinkCollection, readOpenProjectRevisionRecords, openProjectMeetingAgendaRecords, readOpenProjectCustomActionRecords, readOpenProjectFileLinks, readOpenProjectActivityReactions, OPENPROJECT_REPOSITORY_FIELDS, readOpenProjectRepositoryRecords, readOpenProjectRelationRecords, isKnownOpenProjectRelationType, openProjectRelationRows, openProjectHasClearedLink, isOpenProjectCustomFieldObject, isOpenProjectCustomFieldObjectRecord, clearedOpenProjectCustomFieldObjects, mergeOpenProjectCustomFieldObjects, openProjectTextValue, isoDurationHours, sameOpenProjectDuration, sameOpenProjectEffort, validOpenProjectTimestamp, validOpenProjectWorkValue };

@@ -672,9 +672,17 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   }
   const distinctNames = openProjectDistinctFieldNames(definitions);
   const unsupported = [];
-  const warnings = data.timeEntriesUnavailable === true ? [{
-    path: '/_embedded/timeEntries', reason: 'OpenProject did not allow reading the project time entries.',
-  }] : [];
+  const warnings = [];
+  if (includesField('dates')) {
+    if (data.timeEntriesUnavailable === true) warnings.push({
+      path: '/_embedded/timeEntries', reason: 'OpenProject did not provide the complete project time entry collection.',
+    });
+    const skipped = data.timeEntriesSkipped;
+    if (Number.isSafeInteger(skipped) && skipped > 0) warnings.push({
+      path: '/_embedded/timeEntries',
+      reason: `Skipped ${skipped} OpenProject time entry records that do not match a work package in this import.`,
+    });
+  }
   const unavailableWeights = data.customFieldWeightsUnavailable;
   if (Number.isSafeInteger(unavailableWeights) && unavailableWeights > 0) warnings.push({
     path: '/_embedded/customFieldItems',
@@ -685,6 +693,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     path: '/_embedded/customFieldCatalogs',
     reason: `OpenProject did not provide ${unavailableCatalogs} custom-field choice catalogs.`,
   });
+  const hasProjectTime = Array.isArray(data._embedded?.timeEntries);
   const projectTime = new Map();
   for (const row of embeddedElements(data, 'timeEntries')) {
     const href = row?._links?.entity?.href || row?._links?.workPackage?.href;
@@ -925,8 +934,8 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     }
 
     const id = wp.id !== undefined && wp.id !== null ? String(wp.id) : undefined;
-    const worklogs = openProjectWorklogs(projectTime.get(id) || embeddedElements(wp, 'timeEntries'),
-      `${at}/timeEntries`, unsupported, warnings);
+    const entries = projectTime.get(id) || (hasProjectTime ? [] : embeddedElements(wp, 'timeEntries'));
+    const worklogs = openProjectWorklogs(entries, `${at}/timeEntries`, unsupported, warnings);
     const loggedSeconds = worklogs.reduce((sum, entry) => sum + entry.seconds, 0);
     const logHours = Math.round(loggedSeconds / 3600 * 10000) / 10000;
     const sourceHours = isoDurationHours(wp.spentTime, 10000);
@@ -950,6 +959,12 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     });
     // Watchers become card watchers when mapped to a board member (the
     // importer decides, models/lib/importedTaskPlan.js); others are reported.
+    if (!forSync && wp._embedded?.activitiesUnavailable === true) {
+      warnings.push({ path: at + '/_embedded/activities', reason: 'OpenProject did not provide all work package comments.' });
+    }
+    if (!forSync && wp._embedded?.watchersUnavailable === true) {
+      warnings.push({ path: at + '/_embedded/watchers', reason: 'OpenProject did not provide all work package watchers.' });
+    }
     const watchers = embeddedElements(wp, 'watchers').map(w => w && (w.name || w.login)).filter(Boolean);
     // The files are downloaded from each one's documented downloadLocation,
     // relative to the instance, with the API key the import page asks for
@@ -965,6 +980,9 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       return /^https?:\/\//i.test(href) ? { name, url: href } : { name, path: href };
     }).filter(Boolean);
     if (!forSync && includesField('attachments')) {
+      if (wp._embedded?.attachmentsUnavailable) {
+        warnings.push({ path: at + '/_embedded/attachments', reason: 'OpenProject did not provide attachments for this work package.' });
+      }
       files.push(...importedPortableAttachments(wp.wekanAttachments, at + '/wekanAttachments', unsupported));
     }
 
@@ -1122,7 +1140,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   const scrum = openProjectScrumPlanning(data, elements);
   const unavailable = Array.isArray(data.planningCatalogUnavailable) ? data.planningCatalogUnavailable : [];
   const scrumLosses = [...scrum.losses, ...['sprints', 'versions'].filter(kind => unavailable.includes(kind))
-    .map(kind => ({ path: `/_embedded/${kind}`, reason: `OpenProject did not allow reading the project's ${kind} catalog.` }))];
+    .map(kind => ({ path: `/_embedded/${kind}`, reason: `OpenProject did not provide the complete project ${kind} catalog.` }))];
   return {
     board: { name: (data._links && data._links.self && data._links.self.title) || project || 'Imported OpenProject',
       ...(typeof data.description?.raw === 'string' ? { description: data.description.raw } : {}),
@@ -1518,6 +1536,7 @@ export function parseAsana(data) {
       date_started: t.start_at || t.start_on,
       // Asana's time tracking: the minutes logged on the task.
       ...(Number(t.actual_time_minutes) > 0 ? { spent_hours: Math.round(Number(t.actual_time_minutes) / 0.6) / 100 } : {}),
+      ...(typeof t.completed === 'boolean' ? { due_complete: t.completed } : {}),
       date_end: t.completed ? t.completed_at : undefined,
       date_creation: t.created_at,
       owner_username: asanaUser(t.assignee),

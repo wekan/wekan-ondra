@@ -32,7 +32,7 @@ details; WeKan's are below.
 | [wekan.fi](https://github.com/wekan/wekan.fi/blob/main/TODO.md) | - | - |
 | [wekan-meteor3-html4](https://github.com/wekan/wekan-meteor3-html4/blob/main/TODO.md) | Left out for now | - |
 | wena | Hosted verification of AROS i386 and Haiku amd64 artifacts | Run Release All Missing |
-| wepica | - | Rerun Dependency Review if the old update branch is still used |
+| wepica | - | Enable the dependency graph and rerun Dependency Review on PR #30 |
 
 ## For the maintainer: needs a person, not code
 
@@ -137,12 +137,45 @@ details; WeKan's are below.
 - Publish the v13.56 standard FreeBSD ARM64 ZIP and single-file executable
   from `.tools/recovery/v13.56-standard-freebsd-arm64/` with their SHA-256
   files. Both started with bundled FerretDB on FreeBSD 14.5 ARM64.
+  The staged ZIP, single-file executable, and Node.js runtime passed
+  their SHA-256 checks again on December 15. The ZIP passed CRC checks
+  and embeds the exact staged Node.js binary.
+- Publish the native-tested Node.js v26.15.0 `node-freebsd-arm64` and its
+  SHA-256 file from the same directory to the
+  [node-patches release](https://github.com/wekan/node-patches/releases/tag/v26.15.0).
+  The [v13.57 standard BSD job](https://github.com/wekan/wekan/actions/runs/49358681827/job/151908563637)
+  skipped FreeBSD ARM64 because the exact Node.js runtime was unavailable.
+  The
+  [node-patches recovery job](https://github.com/wekan/node-patches/actions/runs/49358216054/job/151898041883)
+  was cancelled during compilation at its 355-minute limit on December
+  15. No FreeBSD ARM64 runtime was present in the release inventory.
+  The local workflow now checkpoints the emulated build before the limit
+  and resumes it in the staged BSD chain. Local tests verify deadline
+  handling, resume without configure, and archive timestamp preservation.
+  Verify the staged path on Actions, or attach the locally staged
+  native-tested runtime.
+  After publishing the runtime, run Release All Missing for v13.57.
+  Verify the recovered FreeBSD ARM64 ZIP and standard single-file
+  executable with their SHA-256 files. For a local rebuild, the published
+  amd64 source ZIP, FreeBSD ARM64 FerretDB v1.121.0, Node.js v26.15.0,
+  and npm 12.2.3 are staged with verified checksums in
+  `.tools/recovery/v13.57-standard-freebsd-arm64-inputs/`.
+  Native addon compilation and startup still need a FreeBSD ARM64 guest.
 - Publish the staged v13.56 Bun ZIPs and single-file executables for macOS
   and Linux ARM64 and x64, plus the Android and FreeBSD ARM64 and x64 ZIPs.
   The [v13.56 release workflow](https://github.com/wekan/wekan/actions/runs/49150430507)
   finished on December 14 with failures in all ten of these Bun target jobs.
   All sixteen replacement ZIPs and single-file executables matched their
-  SHA-256 files again on December 14. Attach them to the GitHub release.
+  SHA-256 files again on December 15, and all ten ZIPs passed CRC checks.
+  The macOS ARM64 single file reported v13.56 and extracted its payload
+  locally. Its recorded ZIP hash and entry point match the staged ZIP.
+  It also started on native macOS ARM64 with a temporary local FerretDB
+  database and served the health and sign-in endpoints.
+  The x64 single file also served both endpoints under Rosetta on macOS
+  ARM64 with a temporary local FerretDB database.
+  Both macOS executables also completed a DDP version 1 handshake.
+  Attach the tested artifacts to the GitHub release. The December 15
+  asset inventory still lists only the Windows Bun packages.
 
   - macOS in `.tools/recovery/v13.56-bun-macos-arm64/` and
     `.tools/recovery/v13.56-bun-macos-x64/`.
@@ -157,25 +190,63 @@ details; WeKan's are below.
 - Finish replacing the published v13.56 Windows ARM64 and x64 Bun packages
   and single-file executables. Dependency-updated ZIP inputs and checksums
   are staged for native tests in `.tools/recovery/v13.56-bun-windows-native-test/`.
-  Run the Windows native addon and startup checks, package the tested
+  The staged Bun, bcrypt, argon2, Sharp, and Canvas binaries have PE
+  machine headers matching their respective Windows targets.
+  Run the Windows native addon checker from the current checkout so it
+  includes Canvas for the staged ZIPs. Run the startup checks, package the tested
   bundles, then build and test their single-file executables before upload.
-- Restore the v13.56 Helm chart on GitHub Pages. The
-  [Pages deployment](https://github.com/wekan/charts/actions/runs/49154294034/job/151208250741)
-  timed out while syncing files. The charts repository’s gh-pages branch
-  contains the v13.56.0 chart and a matching index SHA-256. The public
-  Helm index still lists v13.55.0 first, and the v13.56.0 archive URL
-  returns HTTP 404. Release All Missing now preserves the existing package
-  on gh-pages in this case. Redeploy Pages and run
-  `python3 releases/verify-published-chart.py 13.56` to verify both public URLs.
-- Verify CodeQL closure for caddy-wekan-plugin alerts 176–179 after hosted
-  scans cover the local history selector and date-picker fixes. The
-  December 14 18:41 alert snapshot still lists all four as open, and
-  hosted `main` was at `aee3fb07` before the date-picker fix. Check the
-  alert states with authenticated access after scanning the fixed revision.
+- Verify publication of the v13.57 WeKan and Ondra RISC-V Snaps. Both
+  were absent from the December 15 GitHub asset inventory. The
+  [GitHub waiter](https://github.com/wekan/wekan/actions/runs/49358681827/job/151923051278)
+  ended successfully after handing off the pending build, with all
+  publication steps skipped. The linked
+  [Launchpad build 3387159](https://launchpad.net/~xet7/xet7-craft-remote-build/+snap/snapcraft-wekan-e369c2776d556e5a14d5661a2a339fbf/+build/3387159)
+  still reports `Needs building`. The last estimated finish was December 17.
+  When Launchpad finishes, rerun the RISC-V matrix job to reconnect to that
+  build. Verify both release assets and their Snap Store channels.
+- Verify and attach the v13.57 ARMHF AppImage and its checksums. The
+  [hosted job](https://github.com/wekan/wekan/actions/runs/49358681827/job/151923779144)
+  packed the AppImage, but the smoke-test container could not execute its
+  ARM shell. The workflow installs the emulator before registering Docker
+  ARM emulation and starts the shell through the mounted emulator. Verify
+  both startup checks on the hosted runner. For a local rebuild, the
+  published ARMHF bundle and its checksum are staged in
+  `.tools/recovery/v13.57-armhf-appimage-input/`. The ZIP passed SHA-256
+  and CRC verification, and its bundled Node.js is v26.15.0. Node.js and
+  FerretDB are both 32-bit ARM ELF executables. The updated smoke job
+  checks the bundled Node.js before launching the packed AppImage.
+- Verify hosted Dependabot closure of ferretdb-test alert 96. The
+  MongoDB 3.2 fixture now pins compatible driver 3.2.7 in the Node, Bun,
+  and Deno lockfiles. It passed live insert and read checks on all three
+  runtimes against MongoDB 3.2.22. Check the alert after GitHub scans the
+  updated locks.
+- Verify CodeQL closure for Caddy plugin database query alerts 118, 176,
+  177, and 185–205. The December 15 alert export lists them as open on
+  the earlier [CodeQL run](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49346392307).
+  Check the hosted results after the current query changes are scanned.
+- Verify hosted closure of Caddy plugin PFM thumbnail alerts 180–183.
+  The December 15 report still lists them as open. Run CodeQL on the
+  updated decoder and check each alert in the hosted results.
+- Verify hosted closure of Caddy plugin webhook quoting alert 184.
+  The December 15 CodeQL report still lists it as open. Check the
+  hosted alert after the updated formatter is scanned.
+- Verify hosted closure of Caddy plugin template CSS alert 206 after
+  CodeQL scans the updated sign-in template.
+- Verify the Caddy WeKan plugin's Windows tests after the Excel thumbnail
+  fixture fix. The [December 15 matrix](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49440810012)
+  passed on Linux and macOS. Windows rejected a colon in a generated
+  attachment fixture filename. The corrected test passed on macOS ARM64,
+  and the test package cross-compiled for Windows amd64. A hosted Windows
+  run is still needed.
 - Dependabot reports returned HTTP 403 in 15 repositories: migratemongo,
   minio-express, waxe, we, webhook, wedos, wekan-aws,
   wekan-ondra, wekan-openstore, wekan-openstore2, wekan-prometheus-exporter,
   wekan-sandstorm-meteor3, wekan-test-alpha, wekanstudio and wodello.
+- WePica's [Docker metadata update](https://github.com/wekan/wepica/pull/30)
+  is still open. GitHub's [job annotation](https://github.com/wekan/wepica/actions/runs/28718811508/job/85164793426)
+  says Dependency Review is unsupported for the repository and points to
+  the dependency graph setting. Enable the graph in the repository's
+  security settings, then rerun the check on that pull request.
 - wena: run Release All Missing to verify aros-i386 and haiku-amd64 on
   the hosted runners. In the [v0.09 release run](https://github.com/wekan/wena/actions/runs/37212647032),
   AROS i386 failed while compiling SDL because the cross SDK lacked
@@ -205,12 +276,8 @@ details; WeKan's are below.
 
 - [#6943](https://github.com/wekan/wekan/issues/6943#issuecomment-7190880990):
   investigate the reporter's desktop Chrome settings changes failing while
-  Brave on a phone works. The current controls pass in Chrome for Testing
-  158.0.8127.89 and 159.0.8154.59 on macOS ARM64. The
-  [upcoming changelog](CHANGELOG-big.md#upcoming-wekan--release) records the
-  browser verification and the [November changelog](old-CHANGELOG/2026/11.md)
-  records the compact spacing changes. The reporter's
-  failure still needs their Chrome version, affected popup, board role,
+  Brave on a phone works. The failure still needs their Chrome version,
+  affected popup, board role,
   and any console error. With that browser executable available, run
   `WEKAN_PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome ./build.sh --playwright-spec minicard-controls-6943 chromium`
   to exercise saving and reloading the settings against that version.
@@ -294,6 +361,8 @@ Completed import, export and sync changes are recorded in the
     Use its external media issue option to verify the outgoing media blocks
     in an expandable section and a table cell before testing the write.
     Include a media group with an external image and an uploaded file.
+    Use the caption issue option to verify a captioned image at the top
+    level, in an expandable section, and in a table cell before live write-back.
     For Data Center,
     [Atlassian documents multiline quotes and complex markup](https://confluence.atlassian.com/spaces/JIRA042/pages/231932484/Editing%2BRich-Text%2BFields).
     Nested multiline quote macros still need a Data Center renderer test
@@ -328,7 +397,10 @@ Completed import, export and sync changes are recorded in the
   against a live project with levels above Epic.
   Jira issue descriptions link back to the original WeKan files. Linking
   descriptions to the uploaded copies still needs a Jira update that can
-  reject concurrent description edits.
+  reject concurrent description edits. Atlassian's published
+  [Cloud edit issue API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-put)
+  and [Data Center update guide](https://developer.atlassian.com/server/jira/platform/updating-an-issue-via-the-jira-rest-apis-6848604/)
+  describe setting fields but document no precondition for this update.
 - **Sync more than a list**: extend card and swimlane write-back to
   remaining operations and support more custom field types.
 - **Two-way sync** for remaining Jira and OpenProject fields.
@@ -346,8 +418,8 @@ Completed import, export and sync changes are recorded in the
   `node releases/live-tests/run.mjs openproject-cost-summary`. Set the
   expected project and own costs to JSON maps from cost type ID to spent
   units, such as `{"8":12.5,"9":6}`. Use one work package and two
-  credentials with different cost visibility. Then verify List Sync in
-  WeKan using the same work package. The public workspace returned HTTP 403
+  credentials with different cost visibility. After the read-only check,
+  verify List Sync in the running WeKan app using that work package. The public workspace returned HTTP 403
   for the report.
   Add typed API export and write-back for remaining fields whose destination
   forms permit edits.
@@ -470,14 +542,24 @@ not have:
   to compare both mappings and verify restricted visibility.
 - Verify Basecamp List Sync against a live account with card tables and
   to-do lists, including both visible and redacted assignee email addresses.
-  Check comment pages, edits, removals and restricted discussions. Check card
-  step reordering, due-date clears, and preservation of local checklist edits.
+  Start with the [read-only Basecamp import check](releases/live-tests/README.md)
+  using the project ID, `WEKAN_LIVE_BASECAMP_REQUIRE_BOTH_TOOLS=1` and
+  `WEKAN_LIVE_BASECAMP_COMPARE_SYNC=1`. Set `WEKAN_LIVE_BASECAMP_SYNC_MAPPING`
+  to a column ID or `todos/<list ID>` to compare a mapped list. Use
+  `WEKAN_LIVE_BASECAMP_MEMBER_TASK` and `WEKAN_LIVE_BASECAMP_MEMBER_VISIBILITY`
+  to check visible, mixed or empty assignee snapshots without printing addresses.
+  Use `WEKAN_LIVE_BASECAMP_COMMENT_TASK` to compare comment pages. Check
+  edits, removals and restricted discussions in the running app. Check card
+  and to-do step reordering, due-date clears, and preservation of local
+  checklist edits. Use `WEKAN_LIVE_BASECAMP_CHECKLIST_TASK` to compare
+  the source reads before checking local checklist edits in WeKan.
   Verify completion Sync for card-table cards and to-dos without due dates,
   and write-back for completing and reopening a to-do. Check card title and
   due-date write-back, including date clears, permission errors, and a
   concurrent edit between the source read and update. Verify attachment import
   and Sync with real Basecamp download redirects, restricted file inventories,
-  and repeated attachment references. Move a card between mapped columns
+  and repeated attachment references. Set `WEKAN_LIVE_BASECAMP_ATTACHMENT_TASK`
+  for a read-only comparison of file IDs and metadata before testing downloads. Move a card between mapped columns
   and confirm it keeps the same card ID, steps, and copied files.
 - Verify Todoist section mappings on a live project with duplicate section
   names. Move a recurring subtask and sync the old section first. Check that
