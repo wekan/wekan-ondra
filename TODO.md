@@ -224,13 +224,27 @@ details; WeKan's are below.
 - Publish the strict-tested v13.60 RISC-V WeKan and Ondra Snaps and their
   SHA-256 files from `.tools/recovery/v13.60-riscv64-snap/`. Verify both
   packages in the [v13.60 release](https://github.com/wekan/wekan/releases/tag/v13.60).
+- Attach the strict-tested v13.61 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.61-riscv64-snap/` to the
+  [v13.61 release](https://github.com/wekan/wekan/releases/tag/v13.61).
+- Attach the strict-tested v13.62 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.62-riscv64-snap/` to the
+  [v13.62 release](https://github.com/wekan/wekan/releases/tag/v13.62).
+  The [hosted job](https://github.com/wekan/wekan/actions/runs/49776394038/job/153371212640)
+  was cancelled during the Launchpad build. The recovered packages include
+  the semver update and passed startup under enforced AppArmor.
 - Attach the recovered v13.62 standard FreeBSD ARM64 ZIP and single-file
   executable with their SHA-256 files from
   `.tools/recovery/v13.62-standard-freebsd-arm64/` to the
   [v13.62 release](https://github.com/wekan/wekan/releases/tag/v13.62).
   Both passed health and sign-in on FreeBSD 14.5 ARM64 after the semver
   update. The hosted build skipped this target when it could not find a
-  verified Node.js v26.15.0 for FreeBSD ARM64.
+  verified Node.js v26.15.0 for FreeBSD ARM64. The
+  [v13.63 FreeBSD ARM64 job](https://github.com/wekan/wekan/actions/runs/49796526819/job/153428511989)
+  also skipped its build, startup test, and upload. The release resolver
+  found no verified runtime at its three sources on December 16. Publish
+  the verified runtime, then build, smoke-test, and attach the v13.63 ZIP
+  and single-file executable with their SHA-256 files.
 - Verify native startup and publication of the v13.58 standard Windows
   single-file executables for x64, ARM64 and x86 with Release All Missing.
   The [release smoke jobs](https://github.com/wekan/wekan/actions/runs/49443141739)
@@ -240,6 +254,11 @@ details; WeKan's are below.
 - Attach the recovered v13.57 ARMHF AppImage and both checksums from
   `.tools/recovery/v13.57-armhf-appimage/` to the
   [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
+- Correct the patched version in
+  [GHSA-f3jc-rx74-57pg](https://github.com/wekan/wekan/security/advisories/GHSA-f3jc-rx74-57pg)
+  to v13.63 and include v13.62 in the affected range. The public advisory
+  lists v13.62 as patched, but the v13.62 tag predates the fix and v13.63
+  contains it.
 - Verify hosted CodeQL results for Caddy WeKan after the typed history
   selector fix. The December 16 hosted report still lists history alerts
   176–177, 189–190 and 192–198 on the previous source. The local

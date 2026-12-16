@@ -97,6 +97,61 @@ Which databases WeKan supports
 
 </details>
 
+# v13.64 2026-12-16 WeKan ® release
+
+**In short:** The recovered **RISC-V Snaps** for v13.61 and v13.62
+passed startup and desktop registration under strict confinement on Ubuntu.
+Imported **YouTrack** boards can retain their Sync source.
+With self-registration off, only site admins can invite people to register
+unless an admin explicitly enables domain invitations.
+
+This release fixes the following registration issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/issues/7034">#7034</a> <a href="https://github.com/wekan/wekan/commit/b0e8cf42058cd3d97b544a0985dfafbb512d877d">Require permission to invite new accounts</a>. Thanks to titver968 and xet7.</summary>
+
+To keep allowing members to invite new accounts after upgrading, tick the
+checkbox beside the invitation domain in Admin Panel / Settings / E-mail
+and save. Members need a verified address at that exact domain. Password
+and OIDC signup also check the sender's current permission for older codes.
+Board invitations to existing users are unchanged.
+
+</details>
+
+This release records completed build verification:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/96d3bd11ad3630e10c1360734c5396566bb5ffb4">Verify recovered v13.61 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+Both packages matched their SHA-256 checksums. On Ubuntu 24.04.5 RISC-V,
+both started bundled FerretDB, served health and sign-in under enforced
+AppArmor profiles, and registered their desktop launchers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a4d560081ec55971ae939526b92175e35758b5dd">Verify recovered v13.62 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+The recovered WeKan and Ondra packages include the semver security update.
+Both matched their SHA-256 checksums, served health and sign-in with bundled
+FerretDB under enforced AppArmor, and registered their desktop launchers
+on Ubuntu 24.04.5 RISC-V.
+
+</details>
+
+This release fixes the following import and sync issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/56a3b0f38b3e0f4a02e673282b81e4a1974a0ebf">Keep YouTrack API import sources on boards</a>. Thanks to xet7.</summary>
+
+The board schema now accepts the YouTrack project and server recorded by
+API import. A Chromium test against a fresh build verified that the
+import keeps the issue ID and that List Sync receives the saved source.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.63 2026-12-16 WeKan ® release
 
 **In short:** WeKan checks the destination before saving a **template**.
