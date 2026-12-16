@@ -62,6 +62,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 echo "$url" >> "$FAKE_GITHUB/requests.log"
+if [ "$url" = "$FAKE_DENIED" ]; then printf '403'; exit 0; fi
 file="$FAKE_GITHUB/$(printf '%s' "$url" | sed 's/[^A-Za-z0-9]/_/g')"
 if [ -f "$file" ]; then
   if [ "$head" = 0 ]; then
@@ -186,6 +187,30 @@ test('FERRETDB_VARIANT=full takes the full binary even when the SQLite-only one 
   const r = run(gh, ['amd64'], { FERRETDB_VARIANT: 'full' });
   assert.strictEqual(r.meta.FERRET_ASSET, 'ferretdb-amd64');
   assert.strictEqual(r.meta.FERRET_VARIANT, 'full');
+});
+
+test('incomplete full releases use the newest available matching platform and checksum', () => {
+  for (const arch of ['armhf', 'win32', 'openbsd-amd64']) {
+    const asset = 'ferretdb-' + arch + (arch === 'win32' ? '.exe' : '');
+    const gh = github([rel('v1.126.0', 'ferretdb-amd64'), rel('v1.125.0', asset), rel('v1.124.0', asset)]);
+    const out = path.join(gh, 'binary');
+    const r = run(gh, [arch, '-o', out], { FERRETDB_VARIANT: 'full' });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(r.meta.FERRET_TAG, 'v1.125.0');
+    assert.strictEqual(r.meta.FERRET_SHA, sha(Buffer.from('binary v1.125.0 ' + asset)));
+    const pinned = run(gh, [arch, '-o', out], { FERRETDB_VARIANT: 'full', FERRETDB_TAG: 'v1.126.0' });
+    assert.strictEqual(pinned.status, 1);
+    assert.ok(!fs.existsSync(out));
+  }
+});
+
+test('a rate limit cannot select an older full release and prereleases are skipped', () => {
+  const gh = github([rel('v1.126.0'), rel('v1.127.0-rc1', 'ferretdb-armhf'), rel('v1.125.0', 'ferretdb-armhf')]);
+  const denied = run(gh, ['armhf'], { FERRETDB_VARIANT: 'full',
+    FAKE_DENIED: BASE + '/download/v1.126.0/ferretdb-armhf' });
+  assert.strictEqual(denied.meta.FERRET_TAG, 'v1.126.0', denied.stderr);
+  const fresh = github([rel('v1.126.0'), rel('v1.127.0-rc1', 'ferretdb-armhf'), rel('v1.125.0', 'ferretdb-armhf')]);
+  assert.strictEqual(run(fresh, ['armhf'], { FERRETDB_VARIANT: 'full' }).meta.FERRET_TAG, 'v1.125.0');
 });
 
 test('a pinned FERRETDB_TAG is that release, without looking at older ones', () => {
