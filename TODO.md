@@ -129,8 +129,9 @@ details; WeKan's are below.
 - Verify and replace the published v13.55 and v13.56 LoongArch single-file
   executables. Both crashed at startup under QEMU. The replacements and
   SHA-256 files are staged in `.tools/recovery/v13.55-loong64/` and
-  `.tools/recovery/v13.56-loong64/`. Both served the health and sign-in
-  endpoints under QEMU with Node.js JIT disabled. Verify startup on native
+  `.tools/recovery/v13.56-loong64/`. Both staged executables passed SHA-256
+  verification and served the health and sign-in endpoints in a full
+  LoongArch QEMU guest with default Node.js settings. Verify startup on native
   LoongArch before replacing the executables and checksums for
   [v13.55](https://github.com/wekan/wekan/releases/tag/v13.55) and
   [v13.56](https://github.com/wekan/wekan/releases/tag/v13.56).
@@ -213,10 +214,15 @@ details; WeKan's are below.
   is still queued. Keep newer revisions in the Store channels.
 - Verify publication of the v13.58 RISC-V WeKan and Ondra Snaps. The
   [hosted job](https://github.com/wekan/wekan/actions/runs/49443141739/job/152209520339)
-  is waiting for Launchpad. If it does not publish the pair, use the
-  strict-tested packages and SHA-256 files staged in
+  finished and skipped both GitHub and Snap Store publication. The release
+  inventory has neither Snap, and the RISC-V Store channels still report
+  v13.37 for both brands. Use the strict-tested packages and SHA-256 files in
   `.tools/recovery/v13.58-riscv64-snap/`. Verify both GitHub release assets
   and the RISC-V Snap Store channels.
+- Verify strict snapd startup and publication of the recovered v13.60 RISC-V
+  WeKan and Ondra Snaps. The [v13.60 release run](https://github.com/wekan/wekan/actions/runs/49760386967)
+  cancelled the RISC-V Snap job. Both packages and their verified SHA-256
+  files are staged in `.tools/recovery/v13.60-riscv64-snap/`.
 - Verify native startup and publication of the v13.58 standard Windows
   single-file executables for x64, ARM64 and x86 with Release All Missing.
   The [release smoke jobs](https://github.com/wekan/wekan/actions/runs/49443141739)
@@ -226,21 +232,11 @@ details; WeKan's are below.
 - Attach the recovered v13.57 ARMHF AppImage and both checksums from
   `.tools/recovery/v13.57-armhf-appimage/` to the
   [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
-- Verify the rebuilt Docker image in Artifact Hub. The v13.58 report
-  found 19 issues in the standalone Caddy executable and one in bcrypt’s
-  development copy of glob 7. Check that the image omits both and that
-  password sign-in still works.
 - Verify hosted CodeQL results for Caddy WeKan after the history selector
   changes. The December 15 afternoon report covers commit 12bc19d2 and
   lists history alerts 176–177, 189–190 and 192–199 plus webhook alert 207.
   The subsequent local fixes passed the Go suite on macOS ARM64. Confirm
   the remaining alerts against the new commit before closing this item.
-- Verify the Caddy WeKan plugin's Windows tests after the Excel thumbnail
-  fixture fix. The [December 15 matrix](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49440810012)
-  passed on Linux and macOS. Windows rejected a colon in a generated
-  attachment fixture filename. The corrected test passed on macOS ARM64,
-  and the test package cross-compiled for Windows amd64. A hosted Windows
-  run is still needed.
 - Dependabot reports returned HTTP 403 in 15 repositories: migratemongo,
   minio-express, waxe, we, webhook, wedos, wekan-aws,
   wekan-ondra, wekan-openstore, wekan-openstore2, wekan-prometheus-exporter,
@@ -261,9 +257,11 @@ details; WeKan's are below.
   provenance fix. The [last hosted matrix](https://github.com/wekan/wekango/actions/runs/49346483259)
   stopped before compilation because the imported module did not match
   its manifest. The local fix passes provenance verification from clean
-  checkouts with Git line-ending conversion enabled and disabled.
-- wekango: confirm the review of the new mongo-tools license notices (only
-  permissive attributions changed).
+  checkouts with Git line-ending conversion enabled and disabled. A local
+  Linux ARM64 build also passed the database tools, API, Chromium, Firefox
+  and restart checks. The hosted matrix still needs to run on the fix.
+- wekango: confirm the mongo-tools license notice review. The byte comparison,
+  changed notice inventory and packaging checks are recorded in the changelog.
 
 ## Repositories left out, and why
 

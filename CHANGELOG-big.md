@@ -97,6 +97,105 @@ Which databases WeKan supports
 
 </details>
 
+# v13.62 2026-12-16 WeKan ® release
+
+**In short:** Assigned-only members can no longer delete or restore
+**whole lists**. BSD builds refresh QEMU packages before starting a guest.
+The recovered **LoongArch** executables for v13.55 and v13.56
+passed startup with default Node.js settings in a full QEMU guest.
+
+This release fixes the following CRITICAL SECURITY ISSUES:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bb0e1debc8b133f92db0d1553150ddc4b9da758e">Protect lists and their cards from changes by assigned-only members</a>. Thanks to Subhan1794 and xet7.</summary>
+
+[ListDeleteBleed](https://wekan.fi/hall-of-fame/listdeletebleed/)
+([GHSA-jw3p-pffx-r44m](https://github.com/wekan/wekan/security/advisories/GHSA-jw3p-pffx-r44m)).
+Deleting or restoring a list affects cards that assigned-only members
+cannot see. The server now requires unrestricted board write access for
+both actions and for direct list updates and removals. The list menu and
+sidebar can request these changes during ordinary use, so a refusal does
+not trigger a security alert.
+
+</details>
+
+This release fixes the following build issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/423d87ad8c06b4e092a0947ff41caa5c262bf73d">Refresh QEMU packages before BSD builds</a>. Thanks to xet7.</summary>
+
+The Ubuntu runner used an outdated package index and requested QEMU files
+that the mirror had removed. The v13.61 NetBSD job stopped before the guest
+could start. BSD jobs now refresh the host index with the release package
+installer, which retries temporary mirror failures.
+
+</details>
+
+This release records completed build verification:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e784b4b2a9727f124638cfbc6c4084fb53683593">Verify default startup for the v13.55 and v13.56 LoongArch recoveries</a>. Thanks to xet7.</summary>
+
+Both staged single-file executables started their bundled FerretDB and
+served the health and sign-in endpoints in a LoongArch Linux guest under
+QEMU 10.0.13.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5c8b052f3ad99cf34e586f5dba1b9b79010d7658">Fix bundled FerretDB startup in Docker</a>. Thanks to xet7.</summary>
+
+Bundled FerretDB now writes its process state in the writable database
+directory by default. The patched entrypoint passed a password sign-in
+test in the published v13.59 ARM64 image. The published image also passed
+password sign-in with external MongoDB, and confirmed the removal of
+standalone Caddy and bcrypt's development copy of glob. Artifact Hub's
+v13.59 scan reports zero findings.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0d5060b0fa42f8279a7c4eb102841cd34553e972">Verify the Caddy WeKan Excel thumbnail test on Windows</a>. Thanks to xet7.</summary>
+
+The Windows runner passed the Go suite after the Excel thumbnail test
+stopped using a colon in its fixture filename. Linux and macOS also
+passed the same test matrix.
+[Windows test job](https://github.com/wekan/caddy-wekan-plugin/actions/runs/49759785045/job/153291557713)
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e1a89313b129a8ed8fb91e572402849bf1160898">Verify the Wekango FerretDB provenance fix on Linux ARM64</a>. Thanks to xet7.</summary>
+
+The Wekango build verified the imported FerretDB module against its
+manifest. The resulting Linux ARM64 executable passed database tools,
+client address, and API checks. Chromium and Firefox opened the existing
+SQLite board, and the executable passed the process restart checks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/29f116ef6bc66cb1738d16341b1bc3057f4b231e">Verify Wekango's pinned mongo-tools notices</a>. Thanks to xet7.</summary>
+
+The upstream license file is byte-identical across the two pinned
+revisions. The eight added or modified notice sections identify MIT, BSD,
+ISC, or Apache-2.0 terms. Both files match the pinned SHA-256 digests,
+and all 19 notice collection and packaging tests passed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6dc8521ce0e4c5815bdb1062aa57bc8abaf5ef2d">Rebuild the v13.60 WeKan and Ondra RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+Both packages were rebuilt from the published v13.60 ZIP using the
+RISC-V Snap template. The recovery verified 31,165 staged application
+files against the ZIP, passed the telemetry audit, and checked both
+package manifests and checksums.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.61 2026-12-16 WeKan ® release
 
 **In short:** **Boards** have larger list and card titles, more consistent
