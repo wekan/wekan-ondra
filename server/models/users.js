@@ -156,7 +156,7 @@ import {
 } from '/models/lib/notificationCleanup';
 import { chooseInviteEmailLanguage } from '/models/lib/inviteEmailLanguage';
 import { paginateDomains } from '/models/lib/domainTablePage';
-import { orgsToAutoAddForEmail } from '/models/lib/orgAutoAddByDomain';
+import { verifiedEmailAddresses, orgsToAutoAddForEmail } from '/models/lib/orgAutoAddByDomain';
 const { grantOf, planGain, planLoss, updateFor, groupChanges } = require('/models/lib/groupBoardMembership');
 
 // #4593: when a team is assigned to a board (addBoardTeamPopup), every user in
@@ -272,8 +272,8 @@ Meteor.methods({
 
   // Lazily create the per-user templates-container board on first use (#2339,
   // #5850). New users no longer get one auto-created at signup; this method is
-  // called right before a template is actually saved/copied. If the current
-  // user already has profile.templatesBoardId, it is returned unchanged.
+  // called right before a template is actually saved/copied. Only reuse a live
+  // template container the caller still administers.
   // Otherwise the Templates board and its three swimlanes ('Card Templates',
   // 'List Templates', 'Board Templates'), all of type 'template-container', are
   // created exactly as the removed signup hook did, and the id is returned.
@@ -282,6 +282,21 @@ Meteor.methods({
     return await ensureTemplatesBoardForUserId(this.userId);
   },
 });
+
+// A legacy or stale profile is a hint, never permission to write to a board.
+async function ownsTemplatesBoard(userId, boardId) {
+  if (!userId || typeof boardId !== 'string' || !boardId) return false;
+  const board = await Boards.findOneAsync(boardId);
+  return !!board && board.type === 'template-container' && !board.archived && board.hasAdmin(userId);
+}
+
+export async function requireTemplateSwimlane(boardId, swimlaneId) {
+  if (typeof swimlaneId !== 'string' || !swimlaneId || !await Swimlanes.findOneAsync({
+    _id: swimlaneId, boardId, type: 'template-container', archived: { $ne: true },
+  }, { fields: { _id: 1 } })) {
+    throw new Meteor.Error('not-found', 'Template swimlane not found');
+  }
+}
 
 // #2209: "Create template from element" — extracted from the ensureTemplatesBoard
 // Meteor method above so a plain server-side caller (saveCardAsTemplate in
@@ -299,13 +314,7 @@ export async function ensureTemplatesBoardForUserId(userId) {
     });
     const existingId =
       existing && existing.profile && existing.profile.templatesBoardId;
-    if (existingId) {
-      // Make sure the board still exists; if it was deleted, recreate below.
-      const board = await Boards.findOneAsync(existingId);
-      if (board) {
-        return existingId;
-      }
-    }
+    if (await ownsTemplatesBoard(userId, existingId)) return existingId;
   }
 
   const fakeUser = {
@@ -740,6 +749,9 @@ Meteor.methods({
     }
 
     const templatesBoardId = user.profile && user.profile.templatesBoardId;
+    if (!await ownsTemplatesBoard(this.userId, templatesBoardId)) {
+      throw new Meteor.Error('not-found', 'Board template not found');
+    }
     const card = await Cards.findOneAsync({
       _id: cardId,
       type: 'cardType-linkedBoard',
@@ -2129,7 +2141,7 @@ Meteor.methods({
 // #5351: honour the Organization setting "Automatically add users with the
 // domain name". Each org may store a domain in `orgAutoAddUsersWithDomainName`;
 // when a new user signs up, every org whose configured domain matches the
-// domain part of the user's email(s) must gain that user as a member. The
+// domain part of a verified address must gain that user as a member. The
 // membership shape is the same `{ orgId, orgDisplayName }` used everywhere else
 // (see editUser / admin People UI). This mutates `user.orgs` in place BEFORE the
 // document is inserted, so the membership is stored atomically with the user and
@@ -2159,7 +2171,7 @@ const addDefaultOauthOrganization = async user => {
 
 const autoAddOrgsByDomain = async user => {
   try {
-    const emails = Array.isArray(user.emails) ? user.emails : [];
+    const emails = verifiedEmailAddresses(user.emails);
     if (!emails.length) return;
 
     const orgs = await ReactiveCache.getOrgs({
@@ -2171,8 +2183,8 @@ const autoAddOrgsByDomain = async user => {
       (user.orgs || []).map(o => o && o.orgId).filter(Boolean),
     );
     const toAdd = [];
-    emails.forEach(e => {
-      orgsToAutoAddForEmail(e && e.address, orgs).forEach(orgId => {
+    emails.forEach(address => {
+      orgsToAutoAddForEmail(address, orgs).forEach(orgId => {
         if (seen.has(orgId)) return;
         seen.add(orgId);
         const org = orgs.find(o => o._id === orgId);

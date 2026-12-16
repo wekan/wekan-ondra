@@ -37,7 +37,7 @@ console.log('releaseAptInstall:');
 // A fake apt-get that fails `update` the first `failures` times, and a fake
 // sudo that RECORDS what it was asked to do rather than doing it - these tests
 // must not touch this machine's apt state.
-function fakeApt(dir, failures) {
+function fakeApt(dir, failures, { toleratePartialUpdate = false } = {}) {
   const counter = path.join(dir, 'updates');
   const log = path.join(dir, 'sudo.log');
   fs.writeFileSync(path.join(dir, 'apt-get'), [
@@ -46,6 +46,9 @@ function fakeApt(dir, failures) {
     `  n=$(cat "${counter}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${counter}"`,
     `  if [ "$n" -le ${failures} ]; then`,
     '    echo "E: Failed to fetch https://dl.google.com/linux/chrome-stable/... Hash Sum mismatch" >&2',
+    ...(toleratePartialUpdate ? [
+      '    case "$*" in *APT::Update::Error-Mode=any*) ;; *) exit 0 ;; esac',
+    ] : []),
     '    exit 100',
     '  fi',
     '  echo "Reading package lists... Done"; exit 0',
@@ -101,16 +104,22 @@ test('the index is cleared between attempts, not just re-read', () => {
 
 test('a repository the release does not use is dropped, not fatal', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apt-'));
-  const apt = fakeApt(dir, 3);       // fails every attempt, succeeds after the drop
+  const apt = fakeApt(dir, 3, { toleratePartialUpdate: true });
   // Pointed at a temp directory: the real one belongs to whatever machine this
   // suite runs on, and a test must not move its package sources.
   const sources = path.join(dir, 'sources.list.d');
   fs.mkdirSync(sources);
   fs.writeFileSync(path.join(sources, 'google-chrome.list'), 'deb https://dl.google.com/... stable main\n');
+  for (const name of ['ubuntu.sources', 'debian.sources', 'custom-mirror.list', 'docker.sources']) {
+    fs.writeFileSync(path.join(sources, name), '');
+  }
   const r = run(dir, ['python3'], { APT_ATTEMPTS: '3', APT_SOURCES_DIR: sources });
   assert.strictEqual(r.status, 0, 'the packages still install');
-  assert.ok(/sources\.list\.d/.test(apt.sudo()),
-    'the third-party lists are moved aside');
+  assert.equal(apt.updates(), 4, 'partial updates must enter the fallback');
+  const moveCommands = apt.sudo().split('\n').filter(line => line.startsWith('mv -- '));
+  assert.deepEqual(moveCommands, ['google-chrome.list', 'docker.sources'].map(
+    name => `mv -- ${path.join(sources, name)} ${sources}.disabled/`),
+    'only known runner additions are moved aside');
   assert.ok(/::warning::.*third-party/.test(r.stdout),
     'and the log says so - a silent change of package sources would be worse');
 });

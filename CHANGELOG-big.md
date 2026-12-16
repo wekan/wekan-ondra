@@ -97,6 +97,123 @@ Which databases WeKan supports
 
 </details>
 
+# v13.63 2026-12-16 WeKan ® release
+
+**In short:** WeKan checks the destination before saving a **template**.
+Domain sharing and automatic organization membership now
+require a **verified email address**. The recovered **RISC-V Snaps** for
+v13.60 passed startup and desktop registration under strict confinement.
+
+This release fixes the following CRITICAL SECURITY ISSUES:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/70b778a6da814fbb202741813a45d944c454292f">Prevent profile changes from redirecting template saves to private boards</a>. Thanks to Subhan1794 and xet7.</summary>
+
+[TemplatePointerBleed](https://wekan.fi/hall-of-fame/templatepointerbleed/)
+([GHSA-f3jc-rx74-57pg](https://github.com/wekan/wekan/security/advisories/GHSA-f3jc-rx74-57pg)).
+Before saving a card or board as a template, WeKan checks that the user
+administers the template container and that the swimlane belongs to it.
+Admin Panel → Problems records blocked attempts to change template
+references directly through the user profile.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f0983ca1d89d3022782e045b00ebaf2d9508d53c">Require verified email addresses for domain shares and organization signup</a>. Thanks to Subhan1794 and xet7.</summary>
+
+[DomainProofBleed](https://wekan.fi/hall-of-fame/domainproofbleed/)
+([GHSA-mprq-vg65-wjvw](https://github.com/wekan/wekan/security/advisories/GHSA-mprq-vg65-wjvw)).
+WeKan now checks each email address separately before showing private
+boards shared with its domain or adding a user to an organization at
+signup. Administrators should review existing memberships in organizations
+that used domain auto-add. Ordinary signups and board listings can include
+unverified addresses, so filtering them does not trigger a security alert.
+
+</details>
+
+This release updates the following dependencies:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6cb112f6580e432338f48a1b448dbcabd71689f6">Update semver in Meteor release bundles</a>. Thanks to dellalibera and xet7.</summary>
+
+The release build updates Meteor's server dependency before npm installs
+it and raises bundled copies to the fixed version in their own major.
+The [upstream advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
+lists 5.7.3, 6.3.2 and 7.8.6 as the fixes for CVE-2026-137201.
+
+</details>
+
+This release records completed build verification:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/469773b77080d6241e9661eec42ef7a8f4e2a1d2">Verify the v13.60 RISC-V Snaps under strict confinement</a>. Thanks to xet7.</summary>
+
+In Ubuntu 24.04.5 on RISC-V, snapd installed both rebuilt packages.
+Both services ran under enforced AppArmor profiles, served health and
+sign-in, and registered the desktop launchers for their respective brands.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dc7e1a5446382acd66594125ec07dc65934f0a73">Verify PDF preview navigation in a Linux ARM64 single file</a>. Thanks to xet7.</summary>
+
+The upload, navigation and reopening test passed in Chromium against a
+single-file executable rebuilt from the released v13.59 Linux ARM64 ZIP.
+The same test passed against the published ARM64 Docker image.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/858923f99df0a89bcba462043e2a836ee3e64683">Use typed values in Caddy WeKan history replay filters</a>. Thanks to xet7.</summary>
+
+History replay accepts typed BSON scalar comparisons and rejects invalid
+snapshot keys before writes. The focused replay tests passed and the
+local CodeQL SQL injection query reported zero findings. The December 16
+hosted report also confirmed closure of history alert 199 and webhook
+alert 207.
+[Caddy WeKan fix](https://github.com/wekan/caddy-wekan-plugin/commit/d802bc1b1efd9f2d8a138adec53bcb8eeda4ae6c)
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5eba8118c6e53f7dfd2ca24996f8031d9082e891">Keep distribution APT sources during release retries</a>. Thanks to xet7.</summary>
+
+When the build runner retries its package index update, it moves aside
+only the known third-party source files. Ubuntu and Debian keep their
+distribution sources, so QEMU and other build dependencies remain
+available on the fallback attempt. The
+[update treats partial refreshes as failures](https://github.com/wekan/wekan/commit/f85e7ae4d96a8c4a253e628a87bca4e4e4f5156f).
+In Ubuntu 24.04, the fallback moved the unavailable source aside, kept
+the Ubuntu source file byte-identical, and installed QEMU utilities.
+The [v13.62 NetBSD x64 job](https://github.com/wekan/wekan/actions/runs/49776394038/job/153355942847)
+passed host QEMU setup and guest startup with the released QEMU preinstall
+change. The public ZIP matched its SHA-256 file and passed an archive
+integrity check.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dc1e5b3f7e5376b9b8caecb1f5a9feeb3e637530">Verify default startup of staged v13.54 LoongArch packages</a>. Thanks to xet7.</summary>
+
+The staged ZIP and single-file executable passed SHA-256 verification.
+Both started with bundled FerretDB and default Node settings in a Debian
+LoongArch QEMU guest and served the health and sign-in endpoints. The ZIP
+also passed its archive integrity check.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/41f2f34feec9730c5ce2eaaa87e097cf175fb237">Verify recovered v13.62 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+The ZIP and single-file executable served health and sign-in with bundled
+FerretDB on FreeBSD 14.5 ARM64. Both matched their SHA-256 checksums, and
+the ZIP passed its archive integrity check. The runtime npm audit found
+zero advisories after updating semver.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.62 2026-12-16 WeKan ® release
 
 **In short:** Assigned-only members can no longer delete or restore

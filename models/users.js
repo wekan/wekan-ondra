@@ -1,3 +1,4 @@
+import { verifiedEmailAddresses, emailDomain } from '/models/lib/orgAutoAddByDomain';
 const { CALENDAR_SYSTEM_IDS } = require('/imports/lib/calendarSystems');
 import { Meteor } from 'meteor/meteor';
 import { ReactiveCache, ReactiveMiniMongoIndex } from '/imports/reactiveCache';
@@ -1579,7 +1580,16 @@ Users.attachSchema(
 // Security helpers for user updates
 export const USER_UPDATE_ALLOWED_EXACT = ['username', 'profile', 'modifiedAt'];
 export const USER_UPDATE_ALLOWED_PREFIXES = ['profile.'];
+const TEMPLATE_POINTERS = [
+  'profile.templatesBoardId',
+  'profile.cardTemplatesSwimlaneId',
+  'profile.listTemplatesSwimlaneId',
+  'profile.boardTemplatesSwimlaneId',
+  'profile.defaultBoardTemplateId',
+  'profile.defaultBoardTemplateBoardId',
+];
 export const USER_UPDATE_FORBIDDEN_PREFIXES = [
+  ...TEMPLATE_POINTERS,
   'notificationDeliveryRevision',
   'notificationDeliveryPending',
   'profile.invitedBoards',
@@ -1604,15 +1614,24 @@ export function isUserUpdateAllowed(fields) {
   return result;
 }
 
-export function hasForbiddenUserUpdateField(fields, modifier) {
+function userUpdatePaths(fields, modifier) {
   // Meteor may report the top-level "profile" field for a leaf update. Inspect
   // operator paths so ordinary preferences do not become forbidden merely
   // because another profile descendant is a server-issued capability.
-  const paths = modifier && typeof modifier === 'object'
+  return modifier && typeof modifier === 'object'
     ? Object.entries(modifier).flatMap(([operator, value]) => {
       if (!operator.startsWith('$') || !value || typeof value !== 'object') return [operator];
       return operator === '$rename' ? [...Object.keys(value), ...Object.values(value)] : Object.keys(value);
     }) : fields;
+}
+
+export function writesTemplatePointer(fields, modifier) {
+  return userUpdatePaths(fields, modifier).some(path =>
+    TEMPLATE_POINTERS.some(field => path === field || path.startsWith(field + '.')));
+}
+
+export function hasForbiddenUserUpdateField(fields, modifier) {
+  const paths = userUpdatePaths(fields, modifier);
   const result = paths.some((f) => USER_UPDATE_FORBIDDEN_PREFIXES.some((p) => f === p || f.startsWith(p + '.') || p.startsWith(f + '.')));
   return result || writesNotificationList(modifier);
 }
@@ -1883,21 +1902,9 @@ Users.helpers({
   sharesOrgOrTeamWith(otherUser) {
     return this.sharesOrgWith(otherUser) || this.sharesTeamWith(otherUser);
   },
-  // #5850: the email-address domain(s) of this user, used for domain-based board
-  // sharing (board.domains). Lower-cased; primary email's domain.
+  // #5850: only verified addresses establish domain-based board access.
   emailDomains() {
-    const domains = [];
-    (this.emails || []).forEach((email) => {
-      const addr = (email && email.address) || '';
-      const at = addr.lastIndexOf('@');
-      if (at !== -1) {
-        const domain = addr.slice(at + 1).toLowerCase().trim();
-        if (domain && !domains.includes(domain)) {
-          domains.push(domain);
-        }
-      }
-    });
-    return domains;
+    return [...new Set(verifiedEmailAddresses(this.emails).map(emailDomain).filter(Boolean))];
   },
   orgsUserBelongs() {
     if (this.orgs) {

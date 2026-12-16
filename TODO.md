@@ -114,8 +114,10 @@ details; WeKan's are below.
   executable, and their checksums from `.tools/recovery/v13.54-appimage-output/`
   and `.tools/recovery/v13.54-loong64/`. The
   [v13.54 release](https://github.com/wekan/wekan/releases/tag/v13.54)
-  still lacked those assets on December 13. Verify default startup on native
-  LoongArch before uploading its two packages. The release also lacks the WeKan and Ondra Snaps for armhf, ppc64el, s390x
+  still lacked those assets on December 16. The ZIP and single-file executable
+  passed startup in a Debian LoongArch QEMU guest with default Node settings.
+  Verify startup on native LoongArch before uploading both packages. The release
+  also lacks the WeKan and Ondra Snaps for armhf, ppc64el, s390x
   and riscv64 after the [Launchpad matrix was skipped](https://github.com/wekan/wekan/actions/runs/48997247304/job/150713502898).
   All eight rebuilt Snaps passed strict snapd startup and are staged with
   their verified checksums in `.tools/recovery/v13.54-snap/`. Attach the
@@ -219,10 +221,16 @@ details; WeKan's are below.
   v13.37 for both brands. Use the strict-tested packages and SHA-256 files in
   `.tools/recovery/v13.58-riscv64-snap/`. Verify both GitHub release assets
   and the RISC-V Snap Store channels.
-- Verify strict snapd startup and publication of the recovered v13.60 RISC-V
-  WeKan and Ondra Snaps. The [v13.60 release run](https://github.com/wekan/wekan/actions/runs/49760386967)
-  cancelled the RISC-V Snap job. Both packages and their verified SHA-256
-  files are staged in `.tools/recovery/v13.60-riscv64-snap/`.
+- Publish the strict-tested v13.60 RISC-V WeKan and Ondra Snaps and their
+  SHA-256 files from `.tools/recovery/v13.60-riscv64-snap/`. Verify both
+  packages in the [v13.60 release](https://github.com/wekan/wekan/releases/tag/v13.60).
+- Attach the recovered v13.62 standard FreeBSD ARM64 ZIP and single-file
+  executable with their SHA-256 files from
+  `.tools/recovery/v13.62-standard-freebsd-arm64/` to the
+  [v13.62 release](https://github.com/wekan/wekan/releases/tag/v13.62).
+  Both passed health and sign-in on FreeBSD 14.5 ARM64 after the semver
+  update. The hosted build skipped this target when it could not find a
+  verified Node.js v26.15.0 for FreeBSD ARM64.
 - Verify native startup and publication of the v13.58 standard Windows
   single-file executables for x64, ARM64 and x86 with Release All Missing.
   The [release smoke jobs](https://github.com/wekan/wekan/actions/runs/49443141739)
@@ -232,11 +240,10 @@ details; WeKan's are below.
 - Attach the recovered v13.57 ARMHF AppImage and both checksums from
   `.tools/recovery/v13.57-armhf-appimage/` to the
   [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
-- Verify hosted CodeQL results for Caddy WeKan after the history selector
-  changes. The December 15 afternoon report covers commit 12bc19d2 and
-  lists history alerts 176–177, 189–190 and 192–199 plus webhook alert 207.
-  The subsequent local fixes passed the Go suite on macOS ARM64. Confirm
-  the remaining alerts against the new commit before closing this item.
+- Verify hosted CodeQL results for Caddy WeKan after the typed history
+  selector fix. The December 16 hosted report still lists history alerts
+  176–177, 189–190 and 192–198 on the previous source. The local
+  `go/sql-injection` query reports zero findings after the fix.
 - Dependabot reports returned HTTP 403 in 15 repositories: migratemongo,
   minio-express, waxe, we, webhook, wedos, wekan-aws,
   wekan-ondra, wekan-openstore, wekan-openstore2, wekan-prometheus-exporter,
