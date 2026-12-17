@@ -41,7 +41,7 @@ import CustomBoardRoles from '/models/customBoardRoles';
 const { memberCan, normalizeCustomCapabilities } = require('/models/lib/boardRoleCapabilities');
 const { listCan } = require('/models/lib/listPermissions');
 const { assignedOnlyCardScope } = require('/models/lib/boardCardScope');
-const { importedSyncCandidates } = require('/models/lib/importSyncMappings');
+const { importedColumnTypes, importedSyncCandidates, importedColumnCandidates } = require('/models/lib/importSyncMappings');
 const { basecampSyncAccount, listSyncProvider } = require('/models/lib/apiSyncSources');
 // What a custom role's description lists, in this order (#3022).
 const CUSTOM_ROLE_SUMMARY = [
@@ -1171,13 +1171,34 @@ function clearBoardSyncScope(form) {
 
 Template.boardSyncPopup.onCreated(function () {
   this.syncBusy = new ReactiveVar('');
-  this.boardSyncSource = new ReactiveVar('jira');
+  const source = Utils.getCurrentBoard()?.importSyncSource;
+  this.importedProject = (source?.type === 'mslistsapi' || importedColumnTypes.includes(source?.type)) ? source : null;
+  this.boardSyncSource = new ReactiveVar(this.importedProject?.type || 'jira');
   this.boardSyncUsesFilter = new ReactiveVar(false);
   this.boardSyncTargetChoices = new ReactiveVar([]);
   this.boardSyncLookupProjects = new ReactiveVar([]);
   this.boardSyncLookupRequest = null;
   this.syncResults = new ReactiveVar([]);
   this.syncError = new ReactiveVar('');
+});
+
+// Prefill once so subsequent changes to the provider or server clear the
+// imported scope just like a manually selected project.
+Template.boardSyncPopup.onRendered(function () {
+  const form = this.find('.js-configure-board-sync');
+  const source = this.importedProject;
+  if (!form || !source) return;
+  form.elements.type.value = source.type;
+  if (form.elements.url) form.elements.url.value = source.url;
+  if (form.elements.lookupProject) form.elements.lookupProject.value = source.projectKey;
+  if (importedColumnTypes.includes(source.type)) {
+    const candidates = importedColumnCandidates(source, boardSyncLists());
+    const targets = new Map(candidates.map(list => [list._id, list.importSyncStatus.statusId]));
+    for (const field of form.querySelectorAll('input[data-list-id]')) {
+      const target = targets.get(field.dataset.listId);
+      if (target) field.value = source.projectKey + '/' + target;
+    }
+  }
 });
 
 Template.boardSyncPopup.helpers({

@@ -62,6 +62,10 @@ Jira Cloud shows filters available to your account, Jira Data Center shows
 your favorites, and OpenProject shows saved queries for the selected project.
 Use distinct queries whose results do not overlap if the same source item
 should appear only once.
+For imported column mappings, Board Sync leaves configured lists blank.
+It also leaves a suggestion blank if another writable list already uses
+the target or has the same import hint. Archived lists are ignored.
+
 Board setup rejects a mix of statuses and filters for the same project.
 For GitHub, enter `owner/repo` for a whole repository or
 `owner/repo/7` for milestone number 7. Distinct milestones in the same
@@ -100,25 +104,42 @@ same lookup to choose an individual task list for each selected WeKan
 list. Enter the exact list ID when filling it in manually.
 For ClickUp or Asana, the lookup lists ClickUp lists or Asana projects.
 Choose a ClickUp list and look up its statuses to map WeKan lists by
-`list/status` ID. Status mappings use the task's home list and move
+`list/status` ID. Direct API imports suggest a status only when every
+task in the column identifies the selected list as its home and the
+list confirms the status ID. Columns with shared tasks or missing home
+list IDs stay visible without a status suggestion.
+Status mappings use the task's home list and move
 the existing card when the destination confirms the new status. Missing
 tasks stay in their current WeKan lists. Whole-list mappings include
 shared tasks and block status mappings for the same ClickUp list.
 Choose an Asana project and look up its sections to map individual
-WeKan lists by `project/section` ID. When the destination confirms the
+WeKan lists by `project/section` ID. A direct API import suggests the
+selected project's sections in List Sync and Board Settings. A subtask
+without a membership in that project follows its nearest ancestor with
+one. A subtask with its own membership keeps its own section.
+When the destination confirms the
 task's section, Sync moves the existing card within that project. Cards
 for the task's other project memberships stay in their own lists. A
 whole-project mapping blocks section mappings for that project.
 Enter one access token and assign a different list or project to each
 selected WeKan list. You can also paste its numeric ID directly.
-For Nextcloud Deck, enter the instance URL, username and app password.
+
+After a Nextcloud Deck API import, Board Settings and List Sync suggest
+the instance URL and the board and stack IDs, even for empty stacks or
+stacks with identical names. Editing the fetched JSON clears these
+suggestions. Enter your username and app password again to start Sync.
 Use `boardID/stackID` beside each selected WeKan list, for example
 `7/12`. Each mapping reads one stack. Existing whole-board Sync for the
 same source board takes precedence over new stack mappings. After a card
 changes stacks in Deck, syncing the destination moves the same WeKan
 card, including across mapped swimlanes. Columns with identical titles
 remain distinct by stack ID.
-For Planka, enter the server URL, username and password. Use
+
+After importing a Planka board directly from the API, Board Settings
+and List Sync suggest its server, board and list IDs. Lists with the
+same name keep separate mappings. Archive and trash lists have no
+mapping. Editing the fetched JSON clears the suggestions. Enter your
+Planka username and password again when configuring Sync. Use
 `boardID/listID` beside each selected WeKan list. Sync reads only the
 selected Planka list. When a Planka card changes lists on the same board,
 syncing the destination moves the existing WeKan card and keeps its
@@ -126,23 +147,35 @@ checklist items. With the corresponding write-back fields enabled on the
 destination, pending edits and deletions follow the card. Sync checks
 the card’s current Planka list before sending each write.
 For KanbanFlow, enter one board's API token and use `boardID/columnID`
-beside each WeKan list. Each mapping reads one column across its
-swimlanes. When a task changes to another mapped column, the destination
+beside each WeKan list. Direct API imports suggest these IDs in List Sync
+and Board Settings, even for columns with identical names. Editing the
+fetched JSON clears the suggestions. Each mapping reads one column across
+its swimlanes. When a task changes to another mapped column, the destination
 sync moves the existing card and keeps its local checklist. A whole-board
-mapping for the same source blocks new column mappings.
+mapping for the same source blocks new column mappings. Import and Sync
+stop before applying changes if a requested continuation page is missing
+or ambiguous, a cursor repeats, or the page limit is reached with more
+tasks still to read.
 Use the lookup to find boards for Deck and Planka, then choose a board
 in **Project key** and run the lookup again to find its stacks or lists.
 For KanbanFlow, the lookup goes directly to the token's board columns.
 For Todoist, use an API token to look up projects. Choose a project and
 run lookup again to assign its active sections by `project/section` ID.
+After a direct API import, Board Settings and List Sync suggest these
+IDs even when sections share a name. The default **Inbox** holds tasks
+outside active sections and project discussions. Leave it unmapped when
+syncing individual sections. A Todoist section named **Inbox** gets its
+own numbered list and section ID.
 Sync keeps the card when another mapped section confirms the move.
 With archiving enabled, section Sync archives missing tasks only when
 recent completion history confirms them and they have no active record.
 A whole-project mapping blocks section mappings for that project. For
 Linear, use an API token to look up teams. Choose a team and look up its
-workflow states to map lists by
-`team/state` ID. A whole-team mapping blocks state mappings for that
-team. With two mapped states, Sync moves the same card when the destination
+workflow states to map lists by `team/state` ID. When you import a team
+directly from Linear, List Sync and Board Settings suggest the original
+team and state IDs. States with the same name stay separate. Editing the
+fetched JSON before import clears the suggestions. A whole-team mapping
+blocks state mappings for that team. With two mapped states, Sync moves the same card when the destination
 confirms the issue's new state. A missing issue stays in its current list.
 For Teamwork,
 enter the site URL and API key to look up projects. Choose a project
@@ -177,6 +210,13 @@ to sync cards from that column across swimlanes. When the destination
 confirms the new column ID, Sync moves the same card into the mapped
 WeKan list and swimlane and keeps local edits and links. A whole-board
 mapping for the same source blocks column mappings.
+
+After a Redmine API import, Board Settings and List Sync suggest the
+server and project. A list also gets a status filter when its issues
+agree on a single status ID unique to that list. Check the filter
+before saving, especially if several statuses share a name.
+Enter your Redmine API key again to start Sync.
+
 For Taiga and Redmine, enter the server URL and a Taiga access token or
 Redmine API key. Use the lookup to assign individual projects to WeKan
 lists. For Taiga, select a project and look up its statuses for user
@@ -200,6 +240,11 @@ can overlap. They require the Vikunja v2 task-list API and use a key
 derived from the query and search term.
 Renaming or reordering rules preserves a mapping. When a rule is edited,
 removed, or duplicated, select a unique rule again before syncing.
+After a Kanboard API import, Board Settings and List Sync suggest the
+server, project and column IDs. Columns with identical titles keep
+their own cards and work-in-progress limits. Empty columns also get
+suggestions. Editing the fetched JSON clears the suggestions.
+
 For Kanboard, enter the URL, username and API token to look up
 projects. Choose a project and look up its columns, then map separate
 WeKan lists using the `project/column` IDs. A whole-project mapping
@@ -225,7 +270,11 @@ missing from a status response stays in its current list. A whole-folder
 mapping blocks its status mappings.
 For monday.com, enter an API token to look up boards.
 Choose a board and look up its groups. Assign each group to a WeKan
-list using its `board/group` ID. A whole-board mapping blocks group
+list using its `board/group` ID. A direct API import suggests active
+groups in List Sync and Board Settings. Groups with identical names
+stay separate. Subitems use the same group as their parent. Editing
+the fetched JSON clears the suggestions.
+A whole-board mapping blocks group
 mappings for the same monday.com board. When a destination confirms the
 new group, Sync moves the same card and any linked subitems with
 **Subtasks** enabled. Items missing from a group response stay in their
@@ -521,7 +570,13 @@ match must be unique. Dropdown options match by name within the destination
 field. If any selected option is unavailable, the export skips that field.
 Jira radio buttons import as single-select dropdowns, and checkboxes import
 as multi-select dropdowns. The same WeKan fields can populate matching Jira
-radio-button or checkbox fields through API export. Jira custom label fields
+radio-button or checkbox fields through API export. An explicit null in
+a Jira select, radio, multi-select or checkbox field preserves an empty
+selection. API export sends that clear only when the destination field is
+writable and optional. The same rule applies to explicit nulls in Jira
+number, single-line text, URL, date and date-time fields. A numeric zero
+stays zero. A field absent from the source issue stays omitted.
+Jira custom label fields
 also import as multi-select dropdowns. Jira JSON preserves the custom label
 type, and API export sends the selected names to a matching Jira custom
 label field. Jira's standard issue labels map to WeKan board labels.
@@ -733,6 +788,9 @@ with the same name and a compatible type. If more than one board field is
 compatible, Sync leaves their values alone. Card and swimlane Sync can add
 newly selected choices to matching board-local dropdowns. List Sync also
 refreshes catalog metadata and adds choices beyond the selected cards.
+OpenProject String and Formattable custom fields support up to 65,536
+UTF-16 code units each. Import reports longer values as unsupported.
+Sync skips those values and keeps the existing card text.
 An explicit null clears the card's scalar value. Missing or invalid values
 leave the current value intact.
 
@@ -2234,7 +2292,13 @@ missing from the state response stays in its current list.
 For **Vikunja**, enter the instance URL and an API token with permission
 to read projects and their tasks, then select a project. WeKan reads an
 unfiltered List, Table or Gantt view, including completed tasks. API import
-uses the existing Vikunja task importer. List Sync follows task IDs and can
+uses the first unfiltered manual Kanban view for list order, names and
+limits when every task has one confirmed bucket there. Otherwise, tasks
+stay grouped by completion. Import the fetched JSON unchanged to prefill
+the project and any confirmed bucket mappings in Sync. Enter your API
+token again to start Sync.
+
+List Sync follows task IDs and can
 mirror titles, descriptions, start dates, due dates and completion.
 Select **Labels**, **Subtasks** or **Dependencies** to mirror the
 corresponding task data. A confirmed removal clears links or labels

@@ -354,7 +354,12 @@ Lists.attachSchema(
     syncCredentialFence: { type: String, optional: true },
     importSyncStatus: { type: Object, optional: true },
     'importSyncStatus.sourceKey': { type: String },
-    'importSyncStatus.statusId': { type: String, regEx: /^[1-9]\d{0,15}$/ },
+    // Graph section IDs can contain punctuation. Notion uses encoded option IDs.
+    // YouTrack uses field/value.
+    'importSyncStatus.statusId': {
+      type: String,
+      regEx: /^(?:(?!\.{1,2}$)[A-Za-z0-9!_.+@=:-]{1,256}|(?!\.{1,2}$)(?:[A-Za-z0-9_.~!*'()-]|%[A-F0-9]{2}){1,384}|[A-Za-z0-9_-]{1,100}\/(?:[A-Za-z0-9_-]{1,100}|~)|todos\/[1-9]\d{0,19}|\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))$/,
+    },
     syncSource: {
       type: Object,
       optional: true,

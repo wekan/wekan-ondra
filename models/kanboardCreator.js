@@ -19,7 +19,7 @@ import {
 import { normalizeDependency } from '/models/metadata/dependencies';
 const { normalizeScrumTransfer } = require('./lib/scrumTransfer');
 const { taskCardId } = require('./lib/externalScrumPlanning');
-const { importedStatusHint, importedSyncCard } = require('./lib/importSyncMappings');
+const { importedColumnTypes, importedStatusHint, importedSyncCard } = require('./lib/importSyncMappings');
 import CustomFields from '/models/customFields';
 import { plannedBoardFields, writeImportedEntity } from '/models/lib/importPipeline';
 import {
@@ -238,10 +238,17 @@ export class KanboardCreator {
     return Number.isInteger(limit) && limit > 0 ? { value: limit, enabled: true, soft: false } : undefined;
   }
 
+  _importStatusId(data, title, index) {
+    const key = ['deck', 'kanboard'].includes(this.source) ? index : title;
+    return data.importStatusIds && Object.hasOwn(data.importStatusIds, key) ? data.importStatusIds[key] : undefined;
+  }
+
   async createLists(data, boardId) {
     let sort = 0;
     for (const name of this._columnNames(data)) {
-      const column = (Array.isArray(data.columns) ? data.columns : []).find(c => (c.title || c.name) === name);
+      const columns = Array.isArray(data.columns) ? data.columns : [];
+      const column = (columns[sort]?.title || columns[sort]?.name) === name
+        ? columns[sort] : columns.find(c => (c.title || c.name) === name);
       const wipLimit = this._columnLimit(column);
       const { color, cardsUseListColor, policy, split } = this.source === 'openproject' ? column || {} : {};
       const listId = await Lists.direct.insertAsync({
@@ -250,8 +257,8 @@ export class KanboardCreator {
         createdAt: this._now(),
         title: name,
         sort,
-        ...importedStatusHint(this.importSyncSource, this.source === 'openproject' &&
-          data.importStatusIds && Object.hasOwn(data.importStatusIds, name) ? data.importStatusIds[name] : undefined),
+        ...importedStatusHint(this.importSyncSource, (this.source === 'openproject' || importedColumnTypes.includes(this.source)) &&
+          this._importStatusId(data, name, sort)),
         ...(wipLimit ? { wipLimit } : {}),
         ...(color ? { color } : {}),
         ...(typeof cardsUseListColor === 'boolean' ? { cardsUseListColor } : {}),
@@ -273,14 +280,19 @@ export class KanboardCreator {
     for (let index = 0; index < tasks.length; index += 1) {
       const task = tasks[index];
       const columnName = task.column_name || task.column || this._columnNames(data)[0];
-      const sourceListId = this.source === 'deck' && Number.isSafeInteger(task.column_index)
+      const sourceListId = ['deck', 'kanboard'].includes(this.source) && Number.isSafeInteger(task.column_index)
         ? this.listIdsByColumn[task.column_index] : undefined;
       const swimlaneName = task.swimlane_name || task.swimlane || 'Default';
       const plan = planImportedTask(task, { members: this.members, allowedColors: CARD_COLORS, source: this.source,
         boardMemberIds: (board.members || []).filter(m => m.isActive !== false).map(m => m.userId) });
+      let cardSource = this.importSyncSource;
+      if (['planeapi', 'linearapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'kanbanflow', 'meistertaskapi', 'plannerapi', 'onenote', 'notionapi', 'quireapi', 'businessmapapi', 'basecamp', 'redmineapi', 'fizzyapi', 'deck', 'planka', 'kanboard', 'zenkit', 'focalboardapi', 'vikunjaapi', 'wrikeapi', 'teamworkapi'].includes(cardSource?.type)) {
+        const state = this._importStatusId(data, columnName, task.column_index);
+        if (state) cardSource = { ...cardSource, projectKey: cardSource.projectKey + '/' + state };
+      }
       const cardToCreate = {
         ...plan.card,
-        ...importedSyncCard(this.importSyncSource, task.externalId),
+        ...importedSyncCard(cardSource, task.externalId),
         boardId,
         dateLastActivity: this._now(),
         listId: sourceListId || this.lists[columnName] || Object.values(this.lists)[0],
@@ -318,13 +330,20 @@ export class KanboardCreator {
           await TimeEntries.insertAsync({ ...entry, cardId, boardId });
         }
       }
-      // Subtasks of many sources arrive as checklists.
-      await insertImportedChecklists(plan.checklists, { boardId, cardId, now: this._now() });
+      let syncChecklist;
+      if (Meteor.isServer && cardToCreate.syncSourceKey && cardSource.type === 'planka' && plan.checklists.length) {
+        const { importedPlankaChecklists } = require('/server/lib/plankaSyncChecklists');
+        syncChecklist = importedPlankaChecklists(task, cardToCreate.syncSourceKey, cardId, plan.checklists);
+      } else if (Meteor.isServer && cardToCreate.syncSourceKey && plan.checklists.length === 1) {
+        const { importedChecklistIdentity } = require('/server/lib/listSyncChecklists');
+        syncChecklist = importedChecklistIdentity(cardSource.type, task, cardToCreate.syncSourceKey, cardId, plan.checklists[0]);
+      }
+      await insertImportedChecklists(plan.checklists, { boardId, cardId, now: this._now(), syncChecklist });
       const urls = await this.createAttachments(task.attachments, { boardId, cardId, index });
       const comments = urls && Object.keys(urls).length
         ? plan.comments.map(comment => restorePortableAttachmentComment(comment, urls)) : plan.comments;
       await insertImportedComments(comments, { boardId, cardId, now: this._now(), importerId: this._user(),
-        keepSyncIds: this.source === 'youtrackapi' && !!cardToCreate.syncSourceKey });
+        keepSyncIds: ['youtrackapi', 'businessmapapi', 'basecamp', 'fizzyapi', 'planka', 'focalboardapi', 'vikunjaapi'].includes(this.source) && !!cardToCreate.syncSourceKey });
       // Reactions WeKan could not keep (models/lib/importedReactions.js).
       const unknown = plan.comments.reduce((sum, c) => sum + (c.reactionsUnknown || 0), 0);
       const unmapped = plan.comments.reduce((sum, c) => sum + (c.reactionsUnmapped || 0), 0);

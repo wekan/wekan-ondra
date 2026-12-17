@@ -12,7 +12,8 @@ let progressWritable, progressRequired;
 const planeProjectId = '00000000-0000-4000-8000-000000000001';
 const planeStateId = '00000000-0000-4000-8000-000000000002';
 const planeCardId = '00000000-0000-4000-8000-000000000003';
-let planeTask, planeApiVersion;
+let planeTask, planeApiVersion, planeStates, planeParent;
+let planeHidden = false;
 
 let teamworkTasks, teamworkWrites;
 let jiraProjectReleaseArchived = true;
@@ -306,11 +307,13 @@ test.beforeAll(async () => {
       const path = url.pathname.slice(planeRoot.length);
       const envelope = data => planeApiVersion === 1 ? { results: data, next_page_results: false, next_cursor: null }
         : { data, has_more: false, next_cursor: null };
-      const task = planeApiVersion === 1 ? { ...planeTask, project: planeTask.project_id,
-        state: { id: planeTask.state_id, name: 'Review' }, parent: planeTask.parent_id } : planeTask;
+      const states = planeStates || [{ id: planeStateId, name: 'Review', group: 'started' }];
+      const tasks = [planeParent, planeHidden ? null : planeTask].filter(Boolean).map(task =>
+        planeApiVersion === 1 ? { ...task, project: task.project_id,
+          state: states.find(state => state.id === task.state_id), parent: task.parent_id } : task);
       const body = path === '' ? envelope([project]) : path === planeProjectId + '/' ? project
-        : path === planeProjectId + '/states/' ? envelope([{ id: planeStateId, name: 'Review', group: 'started' }])
-          : path === planeProjectId + '/work-items/' ? envelope([task]) : undefined;
+        : path === planeProjectId + '/states/' ? envelope(states)
+          : path === planeProjectId + '/work-items/' ? envelope(tasks) : undefined;
       if (!body) return res.writeHead(404).end();
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
       return;
@@ -1831,6 +1834,59 @@ test('Vikunja write-back patches a linked card title, description, dates and com
   }
 });
 
+for (const version of [1, 2]) test(`Plane mapped import keeps the child through a rename, move and hidden read on v${version}`, async ({ boardPage: page }) => {
+  const sign = { url: base + '/plane/our-team', token: 'plane-fixture' };
+  const done = '00000000-0000-4000-8000-000000000006';
+  const parentId = '00000000-0000-4000-8000-000000000007';
+  planeApiVersion = version;
+  planeStates = [{ id: planeStateId, name: 'Review', group: 'started' }, { id: done, name: 'Done', group: 'completed' }];
+  planeParent = { id: parentId, project_id: planeProjectId, state_id: planeStateId, name: 'Parent', parent_id: null };
+  planeTask = { ...planeParent, id: planeCardId, name: 'Child', parent_id: parentId };
+  let boardId;
+  const listIds = [];
+  try {
+    const data = await call(page, 'apiImportFetch', 'planeapi', sign, planeProjectId, []);
+    boardId = await call(page, 'importBoard', data, {
+      membersMode: 'me', apiImportProject: planeProjectId, apiImportUrl: sign.url,
+    }, 'planeapi');
+    const mappings = [];
+    for (const state of planeStates) {
+      const listId = db.findOne('lists', { boardId, title: state.name })._id;
+      listIds.push(listId);
+      const source = await call(page, 'listSyncImportSource', listId);
+      expect(source.projectKey).toBe(planeProjectId + '/' + state.id);
+      mappings.push({ listId, projectKey: source.projectKey });
+    }
+    const [origin, destination] = listIds;
+    const parent = db.findOne('cards', { boardId, syncExternalId: parentId });
+    const child = db.findOne('cards', { boardId, syncExternalId: planeCardId });
+    expect(child.parentId).toBe(parent._id);
+    db.updateOne('cards', { _id: child._id }, { $set: { color: 'blue' } });
+    const checkChild = listId => {
+      const cards = db.find('cards', { boardId, syncExternalId: planeCardId });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ _id: child._id, parentId: parent._id, listId, color: 'blue', archived: false });
+    };
+    await call(page, 'configureBoardSync', boardId, { type: 'planeapi', ...sign, projectKey: '', username: '' }, mappings);
+    planeStates[0].name = 'Renamed';
+    expect(await syncWhenIdle(page, origin)).not.toHaveProperty('error');
+    checkChild(origin);
+    planeTask.state_id = done;
+    expect(await syncWhenIdle(page, origin)).not.toHaveProperty('error');
+    checkChild(origin);
+    expect(await syncWhenIdle(page, destination)).not.toHaveProperty('error');
+    checkChild(destination);
+    planeHidden = true;
+    expect(await syncWhenIdle(page, destination)).not.toHaveProperty('error');
+    checkChild(destination);
+  } finally {
+    planeStates = planeParent = planeTask = planeApiVersion = undefined;
+    planeHidden = false;
+    for (const listId of listIds) db.deleteMany('listSyncCredentials', { listId });
+    if (typeof boardId === 'string') db.cleanup({ boardIds: [boardId] });
+  }
+});
+
 for (const version of [1, 2]) test(`Plane API imports and syncs work items by UUID through v${version}`, async ({ boardPage: page, board, user }) => {
   const listId = board.listIds[0];
   const sign = { url: base + '/plane/our-team', token: 'plane-fixture' };
@@ -1958,7 +2014,25 @@ test('Teamwork API imports a project and List Sync updates its stable task ID', 
       { _id: priority._id, value: 'High' },
       { _id: estimate._id, value: 31 / 60 },
     ]));
-    expect(db.findOne('lists', { boardId: importedBoardId, title: 'Empty list' })).toBeTruthy();
+    const empty = db.findOne('lists', { boardId: importedBoardId, title: 'Empty list' });
+    for (const [id, projectKey] of [[imported.listId, '70/71'], [empty._id, '70/73']]) {
+      expect(await call(page, 'listSyncImportSource', id)).toEqual({
+        type: 'teamworkapi', url: sign.url, projectKey, hasCredential: false,
+      });
+    }
+    expect(imported.syncExternalId).toBe('72');
+    await call(page, 'setListSyncSource', imported.listId, {
+      type: 'teamworkapi', projectKey: '70/71', ...sign, fields: ['title'],
+    });
+    try {
+      expect(await call(page, 'syncListNow', imported.listId)).toMatchObject({ created: 0 });
+      teamworkTasks[0].name = 'Renamed in Teamwork';
+      expect(await call(page, 'syncListNow', imported.listId)).toMatchObject({ created: 0, updated: 1 });
+      expect(db.findOne('cards', { _id: imported._id }).title).toBe('Renamed in Teamwork');
+    } finally {
+      teamworkTasks[0].name = 'Teamwork task';
+      db.deleteMany('listSyncCredentials', { listId: imported.listId });
+    }
     await openSync(page, listId);
     await page.locator('.js-list-sync-type').selectOption({ label: 'Teamwork' });
     await page.locator('.js-list-sync-url').fill(sign.url);
@@ -2258,9 +2332,11 @@ test('Jira List Sync mirrors dependencies and subtasks', async ({ page, user, bo
 });
 
 test('Wrike List Sync uses stable task IDs and updates dates and completion', async ({ page, user, board }) => {
+  const ready = 'AAAAAAAAAAAAAAAA';
+  const review = 'BBBBBBBBBBBBBBBB';
   let records = [
-    { id: 'Task1', title: 'Prepare release', status: 'Active', dates: { type: 'Planned', start: '2026-12-02', due: '2026-12-03' } },
-    { id: 'Task2', title: 'Publish', status: 'Active', superTaskIds: ['Task1'] },
+    { id: 'Task1', customStatusId: ready, title: 'Prepare release', status: 'Active', dates: { type: 'Planned', start: '2026-12-02', due: '2026-12-03' } },
+    { id: 'Task2', customStatusId: review, title: 'Publish', status: 'Active', superTaskIds: ['Task1'] },
   ];
   const fixture = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
@@ -2271,8 +2347,10 @@ test('Wrike List Sync uses stable task IDs and updates dates and completion', as
       response.writeHead(404).end();
       return;
     }
-    const tasks = url.searchParams.get('subTasks') === 'true'
+    let tasks = url.searchParams.get('subTasks') === 'true'
       ? records : records.filter(row => !row.superTaskIds?.length);
+    const filter = url.searchParams.get('customStatuses');
+    if (filter) tasks = tasks.filter(task => JSON.parse(filter).includes(task.customStatusId));
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(
       catalog ? { kind: 'folders', data: [folder] } : { kind: 'tasks', data: tasks }));
   });
@@ -2289,6 +2367,29 @@ test('Wrike List Sync uses stable task IDs and updates dates and completion', as
     expect(imported).toMatchObject({ id: 'Folder1', ok: true });
     expect(db.findOne('boards', { _id: importedBoardId }).title).toBe('Release project');
     expect(db.find('cards', { boardId: importedBoardId }).map(card => card.title).sort()).toEqual(['Prepare release', 'Publish']);
+    const parent = db.findOne('cards', { boardId: importedBoardId, syncExternalId: 'Task1' });
+    const descendant = db.findOne('cards', { boardId: importedBoardId, syncExternalId: 'Task2' });
+    expect(descendant.parentId).toBe(parent._id);
+    expect(descendant.listId).not.toBe(parent.listId);
+    try {
+      for (const [id, status] of [[parent.listId, ready], [descendant.listId, review]]) {
+        const projectKey = 'Folder1/' + status;
+        expect(await call(page, 'listSyncImportSource', id)).toEqual({ type: 'wrikeapi', url, projectKey, hasCredential: false });
+        await call(page, 'setListSyncSource', id, { type: 'wrikeapi', url, projectKey,
+          token: 'wrike-test', fields: ['title', 'subtasks'] });
+        expect(await call(page, 'syncListNow', id)).toMatchObject({ created: 0 });
+      }
+      db.updateOne('cards', { _id: descendant._id }, { $set: { description: 'Local note' } });
+      records[1].customStatusId = ready;
+      expect(await call(page, 'syncListNow', descendant.listId)).toMatchObject({ archived: 0 });
+      expect(await call(page, 'syncListNow', parent.listId)).toMatchObject({ moved: 1, created: 0 });
+      expect(db.findOne('cards', { _id: descendant._id })).toMatchObject({
+        listId: parent.listId, parentId: parent._id, description: 'Local note',
+      });
+    } finally {
+      records[1].customStatusId = review;
+      for (const id of [parent.listId, descendant.listId]) db.deleteMany('listSyncCredentials', { listId: id });
+    }
     await call(page, 'setListSyncSource', listId, { type: 'wrikeapi', url, projectKey: 'Folder1',
       token: 'wrike-test', fields: ['title', 'startDate', 'dueDate', 'dueComplete', 'subtasks'] });
     await openSync(page, listId);

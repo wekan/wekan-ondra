@@ -12,6 +12,10 @@ function validYouTrackSyncTarget(key) {
   return typeof key === 'string' && /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/.test(key);
 }
 
+function validOneNoteMappingId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9!_.+@=:-]{1,256}$/.test(id) && id !== '.' && id !== '..';
+}
+
 function validMeisterTaskTarget(key) {
   return typeof key === 'string' && /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/.test(key) &&
     key.split('/').every(id => Number.isSafeInteger(Number(id)));
@@ -115,7 +119,7 @@ function normalizeSyncSource(source) {
   }
   if (source.type === 'onenote' && projectKey.includes('/')) {
     const ids = projectKey.split('/');
-    if (ids.length !== 2 || !ids.every(id => /^[A-Za-z0-9!_.+@=:-]{1,256}$/.test(id) && !['.', '..'].includes(id))) {
+    if (ids.length !== 2 || !ids.every(validOneNoteMappingId)) {
       throw new Error('Use a OneNote notebook ID or notebook/section.');
     }
   }
@@ -301,9 +305,95 @@ function taigaProjectStatusKeyPattern(sourceKey) {
 }
 
 function plannedApiImportSource(type, url, projectKey) {
+  if (['linearapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'meistertaskapi', 'plannerapi', 'notionapi', 'quireapi'].includes(type)) {
+    if (typeof projectKey !== 'string' || projectKey.includes('/')) return undefined;
+    try { return normalizeSyncSource({ type, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'onenote') {
+    return validOneNoteMappingId(projectKey) ? normalizeSyncSource({ type, projectKey }) : undefined;
+  }
+  if (type === 'vikunjaapi') {
+    if (typeof projectKey !== 'string' || !/^[1-9]\d{0,14}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'focalboardapi') {
+    if (typeof projectKey !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'zenkit') {
+    if (typeof projectKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(projectKey)) return undefined;
+    return normalizeSyncSource({ type, projectKey });
+  }
+  if (type === 'kanboard') {
+    if (typeof projectKey !== 'string' || projectKey.includes('/') || projectKey !== projectKey.trim()) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'planka') {
+    if (typeof projectKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'deck') {
+    if (typeof projectKey !== 'string' || !/^[1-9]\d{0,15}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'fizzyapi') {
+    if (typeof projectKey !== 'string' || !/^[a-z0-9]{1,64}$/i.test(projectKey)) return undefined;
+    try {
+      const source = normalizeSyncSource({ type, url, projectKey });
+      return /^\/[0-9]+\/?$/.test(new URL(url).pathname) ? source : undefined;
+    } catch (_) { return undefined; }
+  }
+  if (type === 'redmineapi') {
+    if (typeof projectKey !== 'string' || !/^[1-9]\d{0,14}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'basecamp') {
+    if (typeof projectKey !== 'string' || !/^[1-9]\d{0,19}$/.test(projectKey)) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'businessmapapi') {
+    const { businessmapOrigin } = require('./apiImport/businessmapapi');
+    const origin = businessmapOrigin(url);
+    if (!origin || typeof projectKey !== 'string' || !/^[1-9]\d{0,14}$/.test(projectKey)) return undefined;
+    return normalizeSyncSource({ type, url: origin, projectKey });
+  }
+  if (type === 'wrikeapi') {
+    if (typeof projectKey !== 'string' || projectKey.includes('/') || projectKey !== projectKey.trim()) return undefined;
+    try { return normalizeSyncSource({ type, url, projectKey }); }
+    catch (_) { return undefined; }
+  }
+  if (type === 'teamworkapi') {
+    if (typeof projectKey !== 'string' || !/^[1-9]\d{0,15}$/.test(projectKey)) return undefined;
+    try {
+      const source = normalizeSyncSource({ type, url, projectKey });
+      const site = new URL(url);
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
+      return site.pathname === '/' && (site.protocol === 'https:' || local) ? source : undefined;
+    } catch (_) { return undefined; }
+  }
+  if (type === 'kanbanflow') {
+    return typeof projectKey === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(projectKey)
+      ? normalizeSyncSource({ type, projectKey }) : undefined;
+  }
   if (type === 'ticktickapi') {
     return typeof projectKey === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(projectKey)
       ? normalizeSyncSource({ type, projectKey }) : undefined;
+  }
+  if (type === 'planeapi') {
+    try {
+      const source = normalizeSyncSource({ type, url, projectKey });
+      const workspace = new URL(source.url).pathname.split('/').at(-1);
+      if (!source.projectKey.includes('/') && /^[a-z0-9][a-z0-9-]{0,62}$/.test(workspace)) return source;
+    } catch (_) { return undefined; }
+    return undefined;
   }
   if (['youtrackapi', 'azuredevopsapi', 'mslistsapi'].includes(type)) {
     try { return normalizeSyncSource({ type, url, projectKey }); }
@@ -320,4 +410,4 @@ function isProjectStatusMapping(source) {
   return ['jira', 'openproject'].includes(source?.type) && Boolean(source.statusId) && !source.filterId;
 }
 
-module.exports = { isProjectStatusMapping, msListsSyncTargetPattern, validMsListsSyncTarget, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, mappedListSourceKeyPattern, syncDetailSourceKey, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern, taigaSyncSourceUrls };
+module.exports = { validOneNoteMappingId, isProjectStatusMapping, msListsSyncTargetPattern, validMsListsSyncTarget, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, mappedListSourceKeyPattern, syncDetailSourceKey, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern, taigaSyncSourceUrls };

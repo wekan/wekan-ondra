@@ -97,6 +97,426 @@ Which databases WeKan supports
 
 </details>
 
+# v13.65 2026-12-17 WeKan ® release
+
+**In short:** The v13.63 **FreeBSD ARM64** packages and v13.63 and v13.64
+**RISC-V Snaps** passed startup checks.
+**Release All Missing** detects skipped FreeBSD ARM64 packages
+for v13.62 through v13.64.
+Three recovered v13.58 **Windows** executables passed checksum checks.
+**KanbanFlow** import and Sync reject incomplete task pages.
+**Jira** imports preserve explicitly cleared custom fields.
+**YouTrack**, **TickTick** and **Azure DevOps** prefill Sync.
+TickTick, KanbanFlow, **Fizzy**, **Kanboard**, **Focalboard** and
+**Businessmap** suggest columns.
+**Basecamp** suggests lists and columns.
+**monday.com** suggests groups. **Todoist**, **Asana**, **MeisterTask**
+and **OneNote** suggest sections. **Teamwork** and **Planka** suggest lists.
+**Microsoft Planner** and **Vikunja** map buckets. **Deck** maps stacks.
+**Plane**, **Linear**, YouTrack, **ClickUp**, **Quire**, **Wrike**,
+**Notion**, **Redmine**, **Zenkit** and Azure DevOps suggest workflow states.
+**Checklists** show date ranges and support ordering through the REST API.
+
+This release adds the following new feature:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f65d57ea8f5ee556a9950b5e378b591883345c24">Set checklist start dates and order checklists over REST</a>. Thanks to rmb82 and xet7.</summary>
+
+A checklist can start while another is still in progress. Its header shows
+the start and due dates together, and integrations can read both dates
+without guessing when each step begins. New checklists created over REST
+go last unless the caller supplies a position. Tests cover clearing dates,
+rejecting reversed ranges and moving a checklist with a fractional position.
+Fixes [#7035](https://github.com/wekan/wekan/issues/7035).
+
+</details>
+
+and fixes the following import and sync issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5116ba0aa85cae48b2c36fd52250f77afdf8e598">Keep long OpenProject custom field text intact</a>. Thanks to xet7.</summary>
+
+Import, JSON export and Sync preserve String and Formattable values
+up to 65,536 UTF-16 code units per field. Import reports longer values
+and Sync leaves existing card text alone.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5d7a09c3d1685796fac3eadca0e461e376c2fbfb">Skip ambiguous column suggestions in Board Sync</a>. Thanks to xet7.</summary>
+
+Board Sync leaves configured lists blank. It skips imported column
+suggestions when another writable list already uses the target or
+has the same suggestion. Archived lists do not block a match.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/461fa40cbe5a6fb0062b0486f46210e07088de61">Suggest Vikunja buckets after API import</a>. Thanks to xet7.</summary>
+
+WeKan keeps the first unfiltered manual Kanban view's bucket order
+and limits when every task has a confirmed bucket. Same-name buckets
+stay separate. Without complete assignments, tasks remain grouped by
+completion. Sync can match imported comments by ID.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b845aa70765201d6695ac008330e1f1bc7c9a023">Suggest Focalboard view columns after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync use the grouping field and option IDs
+to keep same-name columns separate, including empty columns. Sync
+can match imported comments and checkboxes by their block IDs.
+Editing the fetched JSON clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/26b651440d9f6f3c1864cb26cb17480c15059316">Keep Zenkit import fields separate from stage filters</a>. Thanks to xet7.</summary>
+
+Selecting fields during import no longer filters the collection by
+stage. Board Settings and List Sync suggest stage IDs, even when
+categories share a name. An empty selection gets its own filter.
+Missing fields and multiple selections stay unmapped.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cece0bfab7c5f8b211bd466a729bb06d19e0e9a2">Suggest Kanboard columns after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the server, project and column
+IDs, including empty columns. Columns with identical titles keep
+their own cards and work-in-progress limits. Editing the fetched JSON
+clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b06268c4bc11f7a1bbdc7da4a2b7c9a69aee24e3">Suggest Planka lists after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the server, board and list IDs.
+Lists with the same name stay separate. Sync can match imported
+comments, task lists and tasks by ID, including legacy Planka tasks.
+Editing the fetched JSON clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8c6b66fe90ae983dc567c8a316ed681d8e97d6b8">Suggest Nextcloud Deck stacks after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the instance, board and stack IDs.
+Stacks with the same title keep separate mappings. Empty stacks get
+suggestions too. Editing the fetched JSON clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/225442dee87c7e0dbe99e01fe71b67dea5219e8c">Suggest Fizzy columns after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the account, board and confirmed
+columns, including empty columns and those with identical names. Sync
+can match imported steps and comments by ID. Editing the fetched JSON
+clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cbd2c1253ca5bdaa7cc32831c1abd38927e86f0b">Suggest Redmine status filters after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the imported server and project.
+Lists get a filter when their issues share one status ID unique to the
+list. Conflicting IDs leave the filter blank. The temporary Sync
+credential store accepts only Jira and OpenProject sign-ins.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/61fc7f74f0a266da56c927e53bfb7a198101c002">Keep Basecamp list and step IDs after API import</a>. Thanks to xet7.</summary>
+
+Card columns and to-do lists with the same name stay separate.
+Sync can match comments and complete checklists by their Basecamp IDs
+even when steps arrive out of order. Editing the fetched JSON clears
+the automatic suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2afdd4248b9732b2cfbccb00931f3d067056da6f">Keep Notion status option IDs after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the original data source and
+status options, including empty lists. The mappings use option IDs so
+renamed and same-name statuses stay separate. Lists with conflicting
+or missing status IDs get no status suggestion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/180a31e4a069ccafae54fe33fec352e59308326d">Keep Wrike custom statuses separate after API import</a>. Thanks to xet7.</summary>
+
+When multiple statuses share a category such as Active, each gets a
+list with its status ID. Board Settings and List Sync suggest the folder
+and status mappings. A Chromium test with a local Wrike fixture confirmed
+that moving a subtask between statuses kept its card ID, parent and local
+note even when the old list synced first.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0144a275c40cf4405475f2340f075110d12b6356">Suggest OneNote sections after a Microsoft Graph import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync use the notebook and section IDs to keep
+same-name sections in nested groups separate. Editing the fetched JSON
+or importing a ZIP leaves the board unlinked.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/62d1e2c830dd0f24b788ef9bd0f35af20686074f">Keep Businessmap columns, comments and subtasks linked for Sync</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the original board and column IDs
+even when columns share a name. Imports keep comment IDs and match
+complete subtask lists by ID so Sync can reuse the imported items and
+recognize local edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/61cc181d62a06f926c2c6b0dcdb9675793ad62e3">Keep Microsoft Planner buckets and checklist items linked for Sync</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the original plan and bucket,
+including buckets with duplicate names. For complete checklists, import
+uses the same item IDs as Sync and records the original values so Sync
+can recognize local edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a3b14c2eec10a590f547a71b226991a6f7c2abda">Suggest Quire status mappings after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync use Quire’s numeric status values, including
+zero, to distinguish lists with the same status name. The import skips a
+suggestion if a task in the list lacks a valid status value.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8ed066d758805a2527d3dabdd7cb7c52c00f23d5">Keep Teamwork task list IDs for Sync after API import</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the original project and task lists,
+including empty lists and lists with duplicate names. Chromium tests with
+the API fixture confirmed that Sync updates a renamed task on its original
+card. Firefox tests in Docker also covered project import, subtask Sync
+and write-back of titles and completion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0b3e63a87eac532c2bd96b4390e263985e063a00">Suggest MeisterTask sections in List Sync and Board Settings</a>. Thanks to xet7.</summary>
+
+Importing a fetched project keeps the project and section IDs so lists
+with the same section name stay separate. Editing the JSON before import
+drops the suggestions. The import does not save the access token.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2096bda50454965349fcdb8f7027c18e4d3bce66">Keep the selected project when importing a fetched board</a>. Thanks to xet7.</summary>
+
+The import form now carries the project and server into List Sync and
+keeps the original item IDs on imported cards. The API token stays out
+of the board import request. Editing the fetched JSON clears the link.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b353608e9b729982d27e374154f52b514711f6e9">Start board mapping from the imported project</a>. Thanks to xet7.</summary>
+
+Board Settings preselects the imported YouTrack, TickTick or Azure DevOps
+project, or the Microsoft Lists site and list. Enter a token to look up
+workflow states, columns or choices. Switching providers clears the
+previous selection.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d72d903d0b87a5a5a810bc61c5d7d850975f8628">Match imported Plane lists to workflow states</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest the original Plane state for each
+imported list. Cards use the same project and state IDs for Sync. States
+with identical names stay separate. A list containing items with unknown
+states gets no state suggestion.
+
+[Chromium tests with Plane v1 and v2 fixtures](https://github.com/wekan/wekan/commit/02ee940b3acb3b7ba56dd569e5364c9d41bb85be)
+verified that a child kept its card ID, parent and local color after a
+state rename and a move with the old list synced first. The card stayed
+in place when the API stopped returning it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8166be7fa8f37463795bc63a4573abd7cc88764a">Suggest TickTick columns in Board Settings and List Sync</a>. Thanks to xet7.</summary>
+
+TickTick imports keep the column ID for each list, including columns with
+the same name. The fallback Tasks list for unassigned tasks and unknown
+columns has no column suggestion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bd51fb3fa66cc88e9bcf3f3dd7fa04125bda68b8">Match Azure DevOps lists by work item type and state</a>. Thanks to xet7.</summary>
+
+Board Settings and List Sync suggest separate mappings when different
+work item types share a state name. The import skips suggestions for
+states it cannot confirm in the project's workflow metadata.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b3427e1365744e880ffadb5b4827379ff7784dd9">Suggest YouTrack workflow states for imported lists</a>. Thanks to xet7.</summary>
+
+List Sync and Board Settings use field and state IDs to distinguish
+states with the same name. An explicitly empty state gets its own choice.
+Missing values and ambiguous workflow fields leave the mapping open.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0bbeb040a89dfbfb06929438835eca4d95f6b4e8">Suggest Linear team and workflow state mappings after import</a>. Thanks to xet7.</summary>
+
+List Sync and Board Settings use the team and state IDs from a fetched
+Linear board. Imported cards keep their issue IDs. Lists with the same
+state name stay separate, and editing the JSON clears the suggestions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c0a1f17344e8b8a9a04e3d5957bbc707e470e3fe">Suggest Todoist sections after API import</a>. Thanks to xet7.</summary>
+
+List Sync and Board Settings distinguish sections with the same name by
+their IDs. A section named Inbox gets its own list. Project discussions
+and tasks outside active sections stay in the default Inbox.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d7880e69cfeaa21aef3702f7e083660907801173">Suggest active monday.com groups after API import</a>. Thanks to xet7.</summary>
+
+List Sync and Board Settings use group IDs to distinguish groups with
+the same name. Imported subitems keep their parent link and use the
+same group as their parent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a4f2f6f6343eeeab0d04ad511ffa56c448e49b97">Keep Asana subtasks in the selected project's sections</a>. Thanks to xet7.</summary>
+
+When a subtask has no membership in the selected project, import follows
+the nearest ancestor that does. Subtasks with their own section keep it.
+List Sync and Board Settings suggest the imported section IDs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f285839af358a8d3a7c88e244fc3ad1300090b00">Suggest ClickUp statuses for tasks in their home list</a>. Thanks to xet7.</summary>
+
+List Sync and Board Settings suggest a status when the selected ClickUp
+list confirms its ID and every task in the column belongs to that home
+list. Columns with shared tasks or missing home list IDs stay visible
+without a status suggestion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8c8a2cb99b463e5974b4e8bd665f7ff630e6a465">Stop KanbanFlow imports and Sync on incomplete task pages</a>. Thanks to xet7.</summary>
+
+WeKan checks that each continuation page matches the requested column
+and swimlane. Missing or ambiguous pages, repeated cursors and unfinished
+reads at the page limit now stop the operation before it applies changes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e13715fb3d515d0d6390be54ef49c906af9aa950">Suggest KanbanFlow column mappings across swimlanes</a>. Thanks to xet7.</summary>
+
+After a direct API import, List Sync and Board Settings use the original
+board and column IDs. Columns with identical names stay separate, and
+cards in the same column share a mapping across swimlanes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/277b5636472ede4405c151ae8f074c77f89755cb">Preserve empty Jira select and radio fields</a>. Thanks to xet7.</summary>
+
+Jira import keeps explicit nulls in single-select, multi-select and radio
+fields as empty selections. They survive Jira JSON transfers. API export
+clears only writable, optional fields and skips omitted source fields.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5fcf9769f95401db2e89bdd1269c7b533735fab8">Keep cleared Jira custom fields distinct from omitted values</a>. Thanks to xet7.</summary>
+
+Jira import and JSON export preserve explicit nulls for number, URL,
+single-line text, date and date-time fields. Numeric zero stays zero.
+API export can carry these clears to writable, optional fields.
+
+[Verified board and list JSON exports](https://github.com/wekan/wekan/commit/5dbd33e8f5b04c2a9b5762566b954c70090e6e62)
+with a running WeKan server. Reimport preserved nine cleared fields on
+one card and a zero with all other fields omitted on another.
+
+</details>
+
+This release updates build recovery and records completed verification:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3dbd74f530b65ea6870b79fa2ad7f0d6996a4926">Verify the v13.58 Windows single-file checksums</a>. Thanks to xet7.</summary>
+
+On macOS, the patched workflow step accepted the staged x64, ARM64 and
+x86 executables. It rejected a changed file and a mismatched filename
+for each target. The regression test now hashes binary data and checks
+the Git Bash output format for all three targets.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7e85f06c77583fc62b54f31b8f64a7b6a01c0188">Detect missing FreeBSD ARM64 packages for v13.62 through v13.64</a>. Thanks to xet7.</summary>
+
+Release All Missing now checks for the standard ZIP and single-file
+executable even when the hosted build skipped both. Rebuilding requires
+the verified FreeBSD ARM64 Node.js v26.15.0 runtime to be published.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fd27b5078d193cfa181b29e88bedbdf3d771401a">Verify the recovered v13.63 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+Both packages matched their SHA-256 checksums and served health and
+sign-in with bundled FerretDB on FreeBSD 14.5 ARM64 in QEMU. The extracted
+ZIP also loaded the native bcrypt and Argon2 modules.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f89048d88535f18e46c1a3aae6ab75d4202b4f1b">Verify the recovered v13.64 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+The recovered WeKan and Ondra packages matched their SHA-256 checksums.
+Both served the health endpoint and sign-in page with bundled FerretDB
+on Ubuntu 24.04.5 RISC-V in QEMU. AppArmor enforced both service
+profiles and each package registered its desktop launchers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5cac89e25684f36f2f43652307b34eaea2eaec17">Verify the recovered v13.63 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+WeKan and Ondra both served health and sign-in with bundled FerretDB on
+Ubuntu 24.04.5 RISC-V in QEMU. AppArmor enforced both service profiles,
+and each package registered its desktop launchers.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.64 2026-12-16 WeKan ® release
 
 **In short:** The recovered **RISC-V Snaps** for v13.61 and v13.62

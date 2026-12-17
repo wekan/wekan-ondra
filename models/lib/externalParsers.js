@@ -1,5 +1,5 @@
 import { parseYouTrackApi } from './apiImport/youtrackapi.js';
-import { zenkitStageElement } from './apiImport/zenkit.js';
+import { zenkitImportStages, zenkitStageElement } from './apiImport/zenkit.js';
 import { statusIdsByList } from './importSyncMappings.js';
 import { importedPortableAttachments } from './portableAttachments.js';
 import cardKinds from './cardKinds.js';
@@ -8,7 +8,7 @@ import { jiraImportListName } from './jiraScrumMetadata.js';
 import { parseAzureDevOpsApi } from './azureDevOpsApiFormat.js';
 import { jiraImportTitle, jiraPortableSwimlane } from './jiraIssueExtras.js';
 import { jiraIssueReferenceResolver } from './jiraIssueDependencies.js';
-import { importedBoardAppearance, importedColor, importedContainerColors, importedListFlow, importedListLimits, isPortableStringTemplateValue, MAX_CUSTOM_FIELD_TEXT } from './importedTaskPlan.js';
+import { importedBoardAppearance, importedColor, importedContainerColors, importedListFlow, importedListLimits, isPortableStringTemplateValue, MAX_OPENPROJECT_TEXT } from './importedTaskPlan.js';
 import { ALLOWED_COLORS } from '../../config/const.js';
 import { RECURRENCES } from './recurrenceMap.js';
 import { openProjectDistinctFieldNames, openProjectSchemaFieldName } from './openProjectFieldNames.js';
@@ -449,6 +449,8 @@ export function parseNextcloudDeck(data) {
   return {
     board: { name: board.title || 'Imported NextCloud Deck board' },
     columns: stacks.map(stack => ({ title: stack.title || 'Imported' })),
+    // Stack titles may repeat. Use the same sorted index as task.column_index.
+    importStatusIds: Object.fromEntries(statusIdsByList(stacks.map((stack, index) => [index, stack.id]))),
     swimlanes: [{ name: 'Default' }],
     tasks,
     warnings,
@@ -581,10 +583,7 @@ function openProjectScalarSelection(type, value) {
     if (type === 'Boolean' && typeof value !== 'boolean') return undefined;
     if (type === 'Date' && !isCalendarDate(value)) return undefined;
     if (type === 'DateTime' && !validOpenProjectTimestamp(value)) return undefined;
-    if (localType === 'text') {
-      if (typeof value !== 'string') return undefined;
-      value = value.slice(0, MAX_CUSTOM_FIELD_TEXT);
-    }
+    if (localType === 'text' && typeof value !== 'string') return undefined;
   }
   return { type, localType, value };
 }
@@ -771,6 +770,11 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
         const selection = openProjectScalarSelection(property.type, value);
         if (!selection) {
           unsupported.push({ path: `${at}/${key}`, reason: 'Value does not match the OpenProject scalar field type.' });
+          return;
+        }
+        // A clipped value must never become the baseline for the next Sync.
+        if (selection.localType === 'text' && selection.value?.length > MAX_OPENPROJECT_TEXT) {
+          unsupported.push({ path: `${at}/${key}`, reason: `OpenProject text exceeds ${MAX_OPENPROJECT_TEXT} UTF-16 code units.` });
           return;
         }
         scalarSelections[resolvedFieldName(key)] = { ...selection, key };
@@ -1479,16 +1483,47 @@ function asanaUser(user) {
   return user && (user.email || user.name || user.gid) || undefined;
 }
 
+// A task without a membership in the selected project follows its nearest
+// ancestor with one. Cache chains so deep or unordered exports stay linear.
+function asanaProjectSections(items, projectId) {
+  const resolved = new Map();
+  if (typeof projectId !== 'string' || !/^\d{1,32}$/.test(projectId)) return resolved;
+  const byId = new Map(items.map(item => [item.gid, item]));
+  for (const item of items) {
+    const chain = new Set();
+    let task = item;
+    while (task && !resolved.has(task) && !chain.has(task)) {
+      const memberships = (Array.isArray(task.memberships) ? task.memberships : [])
+        .filter(membership => membership?.project?.gid === projectId);
+      if (memberships.length) {
+        resolved.set(task, memberships.length === 1 ? memberships[0].section : undefined);
+        break;
+      }
+      chain.add(task);
+      task = task.parent?.gid ? byId.get(task.parent.gid) : undefined;
+    }
+    const section = resolved.get(task);
+    for (const child of chain) resolved.set(child, section);
+  }
+  return resolved;
+}
+
 export function parseAsana(data) {
+  const sectionIds = new Map();
   const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
+  const sections = asanaProjectSections(items, data.project?.gid);
   const listed = new Set(items.map(t => t && t.gid).filter(Boolean).map(String));
   const unsupported = [];
   const tasks = items.map((t, index) => {
     const at = `/data/${index}`;
-    const section =
-      (t.memberships && t.memberships[0] && t.memberships[0].section &&
-        t.memberships[0].section.name) ||
-      (t.completed ? 'Done' : 'In Progress');
+    const membershipSection = sections.has(t) ? sections.get(t) : t.memberships?.[0]?.section;
+    const section = membershipSection?.name || (t.completed ? 'Done' : 'In Progress');
+    if (sections.has(t)) {
+      const id = typeof membershipSection?.gid === 'string' && /^\d{1,32}$/.test(membershipSection.gid) &&
+        typeof membershipSection.name === 'string' && membershipSection.name.trim() ? membershipSection.gid : null;
+      if (!sectionIds.has(section)) sectionIds.set(section, id);
+      else if (sectionIds.get(section) !== id) sectionIds.set(section, null);
+    }
     const custom = {};
     (Array.isArray(t.custom_fields) ? t.custom_fields : []).forEach(field => {
       const value = asanaCustomValue(field);
@@ -1567,6 +1602,7 @@ export function parseAsana(data) {
   // Milestone tasks as releases; Asana has no sprint record.
   const scrum = asanaScrumPlanning(items);
   return {
+    importStatusIds: Object.fromEntries([...sectionIds].filter(([, id]) => id)),
     board: { name: (data.project && data.project.name)
       || (items[0] && items[0].memberships && items[0].memberships[0] && items[0].memberships[0].project
         && items[0].memberships[0].project.name)
@@ -1624,7 +1660,7 @@ function zenkitSyncDate(value) {
   return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
 }
 
-function parseZenkitApi(data, syncFields, stageTarget) {
+function parseZenkitApi(data, syncFields, stageTarget, linkedZenkit) {
   const elements = data.elements.filter(e => e && typeof e.uuid === 'string');
   const kind = e => Number(e.elementcategory);
   const named = (category, pattern) => elements.find(e => kind(e) === category && pattern.test(e.name || ''));
@@ -1657,7 +1693,9 @@ function parseZenkitApi(data, syncFields, stageTarget) {
     return Array.isArray(categories) && (stageTarget.categoryId === null
       ? categories.length === 0 : categories.some(category => category?.id === stageTarget.categoryId));
   }) : live;
+  const mapping = linkedZenkit && zenkitImportStages(elements, stage, selected);
   const tasks = selected.map((entry, index) => {
+    const column = (stage && zenkitNames(entry[stage.uuid + '_categories_sort'], 'name')[0]) || 'Inbox';
     const value = (element, suffix) => entry[`${element.uuid}_${suffix}`];
     const custom = {};
     const tags = [];
@@ -1721,7 +1759,7 @@ function parseZenkitApi(data, syncFields, stageTarget) {
       ...(completeDependencies ? { dependencies: dependencyRefs.map(ref => ({ ref, type: 'related-to' })) } : {}),
       title: entry.displayString || 'Imported item',
       description: (descriptionField && value(descriptionField, 'text')) || '',
-      column_name: (stage && zenkitNames(value(stage, 'categories_sort'), 'name')[0]) || 'Inbox',
+      column_name: mapping ? mapping.column(entry, column) : column,
       swimlane_name: 'Default',
       date_due: due && value(due, 'date'),
       date_started: start && value(start, 'date'),
@@ -1739,8 +1777,9 @@ function parseZenkitApi(data, syncFields, stageTarget) {
   });
   const stageNames = stage && stage.elementData && Array.isArray(stage.elementData.predefinedCategories)
     ? zenkitNames(stage.elementData.predefinedCategories, 'name') : [];
-  const columns = uniq(stageNames.concat(tasks.map(t => t.column_name)));
+  const columns = uniq((mapping ? [...mapping.choices.values()] : stageNames).concat(tasks.map(t => t.column_name)));
   return {
+    ...(mapping ? { importStatusIds: Object.fromEntries([...mapping.choices].map(([key, title]) => [title, key])) } : {}),
     board: { name: (data.list && data.list.name) || data.title || data.name || 'Imported ZenKit list' },
     columns: columns.map(title => ({ title })),
     swimlanes: [{ name: 'Default' }],
@@ -1750,10 +1789,10 @@ function parseZenkitApi(data, syncFields, stageTarget) {
   };
 }
 
-export function parseZenkit(data, { syncFields = [], stageTarget } = {}) {
+export function parseZenkit(data, { syncFields = [], stageTarget, linkedZenkit } = {}) {
   if (data && !Array.isArray(data) && Array.isArray(data.elements)
     && (Array.isArray(data.entries) || Array.isArray(data.listEntries))) {
-    return parseZenkitApi(data, syncFields, stageTarget);
+    return parseZenkitApi(data, syncFields, stageTarget, linkedZenkit);
   }
   const items = Array.isArray(data) ? data : (data.items || []);
   const stages = data.stages || [];

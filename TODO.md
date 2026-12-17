@@ -233,24 +233,42 @@ details; WeKan's are below.
   The [hosted job](https://github.com/wekan/wekan/actions/runs/49776394038/job/153371212640)
   was cancelled during the Launchpad build. The recovered packages include
   the semver update and passed startup under enforced AppArmor.
+- Attach the recovered WeKan and Ondra RISC-V Snaps and their SHA-256
+  files from `.tools/recovery/v13.63-riscv64-snap/` to the
+  [v13.63 release](https://github.com/wekan/wekan/releases/tag/v13.63).
+  The [hosted job](https://github.com/wekan/wekan/actions/runs/49796526819/job/153436183712)
+  was cancelled during the Launchpad build.
+- Publish the v13.64 RISC-V WeKan and Ondra Snaps from
+  `.tools/recovery/v13.64-riscv64-snap/`. Attach both packages and their
+  SHA-256 files to the [v13.64 release](https://github.com/wekan/wekan/releases/tag/v13.64)
+  and verify the RISC-V Snap Store channels for both brands. The
+  [hosted job](https://github.com/wekan/wekan/actions/runs/49811352831/job/153489416284)
+  reported success but skipped GitHub and Snap Store publication.
 - Attach the recovered v13.62 standard FreeBSD ARM64 ZIP and single-file
   executable with their SHA-256 files from
   `.tools/recovery/v13.62-standard-freebsd-arm64/` to the
   [v13.62 release](https://github.com/wekan/wekan/releases/tag/v13.62).
   Both passed health and sign-in on FreeBSD 14.5 ARM64 after the semver
   update. The hosted build skipped this target when it could not find a
-  verified Node.js v26.15.0 for FreeBSD ARM64. The
-  [v13.63 FreeBSD ARM64 job](https://github.com/wekan/wekan/actions/runs/49796526819/job/153428511989)
-  also skipped its build, startup test, and upload. The release resolver
-  found no verified runtime at its three sources on December 16. Publish
-  the verified runtime, then build, smoke-test, and attach the v13.63 ZIP
-  and single-file executable with their SHA-256 files.
+  verified Node.js v26.15.0 for FreeBSD ARM64.
+- Attach the recovered standard FreeBSD ARM64 ZIP and single-file executable
+  with their SHA-256 files from `.tools/recovery/v13.63-standard-freebsd-arm64/`
+  to the [v13.63 release](https://github.com/wekan/wekan/releases/tag/v13.63).
+  Publish the verified Node.js v26.15.0 runtime so future builds can find
+  it. The [hosted job](https://github.com/wekan/wekan/actions/runs/49796526819/job/153428511989)
+  skipped this target because the runtime was unavailable.
+- After publishing the verified FreeBSD ARM64 Node.js v26.15.0 runtime,
+  run Release All Missing for v13.64 to rebuild the standard FreeBSD
+  ARM64 ZIP and single-file executable.
+  The [release workflow](https://github.com/wekan/wekan/actions/runs/49811352831)
+  skipped the build and upload steps. Verify both packages and their
+  SHA-256 files in the [release assets](https://github.com/wekan/wekan/releases/expanded_assets/v13.64).
 - Verify native startup and publication of the v13.58 standard Windows
   single-file executables for x64, ARM64 and x86 with Release All Missing.
   The [release smoke jobs](https://github.com/wekan/wekan/actions/runs/49443141739)
   stopped at checksum verification. Rebuilt executables and checksums from
   the published ZIPs are in `.tools/recovery/v13.58-windows-single-file/`.
-  Run the patched checksum gate and native smoke tests before publication.
+  Confirm the hosted Windows jobs start each executable before publication.
 - Attach the recovered v13.57 ARMHF AppImage and both checksums from
   `.tools/recovery/v13.57-armhf-appimage/` to the
   [v13.57 release](https://github.com/wekan/wekan/releases/tag/v13.57).
@@ -487,8 +505,7 @@ not have:
   completion write-back against a live account. The v3 update schema lists
   `descriptionContentType`, `startAt`, and `dueAt`. Verify which rich-text
   content types Teamwork accepts and how it clears dates before enabling
-  write-back for those fields. Docker Firefox passed the project import,
-  subtask Sync, and title and completion write-back cases with the API fixture.
+  write-back for those fields.
   Verify task-list mappings on a live project with duplicate list names.
   Move a task with subtasks and sync the old list first. Confirm that the
   destination keeps the card IDs and links and handles later write-back.

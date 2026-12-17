@@ -164,9 +164,8 @@ async function main() {
       n += 1;
       return [{ columnId: 'c1', tasksLimited: true, nextTaskId: `n${n}`, tasks: [task(`x${n}`)] }];
     };
-    const big = await client.fetch({ token: TOKEN }, '', endless);
-    assert.ok(big.tasks.length <= client.MAX_KANBANFLOW_FETCH_TASKS);
-    assert.equal(big.commentsLimited, undefined, 'under the comment bound');
+    await assert.rejects(client.fetch({ token: TOKEN }, '', endless), /pagination did not finish/);
+    assert.equal(n, 1 + Math.ceil(client.MAX_KANBANFLOW_FETCH_TASKS / 100));
   }
 
   // --- parser: every field ---
@@ -317,4 +316,68 @@ require('node:test').test('KanbanFlow live checker verifies paginated mapped tas
     return result;
   };
   await assert.rejects(run({ env, read: changed, log }), /reads agree/);
+});
+
+require('node:test').test('KanbanFlow import and Sync reject partial pages before reading comments', async () => {
+  const { fetch, fetchForSync } = await import('../models/lib/apiImport/kanbanflow.js');
+  const cell = { columnId: 'c1', swimlaneId: 's1', tasks: [task('t1')], tasksLimited: true, nextTaskId: 't2' };
+  const last = { columnId: 'c1', swimlaneId: 's1', tasks: [task('t2')] };
+  for (const [read, target] of [[fetch, 'b1'], [fetchForSync, 'b1'], [fetchForSync, 'b1/c1']]) {
+    for (const pages of [
+      [null], [[{ ...cell, nextTaskId: null }]], [[cell], []], [[cell], [{ ...last, swimlaneId: 's2' }]],
+      [[cell], [last, last]], [[cell], [{ ...last, tasks: null }]],
+      [[cell], [{ ...last, tasksLimited: true, nextTaskId: 't3' }], [cell]],
+    ]) {
+      let count = 0;
+      const request = async address => {
+        if (address.endsWith('/board')) return BOARD;
+        assert.match(address, /\/tasks(?:\?|$)/);
+        assert.ok(count < pages.length);
+        return pages[count++];
+      };
+      await assert.rejects(read({ token: TOKEN }, target, request), /invalid task snapshot|incomplete column page|pagination did not finish/);
+      assert.equal(count, pages.length);
+    }
+  }
+});
+
+require('node:test').test('KanbanFlow matches the unlaned continuation even when another lane comes first', async () => {
+  const { fetch } = await import('../models/lib/apiImport/kanbanflow.js');
+  const request = async address => {
+    const url = new URL(address);
+    if (url.pathname.endsWith('/board')) return { ...BOARD, swimlanes: [] };
+    if (url.pathname.endsWith('/tasks')) {
+      assert.equal(url.searchParams.has('swimlaneId'), false);
+      if (!url.search) return { columnId: 'c1', tasks: [{ _id: 'first' }], tasksLimited: true, nextTaskId: 'last' };
+      assert.equal(url.searchParams.get('startTaskId'), 'last');
+      return [
+        { columnId: 'c1', swimlaneId: 's2', tasks: [{ _id: 'other' }] },
+        { columnId: 'c1', swimlaneId: null, tasks: [{ _id: 'last' }] },
+      ];
+    }
+    return [];
+  };
+  const result = await fetch({ token: TOKEN }, 'b1', request);
+  assert.deepEqual(result.tasks.map(row => row._id), ['first', 'last']);
+});
+
+require('node:test').test('KanbanFlow import maps duplicate titles by stable column IDs only', async () => {
+  const { parseKanbanflowApi } = await import('../models/lib/kanbanflowApiFormat.js');
+  const { plannedApiImportSource } = require('../models/lib/listSyncSourceIdentity.js');
+  const parse = ids => parseKanbanflowApi({
+    board: { ...BOARD, columns: ids.map(uniqueId => ({ uniqueId, name: 'Ready' })) },
+    tasks: [task('a'), task('b', { columnId: 'c2' }), task('c', { swimlaneId: 's2' })],
+  });
+  const result = parse(['c1', 'c2']);
+  assert.deepEqual(result.importStatusIds, { Ready: 'c1', 'Ready (2)': 'c2' });
+  assert.deepEqual(result.tasks.map(row => result.importStatusIds[row.column_name]), ['c1', 'c2', 'c1']);
+  for (const id of ['c1', '', undefined, 'bad/id', 'x'.repeat(65)]) {
+    assert.deepEqual(parse(['c1', id]).importStatusIds, {});
+  }
+  const source = plannedApiImportSource('kanbanflow', 'https://other.example.test', 'b1');
+  assert.equal(source.url, 'https://kanbanflow.com');
+  assert.equal(source.projectKey, 'b1');
+  for (const invalid of ['b1/c1', '', null, 'x'.repeat(65)]) {
+    assert.equal(plannedApiImportSource('kanbanflow', undefined, invalid), undefined);
+  }
 });

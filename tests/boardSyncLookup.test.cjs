@@ -8,11 +8,12 @@ const vm = require('node:vm');
 const source = fs.readFileSync('client/components/sidebar/sidebar.js', 'utf8');
 const lookup = 'click .js-board-sync-find-lists';
 
-function setup() {
+function setup(importSyncSource, lists = []) {
+  let render;
   let create;
   let handlers;
   let reply;
-  const board = { _id: 'board' };
+  const board = { _id: 'board', importSyncSource };
   const methods = [];
   class ReactiveVar {
     constructor(value) { this.value = value; }
@@ -28,10 +29,12 @@ function setup() {
   ) + '});', {
     Template: { boardSyncPopup: {
       onCreated: fn => { create = fn; },
+      onRendered: fn => { render = fn; },
       helpers() {},
       events: value => { handlers = value; },
     } },
-    boardSyncLists() {},
+    ...require('../models/lib/importSyncMappings'),
+    boardSyncLists: () => lists,
     ReactiveVar,
     Utils: { getCurrentBoard: () => board },
     Meteor: { callAsync(method) {
@@ -42,14 +45,21 @@ function setup() {
   });
   const tpl = { view: { isDestroyed: false } };
   create.call(tpl);
-  tpl.boardSyncSource.set('ticktickapi');
+  if (!importSyncSource) tpl.boardSyncSource.set('ticktickapi');
   const field = value => ({ value, reportValidity: () => true });
   const elements = { token: field('first-token'), lookupProject: field('first-project'), username: field('operator') };
+  const fields = lists.map(list => ({ dataset: { listId: list._id }, value: '' }));
+  if (importSyncSource) {
+    elements.type = field('jira');
+    elements.url = field('');
+    tpl.find = () => ({ elements, querySelectorAll: () => fields });
+    render.call(tpl);
+  }
   const start = () => handlers[lookup]({
     preventDefault() {},
     currentTarget: { form: { elements } },
   }, tpl);
-  return { tpl, handlers, elements, methods, start, reply: () => reply };
+  return { tpl, handlers, elements, fields, methods, start, reply: () => reply };
 }
 
 test('board Sync ignores delayed project choices after credentials change', async () => {
@@ -202,4 +212,39 @@ for (const [type, sign, selected, choice, credentials] of [
   assert.deepEqual(call, ['listBoardSyncColumns', 'wekan-board', type, 'remote-board', credentials]);
   assert.deepEqual(results[0].map(item => item.id), [selected, choice]);
   assert.equal(input.value, selected);
+});
+
+test('Microsoft Lists import preselects the site and list for choice lookup', async () => {
+  const source = { type: 'mslistsapi', url: 'https://example.sharepoint.com/sites/project',
+    projectKey: '12345678-1234-1234-1234-123456789abc' };
+  const { elements, start, methods, reply } = setup(source);
+  assert.equal(elements.type.value, source.type);
+  assert.equal(elements.url.value, source.url);
+  assert.equal(elements.lookupProject.value, source.projectKey);
+  const pending = start();
+  assert.deepEqual(methods, ['listBoardSyncColumns']);
+  reply().resolve([]);
+  await pending;
+});
+
+test('Planner import preselects the plan and uses the bucket lookup', async () => {
+  const source = { type: 'plannerapi', url: 'https://graph.microsoft.com', projectKey: 'Plan_1' };
+  const { elements, start, methods, reply } = setup(source);
+  assert.equal(elements.type.value, source.type);
+  assert.equal(elements.lookupProject.value, source.projectKey);
+  const pending = start();
+  assert.deepEqual(methods, ['listBoardSyncPlannerBuckets']);
+  reply().resolve([]);
+  await pending;
+});
+
+test('Board Sync fills only unambiguous unconfigured column fields', () => {
+  const { importedStatusHint } = require('../models/lib/importSyncMappings');
+  const source = { type: 'vikunjaapi', url: 'https://vikunja.example.test', projectKey: '42' };
+  const list = (_id, id) => ({ _id, ...importedStatusHint(source, id) });
+  const { fields } = setup(source, [
+    list('a', '5/1'), list('b', '5/2'), list('c', '5/2'), list('d', '5/3'),
+    { ...list('e', '5/4'), syncSource: { ...source, projectKey: '42/5/3' } },
+  ]);
+  assert.deepEqual(fields.map(field => field.value), ['42/5/1', '', '', '', '']);
 });

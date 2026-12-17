@@ -101,6 +101,7 @@ Meteor.methods({
     // List Sync setup. Credentials are never logged.
     check(data.attachmentAuth, Match.Maybe(Match.Where(isAttachmentAuthShape)));
     check(data.apiImportProject, Match.Optional(String));
+    check(data.apiImportUrl, Match.Optional(String));
     check(data.rememberSyncCredential, Match.Optional(Boolean));
     // An upload streamed to the local disk (server/routes/importUpload.js):
     // the file is read from there instead of `board`.
@@ -147,6 +148,7 @@ Meteor.methods({
     try { validateImportSourceShape(importSource, board, { uploadedFile }); }
     catch (error) { throw new Meteor.Error('invalid-import-format', error.message); }
     let creator;
+    let linkedImportSource;
     // The boards of an Excel workbook: one per sheet that has a header.
     let excelBoards = null;
     // A .leo or OPML outline is XML: sanitizing the raw text would strip its
@@ -184,6 +186,16 @@ Meteor.methods({
         check(board, Object);
         creator = new JiraCreator(data);
         break;
+      case 'zenkit': {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        const source = Meteor.isServer && data.apiImportProject === board.list?.shortId &&
+          Array.isArray(board.entries) && Array.isArray(board.elements)
+          ? plannedApiImportSource(importSource, undefined, data.apiImportProject) : undefined;
+        importedBoard = EXTERNAL_PARSERS.zenkit(importedBoard, { linkedZenkit: !!source });
+        creator = new KanboardCreator(data, importSource);
+        if (source) creator.importSyncSource = source;
+        break;
+      }
       case 'kanboard':
         check(board, Object);
         // Resolve Kanboard's ids and nested subtasks/comments into the shared
@@ -608,7 +620,24 @@ Meteor.methods({
         // pasted) - see models/lib/<key>ApiFormat.js.
         check(board, Object);
         try {
-          importedBoard = EXTERNAL_PARSERS[importSource](importedBoard, data.importFields);
+          if (Meteor.isServer && importSource === 'basecamp' && data.apiImportProject &&
+              data.apiImportProject === String(board.project?.id)) {
+            const { attachmentSignIn } = require('./lib/importAttachmentAuth');
+            const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+            const base = attachmentSignIn(importSource, data.attachmentAuth)?.base;
+            linkedImportSource = plannedApiImportSource(importSource, base, data.apiImportProject);
+          }
+          if (Meteor.isServer && importSource === 'focalboardapi' && data.apiImportProject &&
+              data.apiImportProject === board.board?.id && data.apiImportUrl) {
+            const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+            linkedImportSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
+          }
+          const options = linkedImportSource?.type === 'basecamp' ? { linkedBasecamp: true }
+            : importSource === 'todoistapi' && data.apiImportProject && data.apiImportProject === board.project?.id
+            ? { forSync: true } : undefined;
+          const fields = linkedImportSource?.type === 'focalboardapi'
+            ? { linkedImport: true, syncFields: ['comments', 'checklists'] } : data.importFields;
+          importedBoard = EXTERNAL_PARSERS[importSource](importedBoard, fields, options);
         } catch (error) {
           throw new Meteor.Error('invalid-import-format', error.message);
         }
@@ -793,6 +822,7 @@ Meteor.methods({
         let firstBoardId = null;
         for (const part of parts) {
           const partCreator = new KanboardCreator(data, importSource);
+          if (linkedImportSource) partCreator.importSyncSource = linkedImportSource;
           const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource,
             creator: partCreator, execute: () => createWithProfile(partCreator, part, null) });
           const boardId = await withDeadline(
@@ -806,11 +836,82 @@ Meteor.methods({
       }
     }
     if (Meteor.isServer) {
-      if ((['jira', 'openproject'].includes(importSource) && data.attachmentAuth?.url && data.apiImportProject) ||
-          (importSource === 'ticktickapi' && data.attachmentAuth?.token && data.apiImportProject === board.project?.id) ||
-          (['youtrackapi', 'azuredevopsapi'].includes(importSource) && data.attachmentAuth?.url && data.apiImportProject === board.project?.id)) {
+      if (linkedImportSource) creator.importSyncSource = linkedImportSource;
+      const projectId = importSource === 'businessmapapi' && Number.isSafeInteger(board.board?.board_id)
+        ? String(board.board.board_id)
+        : importSource === 'wrikeapi' ? board.folder?.id
+        : importSource === 'teamworkapi' ? require('./lib/teamworkApiFormat').teamworkId(board.project?.id)
+        : board.project?.id;
+      const projectMatches = data.apiImportProject && data.apiImportProject === projectId;
+      const projectSource = ['youtrackapi', 'azuredevopsapi', 'ticktickapi', 'todoistapi', 'planeapi', 'businessmapapi', 'wrikeapi', 'teamworkapi'].includes(importSource);
+      const sourceUrl = projectSource ? data.apiImportUrl ?? data.attachmentAuth?.url : data.attachmentAuth?.url;
+      if ((['jira', 'openproject'].includes(importSource) && sourceUrl && data.apiImportProject) ||
+          (projectSource && projectMatches && (['ticktickapi', 'todoistapi'].includes(importSource) || sourceUrl))) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, sourceUrl, data.apiImportProject);
+        if (creator.importSyncSource?.type === 'azuredevopsapi') {
+          const { azureImportedStates } = require('./lib/apiImport/azuredevopsapi');
+          importedBoard.importStatusIds = azureImportedStates(board, importedBoard.tasks);
+        }
+      }
+      const containerId = importSource === 'linearapi' ? board.team?.id
+        : importSource === 'mondayapi' ? board.board?.id
+        : importSource === 'asana' ? board.project?.gid
+        : importSource === 'clickupapi' ? String(board.list?.id ?? '')
+        : importSource === 'notionapi' ? board.source?.id
+        : importSource === 'plannerapi' ? board.plan?.id
+        : importSource === 'quireapi' ? board.project?.oid
+        : importSource === 'meistertaskapi' && Number.isSafeInteger(board.project?.id) ? String(board.project.id)
+        : importSource === 'kanbanflow' ? board.board?._id : undefined;
+      if (data.apiImportProject && data.apiImportProject === containerId) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, undefined, data.apiImportProject);
+      }
+      if (importSource === 'onenote' && data.apiImportProject && board.notebooks?.length === 1 &&
+          board.notebooks[0]?.id === data.apiImportProject) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        const { oneNoteSectionMappings } = require('./lib/onenoteApiFormat');
+        creator.importSyncSource = plannedApiImportSource(importSource, undefined, data.apiImportProject);
+        importedBoard.importStatusIds = oneNoteSectionMappings(board.notebooks[0]);
+      }
+      if (importSource === 'vikunjaapi' && data.apiImportProject === String(board.project?.id) && data.apiImportUrl) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
+      }
+      if (importSource === 'kanboard' && data.apiImportProject && data.apiImportUrl) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        const { kanboardImportMapping } = require('./lib/apiImport/kanboard');
+        const mapping = kanboardImportMapping(board, data.apiImportProject);
+        if (mapping) {
+          creator.importSyncSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
+          importedBoard.importStatusIds = mapping.statusIds;
+          importedBoard.tasks.forEach((task, index) => { task.column_index = mapping.taskColumns[index]; });
+        }
+      }
+      if (importSource === 'planka' && data.apiImportProject && data.apiImportProject === String(board.planka.item.id)) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
+        if (creator.importSyncSource) {
+          const { addPlankaSyncChecklists } = require('./lib/plankaApiFormat');
+          importedBoard.tasks = addPlankaSyncChecklists(board.planka, importedBoard.tasks);
+        }
+      }
+      if (importSource === 'deck' && data.apiImportProject && data.apiImportProject === String(board.id)) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth?.url, data.apiImportProject);
+      }
+      if (importSource === 'fizzyapi' && data.apiImportProject && data.apiImportProject === board.board?.id) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth?.url, data.apiImportProject);
+      }
+      if (importSource === 'redmineapi' && data.attachmentAuth?.url &&
+          data.apiImportProject === String(board.project?.id)) {
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
         creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth.url, data.apiImportProject);
+        if (creator.importSyncSource) {
+          const { redmineImportedStatuses } = require('./lib/redmineApiFormat');
+          importedBoard.importStatusIds = redmineImportedStatuses(board.issues);
+        }
       }
       if (importSource === 'mslistsapi') {
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');

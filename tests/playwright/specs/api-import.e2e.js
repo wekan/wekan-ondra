@@ -351,6 +351,362 @@ test('the fetch methods refuse a stranger, an unknown service, bad credentials a
     'api-import-credentials', 'api-import-failed', 'api-import-failed']);
 });
 
+const planeProject = '12345678-1234-1234-1234-123456789abc';
+const planeState = '22345678-1234-1234-1234-123456789abc';
+const planeItem = '32345678-1234-1234-1234-123456789abc';
+const syncFormFixtures = [
+  { type: 'kanbanflow', url: 'https://kanbanflow.com', id: 'b1', externalId: 't1', columnId: 'c2',
+    data: { kanbanflow: true, board: { _id: 'b1', name: 'Board',
+      columns: [{ uniqueId: 'c1', name: 'Ready' }, { uniqueId: 'c2', name: 'Ready' }],
+      swimlanes: [{ uniqueId: 's1', name: 'First' }, { uniqueId: 's2', name: 'Second' }] },
+      tasks: [{ _id: 't1', name: 'Form issue', columnId: 'c2', swimlaneId: 's1' },
+        { _id: 't2', name: 'Second issue', columnId: 'c2', swimlaneId: 's2' }] } },
+  { type: 'clickupapi', url: 'https://api.clickup.com', id: '100', externalId: 'item1', columnId: 'p100_done',
+    data: { list: { id: 100, name: 'List', statuses: [{ id: 'p100_done', status: 'Closed' }] },
+      tasks: [{ id: 'item1', name: 'Form issue', list: { id: '100' }, status: { id: 'p100_done', status: 'Old name' } },
+        { id: 'item2', name: 'Shared', list: { id: '200' }, status: { id: 'p200_open', status: 'Open' } }] } },
+  { type: 'asana', url: 'https://app.asana.com', id: '20', externalId: '21', columnId: '81',
+    data: { project: { gid: '20', name: 'Project' }, data: [
+      { gid: '21', name: 'Form issue', memberships: [{ project: { gid: '20' }, section: { gid: '81', name: 'Ready' } }] },
+      { gid: '22', name: 'Child', parent: { gid: '21' }, memberships: [] },
+    ] } },
+  { type: 'mondayapi', url: 'https://api.monday.com', id: '90', externalId: '901', columnId: 'next',
+    data: { board: { id: '90', name: 'Board', groups: [{ id: 'todo', title: 'Ready' }, { id: 'next', title: 'Ready' }] },
+      items: [{ id: '901', name: 'Form issue', group: { id: 'next' }, subitems: [{ id: '902', name: 'Child', parent_item: { id: '901' } }] }] } },
+  { type: 'todoistapi', url: 'https://api.todoist.com', id: 'P1', externalId: 'T1', columnId: 'S2',
+    data: { sections: [{ id: 'S1', project_id: 'P1', name: 'Ready' }, { id: 'S2', project_id: 'P1', name: 'Ready' }],
+      tasks: [{ id: 'T1', project_id: 'P1', section_id: 'S2', content: 'Form issue' }],
+      projectComments: [{ id: 'C1', content: 'Project note' }] } },
+  { type: 'linearapi', url: 'https://api.linear.app', id: planeProject, externalId: planeItem, columnId: planeState,
+    data: { team: { id: planeProject, name: 'Team' },
+      issues: [{ id: planeItem, title: 'Form issue', state: { id: planeState, name: 'Ready' } }] } },
+  { type: 'planeapi', url: 'https://plane.example.test/workspace', id: planeProject, externalId: planeItem, columnId: planeState,
+    data: { states: [{ id: planeState, name: 'Review' }],
+      tasks: [{ id: planeItem, project_id: planeProject, state_id: planeState, name: 'Form issue' }] } },
+  { type: 'youtrackapi', url: 'https://issues.example.test', id: '0-6', externalId: '2-7',
+    columnId: '92-1/4-1', data: { issues: [{ id: '2-7', idReadable: 'EX-1', summary: 'Form issue',
+      customFields: [{ $type: 'StateIssueCustomField', name: 'Workflow', projectCustomField: { id: '92-1' },
+        value: { id: '4-1', name: 'Ready' } }] }] } },
+  { type: 'plannerapi', url: 'https://graph.microsoft.com', id: 'Plan_1', externalId: 'Task_1',
+    columnId: 'Bucket_1', data: { plannerApi: true, plan: { id: 'Plan_1', title: 'Form project' },
+      buckets: [{ id: 'Bucket_1', planId: 'Plan_1', name: 'Ready' }, { id: 'Bucket_2', planId: 'Plan_1', name: 'Ready' }],
+      tasks: [{ id: 'Task_1', planId: 'Plan_1', bucketId: 'Bucket_1', title: 'Form issue',
+        details: { checklist: { Item_1: { title: 'Check draft', isChecked: true } } } }] } },
+  { type: 'quireapi', url: 'https://quire.io', id: 'Project_1', externalId: 'Task_8',
+    columnId: '0', data: { quire: true, project: { oid: 'Project_1', id: 'release-notes', name: 'Form project' },
+      tasks: [{ id: 8, oid: 'Task_8', name: 'Form issue', status: { name: 'Open', value: 0 } },
+        { id: 9, oid: 'Task_9', name: 'Closed', parentOid: 'Task_8', status: { name: 'Done', value: 110 } },
+        { id: 10, oid: 'Task_10', name: 'Released', status: { name: 'Done', value: 100 } }] } },
+  { type: 'businessmapapi', url: 'https://work.kanbanize.com', id: '12', externalId: '201',
+    columnId: '3', data: { businessmapApi: true, board: { board_id: 12, name: 'Form project',
+      columns: { 3: { name: 'Review' }, 4: { name: 'Review' } }, lanes: { 5: { name: 'Engineering' } } },
+      tasks: [{ card_id: 201, board_id: 12, column_id: 3, lane_id: 5, title: 'Form issue',
+        comments: [{ comment_id: 7, text: 'Ready' }],
+        subtasks: [{ subtask_id: 9, description: 'Check draft', deadline: '2026-12-11T08:30:00Z' }] }] } },
+  { type: 'onenote', url: 'https://graph.microsoft.com', id: 'nb!1', externalId: 'pg!1',
+    columnId: 'section!1:ab', data: { onenote: true, notebooks: [{ id: 'nb!1', displayName: 'Form project',
+      sections: [{ id: 'section!1:ab', displayName: 'Notes (section!1:ab)', pages: [
+        { id: 'pg!1', title: 'Form issue', level: 0, order: 0, content: '<p>Parent</p>' },
+        { id: 'pg!2', title: 'Subpage', level: 1, order: 1, content: '<p>Child</p>' },
+      ] }, { id: 'section!2', displayName: 'Notes (section!2)', pages: [] }] }] } },
+  { type: 'wrikeapi', url: 'https://www.wrike.com', id: 'Folder1', externalId: 'Task1',
+    columnId: 'AAAAAAAAAAAAAAAA', data: { folder: { id: 'Folder1', name: 'Form project' },
+      tasks: [{ id: 'Task1', title: 'Form issue', status: 'Active', customStatusId: 'AAAAAAAAAAAAAAAA' },
+        { id: 'Task2', title: 'Child', status: 'Active', customStatusId: 'BBBBBBBBBBBBBBBB', superTaskIds: ['Task1'] }] } },
+  { type: 'notionapi', url: 'https://api.notion.com', id: '00aa1234-1234-1234-1234-123456789abc',
+    externalId: '00aa1234-1234-1234-1234-123456789abd', columnId: 'to%2Fdo',
+    data: { source: { id: '00aa1234-1234-1234-1234-123456789abc', name: 'Form project',
+      statuses: ['Review (to/do)', 'Review (other)'],
+      statusOptions: [{ id: 'to%2Fdo', title: 'Review (to/do)' }, { id: 'other', title: 'Review (other)' }] },
+      pages: [{ id: '00aa1234-1234-1234-1234-123456789abd', title: 'Form issue', status: 'Review (to/do)', statusId: 'to%2Fdo' }],
+      nextImportBodyAfter: null } },
+  { type: 'vikunjaapi', url: 'https://vikunja.example.test/service', id: '12', externalId: '30',
+    columnId: '5/20', data: { vikunjaApi: true, project: { id: 12, title: 'Form project' },
+      layout: { view: '5', buckets: [{ id: 20, title: 'Review', limit: 3 }, { id: 21, title: 'Review' }] },
+      tasks: [{ id: 30, project_id: 12, title: 'Form issue', buckets: [{ project_view_id: 5, id: 20 }],
+        comments: [{ id: 17, comment: 'Comment' }] }] } },
+  { type: 'focalboardapi', url: 'https://boards.example.test', id: 'B1', externalId: 'C1',
+    columnId: 'status/O1', data: { board: { id: 'B1', title: 'Form project', cardProperties: [
+      { id: 'status', name: 'Status', type: 'select', options: [{ id: 'O1', value: 'Review' }, { id: 'O2', value: 'Review' }] },
+    ] }, blocks: [
+      { id: 'C1', boardId: 'B1', type: 'card', title: 'Form issue', fields: { properties: { status: 'O1' }, contentOrder: ['step'] } },
+      { id: 'step', boardId: 'B1', parentId: 'C1', type: 'checkbox', title: 'Inspect', fields: { value: true } },
+      { id: 'note', boardId: 'B1', parentId: 'C1', type: 'comment', title: 'Comment' },
+    ] } },
+  { type: 'zenkit', url: 'https://zenkit.com', id: 'list1', externalId: '00000000-0000-0000-0000-000000000001',
+    columnId: 'stage/1', data: { list: { id: 7, shortId: 'list1', name: 'Form project' },
+      elements: [{ uuid: 'stage', name: 'Stage', elementcategory: 6, elementData: {
+        predefinedCategories: [{ id: 1, name: 'Review' }, { id: 2, name: 'Review' }] } }],
+      entries: [{ listId: 7, uuid: '00000000-0000-0000-0000-000000000001', displayString: 'Form issue',
+        stage_categories_sort: [{ id: 1, name: 'Review' }] },
+        { listId: 7, uuid: '00000000-0000-0000-0000-000000000002', displayString: 'No choice', stage_categories_sort: [] }] } },
+  { type: 'kanboard', url: 'https://kanboard.example.test/tracker', id: '7', externalId: '51',
+    columnId: '12', data: { board: { id: 7, name: 'Form project' }, swimlanes: [],
+      columns: [{ id: 12, title: 'Review', task_limit: 2 }, { id: 13, title: 'Review', task_limit: 5 },
+        { id: 14, title: 'Empty' }],
+      tasks: [{ id: 51, project_id: 7, column_id: 12, title: 'Form issue' },
+        { id: 52, project_id: 7, column_id: 13, title: 'Other issue' }] } },
+  { type: 'planka', url: 'https://planka.example.com', id: 'B1', externalId: 'C1',
+    columnId: 'L1', data: { planka: { item: { id: 'B1', name: 'Form project' }, included: {
+      lists: [{ id: 'L1', name: 'Review' }, { id: 'L2', name: 'Review' }],
+      cards: [{ id: 'C1', name: 'Form issue', listId: 'L1' },
+        { id: 'C2', name: 'Legacy issue', listId: 'L1' }],
+      taskLists: [{ id: 'A', cardId: 'C1', name: 'Build' }, { id: 'B', cardId: 'C1', name: 'Test' }],
+      tasks: [{ id: 'T1', taskListId: 'A', name: 'First', isCompleted: true },
+        { id: 'T2', taskListId: 'B', name: 'Second', isCompleted: false },
+        { id: 'T3', cardId: 'C2', name: 'Legacy', isCompleted: false }],
+    } }, comments: { C1: [{ id: 'N1', text: 'Comment' }] } } },
+  { type: 'deck', url: 'https://cloud.example.test/nextcloud', id: '7', externalId: '51',
+    columnId: '12', data: { id: 7, title: 'Form project', stacks: [
+      { id: 13, boardId: 7, title: 'Review', order: 2, cards: [{ id: 52, stackId: 13, title: 'Other issue' }] },
+      { id: 12, boardId: 7, title: 'Review', order: 1, cards: [{ id: 51, stackId: 12, title: 'Form issue' }] },
+      { id: 14, boardId: 7, title: 'Empty', order: 3, cards: [] },
+    ] } },
+  { type: 'fizzyapi', url: 'https://fizzy.example.test/42', id: 'board1', externalId: 'card1',
+    columnId: 'qa', data: { fizzyApi: true, board: { id: 'board1', name: 'Form project' },
+      columns: [{ id: 'qa', name: 'Review' }, { id: 'other', name: 'Review' }],
+      tasks: [{ id: 'card1', title: 'Form issue', column: { id: 'qa', name: 'Review' },
+        comments: [{ id: 'comment1', text: 'Comment' }], steps: [{ id: 'step1', content: 'First', completed: true }] }] } },
+  { type: 'basecamp', url: 'https://3.basecampapi.com/123', id: '77', externalId: '501',
+    columnId: '12', data: { basecamp: true, project: { id: '77', name: 'Form project' },
+      cardTables: [{ title: 'Board', lists: [{ id: '12', title: 'Ready', cards: [{ id: '501', title: 'Form issue',
+        comments: [{ id: 8, content: 'Comment' }], steps: [{ id: 7, position: 2, title: 'Second', completed: false },
+          { id: 6, position: 1, title: 'First', completed: true }] }] }] }],
+      todolists: [{ id: '13', title: 'Ready', todos: [{ id: 502, content: 'To-do' }] }] } },
+  { type: 'teamworkapi', url: 'https://example.teamwork.com', id: '70', externalId: '72',
+    columnId: '71', data: { project: { id: 70, name: 'Form project' },
+      tasklists: [{ id: 71, projectId: 70, name: 'Ready' }, { id: 73, projectId: 70, name: 'Ready' }],
+      tasks: [{ id: 72, projectId: 70, tasklistId: 71, name: 'Form issue', status: 'active' }] } },
+  { type: 'meistertaskapi', url: 'https://www.meistertask.com', id: '8', externalId: '30',
+    columnId: '20', data: { meistertask: true, project: { id: 8, name: 'Form project' },
+      sections: [{ id: 20, project_id: 8, name: 'Ready' }],
+      tasks: [{ id: 30, project_id: 8, section_id: 20, name: 'Form issue', status: 1 }] } },
+  { type: 'ticktickapi', url: 'https://api.ticktick.com', id: 'project1', externalId: 'task1',
+    columnId: 'ready-1', data: { columns: [{ id: 'ready-1', name: 'Ready' }],
+      tasks: [{ id: 'task1', projectId: 'project1', columnId: 'ready-1', title: 'Form issue' }] } },
+  { type: 'azuredevopsapi', url: 'https://dev.azure.com/fixture', id: '12345678-1234-1234-1234-123456789abc', externalId: '7',
+    columnId: require('node:crypto').createHash('sha256').update('["Task","New"]').digest('hex'),
+    data: { workItemTypes: [{ name: 'Task', states: [{ name: 'New', category: 'Proposed' }] }],
+      workItems: [{ id: 7, fields: { 'System.Title': 'Form issue', 'System.TeamProject': 'Form project',
+      'System.WorkItemType': 'Task', 'System.State': 'New' } }] } },
+];
+test('Sync form import for onenote keeps an archive independent of Graph', async ({ loggedInPage: page }) => {
+  const { zipSync, strToU8 } = require('fflate');
+  const notebook = syncFormFixtures.find(row => row.type === 'onenote').data;
+  const zipBase64 = Buffer.from(zipSync({ 'onenote.json': strToU8(JSON.stringify(notebook)) })).toString('base64');
+  const boardId = await page.evaluate(zipBase64 => Meteor.callAsync('importBoard', { zipBase64 },
+    { membersMapping: {}, membersMode: 'me' }, 'onenote', null), zipBase64);
+  try {
+    const card = db.findOne('cards', { boardId, title: 'Form issue' });
+    expect(card.syncSourceKey).toBeUndefined();
+    expect(db.findOne('boards', { _id: boardId }).importSyncSource).toBeUndefined();
+  } finally {
+    db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+for (const { type, url, id, externalId, columnId, data } of syncFormFixtures) {
+  for (const edited of [false, true]) {
+    test(`Sync form import for ${type} ${edited ? 'drops the source after editing' : 'prefills Sync with the fetched source'}`, async ({ loggedInPage: page }) => {
+      const project = { id, name: 'Form project', shortName: 'EX' };
+      await navigateInApp(page, `/import/${type}`);
+      await page.evaluate(({ project, data }) => {
+        if (data.source && data.pages) {
+          const apply = Meteor.applyAsync;
+          Meteor.applyAsync = function (name, ...args) {
+            if (name === 'apiImportFetch') return Promise.resolve(data);
+            return apply.call(this, name, ...args);
+          };
+        }
+        const call = Meteor.call;
+        Meteor.call = function (name, ...args) {
+          if (name === 'apiImportList') return args.at(-1)(null, [project]);
+          if (name === 'apiImportFetch') return args.at(-1)(null, data.team || data.board || data.list ? data : { project, ...data });
+          if (name === 'importBoard') window.__sentAttachmentAuth = Boolean(args[1].attachmentAuth);
+          return call.call(this, name, ...args);
+        };
+      }, { project, data });
+      if (['deck', 'planka', 'kanboard'].includes(type)) await page.locator('#api-import-username').fill('fixture');
+      if (type === 'basecamp') await page.locator('#api-import-account').fill('123');
+      else if (!['ticktickapi', 'linearapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'kanbanflow', 'meistertaskapi', 'plannerapi', 'onenote', 'notionapi', 'quireapi', 'zenkit'].includes(type)) await page.locator('#api-import-url').fill(url);
+      const secret = page.locator(type === 'planka' ? '#api-import-password' : '#api-import-token');
+      await secret.fill('fixture-token');
+      await page.locator('.js-api-import-list').click();
+      await page.locator('.js-api-import-item').selectOption(project.id);
+      await page.locator('.js-api-import-fetch').click();
+      await expect(secret).toHaveValue('');
+      const textarea = page.locator('#import-textarea');
+      await expect(textarea).toHaveValue(/Form issue/);
+      if (edited) await textarea.fill((await textarea.inputValue()) + ' ');
+      await page.locator('.js-import-without-mapping').click();
+      await waitForImportedBoard(page);
+      const boardId = page.url().match(/\/b\/([^/]+)/)[1];
+      try {
+        expect(await page.evaluate(() => window.__sentAttachmentAuth)).toBe(['linearapi', 'asana', 'basecamp', 'fizzyapi', 'deck'].includes(type) && !edited);
+        const card = db.findOne('cards', { boardId, title: 'Form issue' });
+        const source = await page.evaluate(id => Meteor.callAsync('listSyncImportSource', id), card.listId);
+        const projectKey = columnId ? project.id + '/' + columnId : project.id;
+        expect(source).toEqual(edited ? null : { type, url, projectKey, hasCredential: false });
+        if (!edited && ['mondayapi', 'asana'].includes(type)) {
+          const child = db.findOne('cards', { boardId, syncExternalId: type === 'asana' ? '22' : '902' });
+          expect(child.syncSourceKey).toBe(card.syncSourceKey);
+          expect(child.parentId).toBe(card._id);
+        }
+        if (!edited && type === 'vikunjaapi') {
+          expect(db.findOne('lists', { boardId, title: 'Review (21)' }).importSyncStatus.statusId).toBe('5/21');
+          expect(db.findOne('lists', { _id: card.listId }).wipLimit.value).toBe(3);
+          expect(db.findOne('card_comments', { cardId: card._id }).syncCommentId).toBe('vikunja:17');
+        }
+        if (!edited && type === 'focalboardapi') {
+          expect(db.findOne('lists', { boardId, title: 'Review (O2)' }).importSyncStatus.statusId).toBe('status/O2');
+          expect(db.findOne('card_comments', { cardId: card._id }).syncCommentId).toBe('focalboard:note');
+          expect(db.findOne('checklistItems', { cardId: card._id }).focalboardSyncSourceKey).toBe(card.syncSourceKey);
+        }
+        if (!edited && type === 'zenkit') {
+          const empty = db.findOne('cards', { boardId, title: 'No choice' });
+          expect(JSON.parse(empty.syncSourceKey)).toEqual([type, url, 'list1/stage/~']);
+          expect(db.findOne('lists', { boardId, title: 'Review (stage/2)' }).importSyncStatus.statusId).toBe('stage/2');
+        }
+        if (!edited && type === 'planka') {
+          expect(db.findOne('lists', { boardId, title: 'Review (2)' }).importSyncStatus.statusId).toBe('L2');
+          expect(db.findOne('card_comments', { cardId: card._id }).syncCommentId).toBe('planka:N1');
+          const legacy = db.findOne('cards', { boardId, syncExternalId: 'C2' });
+          const group = db.findOne('checklists', { cardId: legacy._id });
+          expect(group.plankaRemoteId).toBeUndefined();
+          expect(group._id).toBe(require('node:crypto').createHash('sha256')
+            .update(JSON.stringify(['planka-checklist', legacy.syncSourceKey, legacy._id, 'legacy:tasks'])).digest('hex'));
+          for (const [list, item] of [['A', 'T1'], ['B', 'T2']]) {
+            const checklist = db.findOne('checklists', { cardId: card._id, plankaRemoteId: list });
+            expect(checklist.plankaSyncSourceKey).toBe(card.syncSourceKey);
+            expect(db.findOne('checklistItems', { checklistId: checklist._id }).plankaRemoteId).toBe(item);
+          }
+        }
+        if (!edited && ['deck', 'kanboard'].includes(type)) {
+          const other = db.findOne('cards', { boardId, syncExternalId: '52' });
+          expect(other.listId).not.toBe(card.listId);
+          if (type === 'kanboard') {
+            expect(db.findOne('lists', { _id: card.listId }).wipLimit.value).toBe(2);
+            expect(db.findOne('lists', { _id: other.listId }).wipLimit.value).toBe(5);
+          }
+          expect(JSON.parse(other.syncSourceKey)).toEqual([type, url, '7/13']);
+          expect(db.findOne('lists', { boardId, title: 'Empty' }).importSyncStatus.statusId).toBe('14');
+        }
+        if (!edited && type === 'fizzyapi') {
+          const other = db.findOne('lists', { boardId, title: 'Review (2)' });
+          expect(other.importSyncStatus.statusId).toBe('other');
+          expect(db.findOne('card_comments', { cardId: card._id }).syncCommentId).toBe('fizzy:comment1');
+          const step = db.findOne('checklistItems', { cardId: card._id });
+          expect(step.fizzySyncSourceKey).toBe(card.syncSourceKey);
+          expect(step._id).toBe(require('node:crypto').createHash('sha256')
+            .update(JSON.stringify(['fizzy-subtask', step.checklistId, 'step1'])).digest('hex'));
+        }
+        if (!edited && type === 'basecamp') {
+          const todo = db.findOne('cards', { boardId, syncExternalId: '502' });
+          expect(todo.listId).not.toBe(card.listId);
+          expect(JSON.parse(todo.syncSourceKey)).toEqual([type, url, '77/todos/13']);
+          expect(db.findOne('card_comments', { cardId: card._id }).syncCommentId).toBe('basecamp:8');
+          const first = db.findOne('checklistItems', { cardId: card._id, title: 'First' });
+          expect(first.basecampSyncSourceKey).toBe(card.syncSourceKey);
+        }
+        if (!edited && type === 'wrikeapi') {
+          const child = db.findOne('cards', { boardId, syncExternalId: 'Task2' });
+          expect(child.parentId).toBe(card._id);
+          expect(child.listId).not.toBe(card.listId);
+          expect(JSON.parse(child.syncSourceKey)).toEqual([type, url, 'Folder1/BBBBBBBBBBBBBBBB']);
+        }
+        if (!edited && type === 'onenote') {
+          const child = db.findOne('cards', { boardId, syncExternalId: 'pg!2' });
+          expect(child.parentId).toBe(card._id);
+          expect(child.syncSourceKey).toBe(card.syncSourceKey);
+          const empty = db.findOne('lists', { boardId, title: 'Notes (section!2)' });
+          expect(empty.importSyncStatus.statusId).toBe('section!2');
+        }
+        if (type === 'businessmapapi') {
+          const item = db.findOne('checklistItems', { cardId: card._id });
+          expect(item.title).toBe('Check draft');
+          expect(item.businessmapSyncSourceKey).toBe(edited ? undefined : card.syncSourceKey);
+          if (!edited) expect(item.businessmapSyncBaseline.dueAt).toEqual(item.dueAt);
+          const comment = db.findOne('card_comments', { cardId: card._id });
+          expect(comment.syncCommentId).toBe(edited ? undefined : 'businessmap:7');
+        }
+        if (type === 'plannerapi') {
+          const items = db.find('checklistItems', { cardId: card._id });
+          expect(items).toHaveLength(1);
+          expect(items[0].title).toBe('Check draft');
+          expect(items[0].plannerSyncSourceKey).toBe(edited ? undefined : card.syncSourceKey);
+          if (!edited) expect(items[0].plannerSyncBaseline).toMatchObject({ title: 'Check draft', isFinished: true });
+        }
+        if (!edited && type === 'quireapi') {
+          const child = db.findOne('cards', { boardId, syncExternalId: 'Task_9' });
+          const released = db.findOne('cards', { boardId, syncExternalId: 'Task_10' });
+          expect(child.parentId).toBe(card._id);
+          expect(child.listId).not.toBe(released.listId);
+          expect(JSON.parse(child.syncSourceKey)).toEqual([type, url, 'Project_1/110']);
+          expect(JSON.parse(released.syncSourceKey)).toEqual([type, url, 'Project_1/100']);
+        }
+        if (!edited && type === 'kanbanflow') {
+          const second = db.findOne('cards', { boardId, syncExternalId: 't2' });
+          expect(second.syncSourceKey).toBe(card.syncSourceKey);
+          expect(second.swimlaneId).not.toBe(card.swimlaneId);
+        }
+        if (!edited && type === 'clickupapi') {
+          const shared = db.findOne('cards', { boardId, syncExternalId: 'item2' });
+          expect(JSON.parse(shared.syncSourceKey)).toEqual([type, url, project.id]);
+        }
+        if (!edited && type === 'todoistapi') {
+          const discussion = db.findOne('cards', { boardId, syncExternalId: 'todoist-project:P1' });
+          expect(JSON.parse(discussion.syncSourceKey)).toEqual([type, url, project.id]);
+        }
+        if (!edited) expect(card.syncExternalId).toBe(externalId);
+        await new BoardPage(page).openSidebar();
+        await page.locator('.board-sidebar .js-open-board-menu').click();
+        await page.locator('.js-open-board-sync').click();
+        const form = page.locator('.js-configure-board-sync');
+        await form.locator('xpath=..').locator('summary').click();
+        const provider = form.locator('select[name=type]');
+        await expect(provider).toHaveValue(edited ? 'jira' : type);
+        if (!edited) {
+          if (type === 'kanbanflow') await expect(form.locator('[name=lookupProject]')).toHaveCount(0);
+          else await expect(form.locator('[name=lookupProject]')).toHaveValue(project.id);
+          await expect(form.locator('[name=token]')).toHaveValue('');
+          if (!['ticktickapi', 'linearapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'kanbanflow', 'meistertaskapi', 'plannerapi', 'onenote', 'notionapi', 'quireapi', 'zenkit'].includes(type)) await expect(form.locator('[name=url]')).toHaveValue(url);
+          await page.evaluate(() => {
+            const callAsync = Meteor.callAsync;
+            Meteor.callAsync = function (name, ...args) {
+              if (name === 'listBoardSyncBasecampTargets') {
+                window.__columnLookup = [args[0], 'basecamp', args[1]];
+                return Promise.resolve([{ id: 'target', name: 'Workflow target' }]);
+              }
+              if (name === 'listBoardSyncPlannerBuckets') {
+                window.__columnLookup = [args[0], 'plannerapi', args[1]];
+                return Promise.resolve([{ id: 'target', name: 'Workflow target' }]);
+              }
+              if (name !== 'listBoardSyncColumns') return callAsync.call(this, name, ...args);
+              window.__columnLookup = args.slice(0, 3);
+              return Promise.resolve([{ id: 'target', name: 'Workflow target' }]);
+            };
+          });
+          if (['deck', 'planka', 'kanboard'].includes(type)) await form.locator('[name=username]').fill('fixture');
+          await form.locator('[name=token]').fill('lookup-token');
+          await form.locator('.js-board-sync-find-lists').click();
+          await expect(form.locator('#board-sync-source-lists option[value="target"]')).toHaveAttribute('label', 'Workflow target');
+          expect(await page.evaluate(() => window.__columnLookup)).toEqual([boardId, type, type === 'kanbanflow' ? '' : project.id]);
+          if (columnId) {
+            const cardScope = ['linearapi', 'planeapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'kanbanflow', 'meistertaskapi', 'plannerapi', 'onenote', 'notionapi', 'quireapi', 'businessmapapi', 'basecamp', 'fizzyapi', 'deck', 'planka', 'kanboard', 'zenkit', 'focalboardapi', 'vikunjaapi', 'wrikeapi', 'teamworkapi'].includes(type) ? projectKey : project.id;
+            expect(JSON.parse(card.syncSourceKey)).toEqual([type, url, cardScope]);
+            await expect(form.locator('[data-list-id="' + card.listId + '"]')).toHaveValue(projectKey);
+          }
+          await provider.selectOption(type === 'planeapi' ? 'youtrackapi' : 'planeapi');
+          await expect(form.locator('[name=lookupProject]')).toHaveValue('');
+          await expect(form.locator('[name=url]')).toHaveValue('');
+        }
+      } finally {
+        db.cleanup({ boardIds: [boardId] });
+      }
+    });
+  }
+}
+
 test('YouTrack import saves the project used to prefill List Sync', async ({ loggedInPage: page }) => {
   const url = 'https://issues.example.test';
   const projectKey = '0-6';
@@ -476,14 +832,21 @@ test('Redmine imports a selected project and syncs the same source into a list',
   let importedBoardId;
   try {
     expect(await call('apiImportList', 'redmineapi', { url, token })).toEqual([{ id: '4', name: project.name }]);
-    const imported = await call('apiImportProjects', 'redmineapi', { url, token }, ['4'], ['description', 'dependencies', 'comments', 'attachments', 'dates'], 'me');
+    const imported = await call('apiImportProjects', 'redmineapi', { url, token }, ['4'], ['description', 'dependencies', 'comments', 'attachments', 'dates'], 'me', true);
     expect(imported).toEqual([{ id: '4', ok: true, boardId: expect.any(String) }]);
     importedBoardId = imported[0].boardId;
     expect(db.findOne('boards', { _id: importedBoardId })?.title).toBe(project.name);
+    expect(db.find('importSyncCredentials', { _id: importedBoardId })).toEqual([]);
     const pump = db.findOne('cards', { boardId: importedBoardId, title: subject });
     const valve = db.findOne('cards', { boardId: importedBoardId, title: 'Open valve' });
     expect(pump.cardDependencies.map(({ cardId, type }) => [cardId, type])).toEqual([[valve._id, 'blocks']]);
     expect(valve.cardDependencies || []).toEqual([]);
+    for (const [card, key] of [[pump, '4/1'], [valve, '4/2']]) {
+      expect(await call('listSyncImportSource', card.listId)).toEqual({
+        type: 'redmineapi', url, projectKey: key, hasCredential: false,
+      });
+      expect(JSON.parse(card.syncSourceKey)).toEqual(['redmineapi', url, key]);
+    }
     expect(pump.dueComplete).toBe(false);
     expect(valve.dueComplete).toBe(true);
     expect(valve.dueAt).toBeFalsy();
