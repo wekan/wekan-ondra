@@ -1,13 +1,16 @@
 import { exportCardAttachments, rewriteAttachmentComments, sourceAttachmentLinkExporter } from './apiAttachmentExport.js';
 import { wekanAttachmentLinkExporter } from './portableAttachments.js';
-import { openProjectApiHeaders, openProjectApiPath, confirmsOpenProjectComment, matchesOpenProjectPhase, normalizeOpenProjectTimeEntryLinks, normalizeOpenProjectWorkPackagePaths, readOpenProjectAssignableSprints, openProjectCompletionStatus, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, readOpenProjectCustomOption, readOpenProjectCustomPrincipal, readOpenProjectCustomVersion, openProjectWorkspaceResourceChoices, openProjectVersionChoicePath, readOpenProjectVersionChoices, validOpenProjectCustomLink } from './apiImport/openproject.js';
+import { openProjectApiHeaders, openProjectApiPath, confirmsOpenProjectComment, matchesOpenProjectPhase, normalizeOpenProjectTimeEntryLinks, normalizeOpenProjectWorkPackagePaths, readOpenProjectAssignableSprints, openProjectCompletionStatus, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, readOpenProjectCustomOption, readOpenProjectCustomPrincipal, readOpenProjectCustomVersion, openProjectWorkspaceResourceChoices, openProjectVersionChoicePath, readOpenProjectHierarchyChoices, readOpenProjectVersionChoices, validOpenProjectCustomLink } from './apiImport/openproject.js';
 import { importedCustomFieldName, planImportedLinks } from './importedTaskPlan.js';
+import { jiraCascadeSelection } from './jiraCascadingSelect.js';
+import { jiraChoiceSchema, jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { cardParentIds } from './cardParents.js';
 import { STORY_POINTS_FIELD } from './externalScrumPlanning.js';
-import { openProjectDestinationFieldAliases } from './openProjectFieldNames.js';
+import { openProjectDestinationFieldAliases, pairedExportName } from './openProjectFieldNames.js';
 
 import { sameTimestampInstant } from './listSyncIssueDueDates.js';
-import { exportDay, planExportDependencies } from './exportFields.js';
+import { exportDay, exportDropdownOptions, openProjectExportDateType, openProjectExportTextType, planExportDependencies } from './exportFields.js';
+import { availableForNamedMapping } from './systemFieldMappings.js';
 import openProjectDurations from './openProjectDurations.js';
 import openProjectVersions from './openProjectVersions.js';
 import { normalizeTimeEntry, sumHours } from './timeEntries.js';
@@ -68,7 +71,7 @@ export function openProjectExportWorkFields(definitions, { dates = true, customF
   const mappings = new Map();
   for (const { name, remote, type } of workFields) {
     if (!(sourceTimestamps.includes(remote) ? dates : customFields)) continue;
-    const matches = definitions.filter(field => field.type === type && field.name === name && !hasOpenProjectScalarType(field));
+    const matches = definitions.filter(field => field.type === type && field.name === name && availableForNamedMapping(field));
     if (matches.length === 1 && !matches[0].adminOnly) mappings.set(remote, matches[0]._id);
   }
   return mappings;
@@ -160,16 +163,39 @@ const reservedScalarNames = new Set([
   OPENPROJECT_RESPONSIBLE_FIELD,
 ]);
 
+function pairedCommentLookup(card, byId) {
+  const paired = new Map();
+  for (const entry of card.customFields || []) {
+    const field = byId.get(entry._id);
+    const key = field?.settings?.openProjectCommentKey;
+    if (!key || field.adminOnly) continue;
+    paired.set(key, paired.has(key) ? null : { field, value: entry.value });
+  }
+  return field => {
+    const key = field.settings?.openProjectCommentKey;
+    if (paired.get(key)?.field !== field || !/^customField[1-9]\d{0,15}$/.test(key)) return {};
+    const comment = paired.get(key.replace('Field', 'Comment'));
+    const name = pairedExportName(field);
+    if (comment?.field.type !== 'text' || (comment.value !== null && typeof comment.value !== 'string')) return { name };
+    return { name, comment: { name: pairedExportName(comment.field), value: comment.value,
+      ...(comment.field.settings?.openProjectFormattable ? { formattable: true } : {}) } };
+  };
+}
+
 export function openProjectExportScalarFields(card, definitions) {
   const byId = new Map(definitions.map(field => [field._id, field]));
+  const commentFor = pairedCommentLookup(card, byId);
   return (card.customFields || []).flatMap(({ _id, value }) => {
     const field = byId.get(_id);
     if (!field || field.adminOnly || (reservedScalarNames.has(field.name) && !hasOpenProjectScalarType(field))) return [];
+    // A field comment must never populate an ordinary same-name field.
+    if (field.settings?.openProjectCommentKey?.startsWith('customComment')) return [];
     let type = field.type;
-    if (type === 'text' && field.settings?.openProjectLink) type = 'link';
-    else if (type === 'text' && field.settings?.openProjectFormattable) type = 'formattable';
+    const textType = openProjectExportTextType(field);
+    if (textType === 'openProjectLink') type = 'link';
+    else if (textType === 'openProjectFormattable') type = 'formattable';
     if (type === 'date') {
-      type = field.settings?.openProjectDateOnly ? 'dateOnly' : 'date';
+      type = openProjectExportDateType(field.settings) === 'openProjectDate' ? 'dateOnly' : 'date';
       if (value !== null) {
         if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return [];
         value = type === 'dateOnly' ? exportDay(value) : value.toISOString();
@@ -178,7 +204,7 @@ export function openProjectExportScalarFields(card, definitions) {
     if (!['text', 'formattable', 'link', 'checkbox', 'number', 'dateOnly', 'date'].includes(type)) return [];
     const sourceType = field.settings?.openProjectScalarType;
     const numericType = type === 'number' && ['Integer', 'Float'].includes(sourceType) ? sourceType : undefined;
-    return [{ name: field.name, type, value, ...(numericType ? { numericType } : {}) }];
+    return [{ name: field.name, type, value, ...(numericType ? { numericType } : {}), ...commentFor(field) }];
   });
 }
 
@@ -199,18 +225,34 @@ const scalarTargetTypes = new Map([
   ['formattable', ['Formattable']], ['link', ['Link']], ['dateOnly', ['Date']], ['date', ['DateTime']],
 ]);
 
-function applyScalarFields(body, fields, schema) {
+function applyFieldComments(body, comments, schema) {
+  const aliases = openProjectDestinationFieldAliases(schema);
+  const applied = [];
+  for (const [key, comment] of comments) {
+    const commentKey = key.replace('Field', 'Comment');
+    const target = schema[commentKey];
+    const type = comment.formattable ? 'Formattable' : 'String';
+    if (target?.writable !== true || target.type !== type || target.location != null ||
+        (target.name !== comment.name && aliases.get(commentKey) !== comment.name) ||
+        (comment.value === null ? target.required !== false : typeof comment.value !== 'string')) continue;
+    body[commentKey] = comment.formattable && comment.value !== null ? { raw: comment.value } : comment.value;
+    applied.push([commentKey, type, key]);
+  }
+  return applied;
+}
+
+function applyScalarFields(body, fields, schema, comments) {
   const applied = [];
   const assignments = new Map();
   const aliases = openProjectDestinationFieldAliases(schema);
-  for (const { name, type, value, numericType } of fields) {
+  for (const { name, type, value, numericType, comment } of fields) {
     const targetTypes = numericType ? [numericType] : scalarTargetTypes.get(type);
     const matches = Object.entries(schema || {}).filter(([key, field]) =>
       matchesCustomFieldName(key, field, name, aliases) && targetTypes?.includes(field.type));
     if (matches.length !== 1) continue;
     const [[key, property]] = matches;
     if (property.writable !== true || property.location != null) continue;
-    assignments.set(key, assignments.has(key) ? null : { type, value, property });
+    assignments.set(key, assignments.has(key) ? null : { type, value, property, comment });
   }
   for (const [key, assignment] of assignments) {
     if (!assignment) continue;
@@ -220,13 +262,15 @@ function applyScalarFields(body, fields, schema) {
     if (converted === undefined) continue;
     body[key] = converted;
     applied.push([key, property.type]);
+    if (assignment.comment) comments.set(key, assignment.comment);
   }
   return applied;
 }
 
 export function sameScalarWorkValue(actual, expected, type) {
   if (expected === null) return actual === null;
-  if (type === 'Link') return validOpenProjectCustomLink(actual) && new URL(actual).href === new URL(expected).href;
+  if (type === 'Link') return validOpenProjectCustomLink(actual) && validOpenProjectCustomLink(expected) &&
+    new URL(actual).href === new URL(expected).href;
   if (type === 'Formattable') return actual?.raw === expected.raw;
   if (type === 'DateTime') {
     return validOpenProjectTimestamp(actual) && validOpenProjectTimestamp(expected) &&
@@ -235,28 +279,44 @@ export function sameScalarWorkValue(actual, expected, type) {
   return actual === expected;
 }
 
+// A clear needs the type of the whole catalog, even when local IDs are absent.
+function clearChoiceType(field) {
+  const items = field.settings?.dropdownItems ?? [];
+  if (!Array.isArray(items)) return;
+  const sourceType = jiraChoiceSchema(jiraPortableFieldType(field), field.type);
+  const resourceType = OPENPROJECT_CHOICE_TYPES_BY_RESOURCE[field.settings?.openProjectEmptyChoiceResource];
+  if (sourceType && resourceType && sourceType !== resourceType) return;
+  const declared = sourceType || resourceType;
+  if (!items.length) return declared;
+  if (sourceType && items.every(item => item && item.openProjectHref == null)) return sourceType;
+  const paths = items.map(item => openProjectChoicePath(item?.openProjectHref));
+  const type = paths.every(isOpenProjectPrincipalPath) ? 'User'
+    : Object.entries(customChoicePaths).find(([, pattern]) => paths.every(path => pattern.test(path)))?.[0];
+  return declared && declared !== type ? undefined : type;
+}
+
 export function openProjectExportPrincipalFields(card, definitions) {
   const byId = new Map(definitions.map(field => [field._id, field]));
+  const commentFor = pairedCommentLookup(card, byId);
   return (card.customFields || []).flatMap(({ _id, value }) => {
     const field = byId.get(_id);
     if (!field || field.adminOnly || !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
     const multi = field.type === 'dropdownMultiSelect';
     const selected = multi ? value : [value];
     if (!Array.isArray(selected)) return [];
-    const options = new Map((field.settings?.dropdownItems || []).map(item => [item._id, item]));
     if (multi ? !selected.length : value === '') {
-      const sourcePaths = [...options.values()].map(item => openProjectChoicePath(item.openProjectHref)).filter(Boolean);
-      const principal = sourcePaths.length ? sourcePaths.every(isOpenProjectPrincipalPath)
-        : field.settings?.openProjectEmptyChoiceResource === 'principals';
-      return principal ? [{ name: field.name, multi, choices: [], complete: true, clear: true }] : [];
+      return clearChoiceType(field) === 'User'
+        ? [{ name: field.name, multi, ...commentFor(field), choices: [], complete: true, clear: true }] : [];
     }
+    const options = exportDropdownOptions(field);
+    if (!options) return [];
     const choices = selected.map(id => {
       const option = options.get(id);
       const path = openProjectChoicePath(option?.openProjectHref);
       return isOpenProjectPrincipalPath(path) && { title: option.name, kind: principalPath.exec(path)[1] };
     });
     if (!choices.some(Boolean)) return [];
-    return [{ name: field.name, multi, choices: choices.filter(Boolean), complete: choices.every(Boolean) }];
+    return [{ name: field.name, multi, ...commentFor(field), choices: choices.filter(Boolean), complete: choices.every(Boolean) }];
   });
 }
 
@@ -268,50 +328,70 @@ const customChoicePaths = {
 
 export function openProjectExportChoiceFields(card, definitions) {
   const byId = new Map(definitions.map(field => [field._id, field]));
+  const commentFor = pairedCommentLookup(card, byId);
   return (card.customFields || []).flatMap(({ _id, value }) => {
     const field = byId.get(_id);
     if (!field || field.adminOnly || reservedScalarNames.has(field.name) ||
         !['dropdown', 'dropdownMultiSelect'].includes(field.type)) return [];
     const multi = field.type === 'dropdownMultiSelect';
+    const jiraType = jiraPortableFieldType(field);
+    const sourceType = jiraChoiceSchema(jiraType, field.type);
+    const sourceName = field.settings?.jiraSourceFieldName;
+    const name = sourceType && validJiraSourceFieldName(sourceName) ? sourceName : field.name;
+    if (reservedScalarNames.has(name)) return [];
     const selected = multi ? value : [value];
     if (!Array.isArray(selected)) return [];
-    const options = new Map((field.settings?.dropdownItems || []).map(item => [item._id, item]));
     if (multi ? !selected.length : value === '') {
-      const sourcePaths = [...options.values()].map(item => openProjectChoicePath(item.openProjectHref)).filter(Boolean);
-      const clearType = sourcePaths.length
-        ? Object.entries(customChoicePaths).find(([, pattern]) => sourcePaths.every(path => pattern.test(path)))?.[0]
-        : OPENPROJECT_CHOICE_TYPES_BY_RESOURCE[field.settings?.openProjectEmptyChoiceResource];
-      return Object.hasOwn(customChoicePaths, clearType) ? [{ name: field.name, multi, choices: [], clearType }] : [];
+      const clearType = clearChoiceType(field);
+      return Object.hasOwn(customChoicePaths, clearType) ? [{ name, multi, ...commentFor(field), choices: [], clearType }] : [];
     }
+    const options = exportDropdownOptions(field);
+    if (!options) return [];
     const items = selected.map(id => options.get(id));
     if (items.some(item => isOpenProjectPrincipalPath(openProjectChoicePath(item?.openProjectHref)))) return [];
     const hierarchy = customChoicePaths['CustomField::Hierarchy::Item'];
-    const byPath = new Map([...options.values()].filter(item => hierarchy.test(item.openProjectHref || ''))
-      .map(item => [item.openProjectHref, { href: item.openProjectHref, title: item.name, parent: item.openProjectParentHref }]));
-    return [{ name: field.name, multi, choices: items.map(item => {
+    const byPath = new Map();
+    for (const option of options.values()) {
+      const href = openProjectChoicePath(option.openProjectHref);
+      if (!hierarchy.test(href)) continue;
+      if (byPath.has(href)) return [];
+      const parent = option.openProjectParentHref;
+      byPath.set(href, { href, title: option.openProjectLabel ?? option.name,
+        parent: parent == null ? undefined : openProjectChoicePath(parent) ?? parent });
+    }
+    return [{ name, multi, ...(sourceType ? { sourceType } : {}), ...commentFor(field), choices: items.map(item => {
+      if (jiraType === 'jiraCascade') {
+        const selection = jiraCascadeSelection(item?.name);
+        if (!selection) return {};
+        const trail = [selection.value];
+        if (selection.child) trail.push(selection.child.value);
+        return { title: trail.at(-1), trail };
+      }
       const path = openProjectChoicePath(item?.openProjectHref);
-      const trail = openProjectHierarchyTrail(byPath.get(path), byPath);
-      return { title: item?.name, path, ...(trail ? { trail } : {}) };
+      if (!hierarchy.test(path)) return { title: item?.name, path };
+      const trail = openProjectHierarchyTrail(byPath.get(path), byPath, { complete: true });
+      return trail ? { title: trail.at(-1), path, trail } : {};
     }) }];
   });
 }
 
-async function applyChoiceFields(body, fields, schema, loadChoices) {
+async function applyChoiceFields(body, fields, schema, loadChoices, comments) {
   const applied = [];
   const assignments = new Map();
   const aliases = openProjectDestinationFieldAliases(schema);
-  for (const { name, multi, choices, clearType } of fields) {
+  for (const { name, multi, comment, choices, clearType, sourceType } of fields) {
     const matches = Object.entries(schema || {}).filter(([key, field]) => {
       if (!matchesCustomFieldName(key, field, name, aliases) || typeof field.type !== 'string') return false;
       const type = multi ? field.type.replace(/^\[\]/, '') : field.type;
       if (!Object.hasOwn(customChoicePaths, type) || field.type !== (multi ? '[]' + type : type)) return false;
+      if (sourceType && sourceType !== type) return false;
       if (!choices.length) return clearType === type;
       return choices.every(choice => choice.path === undefined || customChoicePaths[type].test(choice.path));
     });
     if (matches.length !== 1) continue;
     const [[key, property]] = matches;
     if (property.writable !== true || (property.location != null && property.location !== '_links')) continue;
-    assignments.set(key, assignments.has(key) ? null : { multi, choices, property });
+    assignments.set(key, assignments.has(key) ? null : { multi, comment, choices, property });
   }
   for (const [key, assignment] of assignments) {
     if (!assignment) continue;
@@ -320,6 +400,7 @@ async function applyChoiceFields(body, fields, schema, loadChoices) {
     const path = customChoicePaths[type];
     if (!choices.length && property.required !== true) {
       (body._links ||= {})[key] = multi ? [] : { href: null };
+      if (assignment.comment) comments.set(key, assignment.comment);
       applied.push(key);
       continue;
     }
@@ -327,18 +408,23 @@ async function applyChoiceFields(body, fields, schema, loadChoices) {
         choices.some(choice => typeof choice.title !== 'string' || !choice.title.trim())) continue;
     const allowed = await loadChoices(key, type, property, path);
     if (!allowed) continue;
-    const links = choices.map(({ title, trail }) => {
+    const links = choices.map(({ title, trail, path: sourcePath }) => {
       let matches = allowed.filter(choice => choice.titles.includes(title));
-      if (type === 'CustomField::Hierarchy::Item' && trail) {
+      // Flat link-only forms can confirm a unique native root by title.
+      // Nested choices and Jira cascades require a complete destination path.
+      const flatRoot = sourcePath && trail?.length === 1 && Array.isArray(property._links?.allowedValues) &&
+        !property._embedded?.allowedValues;
+      if (trail && !flatRoot) {
         if (matches.some(choice => !choice.trail)) return undefined;
-        matches = matches.filter(choice => choice.trail.length >= trail.length &&
-          choice.trail.slice(-trail.length).every((name, index) => name === trail[index]));
+        matches = matches.filter(choice => choice.trail.length === trail.length &&
+          choice.trail.every((name, index) => name === trail[index]));
       }
       const hrefs = new Set(matches.map(choice => choice.href));
       return hrefs.size === 1 ? { href: hrefs.values().next().value } : undefined;
     });
     if (links.some(link => !link) || new Set(links.map(link => link.href)).size !== links.length) continue;
     (body._links ||= {})[key] = multi ? links : links[0];
+    if (assignment.comment) comments.set(key, assignment.comment);
     applied.push(key);
   }
   return applied;
@@ -347,10 +433,19 @@ async function applyChoiceFields(body, fields, schema, loadChoices) {
 export function sameCustomChoice(actual, expected, servicePath = '', base) {
   const resourcePath = href => base && typeof href === 'string'
     ? openProjectDurations.openProjectResourcePath(href, base) : openProjectApiPath(href, servicePath);
-  if (!Array.isArray(expected)) return (actual === null && expected.href === null) || resourcePath(actual?.href) === expected.href;
+  if (!Array.isArray(expected)) {
+    if (expected?.href === null) return actual === null || actual?.href === null;
+    return typeof expected?.href === 'string' && expected.href.trim() !== '' &&
+      resourcePath(actual?.href) === expected.href;
+  }
   if (!Array.isArray(actual) || actual.length !== expected.length) return false;
-  const hrefs = new Set(actual.map(link => resourcePath(link?.href)));
-  return expected.every(link => hrefs.has(link.href));
+  // Each selection must account for exactly one distinct returned link.
+  const remaining = new Set(actual.map(link => resourcePath(link?.href)));
+  if (remaining.size !== actual.length) return false;
+  for (const link of expected) {
+    if (typeof link?.href !== 'string' || !link.href.trim() || !remaining.delete(link.href)) return false;
+  }
+  return true;
 }
 
 const labelCollections = {
@@ -634,23 +729,24 @@ function principalChoicesFromResources(resources, base) {
   });
 }
 
-async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
+async function applyPrincipalFields(body, fields, schema, loadPrincipals, comments) {
   const applied = [];
   const candidates = new Map();
   const aliases = openProjectDestinationFieldAliases(schema);
-  for (const { name, multi, choices, complete, clear } of fields) {
+  for (const { name, multi, comment, choices, complete, clear } of fields) {
     const matches = Object.entries(schema || {}).filter(([key, field]) =>
       matchesCustomFieldName(key, field, name, aliases) && field.type === (multi ? '[]User' : 'User'));
     if (matches.length !== 1) continue;
     const [[key, property]] = matches;
     if (property.writable !== true || (property.location != null && property.location !== '_links')) continue;
-    candidates.set(key, candidates.has(key) || !complete ? null : { multi, choices, clear, property });
+    candidates.set(key, candidates.has(key) || !complete ? null : { multi, comment, choices, clear, property });
   }
   for (const [key, candidate] of candidates) {
     if (!candidate) continue;
     const { multi, choices, clear, property } = candidate;
     if (clear && choices.length === 0 && property.required !== true) {
       (body._links ||= {})[key] = multi ? [] : { href: null };
+      if (candidate.comment) comments.set(key, candidate.comment);
       applied.push(key);
       continue;
     }
@@ -665,6 +761,7 @@ async function applyPrincipalFields(body, fields, schema, loadPrincipals) {
     });
     if (links.some(link => !link) || new Set(links.map(link => link.href)).size !== links.length) continue;
     (body._links ||= {})[key] = multi ? links : links[0];
+    if (candidate.comment) comments.set(key, candidate.comment);
     applied.push(key);
   }
   return applied;
@@ -898,7 +995,7 @@ export function openProjectExportRelationSource(card, definitions) {
   function read(field) {
     const { name, valid } = OPENPROJECT_TEXT_FIELDS[field];
     const matching = definitions.filter(definition => definition.name === name && definition.type === 'text' &&
-      !definition.adminOnly && !hasOpenProjectScalarType(definition));
+      !definition.adminOnly && availableForNamedMapping(definition));
     if (matching.length !== 1) return undefined;
     const entries = (card.customFields || []).filter(entry => entry._id === matching[0]._id);
     return entries.length === 1 && valid(entries[0].value) ? entries[0].value : undefined;
@@ -1342,12 +1439,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const categoryChoices = new Map();
   const workspaceChoices = new Map();
   const versionChoices = new Map();
-  const readVersionChoices = path => {
-    if (!versionChoices.has(path)) {
+  const readVersionChoices = (path, cache = versionChoices) => {
+    if (!cache.has(path)) {
       const read = endpoint => request(credentials.url + endpoint, { method: 'GET', headers });
-      versionChoices.set(path, readOpenProjectVersionChoices(read, path, projectId, servicePath, credentials.url).catch(() => undefined));
+      cache.set(path, readOpenProjectVersionChoices(read, path, projectId, servicePath, credentials.url).catch(() => undefined));
     }
-    return versionChoices.get(path);
+    return cache.get(path);
   };
   const prioritiesPath = '/api/v3/priorities';
   let priorityChoices;
@@ -1366,6 +1463,14 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   };
   const customChoiceCollections = new Map();
   const customChoiceNames = new Map();
+  // Share catalog reads only within one form evaluation. The same URL
+  // can return different choices at preview or on the next card.
+  const resetCustomChoices = () => {
+    principalChoices.clear();
+    principalNames.clear();
+    customChoiceCollections.clear();
+    customChoiceNames.clear();
+  };
   const loadChoices = async (key, type, property, path) => {
     const allowed = property._links?.allowedValues;
     let embedded = property._embedded?.allowedValues;
@@ -1386,15 +1491,12 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         collection = `${items}?project=${projectId}`;
       }
       if (!collection) return undefined;
-      if (type === 'Version') embedded = await readVersionChoices(collection);
+      if (type === 'Version') embedded = await readVersionChoices(collection, customChoiceCollections);
       else {
         if (!customChoiceCollections.has(collection)) {
-          const choices = request(credentials.url + collection, { method: 'GET', headers }).then(page => {
-            const rows = page?._embedded?.elements;
-            if (page?._type === 'Collection' && Array.isArray(rows) && page.total === rows.length &&
-                rows.length <= 10000 && rows.every(row => path.test(resourcePath(row?._links?.self?.href)))) return rows;
-            return undefined;
-          });
+          const choices = readOpenProjectHierarchyChoices(
+            endpoint => request(credentials.url + endpoint, { method: 'GET', headers }),
+            href, key, projectId, credentials.url);
           customChoiceCollections.set(collection, choices.catch(() => undefined));
         }
         embedded = await customChoiceCollections.get(collection);
@@ -1418,7 +1520,10 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (byPath.has(href) || (parentLink != null && !path.test(parent))) return undefined;
         byPath.set(href, { href, title: item.label ?? item.name ?? item._links.self.title, parent });
       }
-      return eligible.map(choice => ({ ...choice, trail: openProjectHierarchyTrail(byPath.get(choice.href), byPath) }));
+      return eligible.map(choice => {
+        const item = byPath.get(choice.href);
+        return { ...choice, trail: openProjectHierarchyTrail(item, byPath, { complete: true }) };
+      });
     }
     if (type !== 'CustomOption' && type !== 'Version') return eligible;
     const readName = type === 'Version' ? readOpenProjectCustomVersion : readOpenProjectCustomOption;
@@ -1445,6 +1550,7 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
   const scheduleDates = ['startDate', 'dueDate', 'date'];
   for (const [position, index] of [...order].entries()) {
     const { cardId, body, work, complete, people, assigneeLogin, authorName, watcherPeople, principalFields, scalarFields, choiceFields } = requests[index];
+    resetCustomChoices();
     const parentId = createdIds.get(parentOf.get(index));
     if (parentId !== undefined) body._links = { parent: { href: `/api/v3/work_packages/${parentId}` } };
     let skipped = work.skipped;
@@ -1614,7 +1720,8 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         if (link) (body._links ||= {})[field] = link;
         else skipped += 1;
       }
-      const principals = await applyPrincipalFields(body, principalFields, schema, loadPrincipals);
+      const comments = new Map();
+      const principals = await applyPrincipalFields(body, principalFields, schema, loadPrincipals, comments);
       if (wantsAuthor && OPENPROJECT_TEXT_FIELDS.author.valid(authorName) &&
           schema?.author?.type === 'User' && (schema.author.location == null || schema.author.location === '_links')) {
         const userPath = /^\/api\/v3\/users\/[1-9]\d{0,15}$/;
@@ -1632,10 +1739,14 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         // tokens. Only the create form can validate this particular assignment.
         if (authorLink) (body._links ||= {}).author = authorLink;
       }
-      const customScalars = applyScalarFields(body, scalarFields, schema);
+      const customScalars = applyScalarFields(body, scalarFields, schema, comments);
       appliedScalars.push(...customScalars);
       skipped += scalarFields.length - customScalars.length;
-      appliedChoices = [...principals, ...await applyChoiceFields(body, choiceFields, schema, loadChoices)];
+      appliedChoices = [...principals, ...await applyChoiceFields(body, choiceFields, schema, loadChoices, comments)];
+      // Resolve comments only after each parent has a unique destination.
+      const fieldComments = applyFieldComments(body, comments, schema);
+      appliedScalars.push(...fieldComments);
+      skipped += [...scalarFields, ...principalFields, ...choiceFields].filter(field => field.comment).length - fieldComments.length;
       if (appliedScalars.length || appliedChoices.length || authorLink) {
         const defaultType = openProjectDurations.openProjectResourcePath(
           form?._embedded?.payload?._links?.type?.href, credentials.url);
@@ -1651,26 +1762,55 @@ export async function createOpenProjectWorkPackages(credentials, projectId, card
         const matchesType = !submittedType || (!Object.hasOwn(validationErrors || {}, 'type') &&
           (previewType === undefined ||
             openProjectDurations.openProjectResourcePath(previewType, credentials.url) === submittedType));
+        // A form can echo the request even when its schema has changed.
+        // Resolve the submitted custom fields against the new choices and
+        // names. Never redirect a value to a different field during preview.
+        const rechecked = {};
+        if (preview?._type === 'Form' && matchesDestinationProject(payload) && matchesType) {
+          // A payload-only preview still needs fresh reads of the original
+          // catalog URLs. A supplied schema is authoritative, even if empty.
+          const resolvedSchema = previewSchema == null ? schema : Object.fromEntries(Object.entries(previewSchema).map(([key, property]) =>
+            [key, property && property.name === undefined ? { ...property, name: schema[key]?.name } : property]));
+          const previewComments = new Map();
+          if (customScalars.length) applyScalarFields(rechecked, scalarFields, resolvedSchema, previewComments);
+          resetCustomChoices();
+          if (principals.length) {
+            await applyPrincipalFields(rechecked, principalFields, resolvedSchema, loadPrincipals, previewComments);
+          }
+          if (appliedChoices.length > principals.length) {
+            await applyChoiceFields(rechecked, choiceFields, resolvedSchema, loadChoices, previewComments);
+          }
+        }
         const confirmed = (key, clears) => {
           const property = previewSchema?.[key];
+          if (key.startsWith('customField') && property?.name !== undefined && property.name !== schema[key]?.name) return false;
           return preview?._type === 'Form' && matchesDestinationProject(payload) && matchesType && property?.writable !== false &&
             (property?.type == null || property.type === schema[key]?.type) &&
             (!clears || property?.required !== true) && !Object.hasOwn(validationErrors || {}, key);
         };
-        appliedScalars = appliedScalars.filter(([key, type]) => {
-          if (confirmed(key, body[key] === null) && sameScalarWorkValue(payload?.[key], body[key], type)) return true;
-          delete body[key];
-          return false;
-        });
-        skipped += submittedScalars - appliedScalars.length;
         const previewLinks = normalizeOpenProjectWorkPackagePaths(payload, servicePath, credentials.url)?._links;
         appliedChoices = appliedChoices.filter(key => {
           const value = body._links[key];
           const clears = Array.isArray(value) ? value.length === 0 : value.href === null;
-          if (confirmed(key, clears) && sameCustomChoice(previewLinks?.[key], value, servicePath)) return true;
+          const stillAllowed = sameCustomChoice(rechecked._links?.[key], value, servicePath);
+          if (stillAllowed && confirmed(key, clears) && sameCustomChoice(previewLinks?.[key], value, servicePath)) return true;
           delete body._links[key];
           return false;
         });
+        appliedScalars = appliedScalars.filter(([key, type, parentKey]) => {
+          const property = previewSchema?.[key];
+          const paired = !parentKey || ((Object.hasOwn(body, parentKey) || appliedChoices.includes(parentKey)) &&
+            property?.writable === true &&
+            property.type === type && property.location == null && property.name === schema[key].name &&
+            (body[key] !== null || property.required === false));
+          const stillAllowed = !previewSchema || !key.startsWith('customField') ||
+            sameScalarWorkValue(rechecked[key], body[key], type);
+          if (stillAllowed && paired && confirmed(key, body[key] === null) &&
+              sameScalarWorkValue(payload?.[key], body[key], type)) return true;
+          delete body[key];
+          return false;
+        });
+        skipped += submittedScalars - appliedScalars.length;
         if (authorLink && (preview?._type !== 'Form' || !matchesDestinationProject(payload) ||
             Object.keys(validationErrors || {}).length ||
             openProjectDurations.openProjectResourcePath(payload?._links?.author?.href, credentials.url) !== authorLink.href)) {

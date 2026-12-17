@@ -50,10 +50,10 @@ function normalizeSyncSource(source) {
     }
     projectKey = projectKey.toLowerCase();
   }
-  if (source.type === 'plannerapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/.test(projectKey)) {
+  if (source.type === 'plannerapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/(?:[A-Za-z0-9_-]{1,128}|~))?$/.test(projectKey)) {
     throw new Error('Use a Microsoft Planner plan ID or plan/bucket.');
   }
-  if (source.type === 'ticktickapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/.test(projectKey)) {
+  if (source.type === 'ticktickapi' && !/^[A-Za-z0-9_-]{1,128}(?:\/(?:[A-Za-z0-9_-]{1,128}|~))?$/.test(projectKey)) {
     throw new Error('Use a TickTick project ID or project/column.');
   }
   if (source.type === 'deck' && !/^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/.test(projectKey)) {
@@ -62,7 +62,7 @@ function normalizeSyncSource(source) {
   if (source.type === 'meistertaskapi' && !validMeisterTaskTarget(projectKey)) {
     throw new Error('Use a MeisterTask project ID or project/section.');
   }
-  if (source.type === 'fizzyapi' && !/^[a-z0-9]{1,64}(?:\/[a-z0-9]{1,64})?$/i.test(projectKey)) {
+  if (source.type === 'fizzyapi' && !/^[a-z0-9]{1,64}(?:\/(?:[a-z0-9]{1,64}|~))?$/i.test(projectKey)) {
     throw new Error('Use a Fizzy board ID or board/column.');
   }
   if (source.type === 'businessmapapi' && !/^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/.test(projectKey)) {
@@ -78,10 +78,10 @@ function normalizeSyncSource(source) {
   if (source.type === 'taiga' && !/^[1-9]\d{0,15}(?:\/(?:userstories|tasks|issues|epics)\/[1-9]\d{0,15})?$/.test(projectKey)) {
     throw new Error('Use a Taiga project ID or project/resource/status.');
   }
-  if (source.type === 'redmineapi' && !/^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/.test(projectKey)) {
-    throw new Error('Use a Redmine project ID or project/status.');
+  if (source.type === 'redmineapi' && !/^[1-9]\d{0,14}(?:\/(?:tracker-|priority-)?[1-9]\d{0,14})?$/.test(projectKey)) {
+    throw new Error('Use a Redmine project ID, project/status, project/tracker-ID or project/priority-ID.');
   }
-  if (source.type === 'asana' && !/^\d{1,32}(?:\/\d{1,32})?$/.test(projectKey)) {
+  if (source.type === 'asana' && !/^\d{1,32}(?:\/(?:\d{1,32}|~))?$/.test(projectKey)) {
     throw new Error('Use an Asana project ID or project/section.');
   }
   if (source.type === 'clickupapi' && !/^\d{1,32}(?:\/[A-Za-z0-9_-]{1,128})?$/.test(projectKey)) {
@@ -123,7 +123,7 @@ function normalizeSyncSource(source) {
       throw new Error('Use a OneNote notebook ID or notebook/section.');
     }
   }
-  if (source.type === 'todoistapi' && !/^[A-Za-z0-9]+(?:\/[A-Za-z0-9]+)?$/.test(projectKey)) {
+  if (source.type === 'todoistapi' && !/^[A-Za-z0-9]+(?:\/(?:[A-Za-z0-9]+|~))?$/.test(projectKey)) {
     throw new Error('Use a Todoist project ID or project/section.');
   }
   if (source.type === 'vikunjaapi' && !/^[1-9]\d{0,14}(?:\/[1-9]\d{0,14}\/(?:[1-9]\d{0,14}|rule-[a-f0-9]{64}))?$/.test(projectKey)) {
@@ -159,32 +159,32 @@ function normalizeSyncSource(source) {
   if (statusId && !/^[1-9]\d{0,15}$/.test(statusId)) throw new Error('Invalid Sync status ID.');
   let filterId = ['jira', 'openproject', 'github', 'gitlab', 'gitea', 'forgejo'].includes(source.type) ? String(requestedFilter || '').trim() : '';
   if (source.type === 'github' && (filterId || projectKey.split('/').length > 2)) {
-    const target = /^([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100})(?:\/([1-9]\d{0,15}))?$/i.exec(projectKey);
+    const target = /^([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100})(?:\/(none|[1-9]\d{0,15}))?$/i.exec(projectKey);
     if (!target || /\/\.{1,2}$/.test(target[1]) ||
         (target[2] && filterId && filterId !== target[2])) {
-      throw new Error('Use a GitHub owner/repo or owner/repo/milestone number.');
+      throw new Error('Use a GitHub owner/repo, owner/repo/milestone number or owner/repo/none.');
     }
     projectKey = target[1];
-    filterId = target[2] || filterId;
+    filterId = target[2]?.toLowerCase() || filterId;
   }
   if (source.type === 'gitlab' && (filterId || projectKey.includes('@'))) {
-    const target = /^((?:[1-9]\d{0,19}|(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*))(?:@([1-9]\d{0,15}))?$/i.exec(projectKey);
+    const target = /^((?:[1-9]\d{0,19}|(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*))(?:@(none|[1-9]\d{0,15}))?$/i.exec(projectKey);
     if (!target || (target[2] && filterId && filterId !== target[2])) {
-      throw new Error('Use a GitLab project ID or path followed by @ and the milestone ID.');
+      throw new Error('Use a GitLab project ID or path followed by @ and the milestone ID or @none.');
     }
     projectKey = target[1];
-    filterId = target[2] || filterId;
+    filterId = target[2]?.toLowerCase() || filterId;
   }
   if (['gitea', 'forgejo'].includes(source.type) && (filterId || projectKey.includes('@'))) {
-    const target = /^([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})(?:@([1-9]\d{0,15}))?$/.exec(projectKey);
+    const target = /^([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})(?:@(none|[1-9]\d{0,15}))?$/.exec(projectKey);
     if (!target || target[1].split('/').some(part => part === '.' || part === '..') ||
         (target[2] && filterId && filterId !== target[2])) {
-      throw new Error('Use an owner/repo path followed by @ and the milestone ID.');
+      throw new Error('Use an owner/repo path followed by @ and the milestone ID or @none.');
     }
     projectKey = target[1];
-    filterId = target[2] || filterId;
+    filterId = target[2]?.toLowerCase() || filterId;
   }
-  if (filterId && !/^[1-9]\d{0,15}$/.test(filterId)) throw new Error('Invalid Sync filter ID.');
+  if (filterId && !(['github', 'gitlab', 'gitea', 'forgejo'].includes(source.type) && filterId === 'none') && !/^[1-9]\d{0,15}$/.test(filterId)) throw new Error('Invalid Sync filter ID.');
   if (source.type === 'openproject' && statusId && filterId) {
     throw new Error('Use the saved OpenProject query or a status ID.');
   }
@@ -238,12 +238,12 @@ const mappedListKeySuffixes = new Map([
   ['planeapi', '[0-9a-f-]{36}'],
   ['linearapi', '[0-9A-Fa-f-]{36}'],
   ['mondayapi', '[A-Za-z0-9_-]{1,128}'],
-  ['plannerapi', '[A-Za-z0-9_-]{1,128}'],
-  ['fizzyapi', '[A-Za-z0-9]{1,64}'],
+  ['plannerapi', '(?:[A-Za-z0-9_-]{1,128}|~)'],
+  ['fizzyapi', '(?:[A-Za-z0-9]{1,64}|~)'],
   ['clickupapi', '[A-Za-z0-9_-]{1,128}'],
-  ['asana', '[0-9]{1,32}'],
+  ['asana', '(?:[0-9]{1,32}|~)'],
   ['quireapi', '(?:0|[1-9][0-9]{0,15})'],
-  ['todoistapi', '[A-Za-z0-9]+'],
+  ['todoistapi', '(?:[A-Za-z0-9]+|~)'],
   ['teamworkapi', '[1-9][0-9]{0,15}'],
   ['meistertaskapi', '[1-9][0-9]{0,15}'],
   ['businessmapapi', '[1-9][0-9]{0,14}'],
@@ -267,7 +267,8 @@ function mappedListSourceKeyPattern(sourceKey) {
   const source = linkedSyncSource(sourceKey);
   if (!source || source.projectKey.split('/').length !== (['mslistsapi', 'zenkit', 'focalboardapi', 'taiga', 'vikunjaapi'].includes(source.type) ? 3 : 2)) return;
   if (source.type === 'vikunjaapi' && source.projectKey.includes('/rule-')) return;
-  const suffix = mappedListKeySuffixes.get(source.type);
+  const axis = source.type === 'redmineapi' && source.projectKey.match(/\/(tracker-|priority-)/);
+  const suffix = axis ? axis[1] + '[1-9][0-9]{0,14}' : mappedListKeySuffixes.get(source.type);
   if (!suffix) return;
   const keys = source.type === 'taiga' ? taigaSyncSourceUrls(source.url).map(url => syncSourceKey({ ...source, url })) : [sourceKey];
   const alternatives = keys.map(key => {
@@ -399,15 +400,19 @@ function plannedApiImportSource(type, url, projectKey) {
     try { return normalizeSyncSource({ type, url, projectKey }); }
     catch (_) { return undefined; }
   }
-  if (!['jira', 'openproject'].includes(type)) return undefined;
+  if (!['jira', 'openproject', 'taiga'].includes(type)) return undefined;
   const validProject = type === 'jira' ? /^[A-Z][A-Z0-9_]{0,99}$/i : /^[1-9]\d{0,15}$/;
   if (typeof projectKey !== 'string' || !validProject.test(projectKey)) return undefined;
   try { return normalizeSyncSource({ type, url, projectKey }); }
   catch (_) { return undefined; }
 }
 
-function isProjectStatusMapping(source) {
-  return ['jira', 'openproject'].includes(source?.type) && Boolean(source.statusId) && !source.filterId;
+// Only mutually exclusive filters can transfer a card between lists.
+// Saved queries and whole repositories may overlap independent mappings.
+function projectMappingId(source) {
+  if (['jira', 'openproject'].includes(source?.type) && !source.filterId) return source.statusId;
+  if (['github', 'gitlab', 'gitea', 'forgejo'].includes(source?.type)) return source.filterId;
+  return undefined;
 }
 
-module.exports = { validOneNoteMappingId, isProjectStatusMapping, msListsSyncTargetPattern, validMsListsSyncTarget, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, mappedListSourceKeyPattern, syncDetailSourceKey, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern, taigaSyncSourceUrls };
+module.exports = { validOneNoteMappingId, projectMappingId, msListsSyncTargetPattern, validMsListsSyncTarget, validMeisterTaskTarget, validNotionSyncTarget, normalizeSyncSource, syncSourceKey, configuredSyncSourceKey, linkedSyncSource, plannedApiImportSource, mappedListSourceKeyPattern, syncDetailSourceKey, zenkitCollectionStageKeyPattern, taigaProjectStatusKeyPattern, taigaSyncSourceUrls };

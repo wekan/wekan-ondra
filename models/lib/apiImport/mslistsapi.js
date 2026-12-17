@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GRAPH, graphAll, graphHeaders } from './graph.js';
+import { GRAPH, graphAll, graphHeaders, graphTimestamp } from './graph.js';
 import { assertMsListsItems, msListsColumnMapping } from '../msListsApiFormat.js';
 import { validMsListsSyncTarget } from '../listSyncSourceIdentity.js';
 import { plannerPlainDescription } from '../plannerApiFormat.js';
@@ -66,10 +66,18 @@ function choiceKey(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function emptyChoiceTitle(choices) {
+  let title = '(empty)';
+  for (let i = 2; choices.has(title); i++) title = '(empty) (' + i + ')';
+  return title;
+}
+
 function choiceTargets(target) {
   const targets = new Map();
   const ids = new Map();
   const names = new Map();
+  const displays = new Map();
+  const eligible = [];
   for (const column of target.columns) {
     if (typeof column?.id === 'string') {
       const id = column.id.toLowerCase();
@@ -84,21 +92,69 @@ function choiceTargets(target) {
         !['dropDownMenu', 'radioButtons'].includes(column.choice?.displayAs) ||
         !Array.isArray(column.choice.choices) ||
         names.get(column.name) !== 1 || ids.get(column.id.toLowerCase()) !== 1) continue;
+    eligible.push(column);
+    displays.set(column.displayName, (displays.get(column.displayName) || 0) + 1);
+  }
+  for (const column of eligible) {
     const prefix = target.metadata.id.toLowerCase() + '/' + column.id.toLowerCase() + '/';
-    for (const value of new Set(column.choice.choices)) {
+    const label = displays.get(column.displayName) > 1
+      ? column.displayName + ' (' + column.name + ')' : column.displayName;
+    const values = new Set(column.choice.choices);
+    for (const value of values) {
       if (typeof value !== 'string' || !value.trim() || !value.isWellFormed()) continue;
-      const name = column.displayName + ' / ' + value;
+      const name = label + ' / ' + value;
       targets.set(prefix + choiceKey(value), { field: column.name, value, name });
     }
-    const empty = column.displayName + ' / (empty)';
-    targets.set(prefix + '~', { field: column.name, value: null, name: column.choice.choices.includes('(empty)') ? empty + ' value' : empty });
+    targets.set(prefix + '~', { field: column.name, value: null, name: label + ' / ' + emptyChoiceTitle(values) });
   }
   return targets;
 }
 
+// A whole-list import and its choice mappings cannot overlap. Only split
+// when every imported item belongs to a confirmed choice of the same column.
+export function msListsImportMapping(snapshot, tasks) {
+  const { status } = msListsColumnMapping(snapshot.columns);
+  if (!status || !LIST_ID.test(snapshot.id)) return;
+  const targets = choiceTargets({ columns: snapshot.columns, metadata: snapshot });
+  const choices = new Map();
+  for (const [key, choice] of targets) {
+    if (choice.field === status) choices.set(choice.value, key.slice(snapshot.id.length + 1));
+  }
+  if (!choices.has(null) || choices.size < 2) return;
+  const values = new Map(snapshot.items.map(({ id, fields }) =>
+    [id, Object.hasOwn(fields, status) ? fields[status] : undefined]));
+  if (tasks.some(task => !choices.has(values.get(task.externalId)))) return;
+  const empty = emptyChoiceTitle(choices);
+  const title = value => value ?? empty;
+  return {
+    columns: [...choices.keys()].map(value => ({ title: title(value) })),
+    importStatusIds: Object.fromEntries([...choices].map(([value, id]) => [title(value), id])),
+    tasks: tasks.map(task => ({ ...task, column_name: title(values.get(task.externalId)) })),
+  };
+}
+
 export async function listSyncMsListsChoices(credentials, id, request) {
   const target = await readTarget(credentials, id, request);
-  return [...choiceTargets(target)].map(([id, { name }]) => ({ id, name }));
+  const targets = choiceTargets(target);
+  const names = new Map();
+  const used = new Set();
+  const nextSuffix = new Map();
+  // Board Sync displays 300 UTF-16 units. Keep the end of long choices
+  // and resolve remaining collisions in stable ID order.
+  for (const id of [...targets.keys()].sort()) {
+    const { name } = targets.get(id);
+    const label = name.length <= 300 ? name : (name.slice(0, 149) + '…' + name.slice(-150)).toWellFormed();
+    let title = label;
+    let i = nextSuffix.get(label) || 2;
+    while (used.has(title)) {
+      const suffix = ' (' + i++ + ')';
+      title = label.slice(0, 300 - suffix.length).toWellFormed() + suffix;
+    }
+    nextSuffix.set(label, i);
+    used.add(title);
+    names.set(id, title);
+  }
+  return [...targets.keys()].map(id => ({ id, name: names.get(id) }));
 }
 
 async function readSyncTarget(credentials, key, request) {
@@ -137,8 +193,11 @@ export async function prepareUpdates(credentials, key, request) {
     for (const [field, value] of Object.entries(changes)) {
       const match = Object.hasOwn(sourceFields, field) && sourceFields[field];
       const name = match && writable[match];
+      const date = field === 'startDate' || field === 'dueDate';
+      const clears = value === '' && (date || field === 'description');
       if (!name || name !== readable[match] || Object.hasOwn(fields, name) ||
-          ((field === 'startDate' || field === 'dueDate') && value === '' && columns.get(name)?.required !== false)) {
+          (clears && columns.get(name)?.required !== false) ||
+          (date && !clears && !graphTimestamp(value))) {
         skipped += 1;
         continue;
       }
@@ -146,7 +205,7 @@ export async function prepareUpdates(credentials, key, request) {
         skipped += 1;
         continue;
       }
-      fields[name] = value === '' && (field === 'startDate' || field === 'dueDate') ? null : value;
+      fields[name] = date && value === '' ? null : value;
     }
     if (Object.keys(fields).length && await canSend()) {
       await request(target.endpoint + '/items/' + itemId + '/fields', {

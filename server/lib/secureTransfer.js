@@ -13,6 +13,30 @@ const jiraCloudTableMarkers = /^<!-- jira-adf-table(?:-body)?:[A-Za-z0-9%_-]{1,5
 const jiraCellCodeTextPath = /^\/issues\/\d+\/fields\/description((?:\/content\/\d+){5,})\/text$/;
 const ownValue = (object, key) => object && Object.getOwnPropertyDescriptor(object, key)?.value;
 
+// Jira JSON is checked before formatting, as streamed issues or a whole
+// document, and again on import. Only WeKan's Markdown fields carry these
+// markers. Native Jira ADF and unrelated custom fields use normal sanitization.
+const jiraCollectedText = /^\/\d+\/(?:description|comments\/\d+\/text|customFields\/Jira environment)$/;
+const jiraIssueText = /^(?:\/issues\/\d+)?\/fields\/(?:description|environment|comment\/comments\/\d+\/body)$/;
+
+function isJiraCollectedMarkdown(items, path) {
+  if (jiraCollectedText.test(path)) return true;
+  const match = /^\/(\d+)\/customFields\/([^/]+)$/.exec(path);
+  if (!match) return false;
+  // The transfer boundary encodes field names as JSON Pointer segments.
+  const name = match[2].replace(/~1/g, '/').replace(/~0/g, '~');
+  return ownValue(ownValue(ownValue(items, match[1]), 'customFieldTypes'), name) === 'jiraRichText';
+}
+
+function isJiraIssueMarkdown(schema, path) {
+  if (jiraIssueText.test(path)) return true;
+  const match = /^(?:\/issues\/\d+)?\/fields\/(customfield_\d+)$/.exec(path);
+  if (!match) return false;
+  const field = ownValue(schema, match[1]);
+  return ownValue(field, 'type') === 'string' &&
+    ownValue(field, 'custom') === 'com.atlassian.jira.plugin.system.customfieldtypes:textarea';
+}
+
 function isJiraCellCodeText(board, path) {
   const match = jiraCellCodeTextPath.exec(path);
   if (!match) return false;
@@ -40,7 +64,11 @@ export function secureTransfer(value, context = {}) {
     ? (context.source === 'import:jira' ? '' : context.jiraImportPath)
     : undefined;
   const jiraImportBoard = jiraImportPath === '/scopedApiDocument' ? ownValue(value, 'scopedApiDocument') : value;
+  const jiraJsonExport = context.direction === 'export' && context.source === 'export:jira';
+  const jiraMarkdownImport = jiraImportPath !== undefined && ownValue(jiraImportBoard, 'wekanTextFormat') === 'markdown';
   try {
+    const jiraSchema = jiraJsonExport ? context.jiraIssueSchema ?? ownValue(value, 'schema')
+      : jiraMarkdownImport && ownValue(jiraImportBoard, 'schema');
     const result = sanitizeTransferValue(value, {
       direction: context.direction || 'import',
       sanitizeHtml: (input, path) => {
@@ -53,8 +81,14 @@ export function secureTransfer(value, context = {}) {
         // its size first and sanitizes the parsed board's fields afterward.
         if (path === '' && context.direction === 'import' &&
             (context.source === 'import:wordpress' || context.source === 'import:blogger')) return input;
-        const jiraDescription = context.direction === 'export' && context.source === 'export:jira-api' &&
+        const jiraJsonText = (jiraJsonExport && (isJiraCollectedMarkdown(value, path) || isJiraIssueMarkdown(jiraSchema, path))) ||
+          (jiraMarkdownImport && path.startsWith(jiraImportPath + '/issues/') && isJiraIssueMarkdown(jiraSchema, path.slice(jiraImportPath.length)));
+        // WeKan JSON can contain Cloud and Data Center Markdown on the
+        // same board. Direct API export knows the destination dialect.
+        const jiraApiText = context.direction === 'export' && context.source === 'export:jira-api' &&
           /^\/\d+\/(?:description|environment|comments\/\d+\/text|customFieldValues\/\d+\/value)$/.test(path);
+        const jiraCloud = jiraJsonText || (jiraApiText && context.jiraCloud === true);
+        const jiraWiki = jiraJsonText || (jiraApiText && context.jiraCloud !== true);
         // sanitize-html removes comments. Keep the standalone markers the
         // Jira converters need while sanitizing the surrounding markup.
         const jiraMarkers = new Map();
@@ -63,19 +97,22 @@ export function secureTransfer(value, context = {}) {
           jiraMarkers.set(placeholder, marker);
           return placeholder;
         };
-        const text = jiraDescription
-          ? (context.jiraCloud === true
-            ? input.replace(jiraCloudTableMarkers, protectMarker)
-            : input.replace(jiraWikiBlockMarkers, protectMarker)
-              .replace(jiraWikiQuoteMarkers, protectMarker)
-              .replace(jiraWikiAnchor, protectMarker))
-            .replace(jiraQuotePrefixes, protectMarker)
-            .replace(jiraAngledUrl, (_match, url) => protectMarker('<') + url + protectMarker('>'))
-          : input;
+        let text = input;
+        if (jiraCloud) text = text.replace(jiraCloudTableMarkers, protectMarker);
+        if (jiraWiki) {
+          text = text.replace(jiraWikiBlockMarkers, protectMarker)
+            .replace(jiraWikiQuoteMarkers, protectMarker)
+            .replace(jiraWikiAnchor, protectMarker);
+        }
+        if (jiraCloud || jiraWiki) {
+          text = text.replace(jiraQuotePrefixes, protectMarker)
+            .replace(jiraAngledUrl, (_match, url) => protectMarker('<') + url + protectMarker('>'));
+        }
         const clean = sanitizeInput(text, {
-          allowJiraTextColor: jiraDescription,
-          allowJiraBackgroundColor: jiraDescription && context.jiraCloud === true,
-          allowJiraCloudNodes: jiraDescription && context.jiraCloud === true,
+          allowJiraTextColor: jiraCloud || jiraWiki,
+          allowJiraBackgroundColor: jiraCloud,
+          allowJiraCloudNodes: jiraCloud,
+          allowJiraWikiNodes: jiraWiki,
         });
         return jiraMarkers.size ? clean.replace(/JIRAMARKUP[0-9a-f-]{36}/g,
           marker => jiraMarkers.get(marker) || marker) : clean;

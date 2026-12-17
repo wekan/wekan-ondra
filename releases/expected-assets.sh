@@ -11,7 +11,7 @@
 #
 #   meteor     wekan-<v>-amd64.zip. The Meteor build. Everything else below is
 #              this bundle, repacked.
-#   repack     arm64, win64 and mac-arm64 - the amd64 bundle with a different
+#   repack     ARM64, Windows and macOS - the amd64 bundle with a different
 #              Node.js and its native modules rebuilt, each on its own runner.
 #   extra      the six architectures nobody else builds for, repacked under
 #              QEMU by releases/repack-bundle-for-arch.sh.
@@ -21,6 +21,7 @@
 #   mac        mac.yml
 #   windows    windows.yml
 #   flatpak    Flatpak.yml
+#   sbom       CycloneDX inventory from the tagged npm manifests
 #   sandstorm  the .spk
 #   snap       the wekan snaps; variant the wekan-ondra
 #              snaps (see the end)
@@ -34,7 +35,7 @@
 # failed is a half-published release.
 #
 # `nosums` is for the Sandstorm .spk, which is signed rather than checksummed,
-# and for the snaps, which the Snap Store verifies.
+# for the snaps, which the Snap Store verifies, and for the standalone SBOM.
 #
 # NOTE ON OLD RELEASES: the .sha256sum files were added during v10.58's
 # development, so v10.57 and earlier carry none. Asking this about one of those
@@ -94,6 +95,10 @@ echo "windows win64 WeKan-${v}-win64.exe sums"
 
 echo "sandstorm sandstorm wekan-${v}-sandstorm.spk nosums"
 
+if version_at_least 13.31; then
+    echo "sbom cyclonedx wekan-${v}-sbom.cdx.json nosums"
+fi
+
 # The snaps. A snap is not checksummed beside it; the store verifies it.
 #   snap     wekan, from release-all.yml's snap-native (amd64, arm64) and
 #            snap-launchpad (the other four). Not built here: "Release all
@@ -136,7 +141,7 @@ PYBUN
 # Their hosted jobs skipped this target before that runtime was available.
 staged_freebsd_arm64=false
 case "$v" in
-    13.56|13.57|13.58|13.62|13.63|13.64|13.65|13.66)
+    13.56|13.57|13.58|13.62|13.63|13.64|13.65|13.66|13.67|13.68)
         staged_freebsd_arm64=true
         ;;
 esac
@@ -152,6 +157,7 @@ if [ "${2:-}" = --published-assets ] && [ -n "${3:-}" ] && version_at_least 13.6
         echo "::error::Cannot determine the Node.js version for v$v from its Dockerfile." >&2
         exit 1
     fi
+    staged_freebsd_arm64=false
     if [ "$node_version" = 26.15.0 ]; then
         staged_freebsd_arm64=true
     fi
@@ -164,9 +170,14 @@ fi
 # When the caller supplies the published inventory on stdin, include the
 # single-file outputs with published inputs, published sidecars or known
 # staged recovery builds.
+published=""
 if [ "${2:-}" = --published-assets ]; then
     published=$(cat)
+fi
+if [ "${2:-}" = --published-assets ] || [ "$v" = 13.56 ] || [ "$v" = 13.67 ]; then
     python3 "$(dirname "$0")/bun/assets.py" single-file-expected "v$v" <<< "$published"
+fi
+if [ "${2:-}" = --published-assets ] || [ "$v" = 13.67 ]; then
     # BSD builds may be skipped when their Node.js is unavailable. An
     # already published ZIP or SEA sidecar establishes the ZIP is expected.
     printf '%s\n' "$published" | python3 -c '
@@ -184,9 +195,11 @@ with open(catalog, encoding="utf-8") as source:
         archive = prefix + ".zip"
         executable = prefix + "-single-file"
         names = {archive, executable, archive + ".sha256sum", executable + ".sha256sum"}
-        if names & published:
+        staged = version == "13.67" and target in {"freebsd-x64", "openbsd-x64", "netbsd-x64"}
+        if staged or names & published:
             print(f"bsd {target} {archive} sums")
 ' "$v" "$(dirname "$0")/bsd/targets.json" "$staged_freebsd_arm64"
+
     # Node SEA builds may be skipped for an unsupported binary. Count a
     # published single file or checksum as a commitment to publish its pair.
     # v13.58 built all three Windows targets, then failed their smoke gates.
@@ -205,12 +218,27 @@ with open(catalog, encoding="utf-8") as source:
         if staged_freebsd_arm64 == "true" and target == "freebsd-arm64":
             continue
         archive = row["zip"].format(version=version)
+        # The cancelled v13.67 run left these verified builds staged locally.
+        staged = version == "13.67" and target in {
+            "amd64", "arm64", "mac-arm64", "mac-x64",
+            "riscv64", "ppc64le", "s390x", "win64", "win-arm64",
+            "armhf", "armv6", "armv7", "i386", "win32",
+            "loong64", "android-arm64", "android-x64",
+            "freebsd-x64", "netbsd-x64", "openbsd-x64",
+        }
+        # These native jobs can skip unavailable runtimes. A partial upload
+        # or a published executable establishes that the ZIP was built.
+        if target in {"mac-x64", "win32", "armv7"} and (version == "13.67" or published.intersection(
+            {archive, archive + ".sha256sum", name, name + ".sha256sum"}
+        )):
+            kind = "extra" if target == "armv7" else "repack"
+            print(f"{kind} {target} {archive} sums")
         windows_recovery = (
             version == "13.58"
             and target in {"win64", "win-arm64", "win32"}
             and {archive, archive + ".sha256sum"} <= published
         )
-        if windows_recovery or name in published or name + ".sha256sum" in published:
+        if staged or windows_recovery or name in published or name + ".sha256sum" in published:
             print(f"single-file {target} {name} sums")
 ' "$v" "$(dirname "$0")/single-file/targets.json" "$staged_freebsd_arm64"
 fi

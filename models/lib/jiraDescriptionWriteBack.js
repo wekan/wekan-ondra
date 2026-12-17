@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  jiraAdfDateIso, jiraAdfStatusAttributes, jiraAdfMentionAttributes, jiraAdfMentionFallback, jiraAdfLinkMetadata,
+  mapJiraTaskLists, jiraTaskListBullets, jiraAdfDateIso, jiraAdfStatusAttributes, jiraAdfMentionAttributes, jiraAdfMentionFallback, jiraAdfLinkMetadata,
   jiraAdfEmojiAttributes, jiraAdfExpandTitle, jiraAdfTextLayout, validJiraAdfLocalId, jiraAdfMediaBlock, jiraAdfEmbeddedLink, jiraAdfPanelTypes, jiraAdfPanelOverrides,
   jiraAdfPanelBlocks, jiraAdfQuoteBlocks, jiraAdfUrlCardAttributes, jiraAdfTableAttributes, jiraAdfTableHasHeader, jiraAdfTableMarker, jiraAdfTableGrid, jiraAdfCellMarker, jiraAdfInlineMedia, mapJiraAdfInlineMedia, jiraCodeMacroLanguage,
   JIRA_WIKI_ATTACHMENT, jiraWikiAttachmentName, jiraWikiImageFilename, jiraWikiImageAlt, jiraWikiImageOptions, JIRA_WIKI_IMAGE_OPTIONS_PREFIX, jiraCompactLiteralLanguage, JIRA_WIKI_LITERAL_BLOCK, JIRA_WIKI_INLINE_LITERAL, decodeJiraWikiAnchor, jiraWikiIssueAnchorTarget, jiraWikiColor, JIRA_WIKI_COLOR_MAX_DEPTH,
@@ -30,6 +30,18 @@ const listItemBlocks = ['paragraph', 'bulletList', 'orderedList', 'codeBlock'];
 const textColorHex = /^#[a-f0-9]{6}$/i;
 const safeLanguage = /^[a-z0-9_+.#-]{1,32}$/i;
 const jiraBreakTag = /^<br(?: data-jira-hard-break-text="(true)")?\s*\/?>$/;
+const codeDisplaySuffix = /(?:^| )jira-code-display:((?:true|false|default):(?:true|false|default))$/;
+
+function readCodeDisplay(value) {
+  if (!value) return {};
+  const [wrap, hide] = value.split(':');
+  if (wrap === 'default' && hide === 'default') unsupported();
+  return {
+    ...(wrap !== 'default' ? { wrap: wrap === 'true' } : {}),
+    ...(hide !== 'default' ? { hideLineNumbers: hide === 'true' } : {}),
+  };
+}
+
 const jiraCloudCodeFence = /^(?:([a-zA-Z0-9_+.#-]{1,32}) )?(?:jira-code-id:([^:\s]+)(:no-eol)?|(jira-code-no-eol)|jira-code-unique-id:([^:\s]+)(?::local:([^:\s]+))?(:no-eol)?)$/;
 const wikiAnchorTag = /^<span data-jira-anchor="([A-Za-z0-9%_.-]+)">$/;
 const jiraLinkMetadataMarker = /^<!-- jira-link-metadata:([^\s<>]+) -->$/;
@@ -94,7 +106,8 @@ function readLocalIdAttribute(encodedId, key = 'localId') {
   return { [key]: localId };
 }
 
-function textLayoutMarks(align, level) {
+function textLayoutMarks(align, level, fontSize) {
+  if (fontSize) return { marks: [{ type: 'fontSize', attrs: { fontSize } }] };
   if (align) return { marks: [{ type: 'alignment', attrs: { align } }] };
   if (level) return { marks: [{ type: 'indentation', attrs: { level: Number(level) } }] };
   return {};
@@ -266,7 +279,9 @@ function assertEditableBlock(block, inlineCards, inTableCell = false, allowConta
     if ((block.marks?.length && !jiraAdfTextLayout(block)) || Object.keys(block.attrs || {}).some(attr =>
       !((attr === 'localId' && validJiraAdfLocalId(block.attrs.localId)) ||
         (block.type === 'heading' && attr === 'level') ||
-        (block.type === 'codeBlock' && (attr === 'language' || (attr === 'uniqueId' && validJiraAdfLocalId(block.attrs.uniqueId))))))) unsupported();
+        (block.type === 'codeBlock' && (attr === 'language' ||
+          (['wrap', 'hideLineNumbers'].includes(attr) && typeof block.attrs[attr] === 'boolean') ||
+          (attr === 'uniqueId' && validJiraAdfLocalId(block.attrs.uniqueId))))))) unsupported();
     if (block.type === 'heading' && (!Number.isInteger(block.attrs?.level) || block.attrs.level < 1 || block.attrs.level > 6)) unsupported();
     if (block.type === 'codeBlock' && block.attrs?.language && !safeLanguage.test(block.attrs.language)) unsupported();
     for (const node of block.content || []) {
@@ -472,7 +487,7 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
     }
     const hardBreak = token.type === 'html_inline' && jiraBreakTag.exec(token.content);
     const type = markTypes[token.type.replace(/_(?:open|close)$/, '')];
-    const inlineTag = token.type === 'html_inline' && /^<(\/?)(su[bp]|u|cite|strong|em)>$/i.exec(token.content);
+    const inlineTag = token.type === 'html_inline' && /^<(\/?)(su[bp]|u|cite|strong|em|s)>$/i.exec(token.content);
     const colorOpen = token.type === 'html_inline' && /^<span style="(color|background-color):([^"<>]+)">$/i.exec(token.content);
     const colorClose = token.type === 'html_inline' && /^<\/span>$/i.test(token.content);
     if (colorOpen || colorClose) {
@@ -486,8 +501,8 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
       } else if (!['textColor', 'backgroundColor'].includes(active.pop()?.type)) unsupported();
     } else if (inlineTag) {
       const tag = inlineTag[2].toLowerCase();
-      if (tag === 'cite' && !wiki) unsupported();
-      const markType = { cite: 'citation', u: 'underline', sub: 'subsup', sup: 'subsup', strong: 'strong', em: 'em' }[tag];
+      if ((tag === 'cite' && !wiki) || (tag === 's' && wiki)) unsupported();
+      const markType = { cite: 'citation', u: 'underline', sub: 'subsup', sup: 'subsup', strong: 'strong', em: 'em', s: 'strike' }[tag];
       if (inlineTag[1]) {
         const mark = active.pop();
         if (mark?.type !== markType || (markType === 'subsup' && mark.attrs.type !== tag)) unsupported();
@@ -576,7 +591,7 @@ function inlineContent(tokens, wiki, inlineCards, restoreInlineMedia, mediaRefer
   return content;
 }
 
-const jiraCellBlockStart = /^<span data-jira-cell-block="(p|card|h[1-6]|code(?:-[a-zA-Z0-9_+.#-]{1,32})?)(?:~([^"<>]+))?"(?: data-jira-code-unique-id="([^"<>\s]+)")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"))?>$/;
+const jiraCellBlockStart = /^<span data-jira-cell-block="(p|card|h[1-6]|code(?:-[a-zA-Z0-9_+.#-]{1,32})?)(?:~([^"<>]+))?"(?: data-jira-code-unique-id="([^"<>\s]+)")?(?: data-jira-code-display="((?:true|false|default):(?:true|false|default))")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"|text-size="(small)"))?>$/;
 const wikiRuleMarker = /^<!-- jira-wiki-rule:([01]):([01]) -->$/;
 const wikiHeadingMarker = /^<!-- jira-wiki-heading:((?:%20|%09)*):([01]):([01]) -->$/;
 const wikiTableMarker = /^<!-- jira-wiki-table:([01]):([01])(:body)?(?::headers=([01]+))?(?::widths=([1-9]\d*(?:,[1-9]\d*)*))? -->$/;
@@ -584,7 +599,8 @@ const wikiParagraphQuoteMarker = /^<div data-jira-quote-paragraph="([01]):([01])
 const jiraQuoteStart = /^<blockquote(?: data-jira-quote-id="([^"<>\s]+)")?>$/;
 const jiraRuleTag = /^<hr(?: data-jira-rule-id="([^"<>\s]+)")?\s*\/?>$/;
 const jiraCellListStart = /^<(ul|ol)(?: start="(0|[1-9]\d{0,15})")?(?: data-jira-list-id="([^"<>\s]+)")?>$/;
-const jiraCellListItemStart = /^<li(?: data-jira-list-item-id="([^"<>\s]+)")?>$/;
+const taskMarker = Symbol();
+const jiraCellListItemStart = /^<li(?: data-jira-list-item-id="([^"<>\s]+)")?(?: data-jira-task="([^"<>\s]+)")?>$/;
 const jiraListIdsTag = /^<span data-jira-list-ids="([^"<>\s]+)">$/;
 const nestedExpandStart = /^<details data-jira-expand="nested"(?: data-jira-expand-id="([^"<>\s]+)")?>$/;
 
@@ -639,7 +655,7 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
         while (index < tokens.length && !isHtml(tokens[index], '</li>')) blocks.push(media.read() ?? readCellBlock(false));
         media.verify();
         if (!supportedListItem(blocks) || !isHtml(tokens[index++], '</li>')) unsupported();
-        content.push({ type: 'listItem', ...(item[1] ? { attrs } : {}), content: blocks });
+        content.push({ type: 'listItem', ...(item[2] ? { [taskMarker]: item[2] } : {}), ...(item[1] ? { attrs } : {}), content: blocks });
       }
       if (!content.length || !isHtml(tokens[index++], '</' + tag + '>')) unsupported();
       const attrs = { ...(order === undefined ? {} : { order }), ...readLocalIdAttribute(listId) };
@@ -647,8 +663,9 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
     }
     const blockTag = opener?.type === 'html_inline' && jiraCellBlockStart.exec(opener.content);
     if (!blockTag) unsupported();
-    const [, kind, encodedId, encodedUniqueId, align, indent] = blockTag;
-    if ((encodedUniqueId && !kind.startsWith('code')) ||
+    const [, kind, encodedId, encodedUniqueId, display, align, indent, size] = blockTag;
+    if (size && kind !== 'p') unsupported();
+    if (((encodedUniqueId || display) && !kind.startsWith('code')) ||
         ((align || indent) && (kind === 'card' || kind.startsWith('code')))) unsupported();
     const start = index;
     let depth = 1;
@@ -671,15 +688,15 @@ function readJiraTableCell(tokens, inlineCards, restoreInlineMedia, nextMediaGro
             unsupported();
           }).join('');
           const attrs = { ...(language ? { language } : {}), ...readLocalIdAttribute(encodedId),
-            ...readLocalIdAttribute(encodedUniqueId, 'uniqueId') };
+            ...readLocalIdAttribute(encodedUniqueId, 'uniqueId'), ...readCodeDisplay(display) };
           return { type: 'codeBlock', ...(Object.keys(attrs).length ? { attrs } : {}),
             ...(code ? { content: [{ type: 'text', text: code }] } : {}) };
         }
         const content = inlineContent(children, false, inlineCards, restoreInlineMedia, mediaReferencesAsText);
         const attrs = readLocalIdAttribute(encodedId);
         return kind === 'p' ? { type: 'paragraph', ...(encodedId ? { attrs } : {}),
-          ...textLayoutMarks(align, indent), ...(content.length ? { content } : {}) }
-          : { type: 'heading', attrs: { level: Number(kind[1]), ...attrs }, ...textLayoutMarks(align, indent), content };
+          ...textLayoutMarks(align, indent, size), ...(content.length ? { content } : {}) }
+          : { type: 'heading', attrs: { level: Number(kind[1]), ...attrs }, ...textLayoutMarks(align, indent, size), content };
       }
     }
     unsupported();
@@ -1025,8 +1042,8 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         }
         const [open, close] = inline.children || [];
         const textBlock = !wiki && open?.type === 'html_inline' &&
-          /^<span(?: data-jira-text-block-id="([^"<>\s]+)")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"))?>$/.exec(open.content);
-        const hasTextBlockMarker = Boolean(textBlock && (textBlock[1] || textBlock[2] || textBlock[3]));
+          /^<span(?: data-jira-text-block-id="([^"<>\s]+)")?(?: data-jira-(?:text-align="(center|end)"|text-indent="([1-6])"|text-size="(small)"))?>$/.exec(open.content);
+        const hasTextBlockMarker = Boolean(textBlock && (textBlock[1] || textBlock[2] || textBlock[3] || textBlock[4]));
         if (hasTextBlockMarker && (close?.type !== 'html_inline' || close.content !== '</span>')) unsupported();
         const attrs = {
           ...(type === 'heading' ? { level: Number(token.tag.slice(1)) } : {}),
@@ -1038,7 +1055,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         content.push({
           type,
           ...(Object.keys(attrs).length ? { attrs } : {}),
-          ...textLayoutMarks(textBlock?.[2], textBlock?.[3]),
+          ...textLayoutMarks(textBlock?.[2], textBlock?.[3], textBlock?.[4]),
           content: inlineContent(children, wiki, inlineCards, restoreInlineMedia, mediaReferencesAsText),
         });
       } else if (htmlBreak) {
@@ -1048,9 +1065,11 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
       } else if (token.type === 'fence' || token.type === 'code_block') {
         const info = token.info?.trim();
         const adjacency = wiki && wikiFenceAdjacency.exec(info || '');
-        const fenceMarker = jiraCloudCodeFence.exec(info || '');
+        const display = !wiki && codeDisplaySuffix.exec(info || '');
+        const header = display ? info.slice(0, display.index) : info;
+        const fenceMarker = jiraCloudCodeFence.exec(header || '');
         const codeMarker = !wiki || fenceMarker?.[4] ? fenceMarker : null;
-        const language = codeMarker ? codeMarker[1] : adjacency ? info.slice(0, adjacency.index) : info;
+        const language = codeMarker ? codeMarker[1] : adjacency ? info.slice(0, adjacency.index) : header;
         const code = codeMarker?.[3] || codeMarker?.[4] || codeMarker?.[7] ? token.content.replace(/\n$/, '') : token.content;
         const attrs = wiki && wikiMacroFence(language);
         if (!attrs && language && !safeLanguage.test(language)) unsupported();
@@ -1059,10 +1078,11 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
         const joinAfter = adjacency?.[3];
         content.push({
           type: 'codeBlock',
-          ...(language || adjacency || codeMarker?.[2] || codeMarker?.[5] ? { attrs: {
+          ...(language || display || adjacency || codeMarker?.[2] || codeMarker?.[5] ? { attrs: {
             ...(attrs || (language ? { language } : {})),
             ...readLocalIdAttribute(codeMarker?.[2] ?? codeMarker?.[6]),
             ...readLocalIdAttribute(codeMarker?.[5], 'uniqueId'),
+            ...readCodeDisplay(display?.[1]),
             ...(indentation ? { wikiMacroIndent: decodeURIComponent(indentation) } : {}),
             ...(joinBefore ? { joinBefore: true } : {}), ...(joinAfter ? { joinAfter: true } : {}),
           } } : {}),
@@ -1137,7 +1157,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
             if (end?.type !== 'html_inline' || end.content !== '</span>') unsupported();
             inline.children = inline.children.slice(2);
           }
-          let itemId;
+          let itemId, task;
           let codeFirst;
           let nestedFirst;
           if (marker) {
@@ -1149,7 +1169,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
               unsupported();
             }
             if (!ids || typeof ids !== 'object' || Array.isArray(ids) ||
-                Object.keys(ids).some(key => !['listId', 'itemId', 'codeFirst', 'nestedFirst'].includes(key)) ||
+                Object.keys(ids).some(key => !['listId', 'itemId', 'codeFirst', 'nestedFirst', 'task'].includes(key)) ||
                 (Object.hasOwn(ids, 'listId') && (items.length || !validJiraAdfLocalId(ids.listId))) ||
                 (Object.hasOwn(ids, 'itemId') && !validJiraAdfLocalId(ids.itemId)) ||
                 (Object.hasOwn(ids, 'codeFirst') && ids.codeFirst !== true) ||
@@ -1157,6 +1177,8 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
                 (ids.nestedFirst && ids.codeFirst) || !(ids.listId || ids.itemId || ids.nestedFirst)) unsupported();
             listId = ids.listId ?? listId;
             itemId = ids.itemId;
+            if (Object.hasOwn(ids, 'task') && (typeof ids.task !== 'string' || !ids.task)) unsupported();
+            task = ids.task;
             codeFirst = ids.codeFirst;
             nestedFirst = ids.nestedFirst;
             inline.children = inline.children.slice(2);
@@ -1179,7 +1201,7 @@ function markdownToAdf(markdown, { wiki = false, inlineCards, rootMedia = [], me
             trailing: decodeURIComponent(spacing[3]),
           }
             : itemId ? { localId: itemId } : undefined;
-          items.push({ type: 'listItem', ...(itemAttrs ? { attrs: itemAttrs } : {}), content: children });
+          items.push({ type: 'listItem', ...(task ? { [taskMarker]: task } : {}), ...(itemAttrs ? { attrs: itemAttrs } : {}), content: children });
         }
         if (tokens[index++]?.type !== close) unsupported();
         const dashList = wiki && !ordered && token.markup === '+';
@@ -1215,7 +1237,7 @@ function* jiraCodeBlocks(node) {
 function preserveJiraCodeLineEndings(previous, doc) {
   const sources = new Map();
   const keyOf = ({ attrs }, text) =>
-    JSON.stringify([attrs?.language, attrs?.localId, attrs?.uniqueId, text.replace(/\r\n?/g, '\n')]);
+    JSON.stringify([attrs?.language, attrs?.localId, attrs?.uniqueId, attrs?.wrap, attrs?.hideLineNumbers, text.replace(/\r\n?/g, '\n')]);
 
   for (const block of jiraCodeBlocks(previous)) {
     if (!block.content?.every(node => node.type === 'text' && !node.marks?.length)) continue;
@@ -1232,7 +1254,79 @@ function preserveJiraCodeLineEndings(previous, doc) {
   }
 }
 
+// When creating a new issue there is no remote document to supply the
+// task types and states. Only explicit import markers identify Jira tasks.
+function exportedTaskTemplate(block, seen) {
+  function claim(node) {
+    const id = node.attrs?.localId;
+    if (!validJiraAdfLocalId(id) || seen.has(id)) unsupported();
+    seen.add(id);
+  }
+  if (block.type !== 'bulletList') unsupported();
+  claim(block);
+  const content = [];
+  for (const item of block.content) {
+    claim(item);
+    const match = /^(TODO|DONE)-(0|[1-9]\d{0,8})$/.exec(item[taskMarker]);
+    if (!match) unsupported();
+    const count = Number(match[2]);
+    if (count > item.content.length) unsupported();
+    content.push({ type: count ? 'blockTaskItem' : 'taskItem',
+      attrs: { localId: item.attrs.localId, state: match[1] },
+      content: count ? item.content.slice(0, count) : [] });
+    for (const child of item.content.slice(count || 1)) content.push(exportedTaskTemplate(child, seen));
+  }
+  return { type: 'taskList', attrs: block.attrs, content };
+}
+
+function restoreTaskList(block, original) {
+  if (block?.type !== 'bulletList' || block.attrs?.localId !== original.attrs.localId) unsupported();
+  const content = [];
+  let index = 0;
+  for (const item of block.content) {
+    const task = original.content[index++];
+    if (!task || task.type === 'taskList' || item.attrs?.localId !== task.attrs.localId) unsupported();
+    const blockCount = task.type === 'blockTaskItem' ? task.content.length : 0;
+    if (item[taskMarker] && item[taskMarker] !== task.attrs.state + '-' + blockCount) unsupported();
+    const count = blockCount || 1;
+    const paragraphs = item.content.slice(0, count);
+    if (paragraphs.length !== count || paragraphs.some(p => p.type !== 'paragraph' ||
+        (p.marks?.length && jiraAdfTextLayout(p)?.type !== 'fontSize'))) unsupported();
+    const [paragraph] = paragraphs;
+    const [first, ...rest] = paragraph.content || [];
+    const symbol = task.attrs.state === 'DONE' ? '☑' : '☐';
+    if (first?.type !== 'text' || first.marks?.length ||
+        (first.text !== symbol && !first.text.startsWith(symbol + ' '))) unsupported();
+    const text = first.text.slice(symbol.length + 1);
+    if (text) rest.unshift({ type: 'text', text });
+    if (task.type === 'blockTaskItem') {
+      if (rest.length || task.content[0].content) paragraph.content = rest;
+      else delete paragraph.content;
+      content.push({ ...task, content: paragraphs });
+    } else {
+      if (paragraph.attrs || paragraph.marks) unsupported();
+      content.push({ ...task, ...(rest.length || task.content ? { content: rest } : {}) });
+    }
+    for (const nested of item.content.slice(count)) {
+      const child = original.content[index++];
+      if (child?.type !== 'taskList') unsupported();
+      content.push(restoreTaskList(nested, child));
+    }
+    if (original.content[index]?.type === 'taskList') unsupported();
+  }
+  if (index !== original.content.length) unsupported();
+  return { ...original, content };
+}
+
 function jiraCloudDescription(markdown, previous, { mediaReferencesAsText = false } = {}) {
+  const taskLists = new Map();
+  previous = mapJiraTaskLists(previous, (block, path) => {
+    if (block.type !== 'taskList') return block;
+    const bullets = jiraTaskListBullets(block);
+    if (bullets === block || taskLists.has(block.attrs.localId)) unsupported();
+    taskLists.set(block.attrs.localId, { block, path });
+    return bullets;
+  });
   const inlineCards = new Map();
   const rootMedia = [];
   const mediaByExpand = [];
@@ -1245,23 +1339,43 @@ function jiraCloudDescription(markdown, previous, { mediaReferencesAsText = fals
     return node;
   });
   const doc = markdownToAdf(markdown, { inlineCards, rootMedia, mediaByExpand, mediaByContainer, mediaByCell, inlineMedia, mediaReferencesAsText });
+  let hasTaskMarkers = false;
+  // ADF allows small paragraphs only in specific containers.
+  const checkParagraphsAndTasks = node => {
+    for (const child of node?.content || []) {
+      if (child[taskMarker]) hasTaskMarkers = true;
+      if (child.marks?.some(mark => mark.type === 'fontSize') &&
+          (child.type !== 'paragraph' || !['panel', 'listItem', 'expand', 'nestedExpand'].includes(node.type))) unsupported();
+      checkParagraphsAndTasks(child);
+    }
+  };
+  checkParagraphsAndTasks(doc);
+  const localNodeIds = node => (node?.content || []).flatMap(child =>
+    ['expand', 'nestedExpand', 'panel', 'blockquote', 'blockCard', 'inlineCard', 'codeBlock', 'rule', 'date', 'mention', 'emoji', 'paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'tableRow', 'status'].includes(child.type) && child.attrs?.localId !== undefined
+      ? [[child.type, child.attrs.localId], ...localNodeIds(child)] : localNodeIds(child));
+  if (previous !== null || hasTaskMarkers) {
+    // Check the parsed lists before restoration, while task IDs and
+    // ordinary node IDs are still in the same representation.
+    const ids = localNodeIds(doc);
+    if ((taskLists.size || hasTaskMarkers) && new Set(ids.map(([, id]) => id)).size !== ids.length) unsupported();
+    if (previous !== null && JSON.stringify(localNodeIds(previous)) !== JSON.stringify(ids)) unsupported();
+  }
   if (previous !== null) {
     const tableMarkers = node => (node?.content || []).flatMap(child =>
       child.type === 'table' ? [[
         jiraAdfTableMarker(child.attrs, !jiraAdfTableHasHeader(child)),
         ...child.content.flatMap(row => row.content.map(cell => jiraAdfCellMarker(cell.attrs))).filter(Boolean),
       ]] : tableMarkers(child));
-    const localNodeIds = node => (node?.content || []).flatMap(child =>
-      ['expand', 'nestedExpand', 'panel', 'blockquote', 'blockCard', 'inlineCard', 'codeBlock', 'rule', 'date', 'mention', 'emoji', 'paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'tableRow', 'status'].includes(child.type) && child.attrs?.localId !== undefined
-        ? [[child.type, child.attrs.localId], ...localNodeIds(child)] : localNodeIds(child));
     const textLayouts = node => (node?.content || []).flatMap(child => {
       const mark = jiraAdfTextLayout(child);
-      return [...(mark ? [[child.type, child.attrs?.localId, mark.type, mark.attrs.align ?? mark.attrs.level]] : []),
+      return [...(mark ? [[child.type, child.attrs?.localId, mark.type, mark.attrs.align ?? mark.attrs.level ?? mark.attrs.fontSize]] : []),
         ...textLayouts(child)];
     });
     if (JSON.stringify(textLayouts(previous)) !== JSON.stringify(textLayouts(doc))) unsupported();
-    const previousLocalNodeIds = localNodeIds(previous);
-    if (JSON.stringify(previousLocalNodeIds) !== JSON.stringify(localNodeIds(doc))) unsupported();
+    const displays = tree => [...jiraCodeBlocks(tree)].flatMap(({ attrs }) =>
+      attrs?.wrap !== undefined || attrs?.hideLineNumbers !== undefined
+        ? [[attrs.localId, attrs.uniqueId, attrs.wrap, attrs.hideLineNumbers]] : []);
+    if (JSON.stringify(displays(previous)) !== JSON.stringify(displays(doc || { content: [] }))) unsupported();
     const uniqueCodeIds = node => (node?.content || []).flatMap(child =>
       child.type === 'codeBlock' && child.attrs?.uniqueId !== undefined ? [child.attrs.uniqueId] : uniqueCodeIds(child));
     if (JSON.stringify(uniqueCodeIds(previous)) !== JSON.stringify(uniqueCodeIds(doc))) unsupported();
@@ -1276,6 +1390,22 @@ function jiraCloudDescription(markdown, previous, { mediaReferencesAsText = fals
     const previousMarkers = tableMarkers(previous);
     if (previousMarkers.some(markers => markers.some(Boolean)) &&
         JSON.stringify(previousMarkers) !== JSON.stringify(tableMarkers(doc))) unsupported();
+  }
+  if (taskLists.size || hasTaskMarkers) {
+    const seen = new Set();
+    const restored = mapJiraTaskLists(doc, (block, path) => {
+      if (previous === null && block.content.some(item => item[taskMarker])) {
+        return restoreTaskList(block, exportedTaskTemplate(block, seen));
+      }
+      const original = taskLists.get(block.attrs?.localId);
+      if (!original) return block;
+      if (original.path !== path) unsupported();
+      taskLists.delete(block.attrs.localId);
+      return restoreTaskList(block, original.block);
+    });
+    const remaining = node => node[taskMarker] || node.content?.some(remaining);
+    if (taskLists.size || remaining(restored)) unsupported();
+    return restored;
   }
   return doc;
 }
@@ -1583,8 +1713,10 @@ function assertEquivalentDescription(markdown, canonical) {
     }
     const codeMarkers = tokens.filter(token => token.type === 'fence' || token.type === 'code_block')
       .flatMap((token, index) => {
-        const marker = jiraCloudCodeFence.exec(token.info?.trim() || '');
-        return marker ? [[index, ...marker.slice(2)]] : [];
+        const info = token.info?.trim() || '';
+        const display = codeDisplaySuffix.exec(info);
+        const marker = jiraCloudCodeFence.exec(display ? info.slice(0, display.index) : info);
+        return marker || display ? [[index, ...(marker?.slice(2) || []), display?.[1]]] : [];
       });
     return JSON.stringify([parser.renderer.render(tokens, parser.options, env), codeMarkers]);
   };

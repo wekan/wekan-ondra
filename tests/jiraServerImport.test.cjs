@@ -1504,7 +1504,7 @@ require('node:test').test('Jira Cloud table cells retain literal code and its la
   const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
   const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
   const code = '\n  const value = "<script>" | 2;\n\n\tconsole.log(value, "\\|", "&lt;", "javascript:");\n';
-  const block = { type: 'codeBlock', attrs: { language: 'TypeScript', localId: 'table code', uniqueId: 'table revision' }, content: [{ type: 'text', text: code }] };
+  const block = { type: 'codeBlock', attrs: { language: 'TypeScript', localId: 'table code', uniqueId: 'table revision', wrap: false, hideLineNumbers: true }, content: [{ type: 'text', text: code }] };
   const doc = { type: 'doc', version: 1, content: [{ type: 'table', content: [
     { type: 'tableRow', content: [{ type: 'tableCell', content: [
       { type: 'paragraph', content: [{ type: 'text', text: 'Example' }] }, block, { type: 'codeBlock' },
@@ -1514,6 +1514,7 @@ require('node:test').test('Jira Cloud table cells retain literal code and its la
   assert.match(imported, /data-jira-cell-block="code-TypeScript~table%20code"/);
   assert.match(imported, /data-jira-code-unique-id="table%20revision"/);
   assert.deepEqual(jiraCloudDescription(imported, null), doc);
+  assert.throws(() => jiraCloudDescription(imported.replace('false:true', 'true:true'), doc), /formatting/);
   const edited = imported.replace('console.log', 'console.warn');
   const sanitized = sanitizeInput(edited, { allowJiraTextColor: true, allowJiraCloudNodes: true });
   const written = jiraCloudDescription(sanitized, doc);
@@ -2432,7 +2433,7 @@ require('node:test').test('Jira checkbox and radio choices import as typed dropd
   const task = jiraIssueExtras(data.issues[0], data);
   assert.deepEqual(task.custom_fields, { Channel: 'Beta', Targets: ['Desktop', 'Mobile'], Regions: [] });
   assert.deepEqual(task.custom_field_types, {
-    Channel: 'dropdown', Targets: 'dropdownMultiSelect', Regions: 'dropdownMultiSelect',
+    Channel: 'jiraRadio', Targets: 'jiraCheckboxes', Regions: 'jiraCheckboxes',
   });
   const { fields } = planJiraCustomFields([task], data);
   assert.deepEqual(fields.map(field => [field.name, field.type, field.settings.dropdownItems.map(item => item.name)]), [
@@ -3069,11 +3070,12 @@ require('node:test').test('the Jira Cloud live check verifies panel blocks and t
     WEKAN_LIVE_JIRA_PANEL_ISSUE: 'test-5',
   };
   const makePanel = () => ({ type: 'panel', attrs: { panelType: 'note' }, content: [
-    { type: 'codeBlock', attrs: { language: 'js' }, content: [{ type: 'text', text: 'const x = 1;' }] },
+    { type: 'codeBlock', attrs: { language: 'js', wrap: true, hideLineNumbers: false }, content: [{ type: 'text', text: 'const x = 1;' }] },
     { type: 'rule' },
     { type: 'blockCard', attrs: { url: 'https://example.test/guide' } },
   ] });
   const panel = makePanel();
+  panel.content[0].attrs.hideLineNumbers = true;
   const disclosure = { type: 'nestedExpand', attrs: { title: 'Details' }, content: [{ type: 'rule' }] };
   const doc = { type: 'doc', version: 1, content: [makePanel(), { type: 'table', content: [
     { type: 'tableRow', content: [{ type: 'tableHeader', content: [panel, disclosure] }] },
@@ -3087,6 +3089,13 @@ require('node:test').test('the Jira Cloud live check verifies panel blocks and t
   const log = () => {};
   assert.equal(await liveCheck({ env, read, log }), 'passed');
   assert.equal(reads, 1);
+  assert.equal(panel.content[0].content[0].text, 'const x = 1;');
+  panel.content[0].attrs.hideLineNumbers = false;
+  await assert.rejects(liveCheck({ env, read, log }), /wrapped panel code block/);
+  panel.content[0].attrs.hideLineNumbers = true;
+  panel.content[0].attrs.wrap = false;
+  await assert.rejects(liveCheck({ env, read, log }), /wrapped panel code block/);
+  panel.content[0].attrs.wrap = true;
   panel.content.pop();
   await assert.rejects(liveCheck({ env, read, log }), /block link card in panels/);
 });
@@ -3251,8 +3260,353 @@ require('node:test').test('Jira explicit empty choices survive JSON and API expo
   const values = importedCustomFieldValues(restored, fields);
   const definitions = new Map(fields.map(field => [field.name, field]));
   assert.deepEqual(jiraExportCustomFields({ customFields: values.map(({ name, value }) => ({ _id: name, value })) }, definitions), [
-    { name: 'Channel', type: 'dropdown', value: null },
-    { name: 'Radio', type: 'dropdown', value: null },
-    { name: 'Regions', type: 'dropdownMultiSelect', value: [] },
+    { name: 'Channel', type: 'jiraSelect', value: null },
+    { name: 'Radio', type: 'jiraRadio', value: null },
+    { name: 'Regions', type: 'jiraMultiSelect', value: [] },
   ]);
+});
+
+require('node:test').test('Jira version pickers distinguish clears, omitted fields and malformed selections', async () => {
+  const { jiraIssueExtras, JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS: schemas } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const task = jiraIssueExtras({ key: 'P-1', fields: { summary: 'Versions',
+    customfield_10: null, customfield_11: [], customfield_12: [{ name: 'First' }, { id: '8' }],
+    customfield_13: [{ name: 'First' }, { name: 'First' }], customfield_14: { value: 'First' },
+  } }, {
+    names: { customfield_10: 'Previous', customfield_11: 'Next', customfield_15: 'Omitted' },
+    schema: { customfield_10: schemas.jiraVersion, customfield_11: schemas.jiraVersions,
+      customfield_12: schemas.jiraVersions, customfield_13: schemas.jiraVersions,
+      customfield_14: schemas.jiraVersion, customfield_15: schemas.jiraVersion },
+  });
+  assert.deepEqual(task.custom_fields, { Previous: '', Next: [] });
+  assert.equal(task.unsupported.length, 3);
+  const doc = formatters.jira({ board: { title: 'Versions' }, items: [{
+    cardId: 'card', title: 'Card', customFields: task.custom_fields, customFieldTypes: task.custom_field_types,
+  }] });
+  const restored = jiraIssueExtras(doc.issues[0], doc);
+  assert.deepEqual(restored.custom_fields, task.custom_fields);
+  assert.deepEqual(restored.custom_field_types, task.custom_field_types);
+});
+
+require('node:test').test('Jira Cloud keeps small paragraphs in panels, lists and disclosures', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const paragraph = { type: 'paragraph', marks: [{ type: 'fontSize', attrs: { fontSize: 'small' } }],
+    content: [{ type: 'text', text: 'Original' }] };
+  const blocks = [
+    { type: 'panel', attrs: { panelType: 'info' }, content: [paragraph] },
+    { type: 'expand', attrs: { title: 'Details' }, content: [paragraph] },
+    { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableHeader', content: [
+      { type: 'nestedExpand', attrs: { title: 'Details' }, content: [paragraph] },
+    ] }] }] },
+    { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph] }] },
+  ];
+  for (const block of blocks) {
+    const doc = { type: 'doc', version: 1, content: [block] };
+    const markdown = jiraTextToMarkdown(doc, adfPlainText);
+    assert.match(markdown, /data-jira-text-size="small"/);
+    const input = sanitizeInput(markdown.replace('Original', 'Edited'), { allowJiraCloudNodes: true, allowJiraTextColor: true });
+    assert.deepEqual(jiraCloudDescription(input, doc), JSON.parse(JSON.stringify(doc).replace('Original', 'Edited')));
+    assert.throws(() => jiraCloudDescription(input.replace('small', 'large'), doc), /formatting/);
+    assert.throws(() => jiraCloudDescription(input.replace(' data-jira-text-size="small"', ''), doc), /formatting/);
+  }
+  const marker = '<span data-jira-text-size="small"></span>Text';
+  for (const body of [marker, '# ' + marker, '> ' + marker]) {
+    assert.throws(() => jiraCloudDescription(body, null), /formatting/);
+  }
+  const { default: liveCheck } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net', WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test', WEKAN_LIVE_JIRA_SMALL_TEXT_ISSUE: 'test-19',
+  };
+  const doc = structuredClone({ type: 'doc', version: 1, content: blocks });
+  const read = async url => {
+    assert.equal(url, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-19?fields=description');
+    return { key: 'TEST-19', fields: { description: doc } };
+  };
+  const log = [];
+  assert.equal(await liveCheck({ env, read, log: message => log.push(message) }), 'passed');
+  assert.match(log[0], /small paragraphs/);
+  assert.deepEqual(doc.content, blocks);
+  for (const block of blocks) {
+    doc.content = blocks.filter(other => other !== block);
+    await assert.rejects(liveCheck({ env, read }), /small paragraphs/);
+  }
+  doc.content = structuredClone(blocks);
+  doc.content[0].content[0].content[0].marks = [{ type: 'strong' }];
+  await assert.rejects(liveCheck({ env, read }), /plain text/);
+});
+
+require('node:test').test('Jira Cloud task lists keep item identities and states through text edits', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const task = (localId, state, content) => ({ type: 'taskItem', attrs: { localId, state }, content });
+  const doc = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Plan' }] },
+    { type: 'taskList', attrs: { localId: 'tasks-1' }, content: [
+      task('first', 'TODO', [{ type: 'text', text: 'Prepare' }]),
+      task('second', 'DONE', [{ type: 'text', text: 'Review', marks: [{ type: 'strong' }] }]),
+    ] },
+    { type: 'taskList', attrs: { localId: 'tasks-2' }, content: [task('third', 'TODO', [])] },
+  ] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /☐ Prepare/);
+  assert.match(markdown, /☑ .*Review/);
+  const input = sanitizeInput(markdown.replace('Prepare', 'Publish').replace('Plan', 'Next'), { allowJiraCloudNodes: true, allowJiraTextColor: true });
+  const edited = jiraCloudDescription(input, doc);
+  assert.deepEqual(edited, JSON.parse(JSON.stringify(doc).replace('Prepare', 'Publish').replace('Plan', 'Next')));
+  assertEquivalentDescription(input, jiraTextToMarkdown(edited, adfPlainText));
+  for (const change of [input.replace('☐', '☑'), input.replace('first', 'other'), input.replace('☑ ', '')]) {
+    assert.throws(() => jiraCloudDescription(change, doc), /formatting/);
+  }
+  for (const invalid of [{ state: 'NEW' }, { localId: 'second' }, { extra: 'unknown' }]) {
+    const bad = structuredClone(doc);
+    Object.assign(bad.content[1].content[0].attrs, invalid);
+    assert.throws(() => jiraCloudDescription(input, bad), /formatting/);
+  }
+  const duplicate = structuredClone(doc);
+  duplicate.content[0].attrs = { localId: 'first' };
+  const collision = jiraTextToMarkdown(duplicate, adfPlainText);
+  assert.throws(() => jiraCloudDescription(collision, duplicate), /formatting/);
+  assert.throws(() => jiraCloudDescription(collision, null), /formatting/);
+  delete duplicate.content[0].attrs;
+  duplicate.content[2].content[0].attrs.localId = 'first';
+  assert.throws(() => jiraCloudDescription(jiraTextToMarkdown(duplicate, adfPlainText), duplicate), /formatting/);
+  const nested = structuredClone(doc);
+  nested.content[1].content.push(nested.content.pop());
+  assert.throws(() => jiraCloudDescription(input, nested), /formatting/);
+});
+
+require('node:test').test('Jira Cloud keeps nested task lists under their original task and preserves block paragraphs', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const text = value => ({ type: 'text', text: value });
+  const task = (localId, state) => ({ type: 'taskItem', attrs: { localId, state }, content: [text(localId)] });
+  const list = (localId, ...content) => ({ type: 'taskList', attrs: { localId }, content });
+  const block = { type: 'blockTaskItem', attrs: { localId: 'block', state: 'TODO' }, content: [
+    { type: 'paragraph', attrs: { localId: 'p1' }, content: [text('Draft')] },
+    { type: 'paragraph', marks: [{ type: 'fontSize', attrs: { fontSize: 'small' } }], content: [text('Details')] },
+  ] };
+  const doc = { type: 'doc', version: 1, content: [list('root', task('Parent', 'TODO'),
+    list('branch', task('Child', 'DONE'), list('leaf', block)), list('another', task('Sibling', 'TODO')),
+    task('Last', 'DONE'))] };
+  const markdown = jiraTextToMarkdown(doc, adfPlainText);
+  assert.match(markdown, /☑ Child/);
+  assert.match(markdown, /☐ Draft/);
+  const input = sanitizeInput(markdown.replace('Draft', 'Final').replace('Details', 'Notes').replace('☑ Child', '☑ Edited'),
+    { allowJiraCloudNodes: true, allowJiraTextColor: true });
+  const result = jiraCloudDescription(input, doc);
+  const expected = structuredClone(doc);
+  expected.content[0].content[1].content[0].content[0].text = 'Edited';
+  const paragraphs = expected.content[0].content[1].content[1].content[0].content;
+  paragraphs[0].content[0].text = 'Final';
+  paragraphs[1].content[0].text = 'Notes';
+  assert.deepEqual(result, expected);
+  assertEquivalentDescription(input, jiraTextToMarkdown(result, adfPlainText));
+  assert.throws(() => jiraCloudDescription(input.replace('☑ Edited', '☐ Edited'), doc), /formatting/);
+  const moved = structuredClone(doc);
+  moved.content[0].content.splice(2, 0, moved.content[0].content[1].content.pop());
+  assert.throws(() => jiraCloudDescription(jiraTextToMarkdown(moved, adfPlainText), doc), /formatting/);
+  const orphan = { ...doc, content: [list('orphan', list('child', task('item', 'TODO')))] };
+  assert.throws(() => jiraCloudDescription(input, orphan), /formatting/);
+  const empty = { ...doc, content: [list('empty', { ...block, content: [{ type: 'paragraph' }] },
+    list('sub', { type: 'taskItem', attrs: { localId: 'blank', state: 'TODO' } }))] };
+  assert.deepEqual(jiraCloudDescription(jiraTextToMarkdown(empty, adfPlainText), empty), empty);
+  for (const content of [[], [{ type: 'extension', attrs: { extensionKey: 'external' } }],
+    [{ type: 'paragraph', marks: [{ type: 'alignment', attrs: { align: 'center' } }] }]]) {
+    const invalid = { ...doc, content: [list('unsupported', { ...block, content })] };
+    assert.throws(() => jiraCloudDescription(input, invalid), /formatting/);
+  }
+});
+
+require('node:test').test('Jira Cloud task lists keep their panel, disclosure, table cell or list item', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const tasks = { type: 'taskList', attrs: { localId: 'tasks' }, content: [
+    { type: 'taskItem', attrs: { localId: 'task', state: 'TODO' }, content: [{ type: 'text', text: 'Draft' }] },
+  ] };
+  const paragraph = { type: 'paragraph', content: [{ type: 'text', text: 'Plan' }] };
+  const panel = content => ({ type: 'panel', attrs: { panelType: 'info' }, content });
+  const table = content => ({ type: 'table', content: [
+    { type: 'tableRow', content: [{ type: 'tableHeader', content }] },
+  ] });
+  const doc = (...content) => ({ type: 'doc', version: 1, content });
+  for (const block of [
+    panel([tasks]),
+    { type: 'expand', attrs: { title: 'Details' }, content: [tasks] },
+    table([tasks]), table([panel([tasks])]),
+    table([{ type: 'nestedExpand', attrs: { title: 'Details' }, content: [tasks] }]),
+    { type: 'orderedList', attrs: { order: 2 }, content: [{ type: 'listItem', content: [paragraph, tasks] }] },
+  ]) {
+    const before = doc(block);
+    const markdown = jiraTextToMarkdown(before, adfPlainText);
+    assert.match(markdown, /☐ Draft/, block.type);
+    const input = sanitizeInput(markdown.replace('Draft', 'Final'), { allowJiraCloudNodes: true, allowJiraTextColor: true });
+    assert.deepEqual(jiraCloudDescription(input, before), JSON.parse(JSON.stringify(before).replace('Draft', 'Final')));
+  }
+  const before = doc(panel([tasks]), panel([paragraph]));
+  const withIntro = doc(paragraph, ...before.content);
+  assert.deepEqual(jiraCloudDescription(jiraTextToMarkdown(withIntro, adfPlainText), before), withIntro);
+  for (const moved of [doc(panel([paragraph]), panel([tasks])), doc(tasks, panel([paragraph]))]) {
+    assert.throws(() => jiraCloudDescription(jiraTextToMarkdown(moved, adfPlainText), before), /formatting/);
+  }
+  const quote = doc({ type: 'blockquote', content: [tasks] });
+  assert.throws(() => jiraCloudDescription(jiraTextToMarkdown(quote, adfPlainText), quote), /formatting/);
+});
+
+require('node:test').test('adjacent Jira Cloud strike and emphasis runs survive transfer, edits and export', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { sanitizeInput } = await import('../server/lib/inputSanitizer.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const cloud = { allowJiraTextColor: true, allowJiraCloudNodes: true };
+  const run = (text, ...types) => ({ type: 'text', text, marks: types.map(type => ({ type })) });
+  const runs = [run('One', 'strike'), run('Two', 'strike', 'strong'), run('Three', 'em'), run('Four', 'strong')];
+  const paragraph = { type: 'paragraph', content: runs };
+  for (const block of [paragraph, { type: 'panel', attrs: { panelType: 'info' }, content: [paragraph] }]) {
+    const doc = { type: 'doc', version: 1, content: [block] };
+    const markdown = jiraTextToMarkdown(doc, adfPlainText);
+    assert.ok(markdown.includes('<s>One</s><s><strong>Two</strong></s><em>Three</em><strong>Four</strong>'));
+    const edited = sanitizeInput(markdown.replace('Two', 'Edited'), cloud);
+    for (const previous of [doc, null]) {
+      const updated = jiraCloudDescription(edited, previous);
+      const first = updated.content[0];
+      assert.deepEqual(first.type === 'panel' ? first.content[0].content : first.content,
+        [runs[0], run('Edited', 'strike', 'strong'), runs[2], runs[3]]);
+      assertEquivalentDescription(edited, jiraTextToMarkdown(updated, adfPlainText));
+    }
+  }
+  const dirty = '<s onclick="x">A</s><strong style="display:none">B</strong><em id="x">C</em>';
+  assert.equal(sanitizeInput(dirty, cloud), '<s>A</s><strong>B</strong><em>C</em>');
+  assert.equal(sanitizeInput(dirty), 'ABC');
+  assert.equal(sanitizeInput(dirty, { allowJiraTextColor: true }), 'ABC');
+  for (const invalid of ['<s>missing', '<s>wrong</em>', '<s><s>nested</s></s>', '<s id="x">attr</s>']) {
+    assert.throws(() => jiraCloudDescription(invalid, null));
+  }
+});
+
+require('node:test').test('read-only Jira Cloud check edits adjacent and nested tasks without modifying the issue', async () => {
+  const { default: check } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = {
+    WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net', WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test', WEKAN_LIVE_JIRA_TASK_ISSUE: 'test-20',
+    WEKAN_LIVE_JIRA_CAPTION_ISSUE: 'test-21',
+  };
+  const text = value => ({ type: 'text', text: value });
+  const list = (localId, ...content) => ({ type: 'taskList', attrs: { localId }, content });
+  const item = (localId, state) => ({ type: 'taskItem', attrs: { localId, state }, content: [text(localId)] });
+  const child = { type: 'blockTaskItem', attrs: { localId: 'child', state: 'TODO' },
+    content: ['Draft', 'Details'].map(value => ({ type: 'paragraph', content: [text(value)] })) };
+  const doc = { type: 'doc', version: 1, content: [
+    list('one', item('Parent', 'TODO'), list('nested', child)), list('two', item('Last', 'DONE')),
+  ] };
+  const read = async url => {
+    assert.equal(url, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-20?fields=description');
+    return { key: 'TEST-20', fields: { description: doc } };
+  };
+  const original = structuredClone(doc);
+  const run = () => check({ env, read, log: () => {} });
+  assert.equal(await run(), 'passed');
+  assert.deepEqual(doc, original);
+  const lists = doc.content;
+  for (const container of [
+    { type: 'panel', attrs: { panelType: 'info' }, content: lists },
+    { type: 'expand', attrs: { title: 'Details' }, content: lists },
+    { type: 'table', content: [
+      { type: 'tableRow', content: [{ type: 'tableCell', content: lists }] },
+    ] },
+    { type: 'bulletList', content: [{ type: 'listItem', content: [
+      { type: 'paragraph', content: [text('Plan')] }, ...lists,
+    ] }] },
+  ]) {
+    doc.content = [container];
+    assert.equal(await run(), 'passed', container.type);
+  }
+  doc.content = lists;
+  child.content[1].content = [];
+  await assert.rejects(run(), /plain text/);
+  child.content.pop();
+  await assert.rejects(run(), /multi-paragraph/);
+  child.content.push({ type: 'paragraph', content: [text('More')] });
+  doc.content.splice(1, 0, { type: 'paragraph', content: [text('Gap')] });
+  await assert.rejects(run(), /adjacent task lists/);
+});
+
+require('node:test').test('Cloud code edits retain explicit wrapping and line-number settings independently', async () => {
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const { jiraCloudDescription, assertEquivalentDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const render = doc => jiraTextToMarkdown(doc, adfPlainText);
+  for (const wrap of [true, false, undefined]) {
+    for (const hideLineNumbers of [true, false, undefined]) {
+      const flags = { ...(wrap !== undefined ? { wrap } : {}),
+        ...(hideLineNumbers !== undefined ? { hideLineNumbers } : {}) };
+      if (!Object.keys(flags).length) continue;
+      for (const [attrs, ending] of [[flags, '\n'], [{ language: 'js', localId: 'a', uniqueId: 'b', ...flags }, '']]) {
+        const document = text => ({ type: 'doc', version: 1, content: [
+          { type: 'codeBlock', attrs, content: [{ type: 'text', text: text + ending }] },
+        ] });
+        const doc = document('before');
+        const md = render(doc);
+        assert.deepEqual(jiraCloudDescription(md, null), doc);
+        const edited = md.replace('before', 'after');
+        assert.deepEqual(jiraCloudDescription(edited, doc), document('after'));
+        const lost = md.replace(/ ?jira-code-display:\S+/, '');
+        assert.throws(() => jiraCloudDescription(lost, doc), /formatting/);
+        assert.throws(() => assertEquivalentDescription(md, lost), /formatting/);
+        assert.throws(() => jiraCloudDescription(md.replace(/jira-code-display:\S+/, 'jira-code-display:default:default'), null), /formatting/);
+        assert.throws(() => jiraCloudDescription(md,
+          { ...doc, content: [{ ...doc.content[0], attrs: { ...attrs, wrap: 'true' } }] }), /formatting/);
+      }
+    }
+  }
+});
+
+require('node:test').test('Jira project pickers retain names and explicit clears through Jira JSON', async () => {
+  const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const picker = { type: 'project', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:project' };
+  const task = jiraIssueExtras({ key: 'P-1', fields: { summary: 'Projects',
+    customfield_10: { name: 'Tools', id: '98', key: 'OLD' }, customfield_11: null,
+    customfield_12: { id: '7' }, customfield_13: { name: '  ' }, customfield_14: { value: 'Tools' },
+  } }, {
+    names: { customfield_10: 'Partner', customfield_11: 'Previous', customfield_15: 'Omitted' },
+    schema: Object.fromEntries([10, 11, 12, 13, 14, 15].map(id => ['customfield_' + id, picker])),
+  });
+  assert.deepEqual(task.custom_fields, { Partner: 'Tools', Previous: '' });
+  assert.deepEqual(task.custom_field_types, { Partner: 'jiraProject', Previous: 'jiraProject' });
+  assert.equal(task.unsupported.length, 3);
+  const doc = formatters.jira({ board: { title: 'Projects' }, items: [{
+    cardId: 'card', title: 'Card', customFields: task.custom_fields, customFieldTypes: task.custom_field_types,
+  }] });
+  const restored = jiraIssueExtras(doc.issues[0], doc);
+  assert.deepEqual(restored.custom_fields, task.custom_fields);
+  assert.deepEqual(restored.custom_field_types, task.custom_field_types);
+});
+
+require('node:test').test('Jira Cloud emphasis check edits only adjacent formatted runs inside panels', async () => {
+  const { default: check } = await import('../releases/live-tests/jira-cloud-description.mjs');
+  const env = { WEKAN_LIVE_JIRA_URL: 'https://fixture.atlassian.net', WEKAN_LIVE_JIRA_TOKEN: 'fixture',
+    WEKAN_LIVE_JIRA_USERNAME: 'maintainer@example.test', WEKAN_LIVE_JIRA_PANEL_EMPHASIS_ISSUE: 'test-7' };
+  const runs = ['strike', 'strong', 'em'].map(type => ({ type: 'text', text: type, marks: [{ type }] }));
+  const paragraph = { type: 'paragraph', content: runs };
+  const description = { type: 'doc', version: 1, content: [paragraph] };
+  const run = () => check({ env, log() {}, read: async url => {
+    assert.equal(url, 'https://fixture.atlassian.net/rest/api/3/issue/TEST-7?fields=description');
+    return { key: 'TEST-7', fields: { description } };
+  } });
+  await assert.rejects(run, /adjacent strikethrough/);
+  description.content = [{ type: 'panel', attrs: { panelType: 'info' }, content: [paragraph] }];
+  assert.equal(await run(), 'passed');
+  assert.equal(runs[1].text, 'strong');
+  runs.splice(1, 0, { type: 'text', text: ' gap ' });
+  await assert.rejects(run, /adjacent strikethrough/);
 });

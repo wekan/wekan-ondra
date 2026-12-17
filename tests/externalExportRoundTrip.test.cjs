@@ -42,6 +42,129 @@ async function main() {
   const child = tasks => tasks.find(t => t.title === 'Child');
   const parentRef = tasks => tasks.find(t => t.title === 'Parent').ref;
 
+  {
+    const { jiraExportDateType, openProjectExportDateType } = await import('../models/lib/exportFields.js');
+    const { planJiraCustomFields } = await import('../models/lib/jiraIssueExtras.js');
+    const time = '2028-02-29T23:15:30.123Z';
+    const jira = formatters.jira({ ...collected, items: [{ ...collected.items[0],
+      customFields: { Moment: time },
+      customFieldTypes: { Moment: jiraExportDateType({ openProjectScalarType: 'DateTime' }) },
+    }] });
+    const issue = jiraIssueExtras(jira.issues[0], jira);
+    assert.equal(issue.custom_fields.Moment, time);
+    assert.equal(planJiraCustomFields([issue], jira).fields.find(f => f.name === 'Moment').settings.jiraDateTime, true);
+    const project = formatters.openproject({ ...collected, items: [{ ...collected.items[0],
+      customFields: { Day: '2028-02-29T00:00:00.000Z', Moment: time },
+      customFieldTypes: { Day: openProjectExportDateType({ jiraDateOnly: true }),
+        Moment: openProjectExportDateType({ jiraDateTime: true }) },
+    }] });
+    const task = parsers.parseOpenProject(project).tasks[0];
+    assert.equal(task.custom_fields.Day, '2028-02-29');
+    assert.equal(task.custom_field_types.Day, 'openProjectDate');
+    assert.equal(task.custom_fields.Moment, time);
+    assert.equal(task.custom_field_types.Moment, 'DateTime');
+  }
+
+  {
+    const { jiraExportFieldType, openProjectExportTextType } = await import('../models/lib/exportFields.js');
+    const link = { type: 'text', settings: { openProjectLink: true } };
+    const url = 'https://example.test/review?a=1&b=2#notes';
+    assert.equal(jiraExportFieldType(link), 'jiraUrl');
+    const mixed = [url, url.padEnd(256, 'a'), null];
+    const board = formatters.jira({ ...collected, items: mixed.map((value, i) => ({
+      ...collected.items[0], cardId: String(i + 1), customFields: { Review: value },
+      customFieldTypes: { Review: 'openProjectLink' },
+    })) });
+    assert.deepEqual(board.issues.map(issue => jiraIssueExtras(issue, board).custom_fields.Review), mixed);
+    for (const value of [url, url.padEnd(255, 'a'), url.padEnd(256, 'a'), null]) {
+      const jira = formatters.jira({ ...collected, items: [{ ...collected.items[0],
+        customFields: { Review: value }, customFieldTypes: { Review: 'openProjectLink' },
+      }] });
+      const issue = jiraIssueExtras(jira.issues[0], jira);
+      assert.equal(issue.custom_fields.Review, value);
+      assert.equal(issue.custom_field_types.Review, value?.length > 255 ? 'jiraSingleLine' : 'jiraUrl');
+    }
+    const field = { type: 'text', settings: { jiraUrl: true } };
+    const project = formatters.openproject({ ...collected, items: [{ ...collected.items[0],
+      customFields: { Review: url }, customFieldTypes: { Review: openProjectExportTextType(field) },
+    }] });
+    const task = parsers.parseOpenProject(project).tasks[0];
+    assert.equal(task.custom_fields.Review, url);
+    assert.equal(task.custom_field_types.Review, 'openProjectLink');
+  }
+
+  {
+    const { jiraExportFieldType, openProjectExportTextType } = await import('../models/lib/exportFields.js');
+    const rich = { type: 'text', settings: { openProjectFormattable: true } };
+    const plain = { type: 'text', settings: { openProjectScalarType: 'String' } };
+    assert.equal(jiraExportFieldType({ type: 'text', settings: {
+      openProjectFormattable: true, openProjectCommentKey: 'customComment7',
+    } }), undefined);
+    for (const value of ['**Ready**\n\nSecond paragraph', '', null]) {
+      const customFields = { Notes: value, Summary: 'One line' };
+      const jira = formatters.jira({ ...collected, items: [{ ...collected.items[0], customFields,
+        customFieldTypes: { Notes: jiraExportFieldType(rich), Summary: jiraExportFieldType(plain) },
+      }] });
+      const issue = jiraIssueExtras(jira.issues[0], { ...jira, markdown: true });
+      assert.equal(issue.custom_fields.Notes, value ?? '');
+      assert.equal(issue.custom_field_types.Notes, 'jiraRichText');
+      assert.equal(issue.custom_field_types.Summary, 'jiraSingleLine');
+      const project = formatters.openproject({ ...collected, items: [{ ...collected.items[0], customFields,
+        customFieldTypes: {
+          Notes: openProjectExportTextType({ type: 'text', settings: { jiraRichText: true } }),
+          Summary: openProjectExportTextType({ type: 'text', settings: { jiraSingleLine: true } }),
+        },
+      }] });
+      const task = parsers.parseOpenProject(project).tasks[0];
+      assert.equal(task.custom_fields.Notes, value);
+      assert.equal(task.custom_field_types.Notes, 'openProjectFormattable');
+      assert.equal(task.custom_field_types.Summary, 'String');
+    }
+  }
+
+  {
+    const { jiraJsonFieldNames, openProjectJsonFieldNames, openProjectExportNumberType } = await import('../models/lib/exportFields.js');
+    const name = 'Jira environment';
+    const custom = { _id: 'a', name, type: 'text', settings: { jiraRichText: true } };
+    const native = { _id: 'z', name, type: 'text' };
+    const taken = { _id: 'b', name: name + ' (2)', type: 'text' };
+    for (const definitions of [[custom, taken], [native, taken, custom]]) {
+      const names = jiraJsonFieldNames(definitions);
+      assert.deepEqual(jiraJsonFieldNames(definitions.slice().reverse()), names);
+      assert.equal(names.get('a'), name + ' (3)');
+      const customFields = { [names.get('a')]: '**Custom**' };
+      if (names.has('z')) customFields[names.get('z')] = 'Staging';
+      const file = formatters.jira({ ...collected, items: [{ ...collected.items[0], customFields,
+        customFieldTypes: { [names.get('a')]: 'jiraRichText' },
+      }] });
+      const issue = file.issues[0];
+      assert.equal(issue.fields.environment, names.has('z') ? 'Staging' : undefined);
+      const restored = jiraIssueExtras(issue, { ...file, markdown: true });
+      assert.equal(restored.custom_fields[names.get('a')], '**Custom**');
+      assert.equal(restored.custom_field_types[names.get('a')], 'jiraRichText');
+    }
+    const duration = 'OpenProject scheduled duration';
+    const names = openProjectJsonFieldNames([{ ...custom, name: duration }, { ...native, name: duration }]);
+    assert.equal(names.get('z'), duration);
+    const file = formatters.openproject({ ...collected, items: [{ ...collected.items[0],
+      customFields: { [names.get('a')]: '**Custom**', [names.get('z')]: 'P2D' },
+      customFieldTypes: { [names.get('a')]: 'openProjectFormattable' },
+    }] });
+    assert.equal(file._embedded.elements[0].duration, 'P2D');
+    assert.equal(parsers.parseOpenProject(file).tasks[0].custom_fields[names.get('a')], '**Custom**');
+    const hours = 'Estimated time (hours)';
+    for (const settings of [{ jiraTimeField: 'original' }, { jiraEstimateFieldId: 'customfield_10' }]) {
+      const estimates = formatters.openproject({ ...collected, items: [2.5, 0, null].map((value, i) => ({
+        title: 'Estimate', cardId: String(i + 1), customFields: { [hours]: value },
+        customFieldTypes: { [hours]: openProjectExportNumberType(settings) },
+      })) });
+      assert.ok(estimates._embedded.elements.every(row => !Object.hasOwn(row, 'estimatedTime')));
+      const tasks = parsers.parseOpenProject(estimates).tasks;
+      assert.deepEqual(tasks.map(task => Object.values(task.custom_fields)), [[2.5], [0], [null]]);
+      assert.ok(tasks.every(task => Object.values(task.custom_field_types)[0] === 'Float'));
+    }
+  }
+
   // Kanboard.
   {
     const t = child(parsers.parseKanboard(formatters.kanboard(collected)).tasks);
@@ -251,14 +374,27 @@ async function main() {
   }
   {
     const linked = { title: 'Linked', href: '/api/v3/custom_options/10' };
+    const { exportDropdownOptions, openProjectSelectedOptions } = await import('../models/lib/exportFields.js');
+    const local = { _id: 'a', name: 'Local' };
+    const remote = { _id: 'b', name: linked.title, openProjectHref: linked.href };
+    const index = dropdownItems => exportDropdownOptions({ settings: { dropdownItems } });
+    const options = index([local, remote]);
+    const select = ids => openProjectSelectedOptions(options, 'dropdownMultiSelect', ids);
+    assert.equal(index([local, { ...remote, _id: 'a' }]), undefined);
+    for (const invalid of [['b', 'deleted'], ['a', 'a'], 'a', null]) assert.equal(select(invalid), undefined);
+    assert.equal(openProjectSelectedOptions(options, 'dropdown', 'deleted'), undefined);
+    assert.deepEqual(openProjectSelectedOptions(options, 'dropdown', ''), []);
+    assert.deepEqual(select([]), []);
+    const selected = select(['b', 'a']);
+    assert.deepEqual(selected, [remote, local]);
     const catalog = [{ name: 'Team', type: 'dropdownMultiSelect', options: [
       'Local', linked, { title: 'Other', href: '/api/v3/custom_options/11' },
     ] }];
     const output = formatters.openproject({
       ...collected, portableDropdownCatalogs: catalog,
-      items: [{ ...collected.items[0], customFields: { Team: ['Linked', 'Local'] },
+      items: [{ ...collected.items[0], customFields: { Team: selected.map(item => item.name) },
         customFieldTypes: { Team: 'dropdownMultiSelect' },
-        openProjectChoiceLinks: { Team: [linked, { title: 'Local' }] } }],
+        openProjectChoiceLinks: { Team: selected.map(item => ({ title: item.name, href: item.openProjectHref })) } }],
     });
     const parsed = parsers.parseOpenProject(output);
     const { planImportedCustomFields, importedCustomFieldValues } = await import('../models/lib/importedTaskPlan.js');

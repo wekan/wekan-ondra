@@ -44,7 +44,19 @@ export function openProjectDestinationFieldAliases(schema) {
   }
   return new Map([...openProjectDistinctFieldNames(definitions)].flatMap(([name, aliases]) => {
     const keys = [...definitions.get(name).keys()];
-    // A generated name alone does not disambiguate destination fields of the same type.
-    return [...aliases].filter(([key]) => keys.filter(other => schema[other]?.type === schema[key]?.type).length === 1);
+    // Fields and comments have separate destinations. Within each kind,
+    // a generated name cannot disambiguate two properties of the same type.
+    return [...aliases].filter(([key]) => keys.filter(other =>
+      other.startsWith('customComment') === key.startsWith('customComment') &&
+      schema[other]?.type === schema[key]?.type).length === 1);
   }));
+}
+
+// A disambiguating suffix belongs to the source schema. Only use the
+// recorded shared name while the board still has the generated label.
+export function pairedExportName(field) {
+  const name = field.settings?.openProjectPairName;
+  if (!name) return field.name;
+  const suffix = ' (' + field.settings.openProjectCommentKey + ')';
+  return field.name === name.slice(0, MAX_CUSTOM_FIELD_NAME - suffix.length) + suffix ? name : field.name;
 }

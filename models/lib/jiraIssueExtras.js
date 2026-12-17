@@ -1,4 +1,4 @@
-import { validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
+import { jiraTextValue, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { jiraCascadeChoice } from './jiraCascadingSelect.js';
 import { importedPortableAttachments } from './portableAttachments.js';
 import cardKinds from './cardKinds.js';
@@ -58,27 +58,17 @@ function jiraName(value, formatDocument = adfPlainText) {
 import { JIRA_VOTES_FIELD, JIRA_WATCH_COUNT_FIELD, JIRA_COUNT_FIELDS, JIRA_COMPUTED_TIME_FIELDS, readJiraComputedTime, validJiraCount } from './jiraVotes.js';
 export { JIRA_VOTES_FIELD };
 import { JIRA_ENVIRONMENT_FIELD } from './jiraEnvironment.js';
-import { JIRA_ESTIMATE_FIELDS } from './jiraTimeTracking.js';
+import { reservedJiraCustomFieldNames } from './systemFieldMappings.js';
 export { JIRA_ENVIRONMENT_FIELD };
 import { validJiraStatusCategory } from './jiraScrumMetadata.js';
 import { JIRA_CREATOR_FIELD, JIRA_SYNC_PEOPLE_FIELDS, JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, validJiraResolution, JIRA_SYNC_TIMESTAMPS, validJiraResolutionTimestamp } from './jiraSyncTextFields.js';
 export const JIRA_AFFECTED_VERSION_PREFIX = 'affects:';
-export const reservedJiraCustomFieldNames = new Set([
-  ...JIRA_ESTIMATE_FIELDS.map(field => field.name),
-  ...[...Object.values(JIRA_SYNC_TIMESTAMPS), ...Object.values(JIRA_COMPUTED_TIME_FIELDS)].map(field => field.name),
-  JIRA_ENVIRONMENT_FIELD, JIRA_WATCH_COUNT_FIELD, JIRA_VOTES_FIELD,
-  JIRA_STATUS_FIELD, JIRA_STATUS_CATEGORY_FIELD, JIRA_RESOLUTION_FIELD, JIRA_CREATOR_FIELD,
-]);
+export { reservedJiraCustomFieldNames };
 
 const jiraFieldPlugin = 'com.atlassian.jira.plugin.system.customfieldtypes:';
-export const JIRA_CHOICE_FIELD_ALIASES = {
-  [jiraFieldPlugin + 'radiobuttons']: 'dropdown',
-  [jiraFieldPlugin + 'multicheckboxes']: 'dropdownMultiSelect',
-};
-
-export function jiraCustomFieldSchemaMatches(metadata, type, schema) {
+export function jiraCustomFieldSchemaMatches(metadata, schema) {
   return metadata?.type === schema.type && (!schema.items || metadata.items === schema.items) &&
-    (metadata.custom === schema.custom || JIRA_CHOICE_FIELD_ALIASES[metadata.custom] === type);
+    metadata.custom === schema.custom;
 }
 
 export function validJiraCustomUrl(value) {
@@ -94,6 +84,11 @@ export function validJiraCustomUrl(value) {
 
 export const JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS = {
   number: { type: 'number', custom: jiraFieldPlugin + 'float' },
+  jiraProject: { type: 'project', custom: jiraFieldPlugin + 'project' },
+  jiraVersion: { type: 'version', custom: jiraFieldPlugin + 'version' },
+  jiraVersions: { type: 'array', items: 'version', custom: jiraFieldPlugin + 'multiversion' },
+  jiraRadio: { type: 'option', custom: jiraFieldPlugin + 'radiobuttons' },
+  jiraCheckboxes: { type: 'array', items: 'option', custom: jiraFieldPlugin + 'multicheckboxes' },
   jiraCascade: { type: 'option-with-child', custom: jiraFieldPlugin + 'cascadingselect' },
   jiraLabels: { type: 'array', items: 'string', custom: jiraFieldPlugin + 'labels' },
   jiraSingleLine: { type: 'string', custom: jiraFieldPlugin + 'textfield' },
@@ -276,13 +271,15 @@ export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys =
     nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
   }
   Object.keys(fields).filter(key => customFieldKeys.has(key)).forEach(key => {
-    const sourceValue = fields[key];
     const metadata = schema?.[key];
-    const typed = Object.entries(JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS).find(([type, spec]) =>
-      jiraCustomFieldSchemaMatches(metadata, type, spec))?.[0];
+    const typed = Object.entries(JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS).find(([, spec]) =>
+      jiraCustomFieldSchemaMatches(metadata, spec))?.[0];
+    const sourceValue = jiraTextValue(typed, fields[key]);
     let value;
     if (sourceValue === null && ['number', 'date', 'jiraDateTime', 'jiraUrl', 'jiraSingleLine'].includes(typed)) {
       value = null;
+    } else if (typed === 'jiraSingleLine' && sourceValue === '') {
+      value = '';
     } else if (typed === 'jiraRichText') {
       if (sourceValue === null || typeof sourceValue === 'string' || sourceValue?.type === 'doc') {
         value = text(sourceValue);
@@ -297,11 +294,31 @@ export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys =
     }
     // Only keys present in the issue are visited. Preserve an explicit
     // empty selection without manufacturing clears for omitted fields.
-    if (typed === 'dropdownMultiSelect' && (sourceValue === null ||
+    if (['dropdownMultiSelect', 'jiraCheckboxes'].includes(typed) && (sourceValue === null ||
         (Array.isArray(sourceValue) && !sourceValue.length))) value = [];
+    if (typed === 'jiraProject') {
+      // Project IDs and keys are site-specific. Resolve the name on the destination.
+      value = sourceValue === null ? '' : sourceValue?.name;
+      if (sourceValue !== null && (typeof value !== 'string' || !value || value !== value.trim() ||
+          /[\x00-\x1f\x7f]/.test(value))) {
+        unsupported.push({ path: `${at}/fields/${key}`, reason: 'Invalid Jira project selection.' });
+        return;
+      }
+    }
+    if (typed === 'jiraVersion' || typed === 'jiraVersions') {
+      const multi = typed === 'jiraVersions';
+      const rows = sourceValue === null ? [] : multi ? sourceValue : [sourceValue];
+      const versions = Array.isArray(rows) && rows.map(row => row?.name);
+      if (!versions || versions.some(name => typeof name !== 'string' || !name.trim() || name !== name.trim()) ||
+          new Set(versions).size !== versions.length) {
+        unsupported.push({ path: `${at}/fields/${key}`, reason: 'Invalid Jira version selection.' });
+        return;
+      }
+      value = multi ? versions : versions[0] || '';
+    }
     if (typed === 'jiraCascade') value = jiraCascadeChoice(sourceValue);
     if (typed === 'jiraLabels') value = sourceValue === null ? [] : sourceValue;
-    if (typed === 'dropdown' && (sourceValue === null || sourceValue === '')) value = '';
+    if (['dropdown', 'jiraRadio'].includes(typed) && (sourceValue === null || sourceValue === '')) value = '';
     if (typed && sourceValue != null) {
       const valid = typed === 'stringtemplate' ? markdown && isPortableStringTemplateValue(sourceValue)
         : typed === 'number' ? Number.isFinite(sourceValue)
@@ -309,7 +326,7 @@ export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys =
         : typed === 'jiraDateTime' ? validJiraResolutionTimestamp(sourceValue)
         : typed === 'jiraUrl' ? validJiraCustomUrl(sourceValue)
         : typed === 'jiraSingleLine' ? typeof sourceValue === 'string'
-        : ['dropdown', 'jiraCascade', 'jiraRichText'].includes(typed) ? typeof value === 'string'
+        : ['dropdown', 'jiraRadio', 'jiraProject', 'jiraVersion', 'jiraCascade', 'jiraRichText'].includes(typed) ? typeof value === 'string'
         : typed === 'jiraLabels' ? Array.isArray(sourceValue) && sourceValue.every(label => typeof label === 'string' && label.trim())
         : Array.isArray(sourceValue) && Array.isArray(value) && value.length === sourceValue.length &&
           value.every(option => typeof option === 'string' && option.trim());
@@ -318,14 +335,16 @@ export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys =
         return;
       }
     }
-    if (value === undefined || (value === '' && !['dropdown', 'jiraCascade', 'jiraRichText'].includes(typed))) return;
+    if (value === undefined || (value === '' && !['dropdown', 'jiraRadio', 'jiraProject', 'jiraVersion', 'jiraCascade', 'jiraRichText', 'jiraSingleLine'].includes(typed))) return;
     const name = displayName(key);
     if (!includePeopleReferences && peopleNames.has(name)) return;
     const useSourceId = nameCounts.get(importedCustomFieldName(name)) > 1 || (name !== key && customFieldKeys.has(name)) ||
       reservedJiraCustomFieldNames.has(name);
     const localName = useSourceId ? key : name;
     custom[localName] = value;
-    if (typed) customTypes[localName] = typed === 'date' ? 'jiraDateOnly' : typed;
+    if (typed) customTypes[localName] = typed === 'date' ? 'jiraDateOnly'
+      : typed === 'dropdown' ? 'jiraSelect'
+      : typed === 'dropdownMultiSelect' ? 'jiraMultiSelect' : typed;
   });
 
   if (environment.trim()) custom[JIRA_ENVIRONMENT_FIELD] = environment;

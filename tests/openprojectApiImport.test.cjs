@@ -502,6 +502,9 @@ test('OpenProject rejects path input and duplicate or incomplete pages', async (
   await assert.rejects(client.fetch(credentials, '../1', () => assert.fail('Unexpected request')), /Choose/);
   await assert.rejects(client.list(credentials, async () => ({ total: 2, _embedded: { elements: [{ id: 1 }] } })), /repeated/);
   await assert.rejects(client.list(credentials, async () => ({ total: 2, _embedded: { elements: [] } })), /Incomplete/);
+  await assert.rejects(client.list(credentials, async () => ({
+    total: 0, _embedded: { elements: [] }, _links: { nextByOffset: { href: '/api/v3/projects?offset=2' } },
+  })), /Incomplete/);
 });
 
 test('OpenProject import checks collection offsets and reported row counts', async () => {
@@ -518,6 +521,9 @@ test('OpenProject import checks collection offsets and reported row counts', asy
   assert.deepEqual((await importProject({}))._embedded.elements.map(row => row.id), [1, 2]);
   await assert.rejects(importProject({ offset: 1 }), /Invalid OpenProject collection/);
   await assert.rejects(importProject({ count: 2 }), /Invalid OpenProject collection/);
+  await assert.rejects(importProject({
+    _links: { nextByOffset: { href: '/api/v3/projects/1/work_packages?offset=3' } },
+  }), /Incomplete OpenProject collection/);
 });
 
 test('OpenProject JSON round-trips dated worklogs and preserves adjusted card totals', async () => {
@@ -1250,11 +1256,14 @@ test('OpenProject imports prefixed hierarchy catalogs and preserves branch ident
       id: 1, subject: 'Task', _links: { customField9: ref(8) },
       _embedded: { schema: { customField9: { name: 'Area', type: 'CustomField::Hierarchy::Item' } } },
     }] } };
-    assert.equal(pathname + search, prefix + '/api/v3/custom_fields/9/items?project=1');
-    return { total: 3, _embedded: { elements: [
+    const second = search.includes('&offset=');
+    assert.equal(pathname + search, prefix + '/api/v3/custom_fields/9/items?project=1' +
+      (second ? '&offset=2&pageSize=2' : ''));
+    return { total: 3, offset: second ? 2 : 1, pageSize: 2, _embedded: { elements: second ? [
+      { label: 'Review', weight: '21.50', _links: { self: ref(8), parent: ref(6) } },
+    ] : [
       { label: 'Engineering', _links: { self: ref(6) } },
       { label: 'Review', weight: '16.75', _links: { self: ref(7), parent: ref(6) } },
-      { label: 'Review', weight: '21.50', _links: { self: ref(8), parent: ref(6) } },
     ] } };
   }, ['custom-fields']);
   const [task] = parseOpenProject(doc, ['custom-fields'], { forSync: true }).tasks;
@@ -2826,7 +2835,7 @@ test('OpenProject attachment Sync requires complete and correctly scoped attachm
     const source = { id: 9, subject: 'Package', _embedded: { attachments: page(attachment(owner)) } };
     const [recovered] = await readOpenProjectWorkPackageDetails(async () => page(attachment(base + path)),
       [source], ['attachments'], options);
-    assert.deepEqual(parseOpenProject([recovered]).tasks[0].attachments, [{ name: file.fileName, path: content }]);
+    assert.deepEqual(parseOpenProject([recovered]).tasks[0].attachments, expected);
     const [unavailable] = await readOpenProjectWorkPackageDetails(async () => page(attachment(owner)),
       [source], ['attachments'], options);
     const parsed = parseOpenProject([unavailable]);
@@ -2846,7 +2855,20 @@ test('OpenProject attachment Sync requires complete and correctly scoped attachm
   const [embedded] = await readOpenProjectWorkPackageDetails(assert.fail, [{
     id: 9, subject: 'Package', _embedded: { attachments: page(attachment(base + path)) },
   }], ['attachments'], options);
-  assert.deepEqual(parseOpenProject([embedded]).tasks[0].attachments, [{ name: file.fileName, path: content }]);
+  assert.deepEqual(parseOpenProject([embedded]).tasks[0].attachments, expected);
+  for (const prefix of ['', '/openproject', base]) {
+    const row = attachment(base + path);
+    row._links.downloadLocation.href = prefix + content;
+    const [normalized] = await readOpenProjectWorkPackageDetails(assert.fail, [{
+      id: 9, subject: 'Package', _embedded: { attachments: [row] },
+    }], ['attachments'], options);
+    assert.deepEqual(parseOpenProject([normalized]).tasks[0].attachments, expected);
+  }
+  const ordinaryImport = row => parseOpenProject([{ id: 9, subject: 'Package',
+    _embedded: { attachments: [row] } }]).tasks[0].attachments[0];
+  assert.equal(ordinaryImport(file).revision, undefined);
+  assert.equal(ordinaryImport(attachment(path + '1')).revision, undefined);
+  assert.equal(ordinaryImport({ ...attachment(path), fileSize: -1 }).revision, undefined);
   const parse = attachments => parseOpenProject([{ id: 9, subject: 'Package', _embedded: { attachments } }],
     undefined, { forSync: true }).tasks[0].attachments;
   assert.deepEqual(parse([file]), expected);
@@ -3299,6 +3321,9 @@ test('OpenProject object live check runs the real clients, serializers and plann
   const options = { env, readRequest, log: message => log.push(message) };
   assert.equal(await run(options), 'passed');
   assert.doesNotMatch(log.join('\n'), /fixture-secret|workspace\.example|Private|private value/);
+  elements = [{ id: 21, subject: 'Typed collection', customField1: [0, 'private value', null, false] }];
+  assert.equal(await run(options), 'passed');
+  assert.doesNotMatch(log.join('\n'), /private value|Typed collection/);
   elements = [{ id: 21, subject: 'Calculation failed', customField1: null,
     customField1Errors: [{ code: 'ERROR_MATHEMATICAL', message: 'private value' }] }];
   assert.equal(await run(options), 'passed');
@@ -3319,4 +3344,84 @@ test('OpenProject object live check runs the real clients, serializers and plann
   elements = [{ id: 21, subject: 'No object', customField1: { raw: 'ordinary text' } }];
   await assert.rejects(run(options), /visible object-valued custom field/);
   assert.equal(await run({ ...options, env: {} }), 'skipped');
+});
+
+test('OpenProject Sync accepts only typed field comments and keeps them out of ordinary API fields', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { openProjectExportScalarFields } = await import('../models/lib/openProjectApiExport.js');
+  const parse = (value, property) => parseOpenProject({ _embedded: {
+    schemas: [{ customComment17: property }],
+    elements: [{ id: 1, subject: 'Task', customComment17: value }],
+  } }, undefined, { forSync: true });
+  const property = { name: 'Rationale', type: 'String' };
+  for (const value of ['Reviewed', '', null]) {
+    const result = parse(value, property);
+    assert.deepEqual(result.tasks[0].openProjectScalarSelections.Rationale,
+      { key: 'customComment17', type: 'String', localType: 'text', value });
+    assert.ok(result.openProjectScalarFieldKeys.get(0).has('customComment17'));
+  }
+  for (const [value, schema] of [[false, property], ['x', undefined], ['x', { ...property, location: '_links' }]]) {
+    assert.equal(parse(value, schema).tasks[0].openProjectScalarSelections, undefined);
+  }
+  const field = { _id: 'comment', name: 'Rationale', type: 'text', settings: { openProjectCommentKey: 'customComment17' } };
+  const card = { customFields: [{ _id: 'comment', value: 'Reviewed' }] };
+  assert.deepEqual(openProjectExportScalarFields(card, [field]), []);
+  assert.equal(openProjectExportScalarFields(card, [{ ...field, settings: {} }]).length, 1);
+});
+
+test('OpenProject keeps field identities stable when a same-name comment is omitted', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { planImportedCustomFields } = await import('../models/lib/importedTaskPlan.js');
+  const schema = {
+    customField17: { name: 'Decision', type: 'String' },
+    customComment17: { name: 'Decision', type: 'String' },
+    customField23: { name: 'Risk', type: 'CustomOption' },
+    customComment23: { name: 'Risk', type: 'String' },
+  };
+  const parse = extra => parseOpenProject({ _embedded: { schemas: [schema], elements: [{
+    id: 1, subject: 'Review', customField17: 'Approved',
+    _links: { customField23: { href: '/api/v3/custom_options/8', title: 'Low' } }, ...extra,
+  }] } }, undefined, { forSync: true }).tasks[0];
+  const visible = parse({ customComment17: 'Reviewed', customComment23: 'Checked' });
+  const omitted = parse({});
+  for (const [name, key] of [['Decision (customField17)', 'customField17'], ['Risk (customField23)', 'customField23']]) {
+    assert.equal(omitted.custom_fields[name], visible.custom_fields[name]);
+    assert.equal(omitted.openProjectCommentKeys[name], key);
+  }
+  assert.equal(omitted.openProjectScalarSelections['Decision (customField17)'].key, 'customField17');
+  assert.equal(omitted.openProjectScalarSelections['Decision (customComment17)'], undefined);
+  assert.deepEqual(planImportedCustomFields([omitted]).fields.map(field => field.settings.openProjectCommentKey),
+    ['customField17', 'customField23']);
+});
+
+test('OpenProject JSON restores shared schema names only for complete, unchanged pairs', async () => {
+  const { parseOpenProject } = await import('../models/lib/externalParsers.js');
+  const { formatters } = await import('../models/lib/externalExportFormatters.js');
+  const field = 'Risk (customField17)';
+  const comment = 'Risk (customComment17)';
+  for (const mode of ['text', 'empty', 'clear', 'missing', 'renamed']) {
+    const value = mode === 'clear' ? null : mode === 'empty' ? '' : 'Reviewed';
+    const name = mode === 'renamed' ? 'Reason' : comment;
+    const item = {
+      cardId: 'item', title: 'Review',
+      customFields: { [field]: 'High', ...(mode === 'missing' ? {} : { [name]: value }) },
+      customFieldTypes: { [field]: 'dropdown', [name]: 'String' },
+      openProjectCommentKeys: { [field]: 'customField17', [name]: 'customComment17' },
+      openProjectPairNames: { [field]: 'Risk', ...(mode === 'renamed' ? {} : { [name]: 'Risk' }) },
+      openProjectChoiceLinks: { [field]: [{ href: '/api/v3/custom_options/10', title: 'High' }] },
+    };
+    const document = JSON.parse(JSON.stringify(formatters.openproject({ items: [item] })));
+    const [schema] = document._embedded.schemas;
+    const [task] = parseOpenProject(document).tasks;
+    if (mode === 'missing' || mode === 'renamed') {
+      assert.equal(schema.customField1.name, field);
+      assert.equal(schema.customComment1?.name, mode === 'renamed' ? 'Reason' : undefined);
+      continue;
+    }
+    assert.equal(schema.customField1.name, 'Risk');
+    assert.equal(schema.customComment1.name, 'Risk');
+    assert.equal(task.custom_fields['Risk (customField1)'], 'High');
+    assert.equal(task.custom_fields['Risk (customComment1)'], value);
+    assert.equal(task.openProjectPairNames['Risk (customComment1)'], 'Risk');
+  }
 });

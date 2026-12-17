@@ -83,7 +83,7 @@ function selectedIssueLabelNames(task, type, previous = []) {
   if (['meistertaskapi', 'businessmapapi'].includes(type)) {
     return Array.isArray(task.tags) ? task.tags.map(tag => typeof tag === 'string' ? tag : tag.name) : undefined;
   }
-  if (['notionapi', 'quireapi', 'plannerapi', 'fizzyapi', 'azuredevopsapi'].includes(type)) return Array.isArray(task.tags) ? task.tags : undefined;
+  if (['linearapi', 'notionapi', 'quireapi', 'plannerapi', 'fizzyapi', 'azuredevopsapi'].includes(type)) return Array.isArray(task.tags) ? task.tags : undefined;
   return jiraIssueLabelNames(task);
 }
 
@@ -311,6 +311,10 @@ function rateLimitWait(status, headers, nowMs = Date.now()) {
   return status === 429 ? 60 * 1000 : null;
 }
 
+function taigaAttachmentRevision(file) {
+  return JSON.stringify([file.name, file.sha1 || '', file.modified || '']);
+}
+
 function planMirroredAttachments(task, files, sourceKey, provider = 'taiga') {
   const sourceKeyField = provider + 'SyncSourceKey';
   const revisionField = provider + 'SyncRevision';
@@ -320,7 +324,7 @@ function planMirroredAttachments(task, files, sourceKey, provider = 'taiga') {
     (provider === 'taiga' && !meta?.[sourceKeyField] && meta?.source === 'import' && paths.has(meta.syncUrl)));
   const transfers = attachments.map(file => {
     const prior = owned.filter(old => old.meta.syncUrl === file.path);
-    const revision = ['openProject', 'basecamp', 'jira'].includes(provider) ? file.revision : JSON.stringify([file.name, file.sha1 || '', file.modified || '']);
+    const revision = ['openProject', 'basecamp', 'jira'].includes(provider) ? file.revision : taigaAttachmentRevision(file);
     return { file, prior, revision, current: prior.find(old => old.meta[revisionField] === revision) };
   });
   const retained = new Set(transfers.map(({ current }) => current?._id));
@@ -333,6 +337,7 @@ function planMirroredAttachments(task, files, sourceKey, provider = 'taiga') {
 
 module.exports = {
   planMirroredAttachments,
+  taigaAttachmentRevision,
   ISSUE_DETAIL_SOURCES,
   MAX_DOWNLOADS_PER_RUN,
   issueLabelNames,

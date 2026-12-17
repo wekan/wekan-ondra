@@ -24,16 +24,31 @@ same from a script through the REST API.
 Choose **Microsoft Lists (API)** in Import. Enter the SharePoint site
 address, such as `https://contoso.sharepoint.com/sites/Projects`, and a
 delegated Microsoft Graph token with `Sites.Read.All` from a work or school
-account. Select a list from that site. Each item becomes a card in the
-**Items** list. Import copies titles, plain-text descriptions, start and
-due dates, and a single-choice status as a text custom field.
+account. Select a list from that site. Import copies titles, plain-text
+descriptions, start and due dates, and a single-choice status as a text
+custom field.
 
-To update those cards, open **List Sync** for the imported list, choose
+When a recognized status column provides a dropdown or radio button
+catalog and every item has a known choice or an explicit null, import
+creates one WeKan list per choice plus an empty-value list. This includes
+choices with no cards yet. Open **Board Settings → Sync** to review the
+prefilled mappings and supply a token. Enable all destinations to track
+moves between choices, including changes before the first Sync.
+
+If the catalog is unavailable or any item has a missing or unknown status,
+import keeps the cards together in **Items**.
+
+To update the **Items** list, open **List Sync** for the imported list, choose
 **Microsoft Lists**, enter the same site and a Graph token, then select the
 same source list. To map multiple source lists from one site, use
 **Board Settings → Sync** and choose a different source list for each
 WeKan list. Item IDs stay the same when titles change. Sync reads
-titles, plain-text descriptions and dates. It keeps cards for items the
+titles, plain-text descriptions and dates. The first Sync compares these
+fields with the imported values, including blank descriptions and empty
+dates. If a date was cleared in SharePoint after import, Sync clears it on
+the existing card unless a local edit conflicts. Graph must return an
+explicit null to clear a date. Import and Sync ignore invalid calendar
+dates and timestamps without a time zone. Sync keeps cards for items the
 token can no longer read. The status text field is populated at import.
 
 To map stages from one SharePoint list, look up its choice values in
@@ -42,13 +57,18 @@ button column to different WeKan lists. If an item changes to another
 mapped value, Sync moves its existing card with its local data. Values
 are case-sensitive and tied to the source column. The empty mapping
 only includes items whose Graph response explicitly returns an empty
-value. If you rename a choice, select the new value in the mapping.
+value. A choice literally named `(empty)` stays separate from a null
+value. If two choice columns have the same display name, the picker adds
+their internal column names. Long labels keep both ends and receive a
+number if needed to distinguish them. If you rename a choice, select the
+new value in the mapping.
 
 Enable **Write back** with a token that has `Sites.ReadWrite.All` to send
 changes to selected titles, plain-text descriptions and start or due
 dates. Sync only sends a local change after the saved baseline and
 current SharePoint value agree. Graph checks the item ETag before
-applying the write. A date clear requires a writable, optional column.
+applying the write. Sync clears a description or date only when Graph
+marks its column as writable and optional.
 Descriptions containing Markdown and fields the destination cannot write
 are reported as skipped.
 
@@ -59,7 +79,10 @@ API option. Enter the SharePoint site and a Graph token with
 `Sites.ReadWrite.All`, then select a destination list. WeKan creates up to
 100 items. It exports titles, and when selected and supported by writable
 destination columns, plain-text descriptions and start and due dates.
-The result lists created item IDs and reports skipped fields. WeKan skips descriptions containing Markdown formatting.
+Export and Sync use the same column names as import. If Description is
+read-only, WeKan skips it even when Notes is writable. WeKan also skips
+ambiguous columns and descriptions containing Markdown formatting.
+The result lists created item IDs and reports skipped fields.
 
 See the [Microsoft Graph list items documentation](https://learn.microsoft.com/graph/api/listitem-list)
 for account and permission requirements.

@@ -163,6 +163,8 @@ test('manual board setup rejects duplicate mappings before writing and keeps con
     Lists: { find: () => ({ fetchAsync: async () => [
       { _id: 'ready' }, { _id: 'done' },
       { _id: 'configured', syncSource: { ...config, statusId: '23', enabled: false } },
+      { _id: 'redmine-configured', syncSource: { type: 'redmineapi', url: 'https://redmine.example',
+        projectKey: '6/3', enabled: false } },
       { _id: 'github-configured', syncSource: { type: 'github', url: 'https://api.github.com',
         projectKey: 'WeKan/Existing', enabled: false } },
       { _id: 'github-milestone', syncSource: { type: 'github', url: 'https://api.github.com',
@@ -215,6 +217,12 @@ test('manual board setup rejects duplicate mappings before writing and keeps con
   await assert.rejects(github([{ listId: 'ready', projectKey: 'org/milestones' },
     { listId: 'done', projectKey: 'org/milestones/7' }]), /invalid-sync-source/);
   await assert.rejects(github([{ listId: 'ready', projectKey: 'org/milestones/07' }]), /invalid-sync-source/);
+  await assert.rejects(github([{ listId: 'ready', projectKey: 'org/milestones' },
+    { listId: 'done', projectKey: 'org/milestones/none' }]), /invalid-sync-source/);
+  await github([{ listId: 'ready', projectKey: 'Org/Milestones/none' },
+    { listId: 'done', projectKey: 'org/milestones/7' }]);
+  assert.deepEqual(Array.from(writes, row => row.projectKey), ['org/milestones/none', 'org/milestones/7']);
+  writes.length = 0;
   await github([{ listId: 'ready', projectKey: 'Org/Milestones/7' },
     { listId: 'done', projectKey: 'org/milestones/8' }]);
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
@@ -233,6 +241,11 @@ test('manual board setup rejects duplicate mappings before writing and keeps con
   await assert.rejects(gitlab([{ listId: 'ready', projectKey: 'group/sub/existing@17' }]), /invalid-sync-source/);
   await assert.rejects(gitlab([{ listId: 'ready', projectKey: 'group/sub/new' },
     { listId: 'done', projectKey: 'Group/Sub/New@17' }]), /invalid-sync-source/);
+  await assert.rejects(gitlab([{ listId: 'ready', projectKey: 'group/sub/new' },
+    { listId: 'done', projectKey: 'group/sub/new@none' }]), /invalid-sync-source/);
+  await gitlab([{ listId: 'ready', projectKey: 'group/sub/new@none' }, { listId: 'done', projectKey: 'group/sub/new@7' }]);
+  assert.deepEqual(Array.from(writes, row => row.projectKey), ['group/sub/new@none', 'group/sub/new@7']);
+  writes.length = 0;
   await gitlab([{ listId: 'ready', projectKey: 'group/sub/new@17' },
     { listId: 'done', projectKey: 'group/sub/new@18' }]);
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
@@ -375,6 +388,27 @@ test('manual board setup rejects duplicate mappings before writing and keeps con
     assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{ listId: 'ready', projectKey }]);
   }
 
+  {
+    writes.length = 0;
+    const run = (first, second) => configureBoardSync.call({ userId: 'writer' }, 'board',
+      { type: 'redmineapi', url: 'https://redmine.example', projectKey: '', token: 'fixture', username: '' },
+      [{ listId: 'ready', projectKey: first }, { listId: 'done', projectKey: second }]);
+    for (const other of ['5', '5/2', '5/tracker-7']) {
+      await assert.rejects(run('5/tracker-7', other), /invalid-sync-source/);
+      await assert.rejects(run(other, '5/tracker-7'), /invalid-sync-source/);
+    }
+    for (const other of ['5', '5/2', '5/tracker-7', '5/priority-7']) {
+      await assert.rejects(run('5/priority-7', other), /invalid-sync-source/);
+      await assert.rejects(run(other, '5/priority-7'), /invalid-sync-source/);
+    }
+    await run('5/priority-7', '5/priority-8');
+    assert.deepEqual(writes.map(row => row.projectKey), ['5/priority-7', '5/priority-8']);
+    writes.length = 0;
+    await assert.rejects(run('5/tracker-7', '6/tracker-8'), /invalid-sync-source/);
+    await run('5/tracker-7', '5/tracker-8');
+    assert.deepEqual(writes.map(row => row.projectKey), ['5/tracker-7', '5/tracker-8']);
+  }
+
   for (const [type, url] of [['taiga', 'https://taiga.example'], ['redmineapi', 'https://redmine.example/projects-root']]) {
     writes.length = 0;
     const run = projectKey => configureBoardSync.call({ userId: 'writer' }, 'board',
@@ -481,6 +515,11 @@ test('manual board setup rejects duplicate mappings before writing and keeps con
     await assert.rejects(run([{ listId: 'ready', projectKey: '../repo' }]), /invalid-sync-source/);
     await assert.rejects(run([{ listId: 'ready', projectKey: 'Org/Repo' },
       { listId: 'done', projectKey: 'org/repo' }]), /invalid-sync-source/);
+    await assert.rejects(run([{ listId: 'ready', projectKey: 'Org/Repo-1' },
+      { listId: 'done', projectKey: 'Org/Repo-1@none' }]), /invalid-sync-source/);
+    await run([{ listId: 'ready', projectKey: 'Org/Repo-1@none' }, { listId: 'done', projectKey: 'Org/Repo-1@7' }]);
+    assert.deepEqual(Array.from(writes, row => row.projectKey), ['Org/Repo-1@none', 'Org/Repo-1@7']);
+    writes.length = 0;
     await run([{ listId: 'ready', projectKey: 'Org/Repo-1' }, { listId: 'done', projectKey: 'Org/Repo_2' }]);
     assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
       { listId: 'ready', projectKey: 'Org/Repo-1' }, { listId: 'done', projectKey: 'Org/Repo_2' },
@@ -641,11 +680,11 @@ test('board Planner lookup returns bucket mapping IDs and rechecks authorization
     assignedOnlyCardScope: () => false,
     validPlannerId,
     apiImportRequest() {},
-    async listPlannerBuckets({ token }, planId) {
+    async listSyncPlannerBuckets({ token }, planId) {
       reads++;
       assert.equal(planId, 'Plan_1');
       if (token === 'revoked') revoked = true;
-      return [{ id: 'Bucket_1', name: 'Ready' }];
+      return [{ id: '~', name: 'bucketId=null' }, { id: 'Bucket_1', name: 'Ready' }];
     },
   });
   const call = (userId, id, token) => listBoardSyncPlannerBuckets.call({ userId }, 'board', id, token);
@@ -653,7 +692,7 @@ test('board Planner lookup returns bucket mapping IDs and rechecks authorization
   await assert.rejects(call('writer', 'Plan_1/other', 'fixture'), /invalid-sync-source/);
   assert.equal(reads, 0);
   assert.deepEqual(JSON.parse(JSON.stringify(await call('writer', 'Plan_1', 'fixture'))),
-    [{ id: 'Plan_1/Bucket_1', name: 'Ready' }]);
+    [{ id: 'Plan_1/~', name: 'bucketId=null' }, { id: 'Plan_1/Bucket_1', name: 'Ready' }]);
   await assert.rejects(call('writer', 'Plan_1', 'revoked'), /not-authorized/);
   assert.equal(reads, 2);
 });

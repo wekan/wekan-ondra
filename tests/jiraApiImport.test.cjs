@@ -815,10 +815,10 @@ test('Jira project import fills sparse details from matching issue records', asy
   const credentials = { url: 'https://example.test', token: 'fixture' };
   const embedded = { key: 'DEMO', id: '84', name: 'Search name', projectTypeKey: 'software',
     projectCategory: { name: 'Research' }, lead: { displayName: 'Earlier lead' } };
-  const readBoard = async details => (await fetch(credentials, 'DEMO', async url => {
+  const readBoard = async (details, project = embedded) => (await fetch(credentials, 'DEMO', async url => {
     const path = new URL(url).pathname;
     if (path.endsWith('/search')) return { total: 1, startAt: 0,
-      issues: [{ key: 'DEMO-1', remotelinks: [], fields: { project: embedded } }] };
+      issues: [{ key: 'DEMO-1', remotelinks: [], fields: { project } }] };
     assert.equal(path, '/rest/api/2/project/DEMO');
     return { key: 'DEMO', ...details };
   }, ['description'])).board;
@@ -826,6 +826,16 @@ test('Jira project import fills sparse details from matching issue records', asy
     name: 'Current name', description: 'Overview', projectCategory: { name: 'Research' },
     projectIdentity: { key: 'DEMO', id: '84', name: 'Current name', projectTypeKey: 'software', leadDisplayName: 'Earlier lead' },
   });
+  const lifecycle = {
+    archived: true, archivedDate: '2024-01-02T10:00:00Z',
+    deleted: true, deletedDate: '2024-01-03T10:00:00Z',
+    retentionTillDate: '2024-02-02T10:00:00Z', isPrivate: true,
+  };
+  const stale = { ...embedded, ...lifecycle, archivedBy: { accountId: 'private' }, deletedBy: { emailAddress: 'secret' } };
+  const base = { key: 'DEMO', id: '84', name: 'Search name', projectTypeKey: 'software', leadDisplayName: 'Earlier lead' };
+  assert.deepEqual((await readBoard({ id: 84 }, stale)).projectIdentity, { ...base, ...lifecycle });
+  const restored = { archived: false, deleted: false, isPrivate: false };
+  assert.deepEqual((await readBoard({ id: 84, ...restored }, stale)).projectIdentity, { ...base, ...restored });
   assert.equal((await readBoard({ id: 84, projectCategory: null })).projectCategory, undefined);
   assert.equal((await readBoard({ id: 84, lead: null })).projectIdentity.leadDisplayName, undefined);
   assert.equal((await readBoard({ id: 84, lead: { displayName: 'Current lead' } })).projectIdentity.leadDisplayName, 'Current lead');
@@ -936,6 +946,9 @@ test('Jira project identity keeps valid management settings and ignores invalid 
     { key: 'DEMO', style: 'NEXT_GEN', simplified: true, name: 'Source name' });
   assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', style: 'next gen', simplified: 'false', name: 'invalid\nname', leadDisplayName: 'invalid\nlead' }),
     { key: 'DEMO' });
+  assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', isPrivate: 1, archived: 'true',
+    archivedDate: '2024-01-02T10:00:00Z', deleted: true, deletedDate: 'invalid',
+    retentionTillDate: '2023-02-29T10:00:00Z' }), { key: 'DEMO', deleted: true });
   for (const totalIssueCount of [-1, 1.5, '2', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     const insight = { totalIssueCount, lastIssueUpdateTime: '2021-02-29T05:37:05Z' };
     assert.deepEqual(jiraProjectIdentity({ key: 'DEMO', insight }), { key: 'DEMO' });
@@ -1857,12 +1870,22 @@ test('Jira Cloud attachment visibility check requires anonymous public content a
   };
   const log = [];
   let anonymousRestricted = { status: 404 };
+  let projectStatus = 403;
+  let publicStatus = 200;
+  let privateStatus = 404;
   const readRequest = async (address, headers, json) => {
     const url = new URL(address);
     assert.equal(url.origin, env.WEKAN_LIVE_JIRA_URL);
     if (json) {
+      if (url.pathname === '/rest/api/3/project/HIDDEN') {
+        return headers.Authorization ? { status: 200, data: { key: 'HIDDEN' } } : { status: projectStatus };
+      }
+      if (url.pathname === '/rest/api/3/issue/HIDDEN-3') {
+        return headers.Authorization ? { status: 200, data: { key: 'HIDDEN-3',
+          fields: { attachment: [{ id: '19', size: 31 }] } } } : { status: 404 };
+      }
       assert.equal(url.pathname, '/rest/api/3/issue/APP-7');
-      assert.ok(headers.Authorization);
+      if (!headers.Authorization) return { status: publicStatus, data: { key: 'APP-7' } };
       return { status: 200, data: { key: 'APP-7', fields: { attachment: [
         { id: '17', size: 23 }, { id: '18', size: 25 },
       ] } } };
@@ -1870,6 +1893,9 @@ test('Jira Cloud attachment visibility check requires anonymous public content a
     assert.equal(url.searchParams.get('redirect'), 'false');
     assert.equal(headers.Range, 'bytes=0-0');
     if (url.pathname === '/rest/api/3/attachment/content/17') return { status: 206, range: 'bytes 0-0/23' };
+    if (url.pathname === '/rest/api/3/attachment/content/19') {
+      return headers.Authorization ? { status: 206, range: 'bytes 0-0/31' } : { status: privateStatus };
+    }
     assert.equal(url.pathname, '/rest/api/3/attachment/content/18');
     return headers.Authorization ? { status: 206, range: 'bytes 0-0/25' } : anonymousRestricted;
   };
@@ -1879,7 +1905,22 @@ test('Jira Cloud attachment visibility check requires anonymous public content a
   await assert.rejects(run(options), /deny an anonymous read/);
   anonymousRestricted = { status: 303 };
   await assert.rejects(run(options), /without redirecting/);
-  assert.doesNotMatch(log.join('\n'), /fixture|maintainer|APP-7/);
+  anonymousRestricted = { status: 403 };
+  publicStatus = 404;
+  await assert.rejects(run(options), /issue visibility/);
+  publicStatus = 200;
+  env.WEKAN_LIVE_JIRA_PRIVATE_ISSUE = 'HIDDEN-3';
+  await assert.rejects(run(options), /another project/);
+  env.WEKAN_LIVE_JIRA_PRIVATE_ATTACHMENT = '19';
+  assert.equal(await run(options), 'passed');
+  projectStatus = 200;
+  await assert.rejects(run(options), /private project/);
+  projectStatus = 404;
+  privateStatus = 303;
+  await assert.rejects(run(options), /without redirecting/);
+  privateStatus = 206;
+  await assert.rejects(run(options), /deny an anonymous read/);
+  assert.doesNotMatch(log.join('\n'), /fixture|maintainer|APP-7|HIDDEN/);
 });
 
 test('Jira List Sync plans public-only attachment downloads and retains existing copies', async () => {

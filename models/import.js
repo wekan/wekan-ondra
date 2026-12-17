@@ -167,8 +167,11 @@ Meteor.methods({
     // bytes, Teams' and OneNote's HTML; and a Sandstorm grain, a .zip.
     const chatZip = (importSource === 'telegram' || importSource === 'discord') &&
       (typeof board?.zipBase64 === 'string' || typeof board?.zipFile === 'string');
-    let importedBoard = chatZip || importSource === 'mail' || importSource === 'ical' || importSource === 'googletakeout' || importSource === 'slack' || importSource === 'mattermost' || importSource === 'rocketchat' || importSource === 'azuredevops' || importSource === 'msproject' || importSource === 'outlook' || importSource === 'teams' || importSource === 'onenote' || /^sandstorm[a-z]+$/.test(importSource) || importSource === 'whatsapp' || importSource === 'evernote' || importSource === 'leo' || importSource === 'opml' || importSource === 'vikunja' || importSource === 'fizzy' || importSource === 'notion' || importSource === 'plane' ? board
-      : sanitizeImported(board, importSource, this);
+    const parseFirst = chatZip || importSource === 'mail' || importSource === 'ical' || importSource === 'googletakeout' || importSource === 'slack' || importSource === 'mattermost' || importSource === 'rocketchat' || importSource === 'azuredevops' || importSource === 'msproject' || importSource === 'outlook' || importSource === 'teams' || importSource === 'onenote' || /^sandstorm[a-z]+$/.test(importSource) || importSource === 'whatsapp' || importSource === 'evernote' || importSource === 'leo' || importSource === 'opml' || importSource === 'vikunja' || importSource === 'fizzy' || importSource === 'notion' || importSource === 'plane';
+    // Sync mappings also read the provider document after parsing. Keep
+    // those reads on the same sanitized input that went to the parser.
+    if (!parseFirst) board = sanitizeImported(board, importSource, this);
+    let importedBoard = board;
     switch (importSource) {
       case 'trello':
         check(board, Object);
@@ -191,7 +194,10 @@ Meteor.methods({
         const source = Meteor.isServer && data.apiImportProject === board.list?.shortId &&
           Array.isArray(board.entries) && Array.isArray(board.elements)
           ? plannedApiImportSource(importSource, undefined, data.apiImportProject) : undefined;
-        importedBoard = EXTERNAL_PARSERS.zenkit(importedBoard, { linkedZenkit: !!source });
+        importedBoard = EXTERNAL_PARSERS.zenkit(importedBoard, {
+          linkedZenkit: !!source,
+          syncFields: source ? ['startDate', 'dueDate'] : [],
+        });
         creator = new KanboardCreator(data, importSource);
         if (source) creator.importSyncSource = source;
         break;
@@ -634,7 +640,7 @@ Meteor.methods({
           }
           const options = linkedImportSource?.type === 'basecamp' ? { linkedBasecamp: true }
             : importSource === 'todoistapi' && data.apiImportProject && data.apiImportProject === board.project?.id
-            ? { forSync: true } : undefined;
+            ? { forSync: true, linkedImport: true } : undefined;
           const fields = linkedImportSource?.type === 'focalboardapi'
             ? { linkedImport: true, syncFields: ['comments', 'checklists'] } : data.importFields;
           importedBoard = EXTERNAL_PARSERS[importSource](importedBoard, fields, options);
@@ -878,6 +884,11 @@ Meteor.methods({
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
         creator.importSyncSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
       }
+      if (importSource === 'taiga' && data.apiImportProject && board.syncProjectId === data.apiImportProject &&
+          data.attachmentAuth?.url) {
+        const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+        creator.importSyncSource = plannedApiImportSource(importSource, data.attachmentAuth.url, data.apiImportProject);
+      }
       if (importSource === 'kanboard' && data.apiImportProject && data.apiImportUrl) {
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
         const { kanboardImportMapping } = require('./lib/apiImport/kanboard');
@@ -916,6 +927,10 @@ Meteor.methods({
       if (importSource === 'mslistsapi') {
         const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
         creator.importSyncSource = plannedApiImportSource(importSource, board.siteUrl, board.id);
+        if (creator.importSyncSource) {
+          const { msListsImportMapping } = require('./lib/apiImport/mslistsapi');
+          Object.assign(importedBoard, msListsImportMapping(board, importedBoard.tasks));
+        }
       }
       const replaceId = await replaceableBoardId(this.userId, currentBoard);
       const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource, creator,

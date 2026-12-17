@@ -20,7 +20,7 @@ import { listSyncMsListsChoices } from '/models/lib/apiImport/mslistsapi';
 import { listSyncZenkitStages } from '/models/lib/apiImport/zenkit';
 import { listSyncFocalboardColumns } from '/models/lib/apiImport/focalboardapi';
 import { listSyncProjectTargets } from '/models/lib/apiImport/basecamp';
-import { listPlannerBuckets, validPlannerId } from '/models/lib/apiImport/plannerapi';
+import { listSyncPlannerBuckets, validPlannerId } from '/models/lib/apiImport/plannerapi';
 import { apiImportRequest } from '/server/lib/apiImportRequest';
 import { cleanApiImportCredentials } from '/models/lib/apiImportServices';
 import { listSyncStacks } from '/models/lib/apiImport/deck';
@@ -252,22 +252,22 @@ async function scopedSettingsLists(userId, type, id) {
 const boardSyncTargetPatterns = {
   tasksorgcaldav: /^calendar$/,
   mslistsapi: msListsSyncTargetPattern,
-  github: /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}(?:\/[1-9]\d{0,15})?$/i,
+  github: /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}(?:\/(?:none|[1-9]\d{0,15}))?$/i,
   trellolist: /^[0-9a-f]{24}$/i,
   googletasks: /^[A-Za-z0-9_+=-]+$/,
   mstodo: /^[A-Za-z0-9_+/=-]+$/,
   clickupapi: /^\d{1,32}(?:\/[A-Za-z0-9_-]{1,128})?$/,
-  asana: /^\d{1,32}(?:\/\d{1,32})?$/,
+  asana: /^\d{1,32}(?:\/(?:\d{1,32}|~))?$/,
   googlekeep: /^all$/,
   youtrackapi: /^\d{1,15}-\d{1,15}(?:\/\d{1,15}-\d{1,15}\/(?:\d{1,15}-\d{1,15}|~))?$/,
   zenkit: /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}\/(?:[1-9]\d{0,15}|~))?$/,
   focalboardapi: /^[A-Za-z0-9_-]{1,100}(?:\/[A-Za-z0-9_-]{1,100}\/(?:[A-Za-z0-9_-]{1,100}|~))?$/,
   azuredevopsapi: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\/[a-f0-9]{64})?$/i,
-  ticktickapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  ticktickapi: /^[A-Za-z0-9_-]{1,128}(?:\/(?:[A-Za-z0-9_-]{1,128}|~))?$/,
   onenote: /^[A-Za-z0-9!_.+@=:-]{1,256}(?:\/[A-Za-z0-9!_.+@=:-]{1,256})?$/,
   teams: /^(?:chat:[A-Za-z0-9!_.+@=:-]+|channel:[A-Za-z0-9_-]+:[A-Za-z0-9!_.+@=:-]+)$/,
-  gitea: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@[1-9]\d{0,15})?$/,
-  forgejo: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@[1-9]\d{0,15})?$/,
+  gitea: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@(?:none|[1-9]\d{0,15}))?$/,
+  forgejo: /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:@(?:none|[1-9]\d{0,15}))?$/,
   wrikeapi: /^[A-Za-z0-9_:=.-]{1,256}(?:\/[A-Z0-9]{16})?$/,
   mondayapi: /^[1-9]\d{0,19}(?:\/[A-Za-z0-9_-]{1,128})?$/,
   notionapi: null, // Validated by validNotionSyncTarget.
@@ -275,20 +275,20 @@ const boardSyncTargetPatterns = {
   planeapi: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/,
   vikunjaapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14}\/(?:[1-9]\d{0,14}|rule-[a-f0-9]{64}))?$/,
   taiga: /^[1-9]\d{0,15}(?:\/(?:userstories|tasks|issues|epics)\/[1-9]\d{0,15})?$/,
-  redmineapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/,
-  fizzyapi: /^[a-z0-9]{1,64}(?:\/[a-z0-9]{1,64})?$/i,
+  redmineapi: /^[1-9]\d{0,14}(?:\/(?:tracker-|priority-)?[1-9]\d{0,14})?$/,
+  fizzyapi: /^[a-z0-9]{1,64}(?:\/(?:[a-z0-9]{1,64}|~))?$/i,
   businessmapapi: /^[1-9]\d{0,14}(?:\/[1-9]\d{0,14})?$/,
   quireapi: /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:\/(?:0|[1-9]\d{0,15}))?$/,
   meistertaskapi: /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/,
-  todoistapi: /^[A-Za-z0-9]+(?:\/[A-Za-z0-9]+)?$/,
+  todoistapi: /^[A-Za-z0-9]+(?:\/(?:[A-Za-z0-9]+|~))?$/,
   linearapi: /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$/i,
   teamworkapi: /^[1-9]\d{0,15}(?:\/[1-9]\d{0,15})?$/,
-  plannerapi: /^[A-Za-z0-9_-]{1,128}(?:\/[A-Za-z0-9_-]{1,128})?$/,
+  plannerapi: /^[A-Za-z0-9_-]{1,128}(?:\/(?:[A-Za-z0-9_-]{1,128}|~))?$/,
   basecamp: /^[1-9]\d{0,19}(?:\/(?:todos\/)?[1-9]\d{0,19})?$/,
   deck: /^[1-9]\d{0,15}\/[1-9]\d{0,15}$/,
   planka: /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/,
   kanbanflow: /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/,
-  gitlab: /^(?:[1-9]\d{0,19}|(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*)(?:@[1-9]\d{0,15})?$/i,
+  gitlab: /^(?:[1-9]\d{0,19}|(?:[a-z0-9_][a-z0-9_.-]*\/)+[a-z0-9_][a-z0-9_.-]*)(?:@(?:none|[1-9]\d{0,15}))?$/i,
 };
 
 const boardSyncTaskListAliases = {
@@ -321,6 +321,16 @@ const boardSyncWholeOrPart = ['mslistsapi', 'azuredevopsapi', 'youtrackapi', 'ze
 function boardSyncTargetOverlaps(first, second, separator = '/') {
   return typeof first === 'string' &&
     (first === second || first.startsWith(second + separator) || second.startsWith(first + separator));
+}
+
+// Status, tracker and priority filters intersect. Only siblings on one axis are disjoint.
+function redmineOverlapPattern(target) {
+  const [project, scope] = target.split('/');
+  if (!scope) return '^' + project + '(?:/|$)';
+  const axis = scope.replace(/[0-9]+$/, '');
+  const other = ['', 'tracker-', 'priority-'].filter(prefix => prefix !== axis)
+    .map(prefix => prefix + '[0-9]+').join('|');
+  return '^' + project + '(?:/(?:' + scope + '|' + other + '))?$';
 }
 
 function notionBoardSyncOverlapPattern(projectKey) {
@@ -438,6 +448,8 @@ const listSyncMethods = {
           : ['github', 'gitlab', 'gitea', 'forgejo'].includes(source.type)
             ? { 'syncSource.projectKey': { $regex: '^' + source.projectKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', $options: 'i' },
               ...(source.filterId ? { 'syncSource.filterId': { $in: [source.filterId, '', null] } } : {}) }
+            : source.type === 'redmineapi'
+              ? { 'syncSource.projectKey': { $regex: redmineOverlapPattern(source.projectKey) } }
             : source.type === 'notionapi'
               ? { 'syncSource.projectKey': { $regex: notionBoardSyncOverlapPattern(source.projectKey) } }
             : source.type === 'linearapi'
@@ -778,6 +790,10 @@ const listSyncMethods = {
     if (normalizedMappings.some(row => row.filterId) && normalizedMappings.some(row => row.statusId)) {
       throw new Meteor.Error('invalid-sync-source', 'Use the same mapping type for all selected lists.');
     }
+    if (config.type === 'redmineapi' && keys.some((key, index) => {
+      const pattern = new RegExp(redmineOverlapPattern(key));
+      return keys.slice(0, index).some(other => pattern.test(other));
+    })) throw new Meteor.Error('invalid-sync-source');
     if (new Set(keys).size !== mappings.length || (boardSyncWholeOrPart.includes(config.type) &&
         keys.some(key => key.includes('/') && keys.includes(key.split('/')[0]))) ||
         (config.type === 'github' && keys.some(key => {
@@ -804,6 +820,7 @@ const listSyncMethods = {
           : ['gitlab', 'gitea', 'forgejo'].includes(config.type)
             ? boardSyncTargetOverlaps(boardSyncTargetKey(config.type, [syncSource.projectKey, syncSource.filterId].filter(Boolean).join('@')),
               row.projectKey.toLowerCase(), '@')
+          : config.type === 'redmineapi' ? new RegExp(redmineOverlapPattern(row.projectKey)).test(syncSource.projectKey)
           : boardSyncWholeOrPart.includes(config.type) ? boardSyncTargetOverlaps(boardSyncTargetKey(config.type, syncSource.projectKey), boardSyncTargetKey(config.type, row.projectKey))
           : ['deck', 'planka', 'kanbanflow'].includes(config.type)
             ? [row.projectKey, row.projectKey.split('/')[0]].includes(syncSource.projectKey)
@@ -893,7 +910,7 @@ const listSyncMethods = {
     if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable');
     let buckets;
     try {
-      buckets = await listPlannerBuckets({ token }, planId, apiImportRequest);
+      buckets = await listSyncPlannerBuckets({ token }, planId, apiImportRequest);
     } catch (error) {
       throw new Meteor.Error('sync-report-failed', error.message);
     }

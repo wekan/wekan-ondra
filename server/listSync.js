@@ -52,7 +52,7 @@ import ListSyncTargets from '/server/lib/listSyncTargets';
 import ListSyncRunReports from '/server/lib/listSyncRunReports';
 const { withSyncRunReport } = require('/server/lib/syncRunReport');
 const { canApplyScopedSync, planSyncTextMerge, syncTextSelector, selectSyncTextFields, setSyncDescriptionBaseline } = require('/models/lib/listSyncTextMerge');
-const { syncSourceKey, normalizeSyncSource, mappedListSourceKeyPattern, syncDetailSourceKey, isProjectStatusMapping } = require('/models/lib/listSyncSourceIdentity');
+const { syncSourceKey, normalizeSyncSource, mappedListSourceKeyPattern, syncDetailSourceKey, projectMappingId } = require('/models/lib/listSyncSourceIdentity');
 const { syncPlanningFields, sourcePlanning, resolvePlanningRecords, planningRecords, sourceProjectPlanning, localPlanning,
   planCardPlanning, planJiraCatalogSprintEdits } = require('/models/lib/listSyncPlanning');
 import { planningUnavailable, readBoardPlanningRecords, createPlanningRecords, recordPlanningHistory } from '/server/lib/listSyncPlanning';
@@ -471,7 +471,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     if (!planningActive) planningFields = [];
     parsed = source.type === 'todoistapi'
       ? parser(raw, undefined, { forSync: true, includeEmptyDiscussion: source.writeBack === true })
-      : source.type === 'openproject' ? parser(raw, undefined, { forSync: true })
+      : ['openproject', 'clickupapi'].includes(source.type) ? parser(raw, undefined, { forSync: true })
         : source.type === 'zenkit' ? parser(raw, { syncFields: source.fields || [], stageTarget: raw.stageTarget })
         : source.type === 'linearapi' ? parser(raw, undefined, { mappedState: source.projectKey.includes('/') })
         : source.type === 'focalboardapi' ? parser(raw, { syncFields: source.fields || [] })
@@ -630,8 +630,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
   conflictScope = assertConflictAccess ? await assertConflictAccess() : null;
   if ((dryRun || scopedRun) && conflictScope) return { error: 'Full-list write access is required to preview Sync.' };
 
-  const projectStatusMapping = isProjectStatusMapping(source);
-  const mappedMoves = !scoped && !resolution && !conflictScope && (projectStatusMapping || ['azuredevopsapi', 'ticktickapi', 'youtrackapi', 'planeapi', 'linearapi', 'mondayapi', 'clickupapi', 'asana', 'wrikeapi', 'notionapi', 'onenote', 'teamworkapi', 'meistertaskapi', 'businessmapapi', 'quireapi', 'plannerapi', 'fizzyapi', 'todoistapi', 'basecamp', 'mslistsapi', 'zenkit', 'focalboardapi', 'redmineapi', 'taiga', 'kanboard', 'deck', 'planka', 'kanbanflow', 'vikunjaapi'].includes(source.type))
+  const projectMapping = projectMappingId(source);
+  const mappedMoves = !scoped && !resolution && !conflictScope && (projectMapping || ['azuredevopsapi', 'ticktickapi', 'youtrackapi', 'planeapi', 'linearapi', 'mondayapi', 'clickupapi', 'asana', 'wrikeapi', 'notionapi', 'onenote', 'teamworkapi', 'meistertaskapi', 'businessmapapi', 'quireapi', 'plannerapi', 'fizzyapi', 'todoistapi', 'basecamp', 'mslistsapi', 'zenkit', 'focalboardapi', 'redmineapi', 'taiga', 'kanboard', 'deck', 'planka', 'kanbanflow', 'vikunjaapi'].includes(source.type))
     ? await syncMappedListMoves({ list, sourceKey, tasks: parsed.tasks, actor: currentSyncActor(), dryRun, assertCurrent })
     : undefined;
 
@@ -769,7 +769,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
     // An absent task may have moved. Todoist can independently confirm recent completions.
     if (source.archiveCards === false || listSyncProvider(source.type)?.archiveMissing === false) {
       plan.toArchive = [];
-    } else if (projectStatusMapping || mappedListSourceKeyPattern(sourceKey)) {
+    } else if (projectMapping || mappedListSourceKeyPattern(sourceKey)) {
       if (source.type === 'todoistapi' && plan.toArchive.length) {
         const candidates = new Set(plan.toArchive.map(id => byId.get(id).syncExternalId));
         const confirmed = await confirmedTodoistSectionCompletions(credential, source.projectKey,
@@ -958,7 +958,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         const changed = source.type === 'fizzyapi'
           ? planFizzyAttachments(task, files, sourceKey, source.url, card.syncChecklistSourceKey).length > 0
           : planMirroredAttachments(task, files,
-            source.type === 'basecamp' ? syncDetailSourceKey(sourceKey, card.syncChecklistSourceKey) : sourceKey,
+            ['basecamp', 'taiga'].includes(source.type) ? syncDetailSourceKey(sourceKey, card.syncChecklistSourceKey) : sourceKey,
             source.type === 'openproject' ? 'openProject' : source.type).changed;
         if (changed) {
           attachmentUpdates.push(card._id);
@@ -995,7 +995,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       conflicts: conflicts.slice(0, 50).map(conflict => {
         const card = cardsById.get(conflict.cardId);
         if (targetSwimlane && !conflict.resolutionScope) return { field: conflict.field, title: card?.title || '' };
-        const preview = describeSyncConflict(conflict, card, tasksById.get(conflict.externalId), list, sourceKey, existingCards);
+        const preview = describeSyncConflict(conflict, card, tasksById.get(conflict.externalId), list, sourceKey, existingCards, timeMappings);
         return targetSwimlane ? { ...preview, title: card?.title || '' } : preview;
       }) };
   }
@@ -1069,7 +1069,7 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
       if (JSON.stringify(currentScope) !== JSON.stringify(conflictScope)) return { error: 'Your card access changed. Run Sync again.' };
     }
     return { error, reviewOnly: !!conflictScope, conflicts: conflicts.slice(0, 50).map(conflict => previewConflicts ? describeSyncConflict(conflict,
-      cardsById.get(conflict.cardId), tasksById.get(conflict.externalId), list, sourceKey, existingCards)
+      cardsById.get(conflict.cardId), tasksById.get(conflict.externalId), list, sourceKey, existingCards, timeMappings)
       : { cardId: conflict.cardId, externalId: conflict.externalId, field: conflict.field }) };
   }
   if (conflictScope) return { reviewOnly: true, conflicts: [] };
@@ -1100,7 +1100,8 @@ async function reconcileList(list, { fetchers = LIST_SYNC_FETCHERS, resolution, 
         for (const { source: field, destination, selected, bind, requireBinding, bindEmpty } of matches) {
           const { definition, changed } = await mergeOpenProjectHierarchyChoices(
             list.boardId, field, destination, assertHierarchyAccess, { selected: scopedRun ? selected : undefined, bind, requireBinding, bindEmpty });
-          if (openProjectChoiceResource(definition) === openProjectChoiceResource(field)) definitions.set(field.name, definition);
+          const resource = openProjectChoiceResource(definition);
+          if (resource && resource === openProjectChoiceResource(field)) definitions.set(field.name, definition);
           if (changed) catalogsUpdated++;
         }
         result = { ...result, hierarchyCardsUpdated: await syncOpenProjectHierarchySelections({

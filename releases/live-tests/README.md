@@ -19,7 +19,7 @@ repository, for example in your shell's profile.
 | `planka-import` | lists your boards, fetches the first, parses it - read only | `WEKAN_LIVE_PLANKA_URL`, `WEKAN_LIVE_PLANKA_USERNAME`, `WEKAN_LIVE_PLANKA_PASSWORD` |
 | `mslistsapi-import` | discovers the list, reads multiple pages, and compares import and Sync item IDs | `WEKAN_LIVE_MSLISTS_URL`, `WEKAN_LIVE_MSLISTS_TOKEN` (Microsoft Graph, Sites.Read.All), `WEKAN_LIVE_MSLISTS_LIST` (list UUID) |
 | `mstodo-import` | Microsoft To Do: all lists - read only | `WEKAN_LIVE_MSTODO_TOKEN` (Microsoft Graph, Tasks.Read) |
-| `onenote-import` | Microsoft OneNote: the first notebook - read only | `WEKAN_LIVE_ONENOTE_TOKEN` (Microsoft Graph, Notes.Read) |
+| `onenote-import` | [OneNote notebook and section comparison](#onenote-import-and-sync) | `WEKAN_LIVE_ONENOTE_TOKEN` (Microsoft Graph, Notes.Read) |
 | `teams-import` | Microsoft Teams: the first chat or channel - read only | `WEKAN_LIVE_TEAMS_TOKEN` (Microsoft Graph, Chat.Read; channels also ChannelMessage.Read.All) |
 | `kanbanflow-import` | the token's board, with optional member and mapped column checks | `WEKAN_LIVE_KANBANFLOW_TOKEN`, optionally `WEKAN_LIVE_KANBANFLOW_VERIFY_MEMBERS=1` or `WEKAN_LIVE_KANBANFLOW_COLUMN` |
 | `azuredevopsapi-import` | discovers the configured project and parses its work items into workflow-state lists | `WEKAN_LIVE_AZURE_DEVOPS_URL`, `WEKAN_LIVE_AZURE_DEVOPS_TOKEN`, `WEKAN_LIVE_AZURE_DEVOPS_PROJECT` (project UUID) |
@@ -31,6 +31,9 @@ repository, for example in your shell's profile.
 | `openproject-custom-field-objects` | checks object-valued custom fields through API import, JSON reimport and Sync planning, with an optional [calculation recovery check](#openproject-calculation-recovery) | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_PROJECT` (numeric project ID) |
 | `openproject-cost-summary` | compares project-wide and own cost units on one work package and verifies JSON reimport and read-only List Sync planning | `WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`, `WEKAN_LIVE_OPENPROJECT_OWN_COST_TOKEN`, `WEKAN_LIVE_OPENPROJECT_COST_WORK_PACKAGE`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_COSTS`, `WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS` |
 | `jira-project-metadata` | verifies the selected custom avatar, Cloud classification and JSON export | `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, `WEKAN_LIVE_JIRA_TOKEN`, `WEKAN_LIVE_JIRA_USERNAME` (Cloud account email, optional for Data Center bearer authentication) |
+| `businessmapapi-import` | compares two same-name Businessmap columns with a paginated board import | `WEKAN_LIVE_BUSINESSMAP_URL`, `WEKAN_LIVE_BUSINESSMAP_TOKEN` (API key), `WEKAN_LIVE_BUSINESSMAP_BOARD` (numeric ID) |
+| `plannerapi-import` | compares Planner tasks and checklists across populated buckets | `WEKAN_LIVE_PLANNER_TOKEN` (Graph access token), `WEKAN_LIVE_PLANNER_PLAN` (plan ID) |
+| `meistertaskapi-import` | compares project tasks with two same-name sections | `WEKAN_LIVE_MEISTERTASK_TOKEN`, `WEKAN_LIVE_MEISTERTASK_PROJECT` (numeric project ID) |
 | `teamworkapi-import` | checks subtasks, assignee data and two same-name task-list mappings | `WEKAN_LIVE_TEAMWORK_URL`, `WEKAN_LIVE_TEAMWORK_TOKEN` (API key), `WEKAN_LIVE_TEAMWORK_PROJECT` (numeric project ID) |
 | `trello-members` | checks member Sync for assigned and unassigned cards | `WEKAN_LIVE_TRELLO_KEY`, `WEKAN_LIVE_TRELLO_TOKEN` (read and account scopes), `WEKAN_LIVE_TRELLO_LIST` (list ID) |
 | `basecamp-import` | reads and parses the selected or first project and can compare a List Sync read | `WEKAN_LIVE_BASECAMP_ACCOUNT`, `WEKAN_LIVE_BASECAMP_TOKEN`; optional `WEKAN_LIVE_BASECAMP_PROJECT`, `WEKAN_LIVE_BASECAMP_REQUIRE_BOTH_TOOLS=1`, `WEKAN_LIVE_BASECAMP_COMPARE_SYNC=1`, `WEKAN_LIVE_BASECAMP_SYNC_MAPPING` (column ID or `todos/<list ID>`), `WEKAN_LIVE_BASECAMP_ATTACHMENT_TASK` (task ID for metadata comparison), `WEKAN_LIVE_BASECAMP_CHECKLIST_TASK` (task ID for checklist comparison), `WEKAN_LIVE_BASECAMP_COMMENT_TASK` (task ID for comment comparison), and `WEKAN_LIVE_BASECAMP_MEMBER_TASK` with `WEKAN_LIVE_BASECAMP_MEMBER_VISIBILITY` (`visible`, `partial` for mixed addresses, or `empty`) |
@@ -53,8 +56,17 @@ account that can read both files. Set the variables in the table and run
 `node releases/live-tests/run.mjs jira-cloud-attachment-visibility`.
 The check asks for one byte from each attachment with and without the
 credential. It discards the response bodies and rejects redirects.
-This verifies the controls for anonymous access. A denial alone cannot
-distinguish a private project from a private comment.
+The check also verifies that the issue itself is readable anonymously.
+
+To check a private project too, set both `WEKAN_LIVE_JIRA_PRIVATE_ISSUE`
+(an issue key in a different project) and `WEKAN_LIVE_JIRA_PRIVATE_ATTACHMENT`
+(a third attachment ID on that issue). The same account must be able to
+read the project, issue and file. Each anonymous read must return HTTP
+401, 403 or 404. The log says when this check was omitted.
+
+Then run List Sync with attachments selected for both projects. On fresh
+cards, verify that only the public file is copied. Repeat Sync and check
+that no second copy appears. The read-only check does not run List Sync.
 
 ## OpenProject calculation recovery
 
@@ -107,6 +119,27 @@ collection short ID and read token. Then run List Sync in WeKan and confirm
 that renaming the source entry updates the existing card and that reduced
 source visibility preserves it.
 
+## OneNote import and Sync
+
+With a Graph token that has Notes.Read, set `WEKAN_LIVE_ONENOTE_NOTEBOOK`
+to the test notebook ID. The default is the first visible notebook.
+Use two sections with the same name, one inside nested section groups.
+
+1. Set `WEKAN_LIVE_ONENOTE_SECTION` and `WEKAN_LIVE_ONENOTE_PAGE` to
+   the source section and original page IDs. Run
+   `node releases/live-tests/run.mjs onenote-import`. This compares
+   notebook and section reads without logging names or IDs.
+2. Import the notebook, map the sections and record the WeKan card URL.
+   Add a local note. Before the first Sync, rename and move the page
+   in OneNote. Change only the section ID and repeat the check.
+3. If the original ID is absent, confirm the new ID in Graph and check
+   that the original card stays in place. If the ID is unchanged, sync
+   the origin then the destination. Check the original card URL, new
+   title and local note.
+4. Copy the page into the destination. Set `WEKAN_LIVE_ONENOTE_PAGE`
+   to the current page ID and `WEKAN_LIVE_ONENOTE_COPY` to the copy ID.
+   Repeat the check and confirm that Sync creates a separate card.
+
 ## Quire import and Sync
 
 Use a project that returns multiple task pages, a subtask under another
@@ -115,11 +148,18 @@ Run `node releases/live-tests/run.mjs quireapi-import` with the project OID
 and a read token. The check compares both status-scoped reads with the
 complete project snapshot. Keep the fixture stable during the check.
 
-Map two completed statuses and one open status in WeKan. Move a linked
-subtask between completed statuses in Quire, then sync the old status
-first. Verify the destination keeps its card ID, parent, dependency and
-comment history. Reopen the subtask and check that Sync moves the same
-card to the mapped open status and clears its completion flag.
+For a small project, set `WEKAN_LIVE_QUIRE_SUBTASK_OID` to a subtask
+with a visible parent, dependency and comment. This requests comments for
+every task and compares the selected discussion and dependency links with
+the status read. Keep two completed statuses populated throughout the test.
+
+Import the project and map two completed statuses and one open status.
+Record the card URL and add a local note. Before the first Sync, rename
+the subtask in Quire, edit its comment, clear its date and labels and move
+it between completed statuses. Sync the old status first. Verify the
+destination keeps the card URL, local note, parent and dependency, and
+updates the comment once. Reopen the subtask and check the same card and
+comment in the open list. Repeat the read-only check after each move.
 
 ## Focalboard import and Sync
 
@@ -160,6 +200,14 @@ reads also compare dates, completion and tags with the full project.
    work item lands in its state list with the expected completion flag.
    The read-only check also verifies that distinct type and state pairs
    use separate imported list names.
+   Connect two imported state lists for the same work item type. Enable
+   title, description, dates, completion, labels and spent time. Before
+   the first Sync, note a card ID and add a local label and description
+   edit. In Azure DevOps, rename the item, replace its tags, clear its
+   due date, update Completed Work and move it to the completed state.
+   Sync the origin and then the destination. Verify that the original
+   card moved with its local edits, new title, replacement tags, cleared
+   date, updated hours and completion flag.
 2. On a separate WeKan test board, map the whole project to a single list
    through Board Settings → Sync. Select Dates and Labels in List Sync and
    run Sync to create the cards. Record the ID of one card to verify it
@@ -195,7 +243,18 @@ to a completed task without a due date in a mapped column to verify that
 both reads produce an undated, completed card.
 
 1. Import the project and check that assigned tasks land in their columns and
-   the unassigned task lands in **Tasks**.
+   the unassigned task lands in **Tasks**. Connect two imported columns
+   with the same name by their distinct IDs. On an open task with a due
+   date, record the card ID and edit its description in WeKan. Before
+   the first Sync, rename the task in TickTick, clear its due date, move
+   it to the other column and complete it. Sync the origin and then the
+   destination. If TickTick returns the completed task, check that the
+   original card moved with its local description, new title, completion
+   flag and no due date. Verify the unassigned task stayed in **Tasks**.
+   Map **Tasks** to `project/~`, clear the column on a visible task and
+   sync again. If TickTick returns a null or empty `columnId`, check that
+   the same card moved to **Tasks** with its local description. If the
+   field is missing, verify that the card stayed in its previous list.
 2. On a separate WeKan test board, map two lists to distinct TickTick columns
    in **Board Settings → Sync**. Run Sync and check that each list contains
    its column's tasks. Record one existing card ID.
@@ -230,10 +289,13 @@ compares both state reads with the project import and verifies that the
 restricted read can see an item in the current state without seeing the
 selected work item. Keep the project stable during each run.
 
-1. In WeKan, map two lists to the two states and enable **Subtasks**.
-   Start the work item and its parent in the same state so the first Sync
-   links them. Record the card URL and add a local edit.
-2. Rename the destination state and move the work item there in Plane. Swap
+1. Import the project with the work item and its parent in the same state.
+   Map the two imported lists to their states and enable title, description,
+   dates, completion, labels and **Subtasks**. Record the card URL and add
+   a local description edit.
+2. Before the first Sync, rename the destination state and move the work
+   item there in Plane. Rename the item, clear its target date and remove
+   its labels. Check these changes on the original card after step 3. Swap
    the two environment state values and rerun the read-only check. Confirm
    WeKan still offers the renamed state under its original UUID.
 3. Sync the old list first and confirm the card stays in place. Sync the
@@ -264,7 +326,9 @@ snapshot as incomplete.
    and CDN-backed Fizzy test installations. Set
    `WEKAN_LIVE_FIZZY_ATTACHMENT_CARD` to a Fizzy card ID to verify the board
    and mapped column reads return the same attachment inventory. Run it
-   before and after the move. Check in WeKan that the original card ID and
+   before and after the move. Repeat with the column cleared and `board/~`
+   mapped to a separate list. Confirm Fizzy returns `column: null` and keep
+   another open card in a named column. Check in WeKan that the card ID and
    steps survive, and that the copied files open and match the originals.
 
 ## Microsoft Lists import and Sync
@@ -274,7 +338,10 @@ list spanning at least two pages. Set `WEKAN_LIVE_MSLISTS_CHOICE_COLUMN`
 to a choice column UUID to compare the item IDs in two case-sensitive
 choice mappings and an empty mapping with the full-list read. Populate
 both choices, such as `Review` and `review`, and include an item whose
-field Graph returns as null. Keep the fixture stable during these reads.
+field Graph returns as null. When this is the recognized status column,
+the check compares imported mappings and item placement with Board Sync
+discovery. Include an unused choice. Repeat with one missing status to
+check the whole-list fallback. Keep the fixture stable during each run.
 To verify card movement, separately change an item’s choice in SharePoint
 and run Sync on the destination WeKan list.
 
@@ -298,9 +365,34 @@ Use at least two indentation levels, including an indented heading,
 paragraph and table cell. The indentation issue takes precedence when
 both optional issue keys are set.
 
+Set `WEKAN_LIVE_JIRA_TASK_ISSUE` to select the task check ahead of all
+other description checks. Include two adjacent task lists, open and
+completed tasks, and a nested task with at least two paragraphs.
+Start every task paragraph with plain text. The check adds a paragraph
+before the description and prefixes each task paragraph with `Verified `
+locally. It compares task IDs, states, nesting, positions and paragraph
+boundaries for both an update and a new issue export. Neither operation
+sends changes to Jira.
+
+Set `WEKAN_LIVE_JIRA_PANEL_EMPHASIS_ISSUE` to check a panel paragraph with
+three consecutive formatted text runs covering strikethrough, bold and
+italic. The check edits the middle run locally and compares the resulting
+text, marks and panel positions. Only the task issue takes precedence.
+
+Set `WEKAN_LIVE_JIRA_SMALL_TEXT_ISSUE` to an issue with small paragraphs in
+a panel, a list item, an expandable section and a disclosure inside a
+table cell. Start each small paragraph with plain text. The check adds
+`Verified ` to each one locally and compares the resulting text, size
+and position without writing to Jira. This key takes precedence over
+indentation, alignment and the main description key. Clear the panel,
+external media and caption keys to select this check.
+
 Set `WEKAN_LIVE_JIRA_PANEL_ISSUE` to check panels separately. Include a
 code block, divider, and block link card in panels both inside and outside
-a table. Include a divider in a table cell’s expandable section. The panel
+a table. Enable wrapping and hide line numbers on at least one
+panel code block. The check makes a different local edit in each code
+block and compares its contents, position and display settings.
+Include a divider in a table cell’s expandable section. The panel
 issue takes precedence over the alignment, indentation, and main description keys.
 
 Set `WEKAN_LIVE_JIRA_EXTERNAL_MEDIA_ISSUE` to check external media separately.
@@ -375,6 +467,72 @@ company-managed project where the modern API is unavailable and a legacy
 field configuration identifies a work type and at least one required
 or optional field. Each mode verifies the imported settings and JSON export.
 
+## Businessmap import and Sync
+
+Use a test board with more than 200 active cards, two populated columns
+sharing a name, multiple lanes, archived and completed cards, tags, plain
+comments, subtasks, a parent card and a dependency. Set the account URL to
+your HTTPS kanbanize.com site. Run
+`node releases/live-tests/run.mjs businessmapapi-import` while the board
+is stable. This read-only check compares the first pair of populated
+same-name columns with the board import. It skips profiles and file
+downloads. A column read can confirm parents in that column only.
+
+1. Import the board and map those two columns by ID. Choose a destination
+   swimlane. Record a linked card URL, add a local note and edit a
+   checklist item title in WeKan.
+2. Before the first Sync, rename and complete the card in Businessmap,
+   clear its deadline and tags, finish the subtask and move the card.
+   Sync the old column first, preview the destination and then sync it.
+3. Check the original URL, destination swimlane, title, completion, cleared
+   date and labels, local note, parent and dependency. Verify that the
+   checked item kept its local title. Move the card back and reopen it.
+
+## Microsoft Planner import and Sync
+
+Use a basic plan visible to a work or school account. Populate at least
+two buckets and include a finished task, a category, a due date and a
+checklist. Run `node releases/live-tests/run.mjs plannerapi-import`.
+The read-only check compares the plan with each populated bucket and
+reports the number of bucket and task pages. If the plan includes tasks
+with a null bucket ID, it also compares the `planID/~` mapping.
+To verify pagination, check
+that both counts exceed one. Keep the plan unchanged during each run.
+This check reads task details and skips user profiles and attachments.
+
+1. Import the plan. Map two buckets, including a pair with the same name.
+   Select titles, dates, completion, labels and checklists. Record the card
+   URL and edit a checklist item title in WeKan.
+2. Before the first Sync, rename and complete the task in Planner, clear
+   its due date and categories, check the item and move the task. Sync
+   the original list first. Preview and sync the destination. Verify the
+   original card URL, new task title, completion, cleared date and labels,
+   and one checked item with the local title.
+3. Repeat with restricted task details and verify the checklist survives.
+   Restore access. On a scratch plan, enable write-back and edit the card
+   title. Confirm that only syncing the destination updates Planner.
+
+## MeisterTask import and Sync
+
+Use an account with at least two visible projects. Choose a small test
+project with two populated sections sharing a name, a subtask with its
+own subtask, a completed task, a label, a comment and a finished work
+interval. Run `node releases/live-tests/run.mjs meistertaskapi-import`.
+The read-only check compares the first two populated sections sharing
+a name with the project import. Keep tasks unchanged during the check.
+
+1. Import the project and map the sections by ID. Select titles, due
+   dates, completion, subtasks and labels. Record the parent and child
+   card URLs. Add a local note to the child in WeKan.
+2. Before the first Sync, rename and complete the child in MeisterTask,
+   remove its due date and labels, then move it to the other section.
+   Sync the origin first. Check that the parent stays there.
+3. Preview and sync the destination. Verify the same child URL, parent
+   link and local note, the changed title and completion, and the cleared
+   date and labels. Enable write-back on the test lists and edit the
+   title locally. Confirm that syncing only the origin leaves the remote
+   title unchanged and syncing the destination updates it.
+
 ## Teamwork import and Sync
 
 Use a test project with two populated lists sharing a name, a subtask with
@@ -383,6 +541,14 @@ lists. Run `node releases/live-tests/run.mjs teamworkapi-import`.
 
 1. Import the project into WeKan. Check that the lists are distinct, the
    subtask links to its parent, and the assignee name appears.
+   Record both card URLs. On this imported board, map both lists by ID.
+   Select titles, descriptions, due dates, completion, labels and subtasks.
+   Before the first Sync, add a local note to the subtask description.
+   In Teamwork rename and complete the parent, remove its due date and
+   tags, and move both tasks to the other list. Sync the origin first,
+   then the destination. Check both URLs, the parent link and local note.
+   Confirm that the parent shows the new title and completion state and
+   that its old date and tags are gone.
 2. On a separate WeKan test board, map the two lists by ID. Enable Members
    and Subtasks, then verify the assignee and parent links after Sync.
 3. Edit a linked test card's title and completion state in WeKan with

@@ -1,10 +1,10 @@
-import { jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
+import { jiraTextValue, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { jiraCascadeSelection } from './jiraCascadingSelect.js';
 import { exportCardAttachments, rewriteAttachmentComments, sourceAttachmentLinkExporter } from './apiAttachmentExport.js';
 import { wekanAttachmentLinkExporter } from './portableAttachments.js';
 import { isDeepStrictEqual } from 'node:util';
 import { applyJiraStatusTransition } from './jiraStatusTransition.js';
-import { exportDay, planExportDependencies } from './exportFields.js';
+import { exportDay, jiraExportDefinition, jiraExportFieldType, jiraHierarchyChoices, openProjectVersionCatalog, planExportDependencies } from './exportFields.js';
 import { jiraApiClient, jiraCreateMetadataTotal, listCreateIssueTypes, listJiraCloudCreateHierarchy, readJiraProjectSprints, readJiraProjectVersions } from './apiImport/jira.js';
 import { jiraCloudDescription, jiraDataCenterDescription, sameJiraRichText } from './jiraDescriptionWriteBack.js';
 import { JIRA_PLANNING_SCHEMA, jiraSprintCatalog } from './jiraScrumPlanning.js';
@@ -29,6 +29,11 @@ const jiraCustomFieldTypes = {
   jiraDateTime: { type: 'datetime', plugin: 'datetime' },
   dropdown: { type: 'option', plugin: 'select' },
   dropdownMultiSelect: { type: 'array', items: 'option', plugin: 'multiselect' },
+  jiraProject: { type: 'project', plugin: 'project' },
+  jiraVersion: { type: 'version', plugin: 'version' },
+  jiraVersions: { type: 'array', items: 'version', plugin: 'multiversion' },
+  jiraRadio: { type: 'option', plugin: 'radiobuttons' },
+  jiraCheckboxes: { type: 'array', items: 'option', plugin: 'multicheckboxes' },
   jiraCascade: { type: 'option-with-child', plugin: 'cascadingselect' },
   jiraLabels: { type: 'array', items: 'string', plugin: 'labels' },
 };
@@ -37,17 +42,21 @@ const reservedCustomFieldNames = new Set([...reservedJiraCustomFieldNames,
 
 export function jiraExportCustomFields(card, definitions, estimateFieldId) {
   return (card.customFields || []).flatMap(({ _id, value }) => {
-    const field = definitions.get(_id);
+    const field = jiraExportDefinition(definitions.get(_id));
     if (!field || field.adminOnly || _id === estimateFieldId || field.settings?.jiraTimeField ||
         !Object.hasOwn(jiraCustomFieldTypes, field.type) || reservedCustomFieldNames.has(field.name)) return [];
     let exported = value;
-    const jiraFieldType = jiraPortableFieldType(field);
+    const hierarchy = jiraHierarchyChoices(field);
+    if (hierarchy === null) return [];
+    const jiraFieldType = jiraExportFieldType(field, hierarchy ?? null);
     const type = jiraFieldType === 'jiraDateOnly' ? field.type : jiraFieldType || field.type;
     if (field.type === 'date' && value instanceof Date) {
       exported = type === 'jiraDateTime' && Number.isFinite(value.getTime()) ? value.toISOString() : exportDay(value);
     }
     if (field.type === 'dropdown' || field.type === 'dropdownMultiSelect') {
-      const byId = new Map((field.settings?.dropdownItems || []).map(item => [item._id, item.name]));
+      const items = field.settings?.dropdownItems || [];
+      if (!jiraFieldType && openProjectVersionCatalog(field.settings) === 'mixed') return [];
+      const byId = hierarchy || new Map(items.map(item => [item._id, item.name]));
       exported = field.type === 'dropdown' ? value === '' ? null : byId.get(value)
         : Array.isArray(value) ? value.map(id => byId.get(id)) : undefined;
     }
@@ -66,7 +75,8 @@ function jiraOptionMatches(options, name) {
 
 function jiraCustomFieldValue(value, target, cloud) {
   const { type, allowedValues, required } = target;
-  if (value === null && ['text', 'number', 'date', 'jiraDateTime', 'jiraUrl', 'jiraRichText'].includes(type)) {
+  const emptyText = type === 'text' && value === '';
+  if (emptyText || (value === null && ['text', 'number', 'date', 'jiraDateTime', 'jiraUrl', 'jiraRichText'].includes(type))) {
     return required === false ? null : undefined;
   }
   if (type === 'jiraRichText') {
@@ -102,7 +112,7 @@ function jiraCustomFieldValue(value, target, cloud) {
     const children = jiraOptionMatches(parent.children, value.child.value);
     return children.length === 1 ? { id: parent.id, child: { id: children[0].id } } : undefined;
   }
-  const multi = type === 'dropdownMultiSelect' || type === 'jiraLabels';
+  const multi = ['dropdownMultiSelect', 'jiraCheckboxes', 'jiraVersions', 'jiraLabels'].includes(type);
   const names = multi ? value : value === null ? [] : [value];
   if (!Array.isArray(names)) return undefined;
   if (!names.length) return required === false ? multi ? [] : null : undefined;
@@ -110,10 +120,22 @@ function jiraCustomFieldValue(value, target, cloud) {
     return names.every(validLabel) && new Set(names).size === names.length ? names : undefined;
   }
   if (!Array.isArray(allowedValues)) return undefined;
+  if (type === 'jiraProject') {
+    if (typeof value !== 'string' || !value.trim()) return undefined;
+    const matches = allowedValues.filter(project => project?.name === value);
+    if (matches.length !== 1) return undefined;
+    const [project] = matches;
+    if (project.archived || project.deleted || project.disabled ||
+        typeof project.id !== 'string' || !/^[1-9]\d{0,15}$/.test(project.id)) return undefined;
+    return { id: project.id };
+  }
   const choices = [];
   for (const name of names) {
     if (typeof name !== 'string' || !name.trim()) return undefined;
-    const matches = jiraOptionMatches(allowedValues, name);
+    const matches = type === 'jiraVersion' || type === 'jiraVersions'
+      ? allowedValues.filter(option => option?.name === name && option.archived !== true && option.disabled !== true &&
+        typeof option.id === 'string' && /^[1-9]\d{0,15}$/.test(option.id))
+      : jiraOptionMatches(allowedValues, name);
     if (matches.length !== 1 || choices.some(choice => choice.id === matches[0].id)) return undefined;
     choices.push({ id: matches[0].id });
   }
@@ -124,18 +146,22 @@ function jiraCustomFieldAssignments(values, targets, fields, cloud) {
   const candidates = new Map();
   for (const { name, type, value } of values) {
     if (typeof name !== 'string' || jiraCustomFieldId.test(name)) continue;
+    // Only untyped WeKan dropdowns may fall back to another Jira control.
+    const expected = type === 'jiraSelect' ? 'dropdown' : type === 'jiraMultiSelect' ? 'dropdownMultiSelect'
+      : type === 'jiraSingleLine' ? 'text' : type;
     const matches = targets.filter(target => target.name === name &&
-      (target.type === type || (type === 'jiraSingleLine' && target.type === 'text') ||
-       (type === 'dropdownMultiSelect' && target.type === 'jiraLabels') ||
+      (target.type === expected ||
+       (type === 'dropdown' && ['jiraRadio', 'jiraProject'].includes(target.type)) ||
+       (type === 'dropdownMultiSelect' && ['jiraCheckboxes', 'jiraLabels'].includes(target.type)) ||
        (type === 'text' && target.type === 'jiraRichText')));
-    const exact = matches.filter(target => target.type === type);
+    const exact = matches.filter(target => target.type === expected);
     // Untyped text retains the legacy fallback when there is just one writable text field.
     const candidatesForField = type === 'text' || !exact.length ? matches : exact;
     if (candidatesForField.length !== 1 || Object.hasOwn(fields, candidatesForField[0].id)) continue;
     const [target] = candidatesForField;
     const entries = candidates.get(target.id) || [];
-    const exactType = type === target.type || (type === 'jiraSingleLine' && target.type === 'text');
-    entries.push({ value: jiraCustomFieldValue(value, target, cloud), type: target.type, exactType });
+    const exactType = expected === target.type;
+    entries.push({ value: jiraCustomFieldValue(jiraTextValue(target.type, value), target, cloud), type: target.type, exactType });
     candidates.set(target.id, entries);
   }
   return [...candidates].flatMap(([id, entries]) => {
@@ -210,7 +236,7 @@ async function availableCreateFields({ cloud, get }, projectKey, issueTypeId, re
         metadata.operations.includes('set') && typeof metadata.name === 'string' &&
         metadata.name.trim().toLowerCase() !== 'start date' && !isJiraStoryPointsField(metadata.schema, metadata.name)) {
       for (const [type, spec] of Object.entries(jiraCustomFieldTypes)) {
-        if (jiraCustomFieldSchemaMatches(metadata.schema, type, {
+        if (jiraCustomFieldSchemaMatches(metadata.schema, {
           ...spec, custom: 'com.atlassian.jira.plugin.system.customfieldtypes:' + spec.plugin,
         })) {
           customFieldTargets.push({ id: field, name: importedCustomFieldName(metadata.name),

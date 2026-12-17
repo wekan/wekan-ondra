@@ -25,6 +25,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { endianness } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles, writeZip } from './zip.mjs';
@@ -42,6 +43,8 @@ const repo = path.resolve(here, '..', '..');
 // virtual file system cannot start; the single file backs up by copying
 // wekan-files instead.
 export const BUNDLE_EXCLUDE = new Set([
+  // Older bundle smoke tests left FerretDB's process identity at the root.
+  'state.json',
   'node', 'node.exe', 'ferretdb', 'ferretdb.exe', 'cpu-exec',
   'start-wekan.sh', 'start-wekan.bat', 'node-runtime', 'mongo-tools', 'mongo-tools.exe',
 ]);
@@ -171,9 +174,9 @@ export function archBits(arch) {
 // sea-inject-elf.py injects it in a 64-bit process with the LIEF version Node
 // vendors, step for step as --build-sea does (byte-identical output,
 // tests/singleFileSeaInject.test.cjs). win32 is PE and keeps --build-sea.
-// LoongArch and FreeBSD ARM64 split the build to preserve ELF load addresses.
+// LoongArch, s390x and FreeBSD ARM64 split the build to preserve ELF load addresses.
 export function seaSplit(target, nodeBinary) {
-  if (target !== 'loong64' && target !== 'freebsd-arm64' && targetBits(target) !== 32) return false;
+  if (!['loong64', 's390x', 'freebsd-arm64'].includes(target) && targetBits(target) !== 32) return false;
   const fd = fs.openSync(nodeBinary, 'r');
   try {
     const head = Buffer.alloc(4);
@@ -196,13 +199,12 @@ export function seaSupported(hostNode) {
 
 export function seaCommands({ hostNode, python, node, config, blob, out, split, target }) {
   if (!split) return [[hostNode, ['--build-sea', config]]];
-  const injector = {
-    loong64: 'sea-inject-loong64.py',
-    'freebsd-arm64': 'sea-inject-freebsd.py',
-  }[target] || 'sea-inject-elf.py';
+  const pie = target === 'loong64' || target === 's390x';
+  const injector = pie ? 'sea-inject-pie.py'
+    : target === 'freebsd-arm64' ? 'sea-inject-freebsd.py' : 'sea-inject-elf.py';
   return [
     [hostNode, ['--experimental-sea-config', config]],
-    [python, ['-I', path.join(here, injector), node, blob, out]],
+    [python, ['-I', path.join(here, injector), ...(pie ? [target] : []), node, blob, out]],
   ];
 }
 
@@ -243,6 +245,16 @@ export function build(opts) {
   if (targetBits(opts.target) !== archBits(hostArch)) {
     throw new Error(`${opts.target} is a ${targetBits(opts.target)}-bit target, but the Node.js building it is ${hostArch}: `
       + 'build it with a Node.js of the same pointer width (--host-node).');
+  }
+  // Node serializes the SEA magic, flags and lengths in native byte order.
+  // s390x is the only big-endian target in targets.json.
+  const targetOrder = opts.target === 's390x' ? 'BE' : 'LE';
+  const hostOrder = explicitHost
+    ? execFileSync(hostNode, ['-p', "require('node:os').endianness()"], { encoding: 'utf8' }).trim()
+    : endianness();
+  if (hostOrder !== targetOrder) {
+    throw new Error(`${opts.target} requires ${targetOrder} byte order, but the building Node.js uses ${hostOrder}. `
+      + 'Use --host-node with matching byte order.');
   }
   const hostVersion = explicitHost
     ? execFileSync(hostNode, ['-p', 'process.version'], { encoding: 'utf8' }).trim()

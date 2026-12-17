@@ -113,6 +113,51 @@ function reader(credentials, request) {
 
 const openProjectHierarchyItemPath = /^\/api\/v3\/custom_field_items\/[1-9]\d{0,15}$/;
 
+async function readHierarchyPages(get, endpoint, requireCollection) {
+  const rows = [];
+  let total;
+  let pageSize;
+  for (let offset = 1; offset <= MAX_PAGES; offset++) {
+    // Keep every request scoped to the original field and project.
+    const page = await get(offset === 1 ? endpoint : endpoint + `&offset=${offset}&pageSize=${pageSize}`);
+    const items = page?._embedded?.elements;
+    if (!Array.isArray(items) || ((requireCollection || page._type != null) && page._type !== 'Collection') ||
+        (page.count !== undefined && page.count !== items.length) ||
+        (page.offset !== undefined && page.offset !== offset)) return undefined;
+    if (offset === 1) {
+      // Older import responses can omit collection metadata on a single page.
+      total = !requireCollection && page.total == null ? items.length : page.total;
+      if (!Number.isInteger(total) || total < 0 || total > 10000) return undefined;
+      pageSize = page.pageSize;
+      if (total > items.length && (!items.length || items.length !== pageSize ||
+          total > pageSize * MAX_PAGES)) return undefined;
+    } else if (page.total !== total || page.pageSize !== pageSize || page.offset !== offset ||
+        items.length !== Math.min(pageSize, total - rows.length)) return undefined;
+    if (rows.length + items.length > total) return undefined;
+    rows.push(...items);
+    if (rows.length === total) return page._links?.nextByOffset?.href ? undefined : rows;
+  }
+  return undefined;
+}
+
+export async function readOpenProjectHierarchyChoices(get, href, key, projectId, base) {
+  if (!/^customField[1-9]\d{0,15}$/.test(key) || !/^[1-9]\d{0,15}$/.test(projectId) ||
+      typeof href !== 'string') return undefined;
+  const path = `/api/v3/custom_fields/${key.slice(11)}/items`;
+  const query = `?project=${projectId}`;
+  if (openProjectResourcePath(href.endsWith(query) ? href.slice(0, -query.length) : href, base) !== path) return undefined;
+  const rows = await readHierarchyPages(get, path + query, true);
+  if (!rows) return undefined;
+  const seen = new Set();
+  for (const row of rows) {
+    const ref = openProjectResourcePath(row?._links?.self?.href, base);
+    if (!openProjectHierarchyItemPath.test(ref) || seen.has(ref) ||
+        (row.id !== undefined && ref !== '/api/v3/custom_field_items/' + row.id)) return undefined;
+    seen.add(ref);
+  }
+  return rows;
+}
+
 async function readCustomFieldCatalogs(get, projectId, schemas, servicePath, base) {
   const resourcePath = href => base ? openProjectResourcePath(href, base) : openProjectApiPath(href, servicePath);
   const keys = new Set();
@@ -126,9 +171,9 @@ async function readCustomFieldCatalogs(get, projectId, schemas, servicePath, bas
   let unavailable = 0;
   for (const key of keys) {
     try {
-      const result = await get(`/api/v3/custom_fields/${key.slice(11)}/items?project=${projectId}`);
-      const items = result?._embedded?.elements;
-      if (!Array.isArray(items) || (result.total != null && result.total !== items.length)) {
+      const endpoint = `/api/v3/custom_fields/${key.slice(11)}/items?project=${projectId}`;
+      const items = await readHierarchyPages(get, endpoint, false);
+      if (!items) {
         unavailable++;
         continue;
       }
@@ -430,7 +475,10 @@ async function collection(get, path, filters = [], onPage, sortBy, fallbackPath)
       seen.add(row.id);
       elements.push(row);
     }
-    if (elements.length === total) return elements;
+    if (elements.length === total) {
+      if (page._links?.nextByOffset?.href) throw new InvalidOpenProjectCollection('Incomplete OpenProject collection');
+      return elements;
+    }
     if (!rows.length || elements.length > total) throw new InvalidOpenProjectCollection('Incomplete OpenProject collection');
   }
   throw new InvalidOpenProjectCollection('OpenProject pagination did not finish');
@@ -750,6 +798,19 @@ async function readWorkPackageDetails(get, workPackage, fields, { requireComplet
     const owner = row?._links?.[key]?.href;
     return owner === undefined || resourcePath(owner) === path;
   });
+  const normalizeAttachment = row => {
+    if (!base && !servicePath) return row;
+    const links = row?._links;
+    if (resourcePath(links?.container?.href) !== path) return row;
+    const normalized = { ...links, container: { ...links.container, href: path } };
+    const content = `/api/v3/attachments/${row.id}/content`;
+    for (const key of ['downloadLocation', 'staticDownloadLocation']) {
+      if (Number.isSafeInteger(row.id) && row.id > 0 && resourcePath(links[key]?.href) === content) {
+        normalized[key] = { ...links[key], href: content };
+      }
+    }
+    return { ...row, _links: normalized };
+  };
   const costsLink = workPackage._links?.costsByType;
   if (costsLink?.href !== costsPath && resourcePath(costsLink?.href) === costsPath) {
     workPackage = { ...workPackage, _links: { ...workPackage._links, costsByType: { ...costsLink, href: costsPath } } };
@@ -787,7 +848,7 @@ async function readWorkPackageDetails(get, workPackage, fields, { requireComplet
         (Array.isArray(initial) || initial.total === initialRows.length) &&
         (key !== 'activities' || belongsToWorkPackage(initialRows, 'workPackage')) &&
         (key !== 'attachments' || belongsToWorkPackage(initialRows, 'container'))) {
-      if (key === 'attachments') embedded.attachments = initialRows;
+      if (key === 'attachments') embedded.attachments = initialRows.map(normalizeAttachment);
       if (key === 'revisions' && (base || servicePath)) {
         embedded.revisions = normalizeOpenProjectApiRecordLinks(initialRows, servicePath, revisionLinkPath);
       }
@@ -811,13 +872,8 @@ async function readWorkPackageDetails(get, workPackage, fields, { requireComplet
       } else if (key === 'attachments' && !belongsToWorkPackage(rows, 'container')) {
         delete embedded.attachments;
         embedded.attachmentsUnavailable = true;
-      } else if (key === 'attachments' && (base || servicePath)) {
-        embedded.attachments = rows.map(row => {
-          const container = row._links?.container;
-          const owner = resourcePath(container?.href);
-          return owner === path && container.href !== path
-            ? { ...row, _links: { ...row._links, container: { ...container, href: path } } } : row;
-        });
+      } else if (key === 'attachments') {
+        embedded.attachments = rows.map(normalizeAttachment);
       } else embedded[key] = rows;
     } else if (key === 'activities' && Array.isArray(initialRows) && !belongsToWorkPackage(initialRows, 'workPackage')) {
       delete embedded.activities;

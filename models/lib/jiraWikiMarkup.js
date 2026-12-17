@@ -225,6 +225,13 @@ export function decodeJiraWikiAnchor(value) {
   return undefined;
 }
 
+// Preserve omitted settings separately from an explicit false.
+function codeDisplay(attrs) {
+  const values = [attrs?.wrap, attrs?.hideLineNumbers];
+  return values.some(value => typeof value === 'boolean')
+    ? values.map(value => typeof value === 'boolean' ? String(value) : 'default').join(':') : '';
+}
+
 function fence(body, lang, { preserveBlankLines = false } = {}) {
   const text = preserveBlankLines ? body : body.replace(/^\n+|\n+$/g, '');
   const longest = (text.match(/`+/g) || []).reduce((length, run) => Math.max(length, run.length), 2);
@@ -687,7 +694,7 @@ function adfMarkedText(text, marks, wrapLink = true, htmlEmphasis = false) {
     .replace(/^([ \t]*\d{1,9})([.)])(?=[ \t]|$)/gm, '$1\\$2');
   if (types.has('em')) result = htmlEmphasis ? `<em>${result}</em>` : `*${result}*`;
   if (types.has('strong')) result = htmlEmphasis ? `<strong>${result}</strong>` : `**${result}**`;
-  if (types.has('strike')) result = `~~${result}~~`;
+  if (types.has('strike')) result = htmlEmphasis ? `<s>${result}</s>` : `~~${result}~~`;
   if (types.has('underline')) result = `<u>${result}</u>`;
   if (scriptTag) result = `<${scriptTag}>${result}</${scriptTag}>`;
   if (color && !safeLink && !types.has('code')) result = `<span style="color:${color}">${result}</span>`;
@@ -746,7 +753,7 @@ function adfListToMarkdown(node, readText, alternateMarker = false) {
     const nestedFirst = (startsWithNestedList && firstContent === 0) || undefined;
     if (listId || itemId || nestedFirst) {
       const codeFirst = visibleChildren[0]?.type === 'codeBlock' || undefined;
-      const metadata = encodeURIComponent(JSON.stringify({ listId, itemId, codeFirst, nestedFirst }));
+      const metadata = encodeURIComponent(JSON.stringify({ listId, itemId, codeFirst, nestedFirst, task: item[taskMarker] }));
       const ids = `<span data-jira-list-ids="${metadata}"></span>`;
       return codeFirst || nestedFirst ? [marker + ids, '', ...[first, ...rest].map(line => line ? indent + line : '')].join('\n')
         : [marker + ids + first, ...rest.map(line => line ? indent + line : '')].join('\n');
@@ -767,6 +774,7 @@ export function jiraAdfTextLayout(node) {
       !Array.isArray(blockMarks) || blockMarks.length !== 1) return undefined;
   const [mark] = blockMarks;
   if (!mark?.attrs || Object.keys(mark).length !== 2 || Object.keys(mark.attrs).length !== 1) return undefined;
+  if (node.type === 'paragraph' && mark.type === 'fontSize' && mark.attrs.fontSize === 'small') return mark;
   if (mark.type === 'alignment' && ['center', 'end'].includes(mark.attrs.align)) return mark;
   if (mark.type === 'indentation' && Number.isInteger(mark.attrs.level) &&
       mark.attrs.level >= 1 && mark.attrs.level <= 6) return mark;
@@ -775,6 +783,7 @@ export function jiraAdfTextLayout(node) {
 function jiraAdfTextLayoutAttribute(node) {
   const mark = jiraAdfTextLayout(node);
   if (!mark) return '';
+  if (mark.type === 'fontSize') return ' data-jira-text-size="small"';
   return mark.type === 'alignment' ? ` data-jira-text-align="${mark.attrs.align}"`
     : ` data-jira-text-indent="${mark.attrs.level}"`;
 }
@@ -792,7 +801,8 @@ function adfTableCellMarkdown(cell, readText) {
       const listId = validJiraAdfLocalId(block.attrs?.localId) ? ` data-jira-list-id="${encodeURIComponent(block.attrs.localId)}"` : '';
       const items = block.content.map(item => {
         const itemId = validJiraAdfLocalId(item.attrs?.localId) ? ` data-jira-list-item-id="${encodeURIComponent(item.attrs.localId)}"` : '';
-        return '<li' + itemId + '>' + item.content.map(blockMarkup).join('') + '</li>';
+        const task = item[taskMarker] ? ` data-jira-task="${item[taskMarker]}"` : '';
+        return '<li' + itemId + task + '>' + item.content.map(blockMarkup).join('') + '</li>';
       });
       return '<' + tag + start + listId + '>' + items.join('') + '</' + tag + '>';
     }
@@ -817,7 +827,9 @@ function adfTableCellMarkdown(cell, readText) {
       const localId = validJiraAdfLocalId(block.attrs?.localId) ? '~' + encodeURIComponent(block.attrs.localId) : '';
       const uniqueId = validJiraAdfLocalId(block.attrs?.uniqueId)
         ? ` data-jira-code-unique-id="${encodeURIComponent(block.attrs.uniqueId)}"` : '';
-      return `<span data-jira-cell-block="${kind}${localId}"${uniqueId}>${body}</span>`;
+      const display = codeDisplay(block.attrs);
+      const settings = display ? ` data-jira-code-display="${display}"` : '';
+      return `<span data-jira-cell-block="${kind}${localId}"${uniqueId}${settings}>${body}</span>`;
     }
     const kind = block.type === 'heading' ? `h${block.attrs.level}` : 'p';
     const body = readText({ type: 'doc', content: adfMarkdownContent(block.content || [], readText) });
@@ -981,7 +993,7 @@ function adfMarkSignature(marks) {
 
 function hasAdfEmphasis(node) {
   return node?.type === 'text' && typeof node.text === 'string' && Array.isArray(node.marks) &&
-    node.marks.some(mark => mark?.type === 'em' || mark?.type === 'strong');
+    node.marks.some(mark => mark?.type === 'em' || mark?.type === 'strong' || mark?.type === 'strike');
 }
 
 function adfMarkdownContent(nodes, readText) {
@@ -1014,7 +1026,7 @@ function adfMarkdownContent(nodes, readText) {
       node = { ...node, text };
     }
     const following = nodes[index + 1];
-    // Consecutive runs can otherwise produce one ambiguous string of asterisks.
+    // Consecutive runs can otherwise produce ambiguous runs of asterisks or tildes.
     const htmlEmphasis = hasAdfEmphasis(node) && (
       (hasAdfEmphasis(preceding) && /\S$/.test(preceding.text) && /^\S/.test(node.text)) ||
       (hasAdfEmphasis(following) && /\S$/.test(node.text) && /^\S/.test(following.text)));
@@ -1208,6 +1220,7 @@ function embeddedLinkMarkdown(node, scope, index) {
 }
 
 const mediaMarker = Symbol();
+const taskMarker = Symbol();
 
 // Convert Markdown-capable nodes before the plain reader joins the document.
 function adfWithMarkdown(node, readText, alternateListMarker = false) {
@@ -1267,7 +1280,8 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
         (validJiraAdfLocalId(localId) ? ':local:' + encodeURIComponent(localId) : '')
       : validJiraAdfLocalId(localId) ? 'jira-code-id:' + encodeURIComponent(localId) : '';
     const metadata = ids ? ids + (noFinalNewline ? ':no-eol' : '') : noFinalNewline ? 'jira-code-no-eol' : '';
-    const info = [safeLanguage, metadata].filter(Boolean).join(' ');
+    const display = codeDisplay(node.attrs);
+    const info = [safeLanguage, metadata, display && 'jira-code-display:' + display].filter(Boolean).join(' ');
     return { type: 'text', text: '\n' + fence(code, info, { preserveBlankLines: true }) + '\n\n' };
   }
   if (node.type === 'text' && typeof node.text === 'string') {
@@ -1332,6 +1346,65 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
   return { ...node, content };
 }
 
+// Use the existing Markdown list markers to carry Jira's list and item IDs.
+// Leave unfamiliar task shapes intact so write-back refuses a lossy edit.
+export function jiraTaskListBullets(block) {
+  if (block?.type !== 'taskList' || !validJiraAdfLocalId(block.attrs?.localId) ||
+      Object.keys(block.attrs).length !== 1 || Object.keys(block).length !== 3 ||
+      !Array.isArray(block.content) || !block.content.length) return block;
+  const ids = new Set([block.attrs.localId]);
+  const content = [];
+  for (const item of block.content) {
+    // ADF stores a sublist after its parent task. Markdown nests it inside.
+    if (item?.type === 'taskList') {
+      if (!content.length) return block;
+      const nested = jiraTaskListBullets(item);
+      if (nested === item) return block;
+      content.at(-1).content.push(nested);
+      continue;
+    }
+    const id = item?.attrs?.localId;
+    if (!['taskItem', 'blockTaskItem'].includes(item?.type) || !validJiraAdfLocalId(id) || ids.has(id) ||
+        !['TODO', 'DONE'].includes(item.attrs.state) || Object.keys(item.attrs).length !== 2 ||
+        Object.keys(item).some(key => !['type', 'attrs', 'content'].includes(key)) ||
+        (item.content !== undefined && !Array.isArray(item.content))) return block;
+    ids.add(id);
+    const paragraphs = item.type === 'blockTaskItem' ? item.content : [{ type: 'paragraph', content: item.content }];
+    if (!paragraphs?.length || paragraphs.some(p => p?.type !== 'paragraph' ||
+        (p.content !== undefined && !Array.isArray(p.content)) ||
+        (p.marks?.length && jiraAdfTextLayout(p)?.type !== 'fontSize'))) return block;
+    const [first, ...rest] = paragraphs;
+    const text = (item.attrs.state === 'DONE' ? '☑' : '☐') + (first.content?.length ? ' ' : '');
+    const count = item.type === 'blockTaskItem' ? paragraphs.length : 0;
+    content.push({ type: 'listItem', attrs: { localId: id }, [taskMarker]: item.attrs.state + '-' + count, content: [
+      { ...first, content: [{ type: 'text', text }, ...(first.content || [])] }, ...rest,
+    ] });
+  }
+  return { type: 'bulletList', attrs: block.attrs, content };
+}
+
+// Traverse only ADF containers that can hold tasks or lead to them.
+// Keep the enclosing path so a Markdown edit cannot reparent a task list.
+export function mapJiraTaskLists(node, visit = jiraTaskListBullets, path = '') {
+  if (!Array.isArray(node?.content)) return node;
+  const acceptsTasks = ['doc', 'panel', 'expand', 'nestedExpand', 'listItem', 'tableCell', 'tableHeader'].includes(node.type);
+  if (!acceptsTasks && !['table', 'tableRow', 'bulletList', 'orderedList'].includes(node.type)) return node;
+  let changed = false;
+  let index = 0;
+  const content = node.content.map(block => {
+    // Editing surrounding prose must not change a container's identity.
+    if (['paragraph', 'heading'].includes(block?.type)) return block;
+    const position = index++;
+    const replacement = acceptsTasks && ['taskList', 'bulletList'].includes(block?.type)
+      ? visit(block, path) : block;
+    const mapped = replacement === block
+      ? mapJiraTaskLists(block, visit, path + '/' + block?.type + ':' + position) : replacement;
+    if (mapped !== block) changed = true;
+    return mapped;
+  });
+  return changed ? { ...node, content } : node;
+}
+
 // A Jira description or comment body, whichever form it came in: ADF from
 // Cloud's API v3, wiki markup from Server, Data Center and API v2. WeKan's own
 // Jira export writes Markdown and says so (`wekanTextFormat: 'markdown'`, see
@@ -1339,6 +1412,7 @@ function adfWithMarkdown(node, readText, alternateListMarker = false) {
 // round trip would read `# Heading` as a numbered list.
 export function jiraTextToMarkdown(value, adfPlainText, { markdown = false, baseUrl } = {}) {
   if (typeof value === 'string') return markdown ? value : jiraWikiToMarkdown(value, { baseUrl });
+  value = mapJiraTaskLists(value);
   let inlineMediaIndex = 0;
   const withReferences = mapJiraAdfInlineMedia(value, () => ({
     [mediaMarker]: '\x60[Jira inline media ' + (++inlineMediaIndex) + ']\x60',

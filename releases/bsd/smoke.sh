@@ -11,8 +11,9 @@ port="${2:-3123}"
 work="$(mktemp -d "$TMPDIR/wekan-smoke.XXXXXX")"
 log="$work/start-wekan.log"
 (
+  # FerretDB defaults to writing its process UUID in the current directory.
   cd "$bundle"
-  PORT="$port" ROOT_URL="http://127.0.0.1:$port" WRITABLE_PATH="$work" \
+  PORT="$port" ROOT_URL="http://127.0.0.1:$port" WRITABLE_PATH="$work" FERRETDB_STATE_DIR="$work" \
     FERRETDB_LISTEN_ADDR="127.0.0.1:$((port + 1))" \
     exec ./start-wekan.sh
 ) > "$log" 2>&1 &
@@ -48,8 +49,15 @@ for i in $(seq 1 120); do
     exit 1
   fi
   if code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" 2>/dev/null)" && [ "$code" = 200 ]; then
-    echo "OK: WeKan answered HTTP 200 on port $port after ${i}x2 s."
     tail -n 20 "$log"
+    # Check after shutdown in case the database writes state on exit.
+    stop
+    trap - EXIT
+    if [ -e "$bundle/state.json" ] || [ -L "$bundle/state.json" ]; then
+      echo "::error::Bundle contains FerretDB state.json after the smoke test." >&2
+      exit 1
+    fi
+    echo "OK: WeKan answered HTTP 200 on port $port after ${i}x2 s."
     exit 0
   fi
   sleep 2

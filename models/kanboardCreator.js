@@ -286,7 +286,7 @@ export class KanboardCreator {
       const plan = planImportedTask(task, { members: this.members, allowedColors: CARD_COLORS, source: this.source,
         boardMemberIds: (board.members || []).filter(m => m.isActive !== false).map(m => m.userId) });
       let cardSource = this.importSyncSource;
-      if (['planeapi', 'linearapi', 'todoistapi', 'mondayapi', 'asana', 'clickupapi', 'kanbanflow', 'meistertaskapi', 'plannerapi', 'onenote', 'notionapi', 'quireapi', 'businessmapapi', 'basecamp', 'redmineapi', 'fizzyapi', 'deck', 'planka', 'kanboard', 'zenkit', 'focalboardapi', 'vikunjaapi', 'wrikeapi', 'teamworkapi'].includes(cardSource?.type)) {
+      if (importedColumnTypes.includes(cardSource?.type)) {
         const state = this._importStatusId(data, columnName, task.column_index);
         if (state) cardSource = { ...cardSource, projectKey: cardSource.projectKey + '/' + state };
       }
@@ -302,6 +302,43 @@ export class KanboardCreator {
         userId: this._user(),
         labelIds: [],
       };
+      // Keep the values read by the API import
+      // so the normal three-way merge can distinguish a rename from a local edit.
+      if ([
+        'asana', 'azuredevopsapi', 'basecamp', 'businessmapapi', 'clickupapi', 'fizzyapi',
+        'kanbanflow', 'linearapi', 'meistertaskapi', 'mondayapi',
+        'mslistsapi', 'notionapi', 'onenote', 'openproject', 'planeapi',
+        'plannerapi', 'quireapi', 'redmineapi', 'taiga', 'teamworkapi', 'ticktickapi', 'todoistapi', 'wrikeapi', 'youtrackapi', 'zenkit',
+      ].includes(cardToCreate.syncSourceType)) {
+        cardToCreate.syncLastSource = {
+          title: plan.card.title,
+          ...(cardToCreate.syncSourceType === 'azuredevopsapi' && Number.isFinite(task.spentTime)
+            ? { spentTime: task.spentTime } : {}),
+          // Keep explicit clears ('') distinct from missing or invalid dates.
+          ...(typeof task.startDate === 'string'
+            ? { startDate: task.startDate } : {}),
+          ...(typeof task.dueDate === 'string'
+            ? { dueDate: task.dueDate } : {}),
+          ...(typeof task.due_complete === 'boolean' ? { dueComplete: task.due_complete } : {}),
+        };
+        if (cardToCreate.syncSourceType === 'redmineapi') {
+          const { isCalendarDate } = require('/models/lib/listSyncIssueDueDates');
+          if (isCalendarDate(task.date_started)) cardToCreate.syncLastSource.startDate = task.date_started;
+          if (isCalendarDate(task.date_due)) cardToCreate.syncLastSource.dueDate = task.date_due;
+        }
+        if (cardToCreate.syncSourceType === 'asana') {
+          if (plan.card.startAt) cardToCreate.syncLastSource.startDate = plan.card.startAt.toISOString();
+          if (plan.card.dueAt) cardToCreate.syncLastSource.dueDate = plan.card.dueAt.toISOString();
+        }
+        if (typeof task.description === 'string') {
+          if (cardToCreate.syncSourceType !== 'notionapi') {
+            cardToCreate.syncLastSource.description = plan.card.description;
+          } else if (Meteor.isServer && !task.notionBodyOmitted) {
+            const { setSyncDescriptionBaseline } = require('/models/lib/listSyncTextMerge');
+            setSyncDescriptionBaseline(cardToCreate.syncLastSource, 'notionapi', plan.card.description);
+          }
+        }
+      }
       if (this.source === 'openproject' && task.cardKind) cardToCreate.cardKind = task.cardKind;
       if (this.source === 'openproject' && task.splitDone && cardToCreate.listId) {
         cardToCreate.flow = { ...cardToCreate.flow, splitDoneListId: cardToCreate.listId };
@@ -312,6 +349,12 @@ export class KanboardCreator {
         const label = name && (board.labels || []).find(l => l.name === name);
         if (label) cardToCreate.labelIds.push(label._id);
       }
+      if (cardToCreate.labelIds.length && [
+        'azuredevopsapi', 'businessmapapi', 'fizzyapi', 'linearapi', 'meistertaskapi', 'notionapi', 'planeapi', 'plannerapi',
+        'quireapi', 'redmineapi', 'teamworkapi', 'youtrackapi', 'zenkit',
+      ].includes(cardToCreate.syncSourceType)) {
+        cardToCreate.syncLabelIds = [...cardToCreate.labelIds];
+      }
       if (plan.memberIds.length) cardToCreate.members = plan.memberIds;
       if (plan.watcherIds.length) cardToCreate.watchers = plan.watcherIds;
       if (plan.unwatchedCount) {
@@ -321,7 +364,10 @@ export class KanboardCreator {
       const values = importedCustomFieldValues(task, this.customFieldPlan)
         .map(({ name, value }) => ({ _id: fieldIds[name], value }));
       if (values.length) cardToCreate.customFields = values;
-      const cardId = await writeImportedEntity(Cards, cardToCreate, { preserveModifiedAt: true });
+      const cardId = await writeImportedEntity(Cards, cardToCreate, {
+        preserveModifiedAt: true,
+        preserveEmptyStrings: !!cardToCreate.syncLastSource,
+      });
       cardIds[index] = cardId;
       if (Meteor.isServer && task.worklogs?.length) {
         const TimeEntries = require('/models/timeEntries').default;
@@ -339,11 +385,11 @@ export class KanboardCreator {
         syncChecklist = importedChecklistIdentity(cardSource.type, task, cardToCreate.syncSourceKey, cardId, plan.checklists[0]);
       }
       await insertImportedChecklists(plan.checklists, { boardId, cardId, now: this._now(), syncChecklist });
-      const urls = await this.createAttachments(task.attachments, { boardId, cardId, index });
+      const urls = await this.createAttachments(task.attachments, { boardId, cardId, index, syncSourceKey: cardToCreate.syncSourceKey });
       const comments = urls && Object.keys(urls).length
         ? plan.comments.map(comment => restorePortableAttachmentComment(comment, urls)) : plan.comments;
       await insertImportedComments(comments, { boardId, cardId, now: this._now(), importerId: this._user(),
-        keepSyncIds: ['youtrackapi', 'businessmapapi', 'basecamp', 'fizzyapi', 'planka', 'focalboardapi', 'vikunjaapi'].includes(this.source) && !!cardToCreate.syncSourceKey });
+        keepSyncIds: ['quireapi', 'youtrackapi', 'businessmapapi', 'basecamp', 'fizzyapi', 'planka', 'focalboardapi', 'vikunjaapi'].includes(this.source) && !!cardToCreate.syncSourceKey });
       // Reactions WeKan could not keep (models/lib/importedReactions.js).
       const unknown = plan.comments.reduce((sum, c) => sum + (c.reactionsUnknown || 0), 0);
       const unmapped = plan.comments.reduce((sum, c) => sum + (c.reactionsUnmapped || 0), 0);
@@ -358,7 +404,11 @@ export class KanboardCreator {
       if (urls && Object.keys(urls).length) {
         const description = restorePortableAttachmentLinks(cardToCreate.description, urls);
         if (description !== cardToCreate.description) {
-          await Cards.direct.updateAsync(cardId, { $set: { description } }, { getAutoValues: false });
+          // Rewritten attachment URLs are generated locally, not user edits.
+          await Cards.direct.updateAsync(cardId, {
+            $set: { description },
+            ...(cardToCreate.syncLastSource ? { $unset: { 'syncLastSource.description': 1 } } : {}),
+          }, { getAutoValues: false });
         }
       }
     }
@@ -373,11 +423,11 @@ export class KanboardCreator {
   // every upload, so the after-upload hook stores them in Admin Panel /
   // Attachments / Default Storage and checks their type and size. A file that
   // can not be fetched is recorded as a loss of the import, never fatal.
-  async createAttachments(attachments, { boardId, cardId, index }) {
+  async createAttachments(attachments, { boardId, cardId, index, syncSourceKey }, download) {
     if (!Meteor.isServer || !this.wantsAttachments || !Array.isArray(attachments) || !attachments.length) return;
     const urls = Object.create(null);
     const Attachments = require('/models/attachments').default;
-    const { downloadImportAttachment } = require('/models/lib/importAttachmentDownload');
+    const downloadImportAttachment = download || require('/models/lib/importAttachmentDownload').downloadImportAttachment;
     for (const att of attachments) {
       const lost = reason => this.losses.push({ path: `/tasks/${index}/attachments`, reason: `${att.name || 'attachment'}: ${reason}` });
       try {
@@ -386,11 +436,38 @@ export class KanboardCreator {
           lost(downloaded.lost);
           continue;
         }
+        const meta = { boardId, cardId, source: 'import' };
+        if (this.source === 'fizzyapi' && syncSourceKey && !att.file) {
+          const { planFizzyAttachments } = require('/server/lib/fizzySyncAttachments');
+          const [transfer] = planFizzyAttachments({ attachments: [att] }, [], syncSourceKey, attachmentAuth.get(this)?.url);
+          if (transfer) meta.syncUrl = transfer.syncUrl;
+        } else if (this.source === 'taiga' && syncSourceKey && !att.file && att.path) {
+          const { taigaAttachmentRevision } = require('/models/lib/listSyncIssueDetails');
+          meta.syncUrl = att.path;
+          meta.taigaSyncSourceKey = syncSourceKey;
+          meta.taigaSyncRevision = taigaAttachmentRevision(att);
+        } else if (this.source === 'basecamp' && syncSourceKey && !att.file) {
+          // The Basecamp parser deduplicates IDs and computes the same revision
+          // as List Sync. Only claim files after a successful download.
+          meta.syncUrl = att.path;
+          meta.basecampSyncSourceKey = syncSourceKey;
+          meta.basecampSyncRevision = att.revision;
+        } else if (this.source === 'openproject' && syncSourceKey && !att.file && att.revision) {
+          const { createHash } = require('node:crypto');
+          if (downloaded.buffer.length !== att.size || (att.checksum &&
+              createHash(att.checksum.algorithm).update(downloaded.buffer).digest('hex') !== att.checksum.hash)) {
+            lost('download does not match the OpenProject attachment');
+            continue;
+          }
+          meta.syncUrl = att.path;
+          meta.openProjectSyncSourceKey = syncSourceKey;
+          meta.openProjectSyncRevision = att.revision;
+        }
         const fileRef = await Attachments.writeAsync(downloaded.buffer, {
           fileName: att.name || 'attachment',
           type: downloaded.type || 'application/octet-stream',
           userId: this._user(),
-          meta: { boardId, cardId, source: 'import' },
+          meta,
         }, true);
         if (att.reference && fileRef?._id) {
           const { generateUniversalAttachmentUrl } = require('/models/lib/universalUrlGenerator');

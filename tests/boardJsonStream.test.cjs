@@ -410,6 +410,115 @@ function response() {
         type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }],
       }],
     });
+    const { formatters } = await import('../models/lib/externalExportFormatters.js');
+    const { parseJira, adfPlainText } = await import('../models/lib/externalParsers.js');
+    const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+    const taskDoc = { type: 'doc', version: 1, content: [{ type: 'taskList', attrs: { localId: 'tasks' }, content: [
+      { type: 'taskItem', attrs: { localId: 'item', state: 'DONE' }, content: [{ type: 'text', text: 'Ready' }] },
+    ] }] };
+    taskDoc.content.push({ type: 'table', content: [{ type: 'tableRow', content: [
+      { type: 'tableHeader', content: [{ type: 'taskList', attrs: { localId: 'more' }, content: [
+        { type: 'taskItem', attrs: { localId: 'next', state: 'TODO' }, content: [{ type: 'text', text: 'Next' }] },
+      ] }] },
+    ] }] });
+    const taskText = jiraTextToMarkdown(taskDoc, adfPlainText);
+    const dirtyTask = taskText.replace('<span ', '<span onclick="bad()" ') + '<script>bad()</script>';
+    const jsonExport = { direction: 'export', source: 'export:jira' };
+    // Standalone formatting must not depend on a task or panel elsewhere
+    // in the description to survive a JSON transfer.
+    const roundTripJira = value => {
+      const [item] = secureTransfer([{ description: value }], jsonExport);
+      const file = formatters.jira({ board: { title: 'Board' }, lists: [], swimlanes: [],
+        items: [{ ...item, cardId: '1', title: 'Issue', listTitle: 'Doing' }] });
+      const checked = secureTransfer(JSON.parse(JSON.stringify(file)), jsonExport);
+      return parseJira(secureTransfer(checked, { direction: 'import', source: 'import:jira' })).tasks[0].description;
+    };
+    for (const [markup, expected] of [
+      [untrustedDate, date], [highlight, highlight], [structuredTable, structuredTable],
+      [inlineMarks, cleanMarks + '<cite>Handbook</cite>'], [quotedMacro, quotedMacro], [panel, panel],
+      [colored, colored], ['<hr data-jira-rule-id="line">', '<hr data-jira-rule-id="line" />'],
+      ['First<br data-jira-hard-break-text="true">Second', 'First<br data-jira-hard-break-text="true" />Second'],
+      ['<blockquote data-jira-quote-id="q">Quote</blockquote>', '<blockquote data-jira-quote-id="q">Quote</blockquote>'],
+    ]) assert.equal(roundTripJira(markup), expected);
+    assert.equal(jiraDataCenterDescription(roundTripJira(quotedMacro), null, jiraWikiToMarkdown),
+      '{quote}\n+Safe+\n{quote}');
+    assert.equal(jiraCloudDescription(roundTripJira(date), null).content[0].content[0].type, 'date');
+    assert.equal(roundTripJira('<u onclick="discard()">Keep</u><script>discard()</script>'), '<u>Keep</u>');
+    const items = secureTransfer([{ cardId: '1', title: dirtyTask, listTitle: 'Doing', description: dirtyTask,
+      comments: [{ text: dirtyTask }], customFields: { 'Jira environment': dirtyTask, Unrelated: dirtyTask } }], jsonExport);
+    assert.equal(items[0].description, taskText);
+    assert.doesNotMatch(items[0].title + items[0].customFields.Unrelated, /<|bad/);
+    const file = formatters.jira({ board: { title: 'Board' }, lists: [], swimlanes: [], items });
+    const issue = secureTransfer(file.issues[0], jsonExport);
+    assert.equal(issue.fields.description, taskText);
+    assert.equal(issue.fields.environment, taskText);
+    assert.equal(issue.fields.comment.comments[0].body, taskText);
+    const checkedFile = secureTransfer(JSON.parse(JSON.stringify(file)), jsonExport);
+    for (const [source, jiraImportPath] of [['import:jira', undefined], ['import:scoped', ''], ['import:scoped', '/scopedApiDocument']]) {
+      const wrapped = jiraImportPath === '/scopedApiDocument';
+      const uploaded = structuredClone(checkedFile);
+      assert.equal(uploaded.issues[0].fields.description, taskText);
+      if (wrapped) uploaded.issues[0].fields.description = dirtyTask;
+      uploaded.issues[0].fields.summary = dirtyTask;
+      const checked = secureTransfer(wrapped ? { scopedApiDocument: uploaded } : uploaded,
+        { direction: 'import', source, jiraImportPath });
+      const document = wrapped ? checked.scopedApiDocument : checked;
+      const fields = document.issues[0].fields;
+      assert.doesNotMatch(fields.summary, /<|bad/);
+      assert.equal(fields.description, taskText);
+      assert.equal(fields.environment, taskText);
+      assert.equal(fields.comment.comments[0].body, taskText);
+      const parsed = parseJira(document);
+      assert.deepEqual(jiraCloudDescription(parsed.tasks[0].description, null), taskDoc);
+    }
+    const richName = 'Notes / ~details';
+    const richItems = secureTransfer([{ cardId: '2', title: 'Review', listTitle: 'Doing',
+      customFields: { [richName]: dirtyTask, Plain: dirtyTask },
+      customFieldTypes: { [richName]: 'jiraRichText', Plain: 'jiraSingleLine' },
+    }], jsonExport);
+    assert.equal(richItems[0].customFields[richName], taskText);
+    assert.doesNotMatch(richItems[0].customFields.Plain, /<|bad/);
+    const richFile = formatters.jira({ board: { title: 'Board' }, lists: [], swimlanes: [], items: richItems });
+    const fieldId = Object.keys(richFile.names).find(id => richFile.names[id] === richName);
+    const plainId = Object.keys(richFile.names).find(id => richFile.names[id] === 'Plain');
+    const { jiraIssueExtras } = await import('../models/lib/jiraIssueExtras.js');
+    const { scopedExternalDocument } = await import('../models/lib/scopedExternalImport.js');
+    const render = read('server/lib/renderExternalExport.js');
+    const streamJsonExport = new Function('require', 'JSON_PAGED', 'ARRAY_PLACE',
+      render.slice(render.indexOf('async function streamJsonExport('), render.indexOf('// The workbooks written')) +
+      '\nreturn streamJsonExport;')(name => {
+      if (name === '/models/lib/externalExporters') return { formatters, async *externalExportPages() {
+        yield { board: { title: 'Board' }, lists: [], swimlanes: [], items: richItems };
+      } };
+      if (name === '/server/lib/secureTransfer') return { secureTransfer };
+      if (name === '/models/lib/adminOnlyCustomFields') return { containsFields: () => false };
+      throw new Error(name);
+    }, { jira: { path: ['issues'] } }, '__wekan_paged_array__');
+    let body = '';
+    await streamJsonExport({ setHeader() {}, write(text) { body += text; return true; },
+      end(text) { body += text; } }, 'board', 'jira', []);
+    assert.equal(JSON.parse(body).issues[0].fields[fieldId], taskText);
+    const exportedFile = secureTransfer(JSON.parse(JSON.stringify(richFile)), jsonExport);
+    assert.equal(exportedFile.issues[0].fields[fieldId], taskText);
+    for (const [markup, expected] of [[dirtyTask, taskText], [untrustedDate, date], [quotedMacro, quotedMacro]]) {
+      const upload = structuredClone(exportedFile);
+      upload.issues[0].fields[fieldId] = markup;
+      upload.issues[0].fields[plainId] = dirtyTask;
+      const imported = secureTransfer(upload, { direction: 'import', source: 'import:jira' });
+      assert.equal(jiraIssueExtras(imported.issues[0], { ...imported, markdown: true }).custom_fields[richName], expected);
+      assert.doesNotMatch(imported.issues[0].fields[plainId], /<|bad/);
+      const scoped = secureTransfer({ scopedApiDocument: upload }, { direction: 'import',
+        source: 'import:scoped', jiraImportPath: '/scopedApiDocument' });
+      const restored = scopedExternalDocument(scoped.scopedApiDocument);
+      const notes = restored.customFields.find(field => field.name === richName);
+      assert.equal(restored.cards[0].customFields.find(field => field._id === notes._id).value, expected);
+    }
+    delete richFile.wekanTextFormat;
+    assert.doesNotMatch(secureTransfer(richFile, { direction: 'import', source: 'import:jira' })
+      .issues[0].fields[fieldId], /<|bad/);
+    const raw = { issues: [{ fields: { description: dirtyTask } }] };
+    assert.doesNotMatch(secureTransfer(raw, { direction: 'import', source: 'import:jira' })
+      .issues[0].fields.description, /<|bad/);
     const codeText = { type: 'text', text: '\n  echo "<done>" | cat\n  url(foo)\n' };
     const paragraph = { type: 'paragraph', content: [{ type: 'text', text: '<b>ordinary</b>' }] };
     const jira = { issues: [{ fields: { description: { type: 'doc', version: 1, content: [

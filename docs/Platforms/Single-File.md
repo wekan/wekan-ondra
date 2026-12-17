@@ -24,6 +24,13 @@ non-PIE with two bss-like segments
 way the injection needs, and they are built again from the first release with
 those Node.js binaries.
 
+The Node.js process building the single file must match the target's
+version, pointer width and byte order. For Linux s390x the release job
+runs the bundle's big-endian Node.js under QEMU to generate the payload.
+The builder appends that payload without relocating Node.js and checks the
+launcher's help output before upload. This checks that the launcher can
+read its embedded files. Native startup still needs a separate test.
+
 ## Starting it
 
 ```

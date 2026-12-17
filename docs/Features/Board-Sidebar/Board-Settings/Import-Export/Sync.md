@@ -51,8 +51,13 @@ project and run the lookup again to find status IDs by name. Jira
 shows statuses for the selected project. OpenProject shows its
 instance-wide status catalog. When an issue or work package moves between
 mapped statuses in the same project, Sync on the destination list moves the
-existing WeKan card and keeps its local data. The old list retains a missing
-card until a destination mapping confirms the move. Saved-query and
+existing WeKan card and keeps its local data. New API imports remember
+the original title and description. If the source title changes before the
+first Sync and you edited the description locally, the card keeps both
+changes. Conflicting edits to the same field need review. Descriptions
+with generated Jira link footers or rewritten attachment links may also
+require review. The old list retains a missing card until a destination
+mapping confirms the move. Saved-query and
 whole-project lists keep their own cards.
 To map saved queries, select **Filter**, choose the project, and select
 **List what can be imported** again. Start typing the saved filter or query
@@ -62,13 +67,20 @@ Jira Cloud shows filters available to your account, Jira Data Center shows
 your favorites, and OpenProject shows saved queries for the selected project.
 Use distinct queries whose results do not overlap if the same source item
 should appear only once.
+If OpenProject still links to another page after returning the reported
+number of work packages, Sync stops before applying the results to that
+list. This also applies to status mappings and whole projects.
 For imported column mappings, Board Sync leaves configured lists blank.
 It also leaves a suggestion blank if another writable list already uses
 the target or has the same import hint. Archived lists are ignored.
 
 Board setup rejects a mix of statuses and filters for the same project.
-For GitHub, enter `owner/repo` for a whole repository or
-`owner/repo/7` for milestone number 7. Distinct milestones in the same
+For GitHub, enter `owner/repo` for a whole repository, `owner/repo/7`
+for milestone number 7, or `owner/repo/none` for issues without a milestone.
+Board Sync offers `milestone=none` in the milestone lookup. You can use it
+alongside numbered milestones. Sync stops if GitHub omits the milestone
+field or returns an assigned issue for that filter.
+Distinct milestones in the same
 repository can map to separate lists. Choose either the whole repository
 or milestone mappings for that repository.
 Leave the credential blank for public repositories or enter one token
@@ -79,7 +91,10 @@ Enter one token with read access to all the selected projects. Enter a
 numeric project ID or full namespace path for a whole project, or append
 a project milestone's global ID, such as `group/project@42` or `123@42`.
 Use the same project identifier for all its lists. You can map distinct
-milestones in a project to separate lists.
+milestones in a project to separate lists. Use `group/project@none`
+or `123@none` for issues without a milestone. This uses the GitLab
+[project issues filter](https://docs.gitlab.com/api/issues/#list-all-project-issues)
+`milestone_id=None`.
 To find GitHub or GitLab milestones by name, enter the repository or
 project in the lookup field and select **List what can be imported**.
 Then start typing a milestone title in a list's mapping field. For a public
@@ -90,6 +105,16 @@ repository or `owner/repo@7` for milestone ID 7. To look up milestone
 titles, enter the repository in the lookup field and select
 **List what can be imported**. Each scoped Sync reads the repository's
 issue pages and selects issues assigned to the configured milestone ID.
+Use `owner/repo@none` for issues without a milestone. Sync stops if the
+server omits the milestone field. GitLab, Gitea and Forgejo all offer
+`milestone=none` in the milestone lookup.
+For GitHub, GitLab, Gitea and Forgejo, use the same repository path
+or project ID for every milestone mapping. When an issue changes
+milestone, the destination list moves the existing card on its next
+Sync. This includes issues moving to or from the list for issues without
+a milestone. A missing issue stays in its current list until a mapped
+destination confirms it. Whole-repository lists keep independent cards.
+
 For GitHub, GitLab, Gitea and Forgejo, enter a token and use
 **List what can be imported** to display repositories the token can
 list. GitLab lookup lists projects the account belongs to. You can
@@ -114,9 +139,15 @@ tasks stay in their current WeKan lists. Whole-list mappings include
 shared tasks and block status mappings for the same ClickUp list.
 Choose an Asana project and look up its sections to map individual
 WeKan lists by `project/section` ID. A direct API import suggests the
-selected project's sections in List Sync and Board Settings. A subtask
-without a membership in that project follows its nearest ancestor with
-one. A subtask with its own membership keeps its own section.
+selected project's sections in List Sync and Board Settings. To map
+tasks outside a section, choose `section=null` or enter `project/~`.
+Only an explicit null section in the selected project's membership
+qualifies. WeKan skips the suggestion if those tasks span both **Done**
+and **In Progress**, or share a list with another mapping.
+
+A subtask without a membership in that project follows its nearest
+ancestor with one, including when that ancestor has no section.
+A subtask with its own membership keeps its own section.
 When the destination confirms the
 task's section, Sync moves the existing card within that project. Cards
 for the task's other project memberships stay in their own lists. A
@@ -151,7 +182,9 @@ beside each WeKan list. Direct API imports suggest these IDs in List Sync
 and Board Settings, even for columns with identical names. Editing the
 fetched JSON clears the suggestions. Each mapping reads one column across
 its swimlanes. When a task changes to another mapped column, the destination
-sync moves the existing card and keeps its local checklist. A whole-board
+sync moves the existing card and keeps its local checklist. New API imports
+remember the original title and description, so the first Sync can apply
+a rename or description edit made along with the move. A whole-board
 mapping for the same source blocks new column mappings. Import and Sync
 stop before applying changes if a requested continuation page is missing
 or ambiguous, a cursor repeats, or the page limit is reached with more
@@ -162,10 +195,15 @@ For KanbanFlow, the lookup goes directly to the token's board columns.
 For Todoist, use an API token to look up projects. Choose a project and
 run lookup again to assign its active sections by `project/section` ID.
 After a direct API import, Board Settings and List Sync suggest these
-IDs even when sections share a name. The default **Inbox** holds tasks
-outside active sections and project discussions. Leave it unmapped when
-syncing individual sections. A Todoist section named **Inbox** gets its
-own numbered list and section ID.
+IDs even when sections share a name. Choose `section_id=null` or enter
+`project/~` in a separate list to sync tasks without a section. WeKan
+reads all project task pages and includes only explicit null section IDs.
+It rechecks membership before writing edits. A missing section ID does
+not count as an empty one.
+
+The imported **Inbox** can also contain project discussions and tasks
+from inactive sections, so WeKan leaves that mapping for you to choose.
+A Todoist section named **Inbox** gets its own numbered list and section ID.
 Sync keeps the card when another mapped section confirms the move.
 With archiving enabled, section Sync archives missing tasks only when
 recent completion history confirms them and they have no active record.
@@ -200,8 +238,10 @@ For Fizzy, enter the account URL with its numeric account path and an
 access token. Look up boards, then choose a board in **Project key** and
 look up its columns. Assign a column using its `board/column` ID. Sync
 keeps the existing card, checklist steps, and copied files when Fizzy
-confirms the destination column. A card without a reported column stays
-in its current WeKan list. A whole-board mapping blocks column mappings
+confirms the destination column. Choose `column=null` (`board/~`) to map
+cards with an explicitly cleared column to a separate list, regardless
+of their state. If Fizzy omits the column, the card stays in its current
+WeKan list. A whole-board mapping blocks column mappings
 for that Fizzy board.
 For Businessmap, enter the HTTPS address of your account
 on kanbanize.com and an API key. Look up boards, then look up the
@@ -215,17 +255,41 @@ After a Redmine API import, Board Settings and List Sync suggest the
 server and project. A list also gets a status filter when its issues
 agree on a single status ID unique to that list. Check the filter
 before saving, especially if several statuses share a name.
-Enter your Redmine API key again to start Sync.
+Enter your Redmine API key again to start Sync. If an issue changes
+status before the first Sync, the existing card follows it to the mapped
+list. Sync can apply a rename, new tracker label, changed start date or
+cleared due date while keeping a local note when the source description
+is unchanged. Select the corresponding fields when setting up Sync.
 
 For Taiga and Redmine, enter the server URL and a Taiga access token or
 Redmine API key. Use the lookup to assign individual projects to WeKan
 lists. For Taiga, select a project and look up its statuses for user
 stories, tasks, issues, and epics. Assign a status using its
 `project/resource/status` ID. A whole-project mapping blocks
-status mappings for that project. For Redmine, choose a project and
-look up the server's issue statuses. Assign each WeKan list by its
-`project/status` ID. A whole-project mapping blocks status
-mappings for the same project.
+status mappings for that project.
+
+After importing an unchanged Taiga API document, open **Board Settings →
+Sync**. Check the suggested server, project and status IDs before saving.
+An empty user story column can have a suggestion. Lists shared by different
+statuses stay blank, as do lists containing tasks, because imported tasks
+follow their parent story or the default column. Map those lists manually
+if you want to filter tasks by their own status. On the first Sync, WeKan
+compares titles and descriptions with the values from the import. A rename
+in Taiga updates the existing card and keeps a local description if the
+Taiga description has not changed. Editing the fetched JSON
+or selecting a file clears the connection details.
+
+For Redmine, choose a project and look up its trackers, statuses and
+[priorities](https://www.redmine.org/projects/redmine/wiki/Rest_Enumerations).
+Map lists by status (`5/2`), tracker (`5/tracker-7`) or priority
+(`5/priority-4`). For example, assign Normal and High to separate lists.
+Choose one mapping scheme per project because an issue can match all
+three filters. A whole-project mapping blocks all three schemes.
+Tracker and priority Sync include open and closed issues, exclude
+subprojects and stop if Redmine cannot confirm the filter or returns
+an issue outside it. See Redmine's [project tracker lookup](https://www.redmine.org/projects/redmine/wiki/Rest_Projects)
+and [issue filters](https://www.redmine.org/projects/redmine/wiki/Rest_Issues).
+
 For Plane, enter the workspace URL and API key. Choose a project and
 look up its workflow states. Map each WeKan list by its
 `project/state` ID. A whole-project mapping blocks mappings for
@@ -293,8 +357,10 @@ For Microsoft Planner, use an access token to look up basic plans.
 To Sync one bucket, choose a plan in **Project key**, then use
 **List what can be imported** again to look up that plan's buckets.
 Choose a bucket beside each selected WeKan list, or enter
-`planID/bucketID` directly. Whole-plan and bucket mappings for the same plan cannot overlap
-in board setup.
+`planID/bucketID` directly. Use `planID/~` for tasks whose `bucketId` is
+explicitly null. A missing bucket field stops bucket Sync. This mapping
+is available only for Sync. Choose a real bucket when exporting new tasks.
+Whole-plan and bucket mappings for the same plan cannot overlap in board setup.
 For Basecamp, enter the API account URL (for example
 `https://3.basecampapi.com/123456`) and an access token to look up projects.
 Choose a project in **Project key** and use **List what can be imported**
@@ -504,6 +570,18 @@ The Jira votes count has its own setting, and WeKan votes stay independent.
 A confirmed empty voter list clears the names. An unavailable or incomplete
 list leaves the previous names in place.
 
+When Sync looks up a system field by name, it skips fields already
+marked as Jira or OpenProject custom fields, time estimates or field
+comments. For example, a Jira multiline custom field renamed to
+**Jira environment** keeps its own value. Provide a separate board-visible
+text field with that name to sync the issue environment.
+
+Jira JSON export adds a numbered suffix to an imported custom field
+that uses a reserved Jira name. For example, if **Jira environment (2)**
+already exists, the custom field becomes **Jira environment (3)**.
+OpenProject JSON keeps Jira estimates as custom numbers even when their
+names match work package hours.
+
 For Jira, select **Jira watcher count** to mirror the source count into a
 single board-visible number field with that name. Zero is a valid count.
 When Jira omits the count, Sync keeps the previous value. The field is
@@ -568,13 +646,61 @@ multi-select dropdowns to writable Jira custom fields of the same name
 and type. WeKan verifies saved date-times by their instant. Each
 match must be unique. Dropdown options match by name within the destination
 field. If any selected option is unavailable, the export skips that field.
+Jira custom version pickers import as single- or multi-select dropdowns.
+Jira JSON preserves their type and selected version names separately
+from fix versions and affected versions. For API export, a writable
+picker of the same name and type must offer each selected version by
+its exact name. WeKan sends the destination version IDs. If a name is
+missing, archived, disabled or ambiguous, the whole field is skipped.
+An empty selection clears only an explicitly optional picker.
+
+When exporting between Jira and OpenProject, version pickers map to
+version fields with the same name and selection count (single or multiple).
+Jira selects, radio buttons and checkboxes map to OpenProject list options.
+A version and a list option can share a name without sharing a destination
+field. WeKan skips mixed OpenProject catalogs containing both versions
+and other resources when exporting to Jira.
+
+Jira JSON also preserves single and multiple OpenProject version pickers,
+including empty selections. It stores version names without OpenProject
+resource URLs. A mixed catalog exports as an ordinary dropdown in JSON.
+
+In the other direction, OpenProject JSON uses version fields for Jira
+version pickers, hierarchy fields for cascading selects and list options
+for selects, radio buttons, checkboxes and custom labels.
+WeKan records the original control and source name in the file so that
+reimport keeps same-name controls separate. Choices with only a title
+remain display values until matched to destination options.
+
+During API export, a Jira cascading select must match a unique OpenProject
+root or a root and its direct child. WeKan skips the field if it cannot
+confirm that branch. Custom labels must all match list options. When a
+name collision made WeKan use a Jira field ID as the local name, export
+uses the original title and the destination field type.
+
+Jira API and JSON exports map a single-select OpenProject hierarchy to
+a cascading select when every option is a root or a direct child of a
+known root. The parent distinguishes children with the same label. If
+the catalog has deeper branches, missing parents, duplicate paths or
+multiple selections, JSON keeps the dropdown labels and API export
+skips the field. An empty selection clears only an optional Jira picker.
+
 Jira radio buttons import as single-select dropdowns, and checkboxes import
-as multi-select dropdowns. The same WeKan fields can populate matching Jira
-radio-button or checkbox fields through API export. An explicit null in
-a Jira select, radio, multi-select or checkbox field preserves an empty
+as multi-select dropdowns. Jira JSON keeps the original control type.
+When a radio group and a select share a name, API export matches each
+to its own control. The same applies to checkboxes and multi-selects.
+If two writable controls share both name and type, WeKan skips that
+ambiguous match. If an imported select is missing from the create screen,
+export skips it even when a radio group has the same name. The same rule
+keeps a missing multi-select from changing checkboxes or custom labels.
+WeKan dropdowns without a Jira type can still populate a compatible
+control when there is a unique match. An explicit null in a Jira select, radio, multi-select or checkbox field preserves an empty
 selection. API export sends that clear only when the destination field is
 writable and optional. The same rule applies to explicit nulls in Jira
-number, single-line text, URL, date and date-time fields. A numeric zero
+number, single-line text, URL, date and date-time fields. API export also
+treats an empty string in a single-line text or URL field as a clear.
+If Jira retains a default value, WeKan reports the field as skipped.
+A numeric zero
 stays zero. A field absent from the source issue stays omitted.
 Jira custom label fields
 also import as multi-select dropdowns. Jira JSON preserves the custom label
@@ -587,10 +713,34 @@ parent's enabled options in the destination issue type.
 Jira URL fields import as text fields that retain the Jira URL type for
 Jira JSON and API export. API export writes HTTP and HTTPS addresses up to
 255 characters to matching Jira URL fields.
+When moving cards between Jira and OpenProject, API and JSON exports
+keep the imported custom field's date type. A Jira calendar day maps to
+an OpenProject Date. An OpenProject DateTime maps to a Jira date-time
+field and keeps its time in UTC. For API export, provide a writable field
+with the matching name and type.
+
+Jira URL and OpenProject Link custom fields map to each other on API
+and JSON export. WeKan skips links longer than 255 characters when sending
+issues to Jira. If any OpenProject link in a field exceeds that limit,
+Jira JSON export stores the entire field as single-line text so that
+reimport keeps both short and long links.
+
+Jira multiline custom fields map to OpenProject Formattable fields.
+Jira single-line fields map to OpenProject String fields. API and JSON
+exports use the same mapping in both directions. Jira JSON import keeps
+an explicitly blank single-line field separate from an omitted field.
+When an OpenProject field has a comment, Jira API and JSON exports keep
+the field value and omit its comment. If WeKan added a suffix to separate
+a field and comment with the same name, Jira receives the original field
+name. A local rename takes precedence. Use OpenProject JSON to transfer
+both the field and its comment.
+
 Full board Jira JSON transfers also preserve custom label, URL, date-only,
 and date-time field definitions when no card has a value for the field.
 Imported single-line and multiline text fields keep their Jira type in board
-JSON. WeKan sends Atlassian Document Format to Jira Cloud and wiki markup
+JSON. Multiline custom fields also keep Jira task IDs, dates and quote
+markers through streamed JSON export and board or scoped reimport.
+WeKan sends Atlassian Document Format to Jira Cloud and wiki markup
 to Jira Data Center for multiline fields. A Data Center field configured
 with the plain text renderer displays the markup literally.
 
@@ -665,6 +815,13 @@ destination's default storage without contacting the source server.
 Inline Markdown links and images in card descriptions and comments point to
 the restored copies. The import report lists missing or oversized files that the export could
 only name. Standard attachment links in source JSON remain supported.
+
+When you select **Attachments** for OpenProject API import and List Sync,
+Sync reuses an unchanged file even if the work package moves between
+mapped statuses. This requires a complete attachment list with matching
+work package IDs and OpenProject content links. WeKan checks the download
+size and any supported checksum before saving a linked copy. The import
+report lists mismatches.
 
 With **Attachments** selected in OpenProject API export, WeKan uploads files
 from the selected cards to their new work packages. It sends one file at a time,
@@ -768,7 +925,11 @@ schema reference. OpenProject JSON export records this reference as
 
 For OpenProject, a board administrator can select **Custom Fields** to refresh
 the list, version, or hierarchy choices of an existing board-local dropdown.
-Sync matches fields by name and type. Once a shared OpenProject choice
+Sync matches fields by name and type. Each option needs a distinct WeKan
+ID and OpenProject link. If either is repeated, Sync keeps the current
+selection and skips write-back of the field and its paired comment.
+Repair the duplicate and sync again to resume updates.
+Once a shared OpenProject choice
 confirms the match, WeKan remembers the source connection and field ID.
 An imported choice field with a known OpenProject type and an empty
 catalog can also be matched by name and type. Sync records the connection and
@@ -793,6 +954,68 @@ UTF-16 code units each. Import reports longer values as unsupported.
 Sync skips those values and keeps the existing card text.
 An explicit null clears the card's scalar value. Missing or invalid values
 leave the current value intact.
+
+Select **Custom Fields** to refresh comments attached to OpenProject
+custom fields. The source schema must identify the comment as `String`
+or `Formattable`. For a `Formattable` comment, WeKan stores and edits the
+original markup in `raw`. API export and write-back require a matching
+comment type on the destination form.
+Sync matches the imported field by name and comment key, such as
+`customComment17`. An explicit null clears the comment. A missing comment
+leaves the card unchanged. With write-back enabled, a manual Sync can send
+a local edit to the original comment after the form confirms the value and
+the work package still has the expected lock version and comment. Only
+optional comments can be cleared. When the same Sync submits both the
+field and its comment, WeKan checks the field first. If the form rejects
+the field or its value changes before the update, WeKan also holds back
+the comment. A read-only comment does not block a valid field edit.
+If a previously synced field is missing or in conflict when Sync plans
+the update, its comment stays local. For a comment-only edit, Sync checks
+the original field value again just before writing. If the field appears,
+disappears or switches between a scalar and a link during that check,
+Sync keeps the comment local. Reordering the same set of selected links
+does not count as a change. Duplicate links or missing link addresses
+prevent Sync from confirming a selection or writing its comment.
+When the form identifies a DateTime or Link field, Sync accepts equivalent
+time zones or normalized URLs before writing a comment. It compares all
+fractional seconds and treats ordinary text literally.
+
+OpenProject JSON export keeps comments paired with their fields. API
+export pairs a text comment with its exported field, including dropdown
+choices, versions, hierarchy items, users and groups. Select both Custom
+Fields and People for user and group fields. The destination can use a
+different field number. For example, when
+`customField17` maps to `customField9`, its comment can go only to
+`customComment9`. The create form must confirm the field and the writable
+comment. When the preview returns a schema, WeKan checks the mapping
+again. If the parent field disappears, changes name or becomes ambiguous,
+WeKan skips the field and its comment. The same applies if a selected
+choice disappears or maps to a different ID. A same-name ordinary text field cannot
+receive the comment.
+
+When a field and its comment share a name, WeKan adds their source keys
+to the board labels to distinguish them. New imports remember the shared
+name for API export to a project with different field numbers. OpenProject
+JSON export restores the shared schema name when both original labels
+are present. Empty and cleared comments keep their field pairing. Renaming
+a field in WeKan makes export use the edited name. Older imports without
+the recorded name keep their existing matching behavior.
+
+During write-back, Sync checks each selected choice against any allowed
+values listed in the OpenProject form. If the form links to a hierarchy
+or version catalog, Sync checks the selected IDs against that project's
+catalog. Import, export and Sync can match hierarchy choices across pages
+when OpenProject reports a consistent page size and total. Sync skips
+the entire selection if the catalog is unavailable,
+incomplete or missing a choice. Clearing an optional field needs no
+catalog read. When a later edit would invalidate an earlier
+confirmed edit, Sync skips the later edit and reports it.
+
+When exporting hierarchy choices to another OpenProject project, WeKan
+matches the original labels from the root to the selected item. Display
+suffixes do not affect the match. A missing ancestor or an extra level
+prevents export of that selection. A form that lists only flat links can
+still match an OpenProject root choice by a unique title.
 
 OpenProject board JSON export includes known list, version, and hierarchy
 choices even when no card selects them. Import restores the catalogs without
@@ -879,6 +1102,13 @@ workspace catalog and create form must confirm all referenced IDs.
 For custom list fields, export resolves unlabeled options from the
 destination's allowed choices. It sends a selection only when the label
 matches one allowed option and the create form confirms that option.
+Export reads linked custom-field choices for each card and again at
+preview, even if the catalog URL is unchanged. If a catalog is temporarily
+unavailable, export retries the lookup for the next card. When the preview omits the schema, WeKan checks the
+original catalog again. If a selection no longer matches,
+export skips the field and its paired comment. Sync also rechecks linked
+version and hierarchy catalogs when a later form combines edits. If the
+combination fails, Sync keeps the earlier confirmed edit.
 
 For OpenProject, select **OpenProject manual scheduling** or **OpenProject
 allow non-working days** and enable write-back to send changes to the
@@ -1079,6 +1309,29 @@ field needs Jira’s wiki renderer to display formatting. WeKan supports
 paragraphs, headings, code blocks, nested lists, block quotes, horizontal
 rules and common inline formatting. Cloud paragraphs and headings retain
 center and end alignment and indentation, including text in table cells.
+Small paragraphs keep their size when editing text in Jira Cloud panels,
+list items, expandable sections and disclosures inside tables. Keep the
+size marker in place when editing the Markdown.
+In Jira Cloud task lists, ☐ indicates an open task and ☑ a completed
+task. You can edit text in tasks, their subtasks and tasks with multiple
+paragraphs. This includes task lists in panels, expandable sections,
+table cells, table disclosures and ordinary list items. Keep each task
+list in its original container. Keep the symbols, indentation, paragraph
+boundaries, item order and ID markers intact. Change completion in Jira.
+Sync skips description write-back for tasks containing unsupported
+extensions or a sublist without a preceding parent task.
+When creating a new issue, Jira Cloud export uses the task markers from
+import to recreate open and completed tasks. Older imports without these
+markers export as ordinary bullets. Sync can still recover their task
+states from the original issue. WeKan's Jira JSON files retain these task
+markers in descriptions, environment fields and comments during export
+and reimport. These fields also retain Cloud dates, table metadata and
+highlighting, and Data Center panel and quote markers, even when the
+field contains no tasks.
+Jira Cloud keeps adjacent bold, italic and strikethrough spans distinct
+during transfer and write-back, including inside panels. When you edit
+the Markdown, keep the plain `<strong>`, `<em>` and `<s>` tags that
+separate these spans.
 Use `<u>text</u>` for inline underline in either format. On Data Center, use
 `<cite>title</cite>` for an inline citation. A fenced block with the info
 string `noformat` writes back as a literal `{noformat}` block. Explicit Markdown
@@ -1154,7 +1407,11 @@ export sanitization.
 Jira Cloud code blocks retain their language and optional local and unique
 IDs in Markdown, including code blocks inside tables. API export and
 Description List Sync restore the IDs when rebuilding the ADF and retain whether the
-code ended with a newline.
+code ended with a newline. The `jira-code-display:` marker records line
+wrapping and hidden line numbers in that order. Each setting can be
+`true`, `false` or `default` (unspecified). Table cells use the same
+values in `data-jira-code-display`. Keep these markers when editing code.
+See the [ADF schema](https://go.atlassian.com/adf-json-schema) and the
 [Jira ADF codeBlock node](https://developer.atlassian.com/platform/framework/adf-builder/reference/nodes/codeBlock/).
 
 A standalone Jira Cloud Smart Link with a URL imports as a clickable Markdown
@@ -2182,12 +2439,23 @@ preserve the field for reimport.
 Select **OpenProject source custom field objects** in List Sync and map it
 to a board text field with that name. OpenProject import stores unsupported
 objects and collections there as JSON keyed by their source custom field
-IDs. OpenProject JSON export preserves the same record. List Sync uses the
+IDs. Arrays containing numbers, booleans or nulls keep their original
+types, order and repeated values. Lists of strings still use the ordinary
+field import. If the combined JSON exceeds 10,000 UTF-16 code units,
+import reports the unsupported fields. OpenProject JSON export preserves
+the same record. List Sync uses the
 field as a read-only source mapping. Sync updates objects by field ID and
 keeps previously saved objects when the API omits those fields. An explicit
 null or empty collection clears that field's saved object. This mapping also
 preserves the error codes and messages returned for calculated custom fields.
 A numeric result without errors clears the previous errors for that field.
+
+After the first successful Sync, WeKan compares the saved JSON by source
+field ID. A local change to one entry and a remote change to another can
+both apply. If both sides change the same entry differently, review shows
+the full result of each choice, including entries omitted by the API.
+Each array or nested object counts as one entry. Invalid JSON or a merged
+record over the size limit requires whole-field review.
 
 To verify on a live workspace, pick a work package whose API response
 includes an object-valued custom field without a supported WeKan
@@ -2219,6 +2487,12 @@ and keeps its ID and local data. The Sync actor needs write access to both
 lists. Different workflow fields have independent mappings because an
 issue can have a value in each. If the issue or its state field is missing
 from the response, its existing card stays in place.
+
+New YouTrack API imports keep the initial title, description and resolution
+state for comparison on the first Sync. If an issue changes before that
+Sync, WeKan updates the existing card. Conflicting edits to the same field
+need review. When syncing labels, removing a YouTrack tag removes its
+imported label from the card and keeps labels added locally.
 
 For **Azure DevOps Boards**, enter the Azure DevOps Services organization URL
 (`https://dev.azure.com/your-organization`) and a personal access token that
@@ -2324,8 +2598,10 @@ project using **List what can be imported**. List Sync brings in its user
 stories, tasks, issues and epics. Select **Subtasks** to mirror the parent
 relationships between them. Select **Comments** to mirror the visible
 comments, including later edits and deletions. Select **Attachments** to
-mirror Taiga files in list, card, or swimlane Sync. Preview shows which
-existing cards have attachment changes. A changed file replaces the previous
+mirror Taiga files in list, card, or swimlane Sync. When you select files
+during API import, the first Sync reuses unchanged copies. Preview shows
+which cards have attachment changes, including after a move between
+mapped statuses. A changed file replaces the previous
 synced copy after a successful download. Deleted copies can be recovered
 from card history.
 Files added directly in WeKan stay on the card. Changes flow from Taiga to WeKan.
@@ -2386,8 +2662,10 @@ column and use column mappings on boards imported with several columns.
 A scoped sync needs the API to provide task column assignments. When the
 destination column reports a task linked to another mapped list on the same
 board, Sync moves the existing card and keeps its ID and local data. The
-Sync actor needs write access to both lists. Unassigned and missing tasks
-stay in place during column Sync.
+Sync actor needs write access to both lists. To collect unassigned tasks,
+map **Tasks** to `project/~`. This mapping accepts only tasks with an
+explicitly null or empty `columnId`. Without it, unassigned tasks stay
+in place. An omitted assignment never triggers a move.
 List Sync uses the task ID to mirror the title, description, start and due
 dates, and completion when TickTick returns it. The API can omit completed
 tasks, so a missing task leaves its WeKan card in place. Use the CSV backup

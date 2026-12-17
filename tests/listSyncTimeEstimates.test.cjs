@@ -750,6 +750,13 @@ test('OpenProject Sync maps unknown custom field objects as read-only text', () 
     assert.equal(merge({ customField1: value }).tasks[0].customFieldObjects, '{"customField2":{"amount":9}}');
   }
   assert.equal(merge({ customField1: undefined }).tasks[0].customFieldObjects, undefined);
+  const typed = [false, null, 0, '0', 0];
+  const saved = merge({ customField1: typed }).tasks[0].customFieldObjects;
+  assert.deepEqual(JSON.parse(saved), { customField1: typed, customField2: { amount: 9 } });
+  const updated = { ...card, customFieldObjects: saved,
+    syncLastSource: { ...card.syncLastSource, customFieldObjects: saved } };
+  const clear = planSyncTextMerge([read({ customField1: [] })], [updated], null, mappings);
+  assert.deepEqual(JSON.parse(clear.tasks[0].customFieldObjects), { customField2: { amount: 9 } });
   const stalePortable = '{"customField1":{"amount":99},"customField3":{"amount":6}}';
   assert.equal(read({ customField1: 'new value', customFieldObjects: stalePortable }).customFieldObjects,
     '{"customField3":{"amount":6}}');
@@ -853,4 +860,88 @@ test('OpenProject source label mappings distinguish empty, omitted and invalid r
   assert.equal(read({}), undefined);
   assert.equal(read({ labels: [first, first] }), undefined);
   assert.equal(read({ labels: [first, { href: 'https://example.test/api/v3/labels/2' }] }), undefined);
+});
+
+test('name-based Sync keeps imported custom values separate from system fields', () => {
+  for (const [type, key, name, fieldType, settings, value] of [
+    ['jira', 'jiraEnvironment', 'Jira environment', 'text', { jiraRichText: true }, 'Staging'],
+    ['jira', 'jiraEnvironment', 'Jira environment', 'text', { openProjectFormattable: true }, 'Review'],
+    ['jira', 'jiraWatchCount', 'Jira watcher count', 'number', { jiraTimeField: 'original' }, 0],
+    ['jira', 'jiraWatchCount', 'Jira watcher count', 'number', { openProjectScalarType: 'Integer' }, 1],
+    ['openproject', 'originalEstimate', 'Estimated time (hours)', 'number', { jiraEstimateFieldId: 'customfield_10' }, 5],
+    ['openproject', 'derivedStartDate', 'Derived start date', 'date', { jiraDateOnly: true }, '2028-02-29'],
+    ['openproject', 'derivedStartDate', 'Derived start date', 'date', { jiraDateTime: true }, '2028-02-29'],
+  ]) {
+    const source = { type, fields: [key], writeBack: true };
+    const system = { _id: 'system', name, type: fieldType,
+      ...(key === 'derivedStartDate' ? { settings: { openProjectDerivedDate: true } } : {}) };
+    const custom = { _id: 'custom', name, type: fieldType, settings };
+    assert.throws(() => time.syncTimeMappings(source, [custom]), /exactly one/, JSON.stringify(settings));
+    const mapping = time.syncTimeMappings(source, [custom, system]);
+    assert.equal(mapping[key].localFieldId, 'system');
+    const original = { _id: 'custom', value: fieldType === 'date' ? new Date('2027-01-01') : fieldType === 'number' ? 42 : 'Local' };
+    const updated = time.syncValueChanges({ [key]: value }, { customFields: [original] }, null, mapping);
+    assert.deepEqual(updated.customFields.find(field => field._id === 'custom'), original);
+    assert.ok(updated.customFields.some(field => field._id === 'system'));
+  }
+});
+
+test('OpenProject object Sync merges by source field ID and resolves only competing values', async () => {
+  const { planListSyncReconcile } = await import('../models/lib/listSyncReconcile.js');
+  const { prepareSyncWrites } = require('../server/lib/listSyncPreview');
+  const field = 'customFieldObjects';
+  const mappings = time.syncTimeMappings({ type: 'openproject', fields: [field] }, [
+    { _id: 'objects', name: 'OpenProject source custom field objects', type: 'text' },
+  ]);
+  const list = { _id: 'list', boardId: 'board' };
+  const read = fields => time.addSyncTimeEstimates([{ externalId: '16' }], {
+    _embedded: { elements: [{ id: 16, ...fields }] },
+  }, mappings)[0];
+  const base = { customField1: { n: 1 }, customField2: [0, false], customField3: { n: 3 } };
+  const local = { ...base, customField1: { n: 2 }, customField4: [null] };
+  const card = { _id: 'card', syncExternalId: '16', [field]: JSON.stringify(local),
+    syncLastSource: { [field]: JSON.stringify(base), customFieldObjectsMapping: mappings[field].identity } };
+  const merge = (task, existing = card) => planSyncTextMerge([task], [existing], null, mappings);
+  const remote = { customField2: [true, 0] };
+  const independent = merge(read(remote));
+  assert.deepEqual(independent.conflicts, []);
+  assert.deepEqual(JSON.parse(independent.tasks[0][field]), { ...local, ...remote });
+  assert.deepEqual(JSON.parse(independent.baselines.get('card')[field]), { ...base, ...remote });
+  const plan = planListSyncReconcile({ externalTasks: independent.tasks, existingCards: [card] });
+  prepareSyncWrites(plan, independent.baselines);
+  const write = time.syncValueChanges(plan.toUpdate[0].changes, card, null, mappings);
+  assert.deepEqual(JSON.parse(time.cardSyncTimes(write, mappings)[field]), { ...local, ...remote });
+  assert.deepEqual(JSON.parse(write.syncLastSource[field]), { ...base, ...remote });
+  const formatted = JSON.stringify(local, null, 2);
+  assert.equal(merge(read(base), { ...card, [field]: formatted }).tasks[0][field], formatted);
+  const corrected = merge(read({ customField2: [] }));
+  assert.deepEqual(corrected.conflicts, []);
+  assert.ok(!Object.hasOwn(JSON.parse(corrected.tasks[0][field]), 'customField2'));
+  for (const fields of [{ customField1: null }, { customField1: { n: 5 }, ...remote }]) {
+    const task = read(fields);
+    const { conflicts } = merge(task);
+    assert.equal(conflicts.length, 1);
+    const preview = describeSyncConflict(conflicts[0], card, task, list, 'source', [card], mappings);
+    const source = { ...base, ...fields };
+    if (fields.customField1 === null) delete source.customField1;
+    const keep = { ...source, customField1: local.customField1, customField4: local.customField4 };
+    const take = { ...source, customField4: local.customField4 };
+    assert.deepEqual(JSON.parse(preview.local), keep);
+    assert.deepEqual(JSON.parse(preview.incoming), take);
+    for (const choice of ['local', 'source']) {
+      const resolve = row => planSyncConflictResolution(conflicts, [card], [row], list, 'source',
+        { ...preview, choice }, null, mappings);
+      assert.equal(resolve(read({ customField3: null })), null);
+      const { changes } = resolve(task);
+      assert.deepEqual(JSON.parse(changes.syncLastSource[field]), source);
+      assert.deepEqual(JSON.parse(changes[field] ?? card[field]), choice === 'local' ? keep : take);
+      const next = merge(task, { ...card, ...changes });
+      assert.deepEqual(next.conflicts, []);
+      assert.equal(next.baselines.size, 0);
+      if (fields.customField1 === null) assert.equal(next.tasks[0][field], undefined);
+      else assert.deepEqual(JSON.parse(next.tasks[0][field]), choice === 'local' ? keep : take);
+    }
+  }
+  assert.equal(merge(read(remote), { ...card, [field]: 'local note' }).conflicts.length, 1);
+  assert.equal(merge(read(remote), { ...card, syncLastSource: {} }).conflicts.length, 1);
 });

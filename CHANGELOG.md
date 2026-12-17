@@ -5,6 +5,50 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.72 2026-12-17 WeKan ® release
+
+The s390x launcher starts under QEMU. Sixteen v13.67 ZIPs,
+sixteen single-file executables and two AppImages await testing.
+Bun passed connection tests on Linux ARM64 with glibc and musl and
+browser tests on FreeBSD ARM64, Linux x64 and both Mac architectures.
+Twelve Snaps passed file checks.
+Jira and OpenProject skip ambiguous options. Jira imports preserve privacy,
+archive and deletion records and project picker types. Cloud checks cover
+formatted edits. Redmine priority moves preserve notes and links.
+Release inventories include shared dependencies and can be rebuilt from
+v13.31 onward. ARM64 builds can use verified Node.js archives when Docker
+tags lag. Advisory reports recover missing repository names.
+Build reports identify skipped jobs.
+
+[All changes in v13.72](CHANGELOG-big.md#v1372-2026-12-17-wekan--release)
+
+# v13.71 2026-12-17 WeKan ® release
+
+Jira JSON import and export now preserve cleared URL fields
+so an empty address stays distinct from a field missing from the issue.
+Maintainers can compare recovered packages and checksum files with the
+published GitHub release before deciding which files still need uploading.
+**Sandstorm** repairs legacy account indexes that could leave a restored
+grain stuck on “WeKan is starting”.
+
+[All changes in v13.71](CHANGELOG-big.md#v1371-2026-12-17-wekan--release)
+
+# v13.70 2026-12-17 WeKan ® release
+
+**Taiga** and **Microsoft Lists** imports suggest status
+mappings. Lists exports skip ambiguous columns. The first Sync applies
+remote renames to existing cards. **OpenProject** supports comment export
+and write-back for scalar and linked fields.
+Intel Mac ZIPs include MongoDB Database Tools. Mac disk images can build
+without writing to `/Volumes`. BSD and Linux musl downloads exclude
+FerretDB test data. Startup batches list history checks and retries
+SQLite schema checks after concurrent changes.
+Admin CSV links omit session tokens. The Problems summary shows repair
+progress and lets admins resolve duplicate card numbers individually.
+Caddy templates retry connections during brief restarts.
+
+[All changes in v13.70](CHANGELOG-big.md#v1370-2026-12-17-wekan--release)
+
 # v13.69 2026-12-17 WeKan ® release
 
 The recovered v13.66 **RISC-V Snaps** for WeKan and Ondra
@@ -24,44 +68,3 @@ bundled FerretDB. **Release All Missing** now checks the tagged Node.js
 version to detect skipped FreeBSD ARM64 builds.
 
 [All changes in v13.68](CHANGELOG-big.md#v1368-2026-12-17-wekan--release)
-
-# v13.67 2026-12-17 WeKan ® release
-
-The recovered v13.65 **FreeBSD ARM64** packages and
-**RISC-V Snaps** passed startup checks. All four served the sign-in
-page with bundled FerretDB. The **Snap** now repairs older FerretDB
-account indexes that caused WeKan to restart repeatedly after an update.
-
-[All changes in v13.67](CHANGELOG-big.md#v1367-2026-12-17-wekan--release)
-
-# v13.66 2026-12-17 WeKan ® release
-
-The recovered v13.64 **FreeBSD ARM64** ZIP and single-file
-executable passed startup checks. Both served the sign-in page with
-bundled FerretDB. **Release All Missing** now detects the skipped
-v13.65 FreeBSD ARM64 packages. Snap startup now includes the running
-database when comparing MongoDB and FerretDB after migration.
-
-[All changes in v13.66](CHANGELOG-big.md#v1366-2026-12-17-wekan--release)
-
-# v13.65 2026-12-17 WeKan ® release
-
-The v13.63 **FreeBSD ARM64** packages and v13.63 and v13.64
-**RISC-V Snaps** passed startup checks.
-**Release All Missing** detects skipped FreeBSD ARM64 packages
-for v13.62 through v13.64.
-Three recovered v13.58 **Windows** executables passed checksum checks.
-**KanbanFlow** import and Sync reject incomplete task pages.
-**Jira** imports preserve explicitly cleared custom fields.
-**YouTrack**, **TickTick** and **Azure DevOps** prefill Sync.
-TickTick, KanbanFlow, **Fizzy**, **Kanboard**, **Focalboard** and
-**Businessmap** suggest columns.
-**Basecamp** suggests lists and columns.
-**monday.com** suggests groups. **Todoist**, **Asana**, **MeisterTask**
-and **OneNote** suggest sections. **Teamwork** and **Planka** suggest lists.
-**Microsoft Planner** and **Vikunja** map buckets. **Deck** maps stacks.
-**Plane**, **Linear**, YouTrack, **ClickUp**, **Quire**, **Wrike**,
-**Notion**, **Redmine**, **Zenkit** and Azure DevOps suggest workflow states.
-**Checklists** show date ranges and support ordering through the REST API.
-
-[All changes in v13.65](CHANGELOG-big.md#v1365-2026-12-17-wekan--release)

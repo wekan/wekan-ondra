@@ -1,10 +1,15 @@
 'use strict';
 
+import { availableForNamedMapping, reservedJiraCustomFieldNames } from './systemFieldMappings.js';
+import { pairedExportName } from './openProjectFieldNames.js';
+import { jiraCascadeChoice } from './jiraCascadingSelect.js';
+import { jiraPortableFieldType } from './jiraCustomFieldTypes.js';
 import { importedCustomFieldName, MAX_CUSTOM_FIELD_NAME } from './importedTaskPlan.js';
+import openProjectVersions from './openProjectVersions.js';
 import openProjectDurations from './openProjectDurations.js';
 import { STORY_POINTS_FIELD } from './externalScrumPlanning.js';
 
-const { hasOpenProjectScalarType, OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES,
+const { OPENPROJECT_WORK_FIELDS, OPENPROJECT_DERIVED_DATES,
   OPENPROJECT_BOOLEAN_FIELDS, OPENPROJECT_TEXT_FIELDS, OPENPROJECT_MILESTONE_FIELD,
   OPENPROJECT_BACKLOG_POSITION_FIELD } = openProjectDurations;
 
@@ -258,7 +263,7 @@ const nativeOpenProjectFieldTypes = new Map([
   [OPENPROJECT_MILESTONE_FIELD, 'checkbox'], [OPENPROJECT_BACKLOG_POSITION_FIELD, 'number'], [STORY_POINTS_FIELD, 'number'],
 ]);
 
-function distinctJsonFieldNames(definitions, priority) {
+function distinctJsonFieldNames(definitions, priority, reserved) {
   const groups = new Map();
   for (const field of definitions) {
     const name = importedCustomFieldName(field.name);
@@ -269,9 +274,12 @@ function distinctJsonFieldNames(definitions, priority) {
   const names = new Map();
   for (const name of [...groups.keys()].sort()) {
     const fields = groups.get(name).sort((a, b) => priority(a, name) - priority(b, name) || a._id.localeCompare(b._id));
-    names.set(fields[0]._id, fields[0].name);
+    // A reserved label can be consumed as a system value even when
+    // the board has no corresponding system field.
+    const keepFirst = !reserved?.has(name) || availableForNamedMapping(fields[0]);
+    if (keepFirst) names.set(fields[0]._id, fields[0].name);
     let ordinal = 2;
-    for (const field of fields.slice(1)) {
+    for (const field of fields.slice(keepFirst ? 1 : 0)) {
       let candidate;
       do {
         const suffix = ` (${ordinal++})`;
@@ -286,13 +294,16 @@ function distinctJsonFieldNames(definitions, priority) {
 
 export function openProjectJsonFieldNames(definitions) {
   return distinctJsonFieldNames(definitions, (field, name) => {
-    if (hasOpenProjectScalarType(field)) return 2;
+    if (!availableForNamedMapping(field)) return 2;
     return field.name === name && field.type === nativeOpenProjectFieldTypes.get(name) ? 0 : 1;
   });
 }
 
 export function jiraJsonFieldNames(definitions) {
-  return distinctJsonFieldNames(definitions, field => Number(field.adminOnly === true));
+  return distinctJsonFieldNames(definitions, (field, name) => {
+    if (reservedJiraCustomFieldNames.has(name) && !availableForNamedMapping(field)) return 2;
+    return Number(field.adminOnly === true);
+  }, reservedJiraCustomFieldNames);
 }
 
 export function planExportDependencies(cards, createdByCard) {
@@ -350,3 +361,116 @@ export {
   BOARD_EXPORT_FIELD_KEYS,
   parseExportFields,
 };
+
+// Keep imported calendar days and instants distinct across destinations.
+// Unmarked WeKan dates retain each destination's existing default.
+export function jiraExportDateType(settings) {
+  if (settings?.jiraDateOnly) return 'jiraDateOnly';
+  if (settings?.jiraDateTime || settings?.openProjectScalarType === 'DateTime') return 'jiraDateTime';
+  if (settings?.openProjectDateOnly) return 'jiraDateOnly';
+}
+
+export function openProjectExportNumberType(settings) {
+  // A Jira estimate can be fractional. Keep it a custom number even
+  // when its name matches a built-in OpenProject work duration.
+  if (settings?.openProjectScalarType) return settings.openProjectScalarType;
+  if (settings?.jiraTimeField || settings?.jiraEstimateFieldId) return 'Float';
+}
+
+export function openProjectExportDateType(settings) {
+  if (settings?.openProjectDerivedDate) return 'openProjectDerivedDate';
+  if (settings?.openProjectDateOnly) return 'openProjectDate';
+  if (settings?.openProjectScalarType === 'DateTime') return 'DateTime';
+  if (settings?.jiraDateOnly) return 'openProjectDate';
+  return settings?.jiraDateTime ? 'DateTime' : 'date';
+}
+
+// Mixed catalogs can retain their labels in JSON but cannot safely target
+// either an ordinary Jira select or a version picker in a live project.
+export function openProjectVersionCatalog(settings) {
+  const items = settings?.dropdownItems || [];
+  const version = item => openProjectVersions.openProjectChoicePath(item.openProjectHref)?.startsWith('/api/v3/versions/');
+  if (!items.some(version) && settings?.openProjectEmptyChoiceResource !== 'versions') return;
+  return items.every(version) ? 'versions' : 'mixed';
+}
+
+// Undefined means an unrelated field. Null means a hierarchy that Jira
+// cannot represent safely, even if a plain select has the same title.
+export function jiraHierarchyChoices(field) {
+  if (!['dropdown', 'dropdownMultiSelect'].includes(field.type) || jiraPortableFieldType(field)) return;
+  const items = field.settings?.dropdownItems || [];
+  const path = href => openProjectVersions.openProjectChoicePath(href);
+  const hierarchy = item => path(item.openProjectHref)?.startsWith('/api/v3/custom_field_items/');
+  if (!items.some(hierarchy) && field.settings?.openProjectEmptyChoiceResource !== 'custom_field_items') return;
+  if (field.type !== 'dropdown' || !items.every(hierarchy)) return null;
+  const byPath = new Map(items.map(item => [path(item.openProjectHref), item]));
+  if (byPath.size !== items.length) return null;
+  const choices = new Map();
+  const names = new Set();
+  for (const item of items) {
+    const parent = byPath.get(path(item.openProjectParentHref));
+    if (item.openProjectParentHref != null && (!parent || parent.openProjectParentHref != null)) return null;
+    const root = parent || item;
+    const choice = jiraCascadeChoice({ value: root.openProjectLabel ?? root.name,
+      ...(parent ? { child: { value: item.openProjectLabel ?? item.name } } : {}) });
+    if (!choice || names.has(choice) || choices.has(item._id)) return null;
+    names.add(choice);
+    choices.set(item._id, choice);
+  }
+  return choices;
+}
+
+// Jira has no corresponding slot for an OpenProject field comment.
+// Restore a shared name only while the generated suffix is still intact.
+// A selection must resolve to one option. The empty string clears a single choice.
+export function exportDropdownOptions(field) {
+  const items = field.settings?.dropdownItems ?? [];
+  if (!Array.isArray(items)) return undefined;
+  const options = new Map();
+  for (const item of items) {
+    if (typeof item?._id !== 'string' || !item._id || options.has(item._id)) return undefined;
+    options.set(item._id, item);
+  }
+  return options;
+}
+
+// Missing choices must not turn into new labels when JSON is imported again.
+export function openProjectSelectedOptions(options, type, value) {
+  if (!options) return;
+  const ids = type === 'dropdown' ? value === '' ? [] : [value] : value;
+  if (!Array.isArray(ids) || new Set(ids).size !== ids.length) return;
+  const selected = ids.map(id => options.get(id));
+  if (selected.every(item => typeof item?.name === 'string' && item.name.trim())) return selected;
+}
+
+export function jiraExportDefinition(field) {
+  if ((field?.type === 'dropdown' || field?.type === 'dropdownMultiSelect') &&
+      !exportDropdownOptions(field)) return undefined;
+  const key = field?.settings?.openProjectCommentKey;
+  if (!key) return field;
+  if (!/^customField[1-9]\d{0,15}$/.test(key)) return undefined;
+  const name = pairedExportName(field);
+  return name === field.name ? field : { ...field, name };
+}
+
+export function jiraExportFieldType(field, hierarchy = jiraHierarchyChoices(field)) {
+  if (hierarchy) return 'jiraCascade';
+  if (field.type === 'date') return jiraExportDateType(field.settings);
+  const native = jiraPortableFieldType(field);
+  if (!native && ['dropdown', 'dropdownMultiSelect'].includes(field.type) &&
+      openProjectVersionCatalog(field.settings) === 'versions') {
+    return field.type === 'dropdown' ? 'jiraVersion' : 'jiraVersions';
+  }
+  if (native || field.type !== 'text' || !jiraExportDefinition(field)) return native;
+  if (field.settings?.openProjectLink) return 'jiraUrl';
+  if (field.settings?.openProjectFormattable) return 'jiraRichText';
+  if (field.settings?.openProjectScalarType === 'String') return 'jiraSingleLine';
+}
+
+export function openProjectExportTextType(field) {
+  if (field.type !== 'text') return;
+  const settings = field.settings;
+  if (settings?.openProjectLink || settings?.jiraUrl) return 'openProjectLink';
+  if (settings?.openProjectFormattable || settings?.jiraRichText) return 'openProjectFormattable';
+  if (settings?.openProjectScalarType === 'String' || settings?.jiraSingleLine) return 'String';
+}

@@ -23,7 +23,7 @@ import { validateAttachmentUrl } from '/models/lib/attachmentUrlValidation';
 import { attachRepositoryComments, repositoryMemberSnapshots, rateLimitWait } from '/models/lib/listSyncIssueDetails';
 // The services' API clients, as the API import uses them (server/apiImport.js).
 import { apiImportRequest } from '/server/lib/apiImportRequest';
-import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, confirmsOpenProjectComment, matchesOpenProjectPhase, matchesOpenProjectSchema, normalizeOpenProjectTimeEntryLinks, normalizeOpenProjectWorkPackagePaths, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails, readOpenProjectVersionChoices } from '/models/lib/apiImport/openproject';
+import { openProjectCompletionStatus, readOpenProjectCompletion, openProjectBudgetLinks, openProjectCategoryLinks, openProjectPriorityChoices, openProjectSchemaPath, openProjectWorkspaceResourceChoices, readOpenProjectHierarchyMetadata, readOpenProjectLinkTitles, confirmsOpenProjectComment, matchesOpenProjectPhase, matchesOpenProjectSchema, normalizeOpenProjectTimeEntryLinks, normalizeOpenProjectWorkPackagePaths, readOpenProjectMemberSnapshots, readOpenProjectWatcherSnapshots, readOpenProjectPlanning, readOpenProjectPlanningCatalog, readOpenProjectProject, readOpenProjectRelations, readOpenProjectTimeEntries, readOpenProjectWorkPackageDetails, readOpenProjectHierarchyChoices, readOpenProjectVersionChoices } from '/models/lib/apiImport/openproject';
 import { JIRA_SPRINT_FIELDS, jiraSprintCatalogValues, catalogReleaseNotes, catalogReleaseState, catalogReleaseDates, catalogDateRangeValid, CATALOG_DATE_KEYS, catalogReleaseProviderMetadata } from '/models/lib/listSyncPlanning';
 import { allowedWorkLink, sameScalarWorkValue, sameCustomChoice } from '/models/lib/openProjectApiExport';
 import { openProjectSprintAssignment, openProjectVersionReferenceLinks, openProjectVersionLinks, openProjectTitleKey, openProjectPlanningAssignmentId, isOpenProjectCategoryCollection, sameOpenProjectLabels, OPENPROJECT_LABEL_PATH, OPENPROJECT_VERSION_PATH, OPENPROJECT_CATEGORY_PATH, validOpenProjectLabelName } from '/models/lib/openProjectVersions';
@@ -463,6 +463,7 @@ export async function fetchSyncMilestoneChoices(source, token) {
       : await fetchArrayPages(source.url + '/api/v1/repos/' + source.projectKey + '/milestones?state=all&limit=50',
         { Authorization: 'token ' + token });
   const choices = new Map();
+  choices.set('none', { id: source.projectKey + (github ? '/none' : '@none'), name: 'milestone=none' });
   for (const row of rows) {
     const number = String((github ? row?.number : row?.id) ?? '');
     if (!/^[1-9]\d{0,15}$/.test(number) || typeof row.title !== 'string' || !row.title.trim() || choices.has(number)) {
@@ -488,16 +489,18 @@ async function withRepositoryMembers(source, issues, readProfile) {
 // (models/lib/listSyncIssueDetails.js).
 export async function fetchGithubIssues(syncSource, credential) {
   const milestone = syncSource.filterId;
-  if (milestone && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitHub milestone number.');
+  const unassigned = milestone === 'none';
+  if (milestone && !unassigned && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitHub milestone number.');
   const url = `https://api.github.com/repos/${syncSource.projectKey}/issues?state=all&per_page=100` +
     (milestone ? '&milestone=' + milestone : '');
   const headers = githubHeaders(credential.token);
-  if (milestone) {
+  if (milestone && !unassigned) {
     const record = await fetchGithubApi('/repos/' + syncSource.projectKey + '/milestones/' + milestone, credential.token);
     if (String(record?.number) !== milestone) throw new Error('GitHub did not confirm the configured milestone.');
   }
   let issues = await fetchArrayPages(url, headers);
-  if (milestone && issues.some(issue => String(issue?.milestone?.number) !== milestone)) {
+  if (milestone && issues.some(issue => unassigned
+    ? issue?.milestone !== null : String(issue?.milestone?.number) !== milestone)) {
     throw new Error('GitHub returned an issue outside the configured milestone.');
   }
   if (syncSource.issueDetails) {
@@ -516,7 +519,7 @@ export async function fetchGiteaIssues(syncSource, credential) {
   const url = `${base}/api/v1/repos/${syncSource.projectKey}/issues?state=all&type=issues&limit=100`;
   const headers = { Authorization: `token ${credential.token}` };
   const milestone = syncSource.filterId;
-  if (milestone) {
+  if (milestone && milestone !== 'none') {
     if (!/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid milestone ID.');
     const { body: record } = await fetchJson(base + '/api/v1/repos/' + syncSource.projectKey + '/milestones/' + milestone, headers);
     if (String(record?.id) !== milestone) throw new Error('The repository did not confirm the configured milestone.');
@@ -524,7 +527,15 @@ export async function fetchGiteaIssues(syncSource, credential) {
   let issues = await fetchArrayPages(url, headers);
   // The remote issue filter takes names and splits on commas. Match the
   // stable milestone ID so renames and punctuation cannot change the scope.
-  if (milestone) issues = issues.filter(issue => String(issue?.milestone?.id) === milestone);
+  if (milestone === 'none') {
+    if (issues.some(issue => issue?.milestone !== null &&
+        !/^[1-9]\d*$/.test(String(issue?.milestone?.id)))) {
+      throw new Error('Missing or invalid issue milestone data.');
+    }
+    issues = issues.filter(issue => issue.milestone === null);
+  } else if (milestone) {
+    issues = issues.filter(issue => String(issue?.milestone?.id) === milestone);
+  }
   if (syncSource.issueDetails) {
     const comments = await fetchArrayPages(`${base}/api/v1/repos/${syncSource.projectKey}/issues/comments?limit=100`, headers);
     issues = attachRepositoryComments(issues, comments);
@@ -543,10 +554,13 @@ export async function fetchGitlabIssues(syncSource, credential) {
   const query = grain && credential.token ? `&private_token=${encodeURIComponent(credential.token)}` : '';
   const headers = grain ? {} : { 'PRIVATE-TOKEN': credential.token };
   const milestone = syncSource.filterId;
-  if (milestone && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitLab milestone ID.');
-  const scope = milestone ? '/milestones/' + milestone : '';
-  const issues = await fetchArrayPages(`${base}/api/v4/projects/${project}${scope}/issues?per_page=100${query}`, headers);
-  if (milestone && issues.some(issue => String(issue?.milestone?.id) !== milestone)) {
+  const unassigned = milestone === 'none';
+  if (milestone && !unassigned && !/^[1-9]\d{0,15}$/.test(milestone)) throw new Error('Invalid GitLab milestone ID.');
+  const filter = unassigned ? '&milestone_id=None' : '';
+  const scope = milestone && !unassigned ? '/milestones/' + milestone : '';
+  const issues = await fetchArrayPages(`${base}/api/v4/projects/${project}${scope}/issues?per_page=100${filter}${query}`, headers);
+  if (milestone && issues.some(issue => unassigned
+    ? issue?.milestone !== null : String(issue?.milestone?.id) !== milestone)) {
     throw new Error('GitLab returned an issue outside the configured milestone.');
   }
   const readProfile = async id => (await fetchJson(`${base}/api/v4/users/${id}${query ? '?' + query.slice(1) : ''}`, headers)).body;
@@ -1007,17 +1021,15 @@ export async function updateJiraIssuePriority(source, credential, issue, name, a
   const { body: metadata } = await fetchJson(`${url}/editmeta`, headers);
   const priority = metadata?.fields?.priority;
   if (!Array.isArray(priority?.operations) || !priority.operations.includes('set')) return undefined;
+  const { jiraPriorityId, jiraOptionWriteBackIds } = require('/models/lib/jiraLabelWriteBack');
   let id;
   if (name === null) {
     if (priority.required !== false) return undefined;
   } else {
-    if (!Array.isArray(priority.allowedValues)) return undefined;
-    const matches = new Set(priority.allowedValues.filter(option => typeof option?.id === 'string' &&
-      /^[1-9]\d{0,15}$/.test(option.id) && typeof option.name === 'string' && option.name.trim().toLowerCase() === name).map(option => option.id));
-    if (matches.size !== 1) return undefined;
+    const matches = jiraOptionWriteBackIds([name], priority.allowedValues, []);
+    if (!matches) return undefined;
     [id] = matches;
   }
-  const { jiraPriorityId } = require('/models/lib/jiraLabelWriteBack');
   const { body: current } = await fetchJson(`${url}?fields=priority,project`, headers);
   if (String(current?.id) !== String(issue.id) || current.key !== issue.key ||
       current.fields?.project?.key?.toUpperCase() !== source.projectKey.toUpperCase() ||
@@ -1826,9 +1838,26 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
   }
   const customUpdates = [];
-  for (const { key, type, value, linked } of fields.openProjectCustomFields || []) {
-    if (!/^customField[1-9]\d{0,15}$/.test(key) || !Object.hasOwn((linked ? workPackage._links : workPackage) || {}, key)) {
+  const catalogs = new Map();
+  const readChoices = async endpoint => (await fetchJson(base + endpoint, { ...auth, Accept: 'application/hal+json' })).body;
+  // Check a submitted field before its comment, including linked fields
+  // which the planner collects after the scalar comments.
+  const customEdits = fields.openProjectCustomFields || [];
+  const parentKeys = new Set(customEdits.map(edit => edit.key));
+  const orderedEdits = [...customEdits].sort((a, b) =>
+    Number(/^customComment/.test(a.key)) - Number(/^customComment/.test(b.key)));
+  for (const { key, type, value, linked } of orderedEdits) {
+    const comment = /^customComment[1-9]\d{0,15}$/.test(key) && !linked &&
+      ((type === 'String' && (value === null || typeof value === 'string')) ||
+       (type === 'Formattable' && (value === null || typeof value?.raw === 'string')));
+    if ((!comment && !/^customField[1-9]\d{0,15}$/.test(key)) ||
+        !Object.hasOwn((linked ? workPackage._links : workPackage) || {}, key)) {
       warnings.push('OpenProject did not report this custom field on the work package.');
+      continue;
+    }
+    const parentKey = comment && key.replace('customComment', 'customField');
+    if (parentKey && parentKeys.has(parentKey) && !customUpdates.some(update => update.key === parentKey)) {
+      warnings.push(`OpenProject did not confirm the field for ${key}.`);
       continue;
     }
     const proposed = linked ? { ...payload, _links: { ...payload._links, [key]: value } } : { ...payload, [key]: value };
@@ -1848,14 +1877,55 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
     }
     if (stillCurrent && !await stillCurrent()) return;
     const { schema, payload: preview, validationErrors } = form?._embedded || {};
-    const property = schema?.[key];
-    if (form?._type === 'Form' && property?.type === type && (property.location == null || (linked && property.location === '_links')) &&
-        property.writable === true && (!clears || property.required === false) &&
-        !Object.keys(validationErrors || {}).length && matchesFormWorkPackage(preview) && matches(preview) &&
-        customUpdates.every(update => update.matches(preview))) {
+    const permits = async property => {
+      if (property?.type !== type || property.writable !== true ||
+          (property.location != null && !(linked && property.location === '_links'))) return false;
+      if (clears) return property.required === false;
+      if (!linked) return true;
+      // The form may echo an invalid selection. Check every explicit list,
+      // including empty lists, without treating a catalog URL as a choice.
+      const selected = Array.isArray(value) ? value : [value];
+      for (const choices of [property._links?.allowedValues, property._embedded?.allowedValues]) {
+        if (!Array.isArray(choices)) continue;
+        const offered = new Set(choices.map(row =>
+          openProjectResourcePath(row?.href ?? row?._links?.self?.href, base)));
+        if (!selected.every(link => typeof link?.href === 'string' && offered.has(link.href))) return false;
+      }
+      const catalog = property._links?.allowedValues;
+      const kind = type.replace(/^\[\]/, '');
+      if (catalog && !Array.isArray(catalog) && ['Version', 'CustomField::Hierarchy::Item'].includes(kind)) {
+        const { href } = catalog;
+        if (!projectId || typeof href !== 'string') return false;
+        const identity = JSON.stringify([key, kind, href]);
+        if (!catalogs.has(identity)) {
+          const rows = kind === 'Version'
+            ? readOpenProjectVersionChoices(readChoices, openProjectResourcePath(href, base), projectId, servicePath, base)
+            : readOpenProjectHierarchyChoices(readChoices, href, key, projectId, base);
+          catalogs.set(identity, rows.then(items => items && new Set(items.map(item =>
+            openProjectResourcePath(item._links.self.href, base)))).catch(() => undefined));
+        }
+        const offered = await catalogs.get(identity);
+        return selected.every(link => offered?.has(link.href));
+      }
+      return true;
+    };
+    // A later form can change the choices behind the same catalog URL.
+    catalogs.clear();
+    let confirmed = form?._type === 'Form' && !Object.keys(validationErrors || {}).length &&
+      matchesFormWorkPackage(preview) && matches(preview) && await permits(schema?.[key]);
+    for (const update of customUpdates) {
+      if (!confirmed) break;
+      // A partial schema can omit a previously confirmed field. Reuse its
+      // catalog address, but verify membership again for this combination.
+      const property = Object.hasOwn(schema, update.key) ? schema[update.key] : update.property;
+      confirmed = update.matches(preview) && await update.permits(property);
+    }
+    if (confirmed) {
       if (linked) payload._links = proposed._links;
       else payload[key] = value;
-      customUpdates.push({ key, linked, matches });
+      const parentProperty = parentKey && schema[parentKey];
+      const parentType = parentProperty?.location == null ? parentProperty?.type : undefined;
+      customUpdates.push({ key, linked, matches, permits, property: schema[key], parentType });
     } else {
       warnings.push(`OpenProject did not confirm the requested custom field ${key}.`);
     }
@@ -1921,11 +1991,38 @@ export async function updateOpenProjectWorkPackage(source, credential, workPacka
       delete payload._links[field];
       warnings.push(`OpenProject ${assignmentNames[field]} changed before write-back; the remote assignments were preserved.`);
     }
-    for (const { key, linked, matches } of customUpdates) {
+    // A field can appear, disappear or switch between a scalar and a
+    // link without a lock version change. Check both locations even when
+    // the original response only contained the comment.
+    const sameFieldLocations = key =>
+      Object.hasOwn(workPackage, key) === Object.hasOwn(current, key) &&
+      Object.hasOwn(workPackage._links || {}, key) === Object.hasOwn(current._links || {}, key);
+    const sameCommentParent = (key, parentType) => {
+      if (!key.startsWith('customComment')) return true;
+      const parent = key.replace('customComment', 'customField');
+      if (parentKeys.has(parent)) return true; // Checked by its own update.
+      if (!sameFieldLocations(parent)) return false;
+      if (Object.hasOwn(workPackage._links || {}, parent) &&
+          !sameCustomChoice(current._links[parent], workPackage._links[parent] ?? { href: null }, servicePath)) return false;
+      if (!Object.hasOwn(workPackage, parent)) return true;
+      const original = workPackage[parent];
+      // Only a typed form can distinguish normalized values from literal text.
+      if (parentType === 'DateTime' || parentType === 'Link') {
+        return sameScalarWorkValue(current[parent], original, parentType);
+      }
+      if (typeof original?.raw === 'string') return current[parent]?.raw === original.raw;
+      return JSON.stringify(current[parent]) === JSON.stringify(original);
+    };
+    for (const { key, linked, matches, parentType } of customUpdates) {
+      if (!sameCommentParent(key, parentType)) {
+        delete payload[key];
+        warnings.push(`OpenProject changed the field for ${key} before write-back.`);
+        continue;
+      }
       const expected = (linked ? workPackage._links : workPackage)[key];
-      const currentFields = linked ? current?._links : current;
-      if (Object.hasOwn(currentFields || {}, key) && matches(current, expected)) continue;
+      if (sameFieldLocations(key) && matches(current, expected)) continue;
       delete (linked ? payload._links : payload)[key];
+      if (key.startsWith('customField')) delete payload[key.replace('customField', 'customComment')];
       warnings.push(`OpenProject custom field ${key} changed before write-back; the remote value was preserved.`);
     }
     if (payload._links && !Object.keys(payload._links).length) delete payload._links;
@@ -2068,6 +2165,7 @@ export async function fetchOpenProjectWorkPackages(syncSource, credential) {
     elements.push(...rows.map(row => normalizeOpenProjectWorkPackagePaths(row, servicePath, base)));
     if (elements.length > total) throw new Error('Invalid OpenProject result count');
     if (elements.length === total) {
+      if (body._links?.nextByOffset?.href) throw new Error('Incomplete OpenProject results at reported total');
       const needsLookup = (item, link, kind) => link?.href === undefined && Boolean(openProjectTitleKey(link?.title)) &&
         !openProjectPlanningAssignmentId(item, link, kind);
       const lookupFields = catalogEligible ? [] : fields.filter(field =>

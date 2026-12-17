@@ -1,9 +1,7 @@
 import { distinctTaskListTitles } from './taskListTitles.js';
 import MarkdownIt from 'markdown-it';
-import { validPlannerId, plannerAssigneeIds } from './apiImport/plannerapi.js';
-import issueDates from './listSyncIssueDueDates.js';
-
-const { isCalendarDate } = issueDates;
+import { validPlannerId, plannerAssigneeIds, noBucketTitle } from './apiImport/plannerapi.js';
+import { graphTimestamp } from './apiImport/graph.js';
 
 const markdownParser = new MarkdownIt('commonmark', { html: false });
 const plannerDescription = text => text.replace(/[\\`*_[\]~<>]/g, '\\$&');
@@ -15,12 +13,6 @@ export function plannerPlainDescription(markdown) {
     ['paragraph_open', 'paragraph_close'].includes(token.type) ||
     (token.type === 'inline' && token.children.every(child => ['text', 'softbreak'].includes(child.type))));
   return plain ? text : undefined;
-}
-
-function plannerDate(value) {
-  return typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-    isCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
 function order(a, b) {
@@ -112,9 +104,11 @@ export function parsePlannerApi(document, fields) {
     throw new Error('Invalid Planner document');
   }
   const columns = bucketNames(buckets);
+  const noBucket = noBucketTitle(columns.values());
   const bucketIds = new Map([...columns].map(([id, title]) => [title, id]));
   // A missing bucket shares the fallback list with any real bucket named Imported.
-  if (rows.some(row => !columns.has(row?.bucketId))) bucketIds.delete('Imported');
+  if (rows.some(row => row?.bucketId !== null && !columns.has(row?.bucketId))) bucketIds.delete('Imported');
+  if (rows.some(row => row?.bucketId === null)) bucketIds.set(noBucket, '~');
   const warnings = [];
   const ids = new Set();
   const wants = field => !fields?.length || fields.includes(field);
@@ -137,10 +131,10 @@ export function parsePlannerApi(document, fields) {
     const description = wants('description') && (typeof desc === 'string' || desc === null || row.hasDescription === false)
       ? plannerDescription(desc || '') : undefined;
     const { items, snapshot } = wants('checklists') ? plannerChecklist(row, warnings) : {};
-    const due = plannerDate(row.dueDateTime);
-    const start = plannerDate(row.startDateTime);
-    const created = plannerDate(row.createdDateTime);
-    const ended = plannerDate(row.completedDateTime);
+    const due = graphTimestamp(row.dueDateTime);
+    const start = graphTimestamp(row.startDateTime);
+    const created = graphTimestamp(row.createdDateTime);
+    const ended = graphTimestamp(row.completedDateTime);
     const progress = row.percentComplete;
     const complete = Number.isInteger(progress) && progress >= 0 && progress <= 100 ? progress === 100 : undefined;
     const priority = plannerPriority(row.priority);
@@ -154,7 +148,7 @@ export function parsePlannerApi(document, fields) {
       ...(completedBy ? { 'Completed By': completedBy } : {}),
     } : undefined;
     return {
-      externalId: row.id, ref: row.id, title: row.title.trim(), column_name: columns.get(row.bucketId) || 'Imported',
+      externalId: row.id, ref: row.id, title: row.title.trim(), column_name: row.bucketId === null ? noBucket : columns.get(row.bucketId) || 'Imported',
       ...(tags ? { tags } : {}),
       ...(assigneeIds?.length ? { assignees: assigneeIds.map(id => 'planner:' + id), assigneeNames } : {}),
       ...(description !== undefined || files.length ? {
@@ -162,8 +156,9 @@ export function parsePlannerApi(document, fields) {
       } : {}),
       ...(items?.length ? { checklists: [{ title: 'Checklist', items }] } : {}),
       ...(snapshot ? { plannerChecklist: snapshot } : {}),
-      ...(due ? { date_due: due, dueDate: due } : row.dueDateTime === null ? { dueDate: '' } : {}),
-      ...(start ? { date_started: start, startDate: start } : row.startDateTime === null ? { startDate: '' } : {}),
+      // Preserve source timestamps for export. Sync expects UTC milliseconds.
+      ...(due ? { date_due: due, dueDate: new Date(due).toISOString() } : row.dueDateTime === null ? { dueDate: '' } : {}),
+      ...(start ? { date_started: start, startDate: new Date(start).toISOString() } : row.startDateTime === null ? { startDate: '' } : {}),
       ...(created ? { date_creation: created } : {}),
       ...(ended ? { date_end: ended } : {}),
       ...(createdBy ? { requested_by: createdBy } : {}),

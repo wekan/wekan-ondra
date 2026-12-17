@@ -1,10 +1,10 @@
-import { JIRA_PORTABLE_FIELD_TYPES, jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
+import { JIRA_PORTABLE_FIELD_TYPES, jiraChoiceSchema, jiraPortableFieldType, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import cardKinds from './cardKinds.js';
 import { ALLOWED_BOARD_COLORS } from '../../config/const.js';
 import { MAX_BOARD_ANNOUNCEMENT } from './boardAnnouncement.js';
 import { isValidCustomColors } from './themeCategories.js';
 import { normalizePolicy } from './boardFlowPolicies.js';
-import { isOpenProjectPrincipalPath, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
+import { OPENPROJECT_CHOICE_TYPES_BY_RESOURCE, isOpenProjectPrincipalPath, openProjectChoicePath, openProjectChoiceWeight, openProjectChoiceParent, openProjectChoiceText } from './openProjectVersions.js';
 'use strict';
 
 // What KanboardCreator writes for one normalized task, decided without a
@@ -315,6 +315,7 @@ export function planImportedTask(task, { members = {}, allowedColors = [], board
         const imported = importedComment(comment, members);
         if (imported && typeof comment.externalId === 'string' &&
             ((source === 'youtrackapi' && /^youtrack:\d{1,15}-\d{1,15}$/.test(comment.externalId)) ||
+             (source === 'quireapi' && /^quire:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(comment.externalId)) ||
              (source === 'vikunjaapi' && /^vikunja:[1-9]\d{0,14}$/.test(comment.externalId)) ||
              (source === 'focalboardapi' && /^focalboard:[A-Za-z0-9_-]{1,100}$/.test(comment.externalId)) ||
              (source === 'planka' && /^planka:[A-Za-z0-9_-]{1,64}$/.test(comment.externalId)) ||
@@ -381,7 +382,7 @@ function explicitImportScalarType(hint, value) {
     if (['openProjectLink', 'openProjectFormattable'].includes(hint)) return 'text';
     return openProjectScalarTypes.get(hint)?.fieldType || (hint === 'number' ? 'number' : undefined);
   }
-  if (value === '' && ['String', 'openProjectFormattable', 'jiraRichText'].includes(hint)) return 'text';
+  if (value === '' && ['String', 'openProjectFormattable', 'jiraRichText', 'jiraSingleLine'].includes(hint)) return 'text';
   return undefined;
 }
 
@@ -404,8 +405,9 @@ function customFieldValue(value, hint) {
 }
 
 function isEmptyDropdownValue(type, value) {
-  return ['dropdown', 'jiraCascade'].includes(type) ? value === ''
-    : ['dropdownMultiSelect', 'jiraLabels'].includes(type) && Array.isArray(value) && value.length === 0;
+  const localType = JIRA_PORTABLE_FIELD_TYPES.get(type) || type;
+  return localType === 'dropdown' ? value === ''
+    : localType === 'dropdownMultiSelect' && Array.isArray(value) && value.length === 0;
 }
 
 // One WeKan custom field per distinct source field name, typed from the values
@@ -469,6 +471,7 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       if (value !== undefined) values.get(name).push(value);
       if (!fieldHints.has(name)) fieldHints.set(name, []);
       fieldHints.get(name).push({ hint, rawValue, choiceLinks: task.custom_field_choice_links?.[rawName], catalog: hasCatalog ? catalog.choices : undefined, commentKey: task.openProjectCommentKeys?.[rawName],
+        pairName: task.openProjectPairNames?.[rawName],
         emptyChoiceResource: emptyChoice ? task.openProjectChoiceFieldTypes?.[rawName]?.resource : undefined });
     }
   });
@@ -556,6 +559,11 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
     const [key] = keys;
     if (keys.size === 1 && typeof key === 'string' && /^custom(?:Field|Comment)[1-9]\d{0,15}$/.test(key)) {
       field.settings = { ...field.settings, openProjectCommentKey: key };
+      const names = new Set(fieldHints.get(field.name).map(hint => hint.pairName).filter(Boolean));
+      const [name] = names;
+      if (names.size === 1 && typeof name === 'string' && name === importedCustomFieldName(name)) {
+        field.settings.openProjectPairName = name;
+      }
     }
   }
   const plan = applyDropdownCatalogs({ fields, unsupported }, dropdownCatalogs, allowLinkedCatalogs);
@@ -583,11 +591,16 @@ export function planImportedCustomFields(tasks, dropdownCatalogs, { allowLinkedC
       field.settings = portableStringTemplateSettings(entry);
     }
     if (!field || field.type !== entry.type) continue;
-    if (jira && validJiraSourceFieldName(entry.jiraSourceFieldName)) {
+    // Never reinterpret linked OpenProject resources as title-only Jira choices.
+    const choice = allowLinkedCatalogs && jiraChoiceSchema(entry.jiraFieldType, field.type);
+    const resource = field.settings?.openProjectEmptyChoiceResource;
+    const portableChoice = choice && !field.settings?.dropdownItems?.some(item => item.openProjectHref) &&
+      (!resource || OPENPROJECT_CHOICE_TYPES_BY_RESOURCE[resource] === choice);
+    if ((jira || portableChoice) && validJiraSourceFieldName(entry.jiraSourceFieldName)) {
       field.settings = { ...field.settings, jiraSourceFieldName: entry.jiraSourceFieldName };
     }
     const jiraFieldType = entry.jiraFieldType;
-    if (jira && JIRA_PORTABLE_FIELD_TYPES.get(jiraFieldType) === field.type && !jiraPortableFieldType(field)) {
+    if ((jira || portableChoice) && JIRA_PORTABLE_FIELD_TYPES.get(jiraFieldType) === field.type && !jiraPortableFieldType(field)) {
       field.settings = { ...field.settings, [jiraFieldType]: true };
     }
     const display = portableCustomFieldDisplay(entry);

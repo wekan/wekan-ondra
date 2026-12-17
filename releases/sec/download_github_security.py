@@ -226,6 +226,7 @@ def download_builds(org, repo, run_dir, runs_limit, log):
             log(f"  builds: {row['workflow']} run {run['id']}: jobs not available ({e.status or 'error'})")
             continue
         write_json(os.path.join(rdir, "jobs.json"), jobs)
+        row["skipped"] = [job.get("name") or "(unnamed)" for job in jobs if job.get("conclusion") == "skipped"]
         for job in jobs:
             job_conclusion = job.get("conclusion")
             if job_conclusion not in UNSUCCESSFUL or not re.match(r"^\d+$", str(job.get("id", ""))):
@@ -393,6 +394,12 @@ def download_org_advisories(org, out, stamp, log):
         log(f"{org}: organization advisories not available ({e.status or 'error'})")
         return None
     write_json(os.path.join(odir, "security-advisories.json"), advisories)
+    write_org_summary(odir, org, stamp, advisories)
+    log(f"{org}: {len(advisories)} organization advisories -> {odir}")
+    return advisories
+
+
+def write_org_summary(odir, org, stamp, advisories):
     states = {}
     for adv in advisories:
         states[adv.get("state") or "?"] = states.get(adv.get("state") or "?", 0) + 1
@@ -402,12 +409,19 @@ def download_org_advisories(org, out, stamp, log):
              "| GHSA | Repository | State | Severity | CVE | Summary |", "| --- | --- | --- | --- | --- | --- |"]
     for adv in sorted(advisories, key=lambda a: str(a.get("published_at") or a.get("created_at") or ""), reverse=True):
         repo = ((adv.get("repository") or {}).get("full_name")) or ""
+        # Organization advisory responses can omit the repository object.
+        if not repo:
+            for field in ("html_url", "url"):
+                match = re.fullmatch(
+                    r"https://(?:github\.com/|api\.github\.com/repos/)([\w.-]+/[\w.-]+)/security(?:/|-)advisories/[^/]+",
+                    adv.get(field) or "")
+                if match:
+                    repo = match.group(1)
+                    break
         lines.append(f"| {md(adv.get('ghsa_id', ''))} | {md(repo)} | {md(adv.get('state', ''))} | "
                      f"{md(adv.get('severity', ''))} | {md(adv.get('cve_id') or '')} | {md(adv.get('summary', ''))} |")
     with open(os.path.join(odir, "SUMMARY.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
-    log(f"{org}: {len(advisories)} organization advisories -> {odir}")
-    return advisories
 
 
 def redact_secrets(alert):
@@ -554,6 +568,9 @@ def write_summary(org, repo, run_dir, counts, rows, builds=None, database=None, 
                 logs = " ".join(j["log"] for j in b["jobs"] if j["log"])
                 result = b["conclusion"] or b["status"].replace("_", " ")
                 lines.append(f"| {md(b['workflow'])} | {md(b['branch'])} | {md(result)} | {md(jobs)} | {md(logs)} | {b['url']} |")
+            for b in builds:
+                if b.get("skipped"):
+                    lines += ["", f"Skipped in {md(b['workflow'])} ({b['sha']}): " + ", ".join(map(md, b["skipped"]))]
     if database is not None:
         in_db = [r for r in database if r["database"] and not r["database"].startswith("not ")]
         lines += ["", "## Advisory Database", "",

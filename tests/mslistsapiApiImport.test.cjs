@@ -220,6 +220,9 @@ test('write-back sends a guarded field patch and refuses concurrent or unsupport
   const changes = { title: 'Renamed', dueDate: '', startDate: '', description: '**Formatted**' };
   assert.equal(await writer.update('1', changes, () => true), 2);
   assert.deepEqual(patches, [{ Title: 'Renamed', Due: null }]);
+  for (const dueDate of ['2026-02-30T12:00:00Z', '2026-12-10T12:00:00', null]) {
+    assert.equal(await writer.update('1', { dueDate }, () => assert.fail('invalid date reached write-back')), 1);
+  }
   assert.equal(await writer.update('1', { title: 'Stale local edit' }, () => false), 0);
   assert.equal(patches.length, 1);
   stale = true;
@@ -287,6 +290,7 @@ test('the Microsoft Lists live check compares scoped and unscoped item IDs with 
   const next = selected + '/items?$skiptoken=page2';
   let reads = 0;
   let changed = false;
+  let complete = false;
   const read = async (address, options) => {
     assert.equal(options.method, 'GET');
     assert.equal(options.headers.Authorization, 'Bearer fixture');
@@ -297,7 +301,7 @@ test('the Microsoft Lists live check compares scoped and unscoped item IDs with 
     if (address === next) return { value: [
       { id: '2', fields: { Title: 'Second', Progress: 'review' } },
       { id: '3', fields: { Title: 'Third', Progress: null } },
-      { id: '4', fields: { Title: 'Fourth' } },
+      { id: '4', fields: { Title: 'Fourth', ...(complete ? { Progress: 'Review' } : {}) } },
     ] };
     assert.equal(address, selected + '/items?$expand=fields');
     reads++;
@@ -309,7 +313,149 @@ test('the Microsoft Lists live check compares scoped and unscoped item IDs with 
   assert.equal(reads, 0);
   assert.equal(await liveCheck({ env, log, read }), 'passed');
   assert.equal(reads, 4);
+  complete = true;
+  column.choice.choices.push('Unused');
+  assert.equal(await liveCheck({ env, log, read }), 'passed');
   reads = 0;
   changed = true;
   await assert.rejects(liveCheck({ env, log, read }), /differ from the full-list read/);
+});
+
+test('Microsoft Lists import maps complete status catalogs and leaves uncertain items together', async () => {
+  const { msListsImportMapping, listSyncMsListsChoices } = await import('../models/lib/apiImport/mslistsapi.js');
+  const { parseMsListsApi } = await import('../models/lib/msListsApiFormat.js');
+  const column = { id: '00000000-0000-0000-0000-000000000001', name: 'Progress', displayName: 'Status',
+    choice: { displayAs: 'radioButtons', choices: ['Review', 'review', '(empty)', 'Done'] } };
+  const snapshot = { msListsApi: true, name: 'Work', id: listId, columns: [column],
+    items: ['Review', 'review', null, '(empty)'].map((Progress, i) => ({ id: String(i + 1), fields: { Progress } })) };
+  const parsed = parseMsListsApi(snapshot);
+  const mapped = msListsImportMapping(snapshot, parsed.tasks);
+  assert.deepEqual(mapped.columns.map(row => row.title), ['Review', 'review', '(empty)', 'Done', '(empty) (2)']);
+  assert.deepEqual(mapped.tasks.map(row => row.column_name), ['Review', 'review', '(empty) (2)', '(empty)']);
+  assert.equal(mapped.tasks[1].custom_fields.Status, 'review');
+  const targets = await listSyncMsListsChoices(credentials, listId, async address => {
+    if (address === siteLookup) return { id: 'site-id' };
+    if (address === selected + '/columns') return { value: snapshot.columns };
+    return { id: listId, displayName: 'Work', list: { template: 'genericList' } };
+  });
+  assert.deepEqual(mapped.columns.map(({ title }) => listId + '/' + mapped.importStatusIds[title]),
+    targets.map(row => row.id));
+  for (const fields of [{}, { Progress: 'Unknown' }, { Progress: ['Review'] }]) {
+    const items = [...snapshot.items, { id: '5', fields }];
+    assert.equal(msListsImportMapping({ ...snapshot, items }, parseMsListsApi({ ...snapshot, items }).tasks), undefined);
+  }
+  for (const columns of [[column, column], [{ ...column, hidden: true }],
+    [{ ...column, choice: { ...column.choice, displayAs: 'checkBoxes' } }]]) {
+    assert.equal(msListsImportMapping({ ...snapshot, columns }, parsed.tasks), undefined);
+  }
+  assert.ok(parsed.tasks.every(task => task.column_name === 'Items'));
+});
+
+test('Microsoft Lists picker distinguishes empty values, same-name columns and truncated labels', async () => {
+  const { listSyncMsListsChoices } = await import('../models/lib/apiImport/mslistsapi.js');
+  const long = 'a'.repeat(290) + '😀';
+  const columns = ['Progress', 'Approval'].map((name, index) => ({
+    id: '00000000-0000-0000-0000-00000000000' + (index + 1), name, displayName: 'Status',
+    choice: { displayAs: 'dropDownMenu', choices: ['(empty)', '(empty) value', '(empty) (2)', long + 'A', long + 'B', long + 'A' + long, long + 'B' + long] },
+  }));
+  const request = async address => {
+    if (address === siteLookup) return { id: 'site-id' };
+    if (address === selected + '/columns') return { value: columns };
+    return { id: listId, displayName: 'Work', list: { template: 'genericList' } };
+  };
+  const choices = await listSyncMsListsChoices(credentials, listId, request);
+  assert.equal(choices.length, 16);
+  assert.equal(new Set(choices.map(row => row.name.slice(0, 300))).size, choices.length);
+  for (const { id, name } of choices) {
+    assert.ok(name.length <= 300 && name.isWellFormed());
+    assert.ok(name.includes(id.includes(columns[0].id) ? 'Progress' : 'Approval'));
+    if (id.endsWith('/~')) assert.ok(name.includes('(empty) (3)'));
+  }
+  columns.reverse();
+  assert.deepEqual(new Map((await listSyncMsListsChoices(credentials, listId, request)).map(row => [row.id, row.name])),
+    new Map(choices.map(row => [row.id, row.name])));
+});
+
+test('Microsoft Lists distinguishes invalid timestamps from explicit date clears during import and Sync', async () => {
+  const { parseMsListsApi } = await import('../models/lib/msListsApiFormat.js');
+  const columns = [{ name: 'Start', displayName: 'Start date', dateTime: {} },
+    { name: 'Due', displayName: 'Due date', dateTime: {} }];
+  for (const forSync of [false, true]) {
+    const read = value => parseMsListsApi({ msListsApi: true, name: 'Work', columns,
+      items: [{ id: '1', fields: { Title: 'First', Start: value, Due: value } }] }, { forSync }).tasks[0];
+    for (const value of ['2026-02-30T12:00:00Z', '2026-12-10T12:00:00', '2026-12-10T24:00:00Z', '', undefined]) {
+      const row = read(value);
+      for (const field of ['startDate', 'dueDate', 'date_started', 'date_due']) {
+        assert.equal(Object.hasOwn(row, field), false, String(value) + ' ' + field);
+      }
+    }
+    const cleared = read(null);
+    assert.equal(cleared.startDate, '');
+    assert.equal(cleared.dueDate, '');
+    const valid = read('2028-02-29T01:00:00.1234567+02:00');
+    for (const field of ['startDate', 'dueDate', 'date_started', 'date_due']) {
+      assert.equal(valid[field], '2028-02-28T23:00:00.123Z');
+    }
+  }
+});
+
+test('Microsoft Lists never redirects an edit to a secondary alias or ambiguously named column', async () => {
+  const { createItems, prepareUpdates } = await import('../models/lib/apiImport/mslistsapi.js');
+  const title = { name: 'Title', displayName: 'Title', text: {}, readOnly: false };
+  const notes = { name: 'Notes', displayName: 'Description', text: {}, readOnly: false };
+  const due = { name: 'Due', displayName: 'Due date', dateTime: {}, readOnly: false, required: false };
+  const card = { cardId: 'c', title: 'Edited', description: 'Private notes', dueAt: new Date('2027-01-01T12:00:00Z') };
+  let columns;
+  const writes = [];
+  const request = async (url, options) => {
+    if (url === siteLookup) return { id: 'site-id' };
+    if (url === selected + '?$select=id,displayName,list') return { id: listId, displayName: 'Work', list: { template: 'genericList' } };
+    if (url === selected + '/columns') return { value: columns };
+    if (url === selected + '/items?$expand=fields') return { value: [
+      { id: '1', eTag: '"v1"', fields: { Title: 'Old', Notes: 'Old', Due: null } },
+    ] };
+    writes.push({ ...(options.method === 'POST' ? options.body.fields : options.body) });
+    return { id: '2' };
+  };
+  const create = () => createItems(credentials, listId, [card], request, () => true);
+  for (const extra of [
+    [{ ...notes, readOnly: true }, { ...notes, name: 'Backup', displayName: 'Notes' },
+      { ...due, readOnly: true }, { ...due, name: 'BackupDue', displayName: 'End date' }],
+    [notes, { ...notes, name: 'Other', readOnly: true }, due, { ...due, name: 'OtherDue', readOnly: true }],
+    [notes, { ...notes, displayName: 'Hidden', hidden: true }, due, { ...due, displayName: 'Other' }],
+  ]) {
+    columns = [title, ...extra];
+    const result = await create();
+    assert.equal(result.skippedDescriptions, 1);
+    assert.equal(result.skippedDates, 1);
+    const writer = await prepareUpdates(credentials, listId, request);
+    assert.equal(await writer.update('1', { title: card.title, description: card.description,
+      dueDate: card.dueAt.toISOString() }, () => true), 2);
+    assert.deepEqual(writes.splice(0), [{ Title: 'Edited' }, { Title: 'Edited' }]);
+  }
+  columns = [{ ...title, readOnly: true }, { ...title, name: 'Other', displayName: 'Name' }];
+  await assert.rejects(create(), /writable title/);
+  assert.deepEqual(writes, []);
+});
+
+test('Microsoft Lists only clears descriptions when the column is explicitly optional', async () => {
+  const { prepareUpdates } = await import('../models/lib/apiImport/mslistsapi.js');
+  for (const required of [true, undefined, false]) {
+    const patches = [];
+    const writer = await prepareUpdates(credentials, listId, async (url, options) => {
+      if (url === siteLookup) return { id: 'site-id' };
+      if (url === selected + '?$select=id,displayName,list') return { id: listId, displayName: 'Work', list: { template: 'genericList' } };
+      if (url === selected + '/columns') return { value: [
+        { name: 'Title', displayName: 'Title', text: {}, readOnly: false },
+        { name: 'Notes', displayName: 'Description', text: {}, readOnly: false, required },
+      ] };
+      if (url === selected + '/items?$expand=fields') return { value: [
+        { id: '1', eTag: '"v1"', fields: { Title: 'Old', Notes: 'Old' } },
+      ] };
+      patches.push({ ...options.body });
+    });
+    const editable = required === false;
+    assert.equal(await writer.update('1', { title: 'New', description: '' }, () => true), editable ? 0 : 1);
+    assert.deepEqual(patches, [{ Title: 'New', ...(editable ? { Notes: '' } : {}) }]);
+  }
 });

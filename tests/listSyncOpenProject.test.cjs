@@ -663,6 +663,24 @@ test('OpenProject Sync mirrors booked totals independently of visible time entri
   assert.deepEqual(parseOpenProject(raw).tasks.map(task => task.spentTime), [2, 2, 2, 2]);
 });
 
+test('OpenProject Sync rejects a next page after the reported total for mapped lists', async () => {
+  const next = { nextByOffset: { href: '/api/v3/queries/21?offset=3' } };
+  const empty = { total: 0, _links: next, _embedded: { elements: [] } };
+  for (const statusId of ['', '9']) {
+    const { context, calls } = harness([{ body: empty }]);
+    await assert.rejects(context.fetchOpenProjectWorkPackages({ ...config, statusId }, { token: 'fixture' }),
+      /Incomplete OpenProject/);
+    assert.equal(calls.length, 1);
+  }
+  const query = offset => ({ body: { id: 21, _links: { project: { href: '/api/v3/projects/5' } },
+    _embedded: { results: { total: 2, offset, _links: offset === 2 ? next : {},
+      _embedded: { elements: [wp(offset, 'Task')] } } } } });
+  const { context, calls } = harness([{ body: { id: 5 } }, query(1), query(2)]);
+  await assert.rejects(context.fetchOpenProjectWorkPackages({ ...config, filterId: '21' }, { token: 'fixture' }),
+    /Incomplete OpenProject/);
+  assert.equal(calls.length, 3);
+});
+
 test('OpenProject Sync applies a status filter without changing the source identity', async () => {
   const { normalizeSyncSource, syncSourceKey } = require('../models/lib/listSyncSourceIdentity.js');
   const source = { ...config, type: 'openproject' };
@@ -1787,12 +1805,21 @@ test('Jira verifies each saved component and affected version assignment indepen
 });
 
 test('Jira confirms the saved priority or clear before advancing the label baseline', async () => {
-  const { jiraPriorityId } = require('../models/lib/jiraLabelWriteBack');
+  const jiraLabels = require('../models/lib/jiraLabelWriteBack');
   const source = { url: 'https://jira.example.test', projectKey: 'DEMO' };
   const issue = { id: '10', key: 'DEMO-1', fields: { project: { key: 'DEMO' }, priority: { id: '1' } } };
   const metadata = { body: { fields: { priority: {
     operations: ['set'], required: false, allowedValues: [{ id: '2', name: 'Low' }],
   } } } };
+  for (const allowedValues of [
+    [{ id: '2', name: 'Low', disabled: true }],
+    [{ id: '2', name: 'Low' }, { id: '2', name: 'Other' }],
+  ]) {
+    const { context, calls } = harness([{ body: { fields: { priority: { operations: ['set'], allowedValues } } } }],
+      { require: () => jiraLabels });
+    assert.equal(await context.updateJiraIssuePriority(source, { token: 'fixture' }, issue, 'low', async () => true), undefined);
+    assert.equal(calls.length, 1);
+  }
   const saved = priority => ({ ...issue, fields: { ...issue.fields, priority } });
   for (const [name, response, expected] of [
     ['low', { body: saved({ id: '2' }) }, '2'],
@@ -1803,7 +1830,7 @@ test('Jira confirms the saved priority or clear before advancing the label basel
     ['low', { status: 403 }, undefined],
   ]) {
     const { context, calls } = harness([metadata, { body: issue }, { status: 204 }, response], {
-      require: name => name === '/models/lib/jiraLabelWriteBack' ? { jiraPriorityId } : require(name),
+      require: name => name === '/models/lib/jiraLabelWriteBack' ? jiraLabels : require(name),
     });
     const result = await context.updateJiraIssuePriority(source, { token: 'fixture' }, issue, name, async () => true);
     assert.equal(result, expected);
@@ -1963,6 +1990,27 @@ test('Jira confirms description edits independently from Environment', async () 
   assert.equal(result.skippedDescription, true);
   assert.equal(result.skippedEnvironment, undefined);
   assert.equal(new URL(calls[3].url).searchParams.get('fields'), 'description,environment,project');
+});
+
+test('Jira Cloud writes task text and checks the returned task state and ID', async () => {
+  const { jiraCloudDescription } = require('../models/lib/jiraDescriptionWriteBack');
+  const { jiraTextToMarkdown } = await import('../models/lib/jiraWikiMarkup.js');
+  const { adfPlainText } = await import('../models/lib/externalParsers.js');
+  const source = { url: 'https://fixture.atlassian.net', projectKey: 'DEMO' };
+  const original = { type: 'doc', version: 1, content: [{ type: 'taskList', attrs: { localId: 'list' }, content: [
+    { type: 'taskItem', attrs: { localId: 'item', state: 'TODO' }, content: [{ type: 'text', text: 'Plan' }] },
+  ] }] };
+  const issue = { id: '10', key: 'DEMO-1', fields: { description: original, project: { key: 'DEMO' } } };
+  const description = jiraCloudDescription(jiraTextToMarkdown(original, adfPlainText).replace('Plan', 'Review'), original);
+  for (const change of [{}, { state: 'DONE' }, { localId: 'other' }]) {
+    const saved = structuredClone(description);
+    Object.assign(saved.content[0].content[0].attrs, change);
+    const { context, calls } = harness([{ body: issue }, { status: 204 },
+      { body: { ...issue, fields: { ...issue.fields, description: saved } } }], { require });
+    const result = await context.updateJiraIssue(source, { token: 'fixture' }, issue, { description }, async () => true);
+    assert.deepEqual(JSON.parse(calls[1].options.body), { fields: { description } });
+    assert.equal(result.skippedDescription, Object.keys(change).length ? true : undefined);
+  }
 });
 
 test('Jira Cloud confirms regrouped text with reordered marks and requires the original inline media', async () => {
@@ -3725,4 +3773,294 @@ test('OpenProject live cost-summary check compares distinct permissions without 
   assert.doesNotMatch(log.join('\n'), /secret|12\.5|example\.test/);
   await assert.rejects(run({ ...options, env: { ...env, WEKAN_LIVE_OPENPROJECT_EXPECTED_OWN_COSTS: '{"8":5}' } }),
     /differ from the expected amounts/);
+});
+
+for (const type of ['String', 'Formattable']) {
+  test('OpenProject writes only confirmed ' + type + ' comments and preserves concurrent edits', async () => {
+    const format = raw => type === 'String' ? raw : { raw };
+    const { sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+    const key = 'customComment9';
+    const upstream = { id: 41, lockVersion: 7, [key]: format('Original') };
+    for (const mode of ['edit', 'clear', 'required', 'read-only', 'changed', 'wrong type', 'rejected']) {
+      const value = ['clear', 'required'].includes(mode) ? null : format('Reviewed');
+      const property = { type: mode === 'wrong type' ? 'Integer' : type,
+        writable: mode !== 'read-only', required: mode === 'required' };
+      const form = { body: { _type: 'Form', _embedded: { schema: { [key]: property },
+        payload: { [key]: value }, validationErrors: mode === 'rejected' ? { [key]: {} } : {} } } };
+      const applies = ['edit', 'clear'].includes(mode);
+      const patch = { lockVersion: 7, subject: 'Independent edit', ...(applies ? { [key]: value } : {}) };
+      const current = mode === 'changed' ? { ...upstream, [key]: format('Concurrent') } : upstream;
+      const { context, calls } = harness([form, ...(applies || mode === 'changed' ? [{ body: current }] : []),
+        { body: { id: 41, ...patch } }], { sameScalarWorkValue });
+      const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, upstream, {
+        title: 'Independent edit', openProjectCustomFields: [{ key, type, value }],
+      }, async () => true);
+      assert.deepEqual(calls.filter(call => call.options.body).map(call => JSON.parse(call.options.body)), [
+        { lockVersion: 7, subject: 'Independent edit', [key]: value }, patch,
+      ], mode);
+      assert.equal(Boolean(warning), !applies, mode);
+    }
+  });
+}
+
+test('OpenProject checks every linked selection against inline form choices before write-back', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const source = { ...config, url: new URL('/tracker', config.url).href };
+  const key = 'customField9';
+  const upstream = { id: 41, lockVersion: 7, _links: { [key]: [] } };
+  const type = '[]CustomOption';
+  const selected = [8, 9].map(id => ({ href: '/api/v3/custom_options/' + id }));
+  const links = selected.map(({ href }) => ({ href: source.url + href }));
+  const embedded = links.map(self => ({ _links: { self } }));
+  for (const [catalog, allowed] of [
+    [{ _links: { allowedValues: links } }, true],
+    [{ _embedded: { allowedValues: embedded } }, true],
+    [{ _links: { allowedValues: [] } }, false],
+    [{ _embedded: { allowedValues: embedded.slice(1) } }, false],
+    [{ _links: { allowedValues: [links[0], { href: 'https://other.invalid' + selected[1].href }] } }, false],
+  ]) {
+    const form = { body: { _type: 'Form', _embedded: {
+      schema: { [key]: { type, writable: true, location: '_links', ...catalog } },
+      payload: { _links: { [key]: selected } },
+    } } };
+    const patch = { lockVersion: 7, subject: 'Independent', ...(allowed ? { _links: { [key]: selected } } : {}) };
+    const { context, calls } = harness([form, ...(allowed ? [{ body: upstream }] : []),
+      { body: { id: 41, ...patch } }], { sameCustomChoice });
+    const warning = await context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, upstream, {
+      title: 'Independent', openProjectCustomFields: [{ key, type, value: selected, linked: true }],
+    });
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch);
+    assert.equal(Boolean(warning), !allowed);
+  }
+});
+
+test('OpenProject keeps the previous confirmed edit when a later form changes its restrictions', async () => {
+  const { sameCustomChoice, sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+  const key = 'customField9';
+  const type = 'CustomField::Hierarchy::Item';
+  const choice = { href: '/api/v3/custom_field_items/12' };
+  const upstream = { id: 41, lockVersion: 7, _links: { [key]: { href: null } }, customField14: 'Old' };
+  const property = { type, writable: true, _links: { allowedValues: [choice] } };
+  const form = (schema, payload) => ({ body: { _type: 'Form', _embedded: { schema, payload } } });
+  const patch = { lockVersion: 7, _links: { [key]: choice } };
+  for (const change of [{ writable: false }, { type: 'Version' }, { _links: { allowedValues: [] } }]) {
+    const { context, calls } = harness([
+      form({ [key]: property }, patch),
+      form({ [key]: { ...property, ...change }, customField14: { type: 'String', writable: true } },
+        { ...patch, customField14: 'New' }),
+      { body: upstream }, { body: { id: 41, ...patch } },
+    ], { sameCustomChoice, sameScalarWorkValue });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, upstream, {
+      openProjectCustomFields: [{ key, type, value: choice, linked: true },
+        { key: 'customField14', type: 'String', value: 'New' }],
+    });
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch);
+    assert.match(warning, /did not confirm the requested custom field customField14/);
+  }
+});
+
+test('OpenProject write-back verifies linked hierarchy and version catalogs for the current project', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const { readOpenProjectVersionChoices, readOpenProjectHierarchyChoices } = await import('../models/lib/apiImport/openproject.js');
+  const source = { ...config, url: new URL('/tracker', config.url).href };
+  const key = 'customField9';
+  const upstream = { id: 41, lockVersion: 7, _links: { project: { href: '/api/v3/projects/5' }, [key]: { href: null } } };
+  for (const [type, catalog, resource] of [
+    ['CustomField::Hierarchy::Item', '/api/v3/custom_fields/9/items?project=5', 'custom_field_items'],
+    ['Version', '/api/v3/workspaces/5/versions', 'versions'],
+  ]) {
+    const value = { href: '/api/v3/' + resource + '/8' };
+    for (const mode of ['valid', 'missing', 'partial', 'duplicate', 'foreign', 'wrong project', 'wrong field', 'denied', 'clear', 'paged']) {
+      if (['wrong field', 'paged'].includes(mode) && type === 'Version') continue;
+      const paged = mode === 'paged';
+      const allowed = paged || mode === 'valid' || mode === 'clear';
+      const load = !['foreign', 'wrong project', 'wrong field', 'clear'].includes(mode);
+      const href = mode === 'foreign' ? 'https://other.invalid' + catalog :
+        source.url + (mode === 'wrong project' ? catalog.replace('5', '7')
+          : mode === 'wrong field' ? catalog.replace('/9/', '/10/') : catalog);
+      const selected = mode === 'clear' ? { href: null } : value;
+      const property = { type, writable: true, required: false, _links: { allowedValues: { href } } };
+      const form = { body: { _type: 'Form', _embedded: { schema: { [key]: property },
+        payload: { _links: { [key]: selected } } } } };
+      const row = { id: 8, name: 'Release', _links: { self: { href: source.url + value.href } } };
+      const elements = mode === 'missing' ? [] : mode === 'duplicate' ? [row, row] : [row];
+      const page = mode === 'denied' ? { status: 403 } : { body: { _type: 'Collection', total: elements.length,
+        count: mode === 'partial' ? 2 : elements.length, _embedded: { elements } } };
+      const pages = paged ? [7, 8].map((id, index) => ({ body: {
+        _type: 'Collection', total: 2, count: 1, pageSize: 1, offset: index + 1,
+        _embedded: { elements: [{ id, _links: { self: { href: source.url + '/api/v3/custom_field_items/' + id } } }] },
+      } })) : [page];
+      const patch = { lockVersion: 7, subject: 'Independent', ...(allowed ? { _links: { [key]: selected } } : {}) };
+      const { context, calls } = harness([form, ...(load ? pages : []), ...(allowed ? [{ body: upstream }] : []),
+        { body: { id: 41, ...patch } }], { sameCustomChoice, readOpenProjectVersionChoices, readOpenProjectHierarchyChoices });
+      const warning = await context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, upstream, {
+        title: 'Independent', openProjectCustomFields: [{ key, type, value: selected, linked: true }],
+      });
+      assert.deepEqual(calls.map(call => call.url).filter(url => !url.includes('/work_packages/')),
+        paged ? [source.url + catalog, source.url + catalog + '&offset=2&pageSize=1'] : load ? [source.url + catalog] : [], mode);
+      assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch, mode);
+      assert.equal(Boolean(warning), !allowed, mode);
+    }
+  }
+});
+
+test('OpenProject rechecks the linked catalog before accepting a combined edit', async () => {
+  const { sameCustomChoice, sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+  const { readOpenProjectVersionChoices } = await import('../models/lib/apiImport/openproject.js');
+  const catalog = '/api/v3/workspaces/5/versions';
+  const choice = { href: '/api/v3/versions/8' };
+  const upstream = { id: 41, lockVersion: 7, customField14: 'Old',
+    _links: { project: { href: '/api/v3/projects/5' }, customField9: { href: null } } };
+  const property = { type: 'Version', writable: true, _links: { allowedValues: { href: catalog } } };
+  const form = (payload, omitted = false) => ({ body: { _type: 'Form', _embedded: { payload, schema: {
+    ...(omitted ? {} : { customField9: property }), customField14: { type: 'String', writable: true },
+  } } } });
+  const page = elements => ({ body: { _type: 'Collection', total: elements.length, _embedded: { elements } } });
+  const version = { id: 8, name: 'Spring', _links: { self: choice } };
+  const first = { lockVersion: 7, _links: { customField9: choice } };
+  const both = { ...first, customField14: 'New' };
+  for (const [removed, omitted] of [[true, false], [false, false], [true, true], [false, true]]) {
+    const expected = removed ? first : both;
+    const { context, calls } = harness([
+      form(first), page([version]), form(both, omitted), page(removed ? [] : [version]),
+      { body: upstream }, { body: { id: 41, ...expected } },
+    ], { sameCustomChoice, sameScalarWorkValue, readOpenProjectVersionChoices });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, upstream, {
+      openProjectCustomFields: [{ key: 'customField9', type: 'Version', value: choice, linked: true },
+        { key: 'customField14', type: 'String', value: 'New' }],
+    });
+    assert.equal(calls.filter(call => call.url.endsWith(catalog)).length, 2);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), expected);
+    if (removed) assert.match(warning, /did not confirm the requested custom field customField14/);
+    else assert.equal(warning, undefined);
+  }
+});
+
+test('OpenProject withholds a paired comment if a submitted choice fails or changes concurrently', async () => {
+  const { sameCustomChoice, sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+  const original = { href: '/api/v3/custom_options/1' };
+  const choice = { href: '/api/v3/custom_options/2' };
+  const upstream = { id: 41, lockVersion: 7, customComment9: 'Old', _links: { customField9: original } };
+  const base = { lockVersion: 7, subject: 'Independent' };
+  const first = { ...base, _links: { customField9: choice } };
+  const both = { ...first, customComment9: 'For the new choice' };
+  for (const mode of ['accepted', 'rejected', 'concurrent', 'added scalar', 'comment read-only']) {
+    const schema = {
+      customField9: { type: 'CustomOption', writable: mode !== 'rejected', _links: { allowedValues: [choice] } },
+      customComment9: { type: 'String', writable: mode !== 'comment read-only' },
+    };
+    const form = payload => ({ body: { _type: 'Form', _embedded: { schema, payload } } });
+    const current = mode === 'concurrent' ? { ...upstream, _links: { customField9: { href: null } } }
+      : mode === 'added scalar' ? { ...upstream, customField9: 0 } : upstream;
+    const patch = mode === 'accepted' ? both : mode === 'comment read-only' ? first : base;
+    const { context, calls } = harness([
+      form(first), ...(mode === 'rejected' ? [] : [form(both), { body: current }]),
+      { body: { id: 41, ...patch } },
+    ], { sameCustomChoice, sameScalarWorkValue });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, upstream, {
+      title: 'Independent', openProjectCustomFields: [
+        { key: 'customComment9', type: 'String', value: both.customComment9 },
+        { key: 'customField9', type: 'CustomOption', value: choice, linked: true },
+      ],
+    });
+    assert.deepEqual(calls.filter(call => call.options.body).map(call => JSON.parse(call.options.body)),
+      mode === 'rejected' ? [first, patch] : [first, both, patch], mode);
+    assert.equal(Boolean(warning), mode !== 'accepted', mode);
+  }
+});
+
+test('OpenProject rechecks the parent of a comment-only edit even at the same lock version', async () => {
+  const { sameCustomChoice, sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+  const link = id => ({ href: '/api/v3/custom_options/' + id });
+  for (const [before, after, accepted] of [
+    [{}, {}, true],
+    [{}, { customField9: 0 }, false],
+    [{}, { customField9: null }, false],
+    [{}, { _links: { customField9: link(1) } }, false],
+    [{ customField9: 'A' }, { customField9: 'A', _links: { customField9: link(1) } }, false],
+    [{ _links: { customField9: link(1) } }, { customField9: 'A', _links: { customField9: link(1) } }, false],
+    [{ customField9: 0 }, { customField9: 1 }, false],
+    [{ customField9: null }, {}, false],
+    [{ customField9: { raw: 'A' } }, { customField9: { raw: 'A', html: '<p>A</p>' } }, true],
+    [{ _links: { customField9: link(1) } }, { _links: { customField9: link(2) } }, false],
+    [{ _links: { customField9: link(1) } }, {}, false],
+    [{ _links: { customField9: [link(1), link(2)] } }, { _links: { customField9: [link(2), link(1)] } }, true],
+    [{ _links: { customField9: [link(1), link(1)] } }, { _links: { customField9: [link(1), link(2)] } }, false],
+    [{ _links: { customField9: [link(1), link(2)] } }, { _links: { customField9: [link(1), link(1)] } }, false],
+    [{ _links: { customField9: [link(1), link(1)] } }, { _links: { customField9: [link(1), link(1)] } }, false],
+    [{ _links: { customField9: [{}] } }, { _links: { customField9: [{}] } }, false],
+    [{ _links: { customField9: [null] } }, { _links: { customField9: [null] } }, false],
+    [{ _links: { customField9: {} } }, { _links: { customField9: {} } }, false],
+    [{ _links: { customField9: [] } }, { _links: { customField9: [] } }, true],
+    [{ _links: { customField9: null } }, { _links: { customField9: { href: null } } }, true],
+  ]) {
+    const original = { id: 41, lockVersion: 7, customComment9: 'Old' };
+    const patch = { lockVersion: 7, subject: 'Independent', ...(accepted ? { customComment9: 'New' } : {}) };
+    const { context, calls } = harness([
+      { body: { _type: 'Form', _embedded: { schema: { customComment9: { type: 'String', writable: true } },
+        payload: { customComment9: 'New' } } } },
+      { body: { ...original, ...after } }, { body: { id: 41, ...patch } },
+    ], { sameCustomChoice, sameScalarWorkValue });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, { ...original, ...before }, {
+      title: 'Independent', openProjectCustomFields: [{ key: 'customComment9', type: 'String', value: 'New' }],
+    });
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch);
+    assert.equal(Boolean(warning), !accepted);
+  }
+});
+
+test('OpenProject confirms each saved selection once after normalizing service paths', async () => {
+  const { sameCustomChoice } = await import('../models/lib/openProjectApiExport.js');
+  const source = { ...config, url: new URL('/tracker', config.url).href };
+  const key = 'customField9';
+  const type = '[]CustomOption';
+  const selected = [8, 9].map(id => ({ href: '/api/v3/custom_options/' + id }));
+  const upstream = { id: 41, lockVersion: 7, _links: { [key]: [] } };
+  const patch = { lockVersion: 7, _links: { [key]: selected } };
+  const form = { body: { _type: 'Form', _embedded: {
+    schema: { [key]: { type, writable: true, location: '_links', _links: { allowedValues: selected } } },
+    payload: patch,
+  } } };
+  for (const [first, confirmed] of [[selected[1], true], [selected[0], false], [null, false]]) {
+    const saved = [first, { href: source.url + selected[0].href }];
+    const { context, calls } = harness([form, { body: upstream },
+      { body: { id: 41, _links: { [key]: saved } } }], { sameCustomChoice });
+    const warning = await context.updateOpenProjectWorkPackage(source, { token: 'fixture' }, upstream, {
+      openProjectCustomFields: [{ key, type, value: selected, linked: true }],
+    });
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch);
+    if (confirmed) assert.equal(warning, undefined);
+    else assert.match(warning, /did not confirm the update/);
+  }
+});
+
+test('OpenProject compares comment parents by their confirmed timestamp and link types', async () => {
+  const { sameScalarWorkValue } = await import('../models/lib/openProjectApiExport.js');
+  const before = '2028-03-01T00:00:00.123456780Z';
+  const equivalent = '2028-03-01T02:00:00.12345678+02:00';
+  for (const [type, after, accepted, initial = before] of [
+    ['Link', 'https://example.test/', true, 'https://EXAMPLE.test:443'],
+    ['Link', 'https://example.test/new', false, 'https://example.test/old'],
+    ['Link', 'https://example.test/', false, 'invalid'],
+    ['String', 'https://example.test/', false, 'https://EXAMPLE.test:443'],
+    ['DateTime', equivalent, true],
+    ['DateTime', '2028-03-01T00:00:00.123456781Z', false],
+    ['DateTime', null, false],
+    ['String', equivalent, false],
+    [undefined, equivalent, false],
+  ]) {
+    const original = { id: 41, lockVersion: 7, customField9: initial, customComment9: 'Old' };
+    const schema = { customComment9: { type: 'String', writable: true },
+      ...(type ? { customField9: { type, writable: false } } : {}) };
+    const patch = { lockVersion: 7, subject: 'Independent', ...(accepted ? { customComment9: 'New' } : {}) };
+    const { context, calls } = harness([
+      { body: { _type: 'Form', _embedded: { schema, payload: { customComment9: 'New' } } } },
+      { body: { ...original, customField9: after } }, { body: { id: 41, ...patch } },
+    ], { sameScalarWorkValue });
+    const warning = await context.updateOpenProjectWorkPackage(config, { token: 'fixture' }, original, {
+      title: 'Independent', openProjectCustomFields: [{ key: 'customComment9', type: 'String', value: 'New' }],
+    });
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body), patch, type);
+    assert.equal(Boolean(warning), !accepted);
+  }
 });

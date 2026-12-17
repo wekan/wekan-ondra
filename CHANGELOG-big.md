@@ -98,6 +98,1505 @@ Which databases WeKan supports
 
 </details>
 
+# v13.72 2026-12-17 WeKan ® release
+
+**In short:** The s390x launcher starts under QEMU. Sixteen v13.67 ZIPs,
+sixteen single-file executables and two AppImages await testing.
+Bun passed connection tests on Linux ARM64 with glibc and musl and
+browser tests on FreeBSD ARM64, Linux x64 and both Mac architectures.
+Twelve Snaps passed file checks.
+Jira and OpenProject skip ambiguous options. Jira imports preserve privacy,
+archive and deletion records and project picker types. Cloud checks cover
+formatted edits. Redmine priority moves preserve notes and links.
+Release inventories include shared dependencies and can be rebuilt from
+v13.31 onward. ARM64 builds can use verified Node.js archives when Docker
+tags lag. Advisory reports recover missing repository names.
+Build reports identify skipped jobs.
+
+This release updates ARM64 builds and advisory reports:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e2fcd54d429261742d90c01b9f26ae2a6c255666">Recover the v13.67 FreeBSD ARM64 Bun ZIP</a>. Thanks to xet7.</summary>
+
+The extracted ZIP passed Argon2, bcrypt, Sharp, HTTP and DDP checks
+on FreeBSD 14.5 with FerretDB. Chromium verified signup, private board
+creation and rejection of anonymous board creation. After a restart,
+the database health check and sign-in page worked and the board remained.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e7cd53c6473111a7bc88fd317c6f7f6524a39212">Identify skipped jobs in build reports</a>. Thanks to xet7.</summary>
+
+Reports list skipped jobs with the workflow and commit so maintainers can
+tell when a failed prerequisite prevented Bun or other builds from starting.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/06e6a751475b5f05fafb41ec0336f005ed5bcec9">Recover the v13.67 Bun ZIP and single file for Linux ARM64 musl</a>. Thanks to xet7.</summary>
+
+Both packages passed native addon, HTTP and DDP checks with FerretDB.
+Linux builds now check Canvas pixel rendering and PNG encoding, including
+when an older archive omits Canvas from its native module list. On musl
+systems without Alpine detection, set <code>LIBC=musl</code> to load the
+correct password addons.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/59d790ed8f0452017f4d1d924ead86917672d56a">Rebuild ARM64 modules without waiting for a Node.js Docker tag</a>. Thanks to xet7.</summary>
+
+The ARM64 job uses the Node.js archive and checksum selected during
+preflight. Packaging omits bcrypt development dependencies and recognizes
+case aliases on Docker Desktop mounts. The Store job skips downloads when
+all three Snap build jobs were skipped.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/52f2711dcbfa149a3deb2d7f69573b85f9ee93a2">Show repository names in organization advisory reports</a>. Thanks to xet7.</summary>
+
+When GitHub omits the repository object, the report reads the owner and
+repository from the advisory's GitHub web or API URL.
+</details>
+
+This release updates single-file builds and extends v13.67 recovery:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b98c30bf224ea76cd169de874e81d37d3bc89be1">Recover v13.67 Bun packages for Linux x64 with glibc and musl</a>. Thanks to xet7.</summary>
+
+Both ZIPs and both single-file executables passed native addon, HTTP
+and DDP checks with FerretDB under Rosetta in Linux VMs. Chromium
+verified signup, board creation and rejection of anonymous board
+creation on all four packages. Release All Missing now tracks all six
+recovered Linux and macOS Bun executables.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c629429a19dac1df471a8fb50fbaf6704d4e0052">Recover the v13.67 Bun ZIP and single file for Linux ARM64</a>. Thanks to xet7.</summary>
+
+The native addon rebuild now runs through a symlinked release directory.
+Bun ZIPs omit AppleDouble metadata carried over from macOS archives.
+Both Linux ARM64 packages passed Argon2, bcrypt, Sharp and Canvas
+checks and served WeKan over HTTP and DDP with FerretDB. The single
+file also passed extraction and cache reuse checks.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2eb3b47f2ede4e038b30c8009aaf3e373d0c284c">Recover five 32-bit v13.67 single-file executables</a>. Thanks to xet7.</summary>
+
+Release All Missing now tracks Linux ARMHF, ARMv6, generic ARMv7 and
+i386 and Windows x86 executables. All five passed checksum and archive
+checks. The four Linux launchers printed help and version information
+under QEMU. Native startup, sign-in and restart checks remain open.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b4d22f9dc5dedf2d71d8c5ef29da3964a00ce8af">Fix the s390x single-file startup crash</a>. Thanks to xet7.</summary>
+
+The builder keeps Node.js at its original load addresses when adding
+the embedded archive. The recovered v13.67 executable passed checksum
+and archive checks and printed help and version information under
+QEMU on Linux. Native startup and sign-in checks remain open.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8d91a71c5bfe5298ec39e4f0538f74e4fcb0a119">Check byte order when building single files</a>. Thanks to xet7.</summary>
+
+Node.js writes the embedded archive header in its own byte order.
+The builder now rejects a little-endian host for big-endian s390x.
+The Linux release job uses the bundle's s390x Node.js through QEMU
+and checks that the packaged launcher prints its help before upload.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bdba15fed6a2ca0b94364982265aa9528ba185c9">Recover six more v13.67 single-file executables</a>. Thanks to xet7.</summary>
+
+Android ARM64 and x64, Linux LoongArch, and x64 FreeBSD, NetBSD and
+OpenBSD passed architecture, checksum and embedded archive checks.
+The release inventory includes each file and its checksum. Native
+startup tests are pending.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ba56b1de58fe3f32b2ac744b8f1abc11de8be86d">Recover four Linux and Windows single-file executables</a>. Thanks to xet7.</summary>
+
+The release inventory now tracks Linux RISC-V and ppc64le and Windows
+x64 and ARM64 executables and their checksums. The recovered files
+passed architecture, checksum and embedded archive checks against their
+source ZIPs. Native startup and sign-in tests are still pending.
+</details>
+
+This release extends the Jira Cloud description checks:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9836a09fd21e171f6d1eeac6b7ed7d957970d03e">Check code and formatted text edits in Jira panels</a>. Thanks to xet7.</summary>
+
+The read-only panel check edits each code block locally and verifies
+wrapping, hidden line numbers and placement inside and outside tables.
+A separate check edits the middle of adjacent strikethrough, bold and
+italic text and checks for lost formatting or extra markup.
+</details>
+
+This release adds Redmine priority mappings:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/65a0dc2464de96baccda0db7624c619a5cb72f72">Verify priority moves with Redmine 7.0.4</a>. Thanks to xet7.</summary>
+
+A child issue changed from Normal to High and became private. Syncing
+Normal first kept the card while the issue was hidden. Once the issue
+was visible again, High picked up the same card with its local note,
+parent and separate dependency intact. All four Redmine mapping tests
+passed in the Meteor app.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dd893b19f7896f89cdba0f509a6771821ec06272">Keep Redmine status and tracker choices available during priority outages</a>. Thanks to xet7.</summary>
+
+If Redmine temporarily cannot list priorities, Board Sync still offers
+status and tracker mappings. Priority lists wait for confirmation before
+reading issues. A FerretDB test with fixture data verified that moving
+a child issue from Normal to High kept its ID, note, parent and dependency.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f3afcaefbc49fee823bb1c43171c48d7b86f87aa">Map Redmine priorities to separate lists</a>. Thanks to xet7.</summary>
+
+Board Sync can separate Normal and High issues, including closed issues.
+It checks each issue against the selected priority and prevents overlapping
+status, tracker and priority mappings for the same project.
+</details>
+
+This release improves Jira Sync, import and export:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4dee07aebd198bae9d7b1b3b9848af06d50c7dfc">Skip conflicting Jira choices during Sync</a>. Thanks to xet7.</summary>
+
+When changing priorities, components or versions, Sync skips disabled
+choices and new selections whose ID has conflicting names. It can still
+keep an archived version already attached to the issue.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f76c75cd5682d95e91900003652bea33432e782c">Keep Jira project pickers through JSON round trips</a>. Thanks to xet7.</summary>
+
+Imports preserve project names and empty selections. When a project
+picker and an ordinary select share a name, export sends the imported
+project choice to the picker.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/02e9254ca252d54169fc837400695ececf470464">Export dropdowns to Jira single-project pickers</a>. Thanks to xet7.</summary>
+
+When creating an issue, WeKan matches a dropdown choice to a unique
+project name in the picker's allowed values. It skips archived, deleted
+or disabled projects and checks the saved project ID after creation.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d3911f5102ac7f26937147823ae9ffe46f80c80d">Keep Jira project privacy and lifecycle records</a>. Thanks to xet7.</summary>
+
+Imports keep supplied privacy, archive and deletion flags and the
+associated archive, deletion and retention dates. When Jira reports a
+restored project, WeKan drops stale dates from search results. The
+imported metadata leaves board visibility and archive status unchanged.
+</details>
+
+This release adds Redmine tracker mappings:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4a898c7ee8f8072c667590d7e5c8c4c483b1aac3">Verify tracker moves with Redmine 7.0.4</a>. Thanks to xet7.</summary>
+
+After a Bug became a Feature, syncing Bug first kept the same card ID
+and local note when Feature picked it up. A closed bug stayed on the
+board and an issue from a subproject stayed out. The Meteor tests also
+cover parent and dependency links during a tracker change.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2dd6a812465894fd42d5826cc87eb4ddf217ed5a">Map Redmine trackers to WeKan lists</a>. Thanks to xet7.</summary>
+
+Choose a project and look up its trackers. Sync includes open and closed
+issues and checks each issue against the selected tracker. Board setup
+rejects overlapping status and tracker mappings for the same project.
+</details>
+
+This release fixes Jira and OpenProject exports and Sync:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/206d704bf4e253a9d31e34d8ac4701b1aa36f373">Keep OpenProject selections when dropdown options share an ID or link</a>. Thanks to xet7.</summary>
+
+Sync preserves the current selection and skips sending the ambiguous
+field and its paired comment. Unrelated edits can still go through.
+After the duplicate is repaired, the next Sync resumes updates.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cc1c30d39aec85f6e1a406ffe6531e1b757a4ac6">Keep Jira Cloud code wrapping and line numbers when editing descriptions</a>. Thanks to xet7.</summary>
+
+Import, export and List Sync preserve both display settings in code
+blocks, including those in panels and table cells. Sync stops if an edit
+drops or changes the settings.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/829fded76ba45a3c4a3aff0ca30ded5d0ad9adf6">Keep OpenProject JSON choice titles and links together</a>. Thanks to xet7.</summary>
+
+Export skips dropdowns with ambiguous option IDs. If a selected option
+was deleted, WeKan omits the selection so its internal ID cannot become
+a new label on import. Valid selections keep their order and links.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/33f11874924f7e7d00469aa80e50275ed09a849c">Check the full OpenProject choice list before clearing a field</a>. Thanks to xet7.</summary>
+
+WeKan skips ambiguous selections. It also skips a clear and its paired
+comment when the list mixes people and versions or conflicts with the
+declared field type.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6b533adc7995cd2718f638d0f7b92da691bb692a">Skip ambiguous dropdown options in Jira JSON and API exports</a>. Thanks to xet7.</summary>
+
+When two options shared a local ID, exporting a card could select the
+wrong value. WeKan skips the affected field and still exports valid
+fields with the same title.
+</details>
+
+This release improves recovery of missing packages:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2f00eda675f08c2066dfe9f80da365225100feec">Recover missing CycloneDX inventories in Release All Missing</a>. Thanks to xet7.</summary>
+
+From v13.31 onward the release scan checks for the JSON inventory.
+Recovery uses the tagged manifests and Node.js version and leaves
+existing inventories alone. A local rebuild of v13.67 matched the
+staged inventory apart from the generation time and serial number.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6e30f008542125d9e06ffda880f8352fd218826d">Include production dependencies shared with development tools in the release inventory</a>. Thanks to xet7.</summary>
+
+The original npm command omitted six direct dependencies for v13.67.
+The rebuilt CycloneDX inventory includes 595 production components.
+The release job checks for missing components and broken dependency
+links before uploading the inventory.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2f6d4da10ad81db73051f780af10d3c6c59a6ea1">Fix ARMv7 recovery coverage and Snap launcher checks</a>. Thanks to xet7.</summary>
+
+The matrix test uses a release that includes generic ARMv7 and ARMHF.
+The Snap verifier escapes the complete launcher name so the text-file
+check no longer mistakes the launch command for a Python file operation.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4584a44dd733576b643f3cba9171aefe2914b52b">Verify recovered WeKan and Ondra Snaps against their release ZIPs</a>. Thanks to xet7.</summary>
+
+The offline verifier checks package metadata, desktop launchers and the
+size and contents of application files. Both v13.67 variants passed on
+all six target architectures. We also verified their SHA-256 files.
+Testing under strict confinement on Linux is still pending.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/add4c3f01e4f725072af719d3d7b0cbac1179f79">Recover v13.67 ARMHF and i686 AppImages for Linux testing</a>. Thanks to xet7.</summary>
+
+Both images passed extraction and checksum checks. All 62,268 files in
+the extracted bundles matched their source ZIPs. Linux startup tests and
+publication remain pending.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c4f5bf28392845329d2cb74c8bea924018c8ba69">Recover v13.67 Bun packages for both Mac architectures</a>. Thanks to xet7.</summary>
+
+Both extracted ZIPs and both standalone executables passed native addon,
+HTTP, DDP and Chromium checks using the tagged WeKan source and Bun 1.4.5.
+The release inventory includes the staged executables even before the
+ZIPs are published. It also lists the staged v13.56 Bun executables when
+run without a GitHub inventory.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fbc9038ce618df063cdf6269b2659aa32dfae017">Recover sixteen v13.67 ZIPs and restore generic ARMv7 recovery</a>. Thanks to xet7.</summary>
+
+The release inventory now tracks the staged Windows x86, generic ARMv7
+and x64 BSD ZIPs alongside the other v13.67 packages. The ZIPs combine
+v13.67 application files with verified v13.68 platform components.
+Archive contents, Node architectures, telemetry and checksums passed
+local checks. Native startup testing and publication remain pending.
+</details>
+
+# v13.71 2026-12-17 WeKan ® release
+
+**In short:** Jira JSON import and export now preserve cleared URL fields
+so an empty address stays distinct from a field missing from the issue.
+Maintainers can compare recovered packages and checksum files with the
+published GitHub release before deciding which files still need uploading.
+**Sandstorm** repairs legacy account indexes that could leave a restored
+grain stuck on “WeKan is starting”.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3d03b51db491d8a3550b387c1c6fad6475552dbf">Repair legacy account indexes before Sandstorm login starts</a>. Thanks to xet7.</summary>
+
+Older SQLite databases could omit the sparse option on account indexes.
+FerretDB then rejected the Sandstorm identity index with error 85 and
+Meteor exited before serving the grain. The launcher now runs the same
+selective repair as the Snap before loading Meteor. It preserves uniqueness
+and leaves custom indexes alone.
+</details>
+
+This release includes the following release recovery work:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05f75ed1061ddbf1a3100f29ddf93c8801c80ef5">Recover v13.67 Windows packages for native testing</a>. Thanks to xet7.</summary>
+
+The staged x64 and ARM64 ZIPs combine the v13.67 application with Windows
+components from v13.68. Both passed archive integrity and telemetry checks.
+The x64 EXE passed payload verification against the recovered ZIP.
+Native Windows testing and publication remain pending.
+</details>
+
+This release adds the following release check:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/529246e8a7f02703c8e2c1c39e21c332778a8456">Check recovered packages against GitHub release digests</a>. Thanks to xet7.</summary>
+
+Run `node releases/verify-recovery-assets.mjs` with a release tag and
+the local package paths. It verifies the staged checksums, then reports
+missing files, different contents and uploads without a usable digest.
+The check reads the public release without changing it.
+</details>
+
+This release fixes the following import and Sync issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/feb2f1f734970a5827d228d41da758eeb95c7b0b">Preserve cleared Jira URL fields across JSON transfers</a>. Thanks to xet7.</summary>
+
+WeKan records an empty URL as an explicit null. Export to Jira can then
+clear an optional destination field without changing required fields.
+</details>
+
+# v13.70 2026-12-17 WeKan ® release
+
+**In short:** **Taiga** and **Microsoft Lists** imports suggest status
+mappings. Lists exports skip ambiguous columns. The first Sync applies
+remote renames to existing cards. **OpenProject** supports comment export
+and write-back for scalar and linked fields.
+Intel Mac ZIPs include MongoDB Database Tools. Mac disk images can build
+without writing to `/Volumes`. BSD and Linux musl downloads exclude
+FerretDB test data. Startup batches list history checks and retries
+SQLite schema checks after concurrent changes.
+Admin CSV links omit session tokens. The Problems summary shows repair
+progress and lets admins resolve duplicate card numbers individually.
+Caddy templates retry connections during brief restarts.
+
+This release fixes the following administration issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a1c91e3b0ef9ae5ff81f2dfb9a4a670cd4cce281">Speed up swimlane upgrades and reduce notification and proxy errors</a>. Thanks to xet7.</summary>
+
+A new position history index supports list lookups across boards. The
+upgrade checks up to 64 boards together and keeps their lists separate.
+Notification and Sync workers now check existing reservations without
+trying to insert a duplicate key. The Snap and Docker Caddy examples
+retry refused connections for up to five seconds. Existing custom
+Caddyfiles need the retry settings added manually.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0caa152ecb1809f0a794825fccd6847dae7bb07c">Protect admin CSV downloads and repair card references</a>. Thanks to xet7.</summary>
+
+Admin CSV requests now require the Authorization header. Broken cards
+get a list on their own swimlane or a shared list. A second check after
+insertion catches concurrent card number collisions. Admins can confirm
+repairs for missing parent links and mismatched checklist items on the
+same board. The summary removes duplicate warnings and improves Finnish
+report labels.
+
+</details>
+
+This release fixes the following import and Sync issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/81c9c51e0f8d90161c621aeef04be4f97b557763">Respect required Jira fields when exporting empty text and URLs</a>. Thanks to xet7.</summary>
+
+Jira API export clears empty single-line and URL fields only when Jira
+marks them as optional. If Jira keeps a default value, the export reports
+the field as skipped.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ddf4b4664a7f53fbac246c7416c9df7414fc35c6">Keep Microsoft Lists exports on the intended columns</a>. Thanks to xet7.</summary>
+
+Export and Sync skip ambiguous and read-only columns. For example, a
+read-only Description no longer sends card text to Notes. Sync clears a
+description only when Graph marks the column as optional, so a required
+description does not block other edits.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ee10c8750027640b7a809790f72c74548c88f7f9">Keep invalid Microsoft Lists timestamps from changing card dates</a>. Thanks to xet7.</summary>
+
+Import and Sync ignore impossible dates and timestamps without a time
+zone. An explicit null from SharePoint still clears the date. Write-back
+skips invalid dates while allowing other edits to proceed.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/be1b5e4333a17b9ecdc4cd800c92aee3ff7012e2">Distinguish Microsoft Lists choices in Board Sync</a>. Thanks to xet7.</summary>
+
+The picker separates same-name columns, long labels and choices named
+like the empty value. The read-only SharePoint check compares imported
+card placement and status mappings with Board Sync by ID.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2381b5e85de9d083a3049ea7f18561d06bd8620b">Import Microsoft Lists by status and prefill Sync mappings</a>. Thanks to xet7.</summary>
+
+Import creates a list for each known status choice and an empty-value
+list. A status change before the first Sync moves the existing card
+with its local notes. If any status is missing or unknown, import keeps
+the cards together in Items for whole-list Sync.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/db4db98e2a4eb44d196da95edc8bf0a82f3bca91">Avoid false conflicts on OpenProject timestamp and link comments</a>. Thanks to xet7.</summary>
+
+Sync can now write a comment when OpenProject returns the same instant
+in another time zone or normalizes a URL. Changes to fractional seconds
+still count as conflicts. Plain text keeps its exact comparison.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7016d3553e82ed11e93ee6d5ac1385c07c2de817">Reject duplicate OpenProject choices when checking field comments</a>. Thanks to xet7.</summary>
+
+Duplicate or missing links could hide a concurrent selection change.
+Sync now requires a distinct link for each choice before sending its
+comment and when confirming saved selections. Choices can still change
+order without causing a conflict.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/90a1ee3d1f6b23649784e1c1a7695cc36e20e53d">Recheck OpenProject field visibility before writing comments</a>. Thanks to xet7.</summary>
+
+Sync keeps a comment local if its field appears or changes between a
+scalar and a link before write-back, even when the work package lock
+version stays the same. Independent edits can still proceed.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/606c730cadfa9337023615384880726dede59374">Refresh OpenProject custom choices for each exported card</a>. Thanks to xet7.</summary>
+
+A failed lookup or a changed hierarchy during preview could cause later
+cards to lose a valid choice and its comment. Export now checks the
+catalog again for each card while sharing reads within each form.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bd4d8eac2f42fd816e241fa7e61f03b4de2fc84c">Match OpenProject hierarchy choices by their full branch</a>. Thanks to xet7.</summary>
+
+Export uses the original labels even when WeKan adds display suffixes.
+A nested choice is skipped if its ancestors are missing or an extra
+level in the destination would put it under a different parent.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3c001871db8103d4115ecb276d8a37597cc50938">Keep OpenProject field comments out of Jira custom fields</a>. Thanks to xet7.</summary>
+
+Jira API and JSON exports now preserve the text type and original name
+of a field paired with a comment. A local rename still takes precedence.
+Use OpenProject JSON to transfer both the value and its comment.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7d6760f295f2a9ebc5c10d53babea765bd53a20b">Map Microsoft Planner tasks without a bucket to a separate list</a>. Thanks to xet7.</summary>
+
+Use <code>planID/~</code> for tasks with an explicit null bucket ID.
+These tasks no longer interrupt Sync for other buckets. Sync checks
+bucket membership again before writing changes back to Planner.
+<a href="https://github.com/wekan/wekan/commit/547b9835efac658dee4aaea7e5c941dbda361c6b">Meteor tests</a>
+verify that assigning or clearing a bucket preserves the card, local
+notes and checklist edits, including a move before the first Sync.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6a7942ab7224b227b4505d6252179aaf9b2b5318">Reject conflicting task IDs when exporting new Jira Cloud issues</a>. Thanks to xet7.</summary>
+
+New issue exports now reject a task that shares a local ID with a
+paragraph. The read-only task check also verifies new issue exports,
+including nested tasks in panels, disclosures, table cells and lists.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05e60979e87f804f8842b68021559520c103fffa">Check adjacent and nested Jira Cloud tasks before write-back</a>. Thanks to xet7.</summary>
+
+The read-only description check can now edit a local copy of each task
+paragraph and verify task IDs, states, nesting and paragraph boundaries
+after inserting a paragraph before the lists.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/de0580dbed30f7313399085d7148c08785ea5124">Keep adjacent Jira Cloud strikethrough, bold and italic text distinct</a>. Thanks to xet7.</summary>
+
+Editing adjacent strikethrough spans could leave literal tildes in Jira.
+Transfers now preserve the plain formatting tags that separate adjacent
+spans, including inside panels. Tags with attributes remain blocked.
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d99ff35af8c822d59b3c5dfe4d423b6023fa1641">Merge independent OpenProject custom field object edits</a>. Thanks to xet7.</summary>
+
+List Sync keeps local and remote edits to different entries in the same
+JSON record. Conflict review shows both complete results, including
+explicit clears and values omitted from the latest API response.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cf822fb74c6275e36c906bd44e7f248f83068de5">Keep typed arrays in OpenProject custom fields</a>. Thanks to xet7.</summary>
+
+Import, JSON export and List Sync preserve numbers, booleans and nulls
+inside arrays in the read-only source custom field objects record. The
+record keeps the order and repeated values. An empty array clears only
+the corresponding entry.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4fbb7c55bfd83b8d54d9270c6541f584f1693573">Check OpenProject field values before writing their comments</a>. Thanks to xet7.</summary>
+
+Sync keeps a comment local when its previously synced field is missing or
+in conflict. Before writing a comment by itself, Sync checks the field
+again, even when the work package lock version has stayed the same.
+Reordering the same selections still allows the comment update.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/54fb81ab60ce0491a77b572da5db8ba44b7a8d6d">Keep OpenProject comments with confirmed field edits</a>. Thanks to xet7.</summary>
+
+When Sync submits a field and its comment together, it withholds the
+comment if the field is rejected or changes before write-back. Independent
+edits can still proceed. Export and Sync also recheck linked catalogs when
+a preview omits the schema or a previously confirmed field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/52551c8bf4e9cc0518c448556b02a79524b20bcb">Refresh OpenProject choices when a form reuses a catalog URL</a>. Thanks to xet7.</summary>
+
+Export checks linked options, versions, hierarchies and people again
+when the preview returns a schema. If the choice no longer matches,
+WeKan skips the field and its comment. Sync rechecks linked versions
+and hierarchies before accepting a combined edit.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fe400bad725da2491a1ae33274a9430ef26335f9">Export OpenProject hierarchies as Jira cascading selects</a>. Thanks to xet7.</summary>
+
+Jira API and JSON exports preserve the parent of a selected child in
+two-level, single-select hierarchies. Duplicate child names under different
+parents stay distinct. For deeper or incomplete catalogs, JSON keeps
+dropdown labels and API export skips the field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b42a3cb0f1f3df7777e6b1a22e013fe9a8edfaa5">Export Jira cascading selects and custom labels to OpenProject</a>. Thanks to xet7.</summary>
+
+OpenProject API export checks the original Jira field title and matches
+a cascading selection to a unique root or root and child. Custom labels
+must match destination list options. OpenProject JSON keeps both Jira
+control types for reimport, including fields that share a title.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c905ce45a8b14a27201a56c878ca9e3bffbcc908">Keep Jira choice controls distinct through OpenProject JSON</a>. Thanks to xet7.</summary>
+
+OpenProject JSON distinguishes version pickers from ordinary list options.
+WeKan restores Jira single and multiple selects, radio buttons, checkboxes
+and both version pickers on reimport, even when they share a source name.
+Choices with only a title carry no invented resource ID.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/997cb5767c02ac0462ebe86bb01626af6cde0cc5">Keep OpenProject version pickers in Jira JSON exports</a>. Thanks to xet7.</summary>
+
+Jira JSON preserves single and multiple version selections and explicit
+clears. It carries version names without OpenProject resource URLs. Mixed
+catalogs keep their labels as ordinary dropdowns.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a6f823c5d5c353862a735a5096528be485c0a3bf">Match version pickers between Jira and OpenProject during API export</a>. Thanks to xet7.</summary>
+
+Single and multiple version selections use the destination's version IDs.
+Jira selects, radio buttons and checkboxes map to OpenProject list options,
+even when a version field has the same name. Empty selections keep their
+field type too.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2d84c0e3abe3c6bcb53106cf4613ad0c4b01a51a">Sync unassigned TickTick tasks to a separate list</a>. Thanks to xet7.</summary>
+
+Map the Tasks list to `project/~`. When TickTick returns a null or empty
+column ID, Sync moves the existing card there with its local edits. If
+TickTick omits the assignment, the card stays in place.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/609af5aa2f81a6b2e6b75dfaf743de2fefaed6b3">Map Fizzy cards without a column to a separate list</a>. Thanks to xet7.</summary>
+
+Choose `column=null` in Board Sync to collect cards whose column Fizzy
+explicitly reports as empty. Moving between mapped lists keeps the card,
+checklist steps and copied files. If Fizzy omits the column field, Sync
+leaves the card in place.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c07a4a840868307b1cf0240cda0481fc8821127d">Map Asana tasks without a section to a WeKan list</a>. Thanks to xet7.</summary>
+
+Choose `section=null` in Board Sync or enter `project/~` in List Sync.
+WeKan checks the selected project's membership and leaves other
+projects alone. Subtasks without their own membership follow the parent.
+Import suggests the mapping when the tasks share one unambiguous list.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fd69359fc72d4bb5db1fdba1dc667d22230569f3">Map Todoist tasks without a section to their own list</a>. Thanks to xet7.</summary>
+
+Choose `section_id=null` in Board Sync or enter `project/~` in List Sync.
+Only tasks with an explicit null section qualify. Project discussions
+stay separate. Moving a recurring subtask into or out of this list
+keeps its card ID, local note and parent link.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7bfc399634f109ede0e6321d53ac89959d2f76f7">Verify Import, Export and Sync in board, swimlane, list and card menus</a>. Thanks to xet7.</summary>
+
+All four menus share the API import and direct export choices. Tests
+check the selected destination, credential clearing on export and the
+Sync settings each menu opens. Card and swimlane Sync use linked
+sources. The tests simulate service calls.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bb13d2cbef657a4944d8b3d3b2e5952a42d331a5">Separate custom and system fields with matching names in JSON exports</a>. Thanks to xet7.</summary>
+
+Jira JSON gives imported custom fields a free numbered suffix when
+their names are reserved. OpenProject JSON keeps scheduled duration
+separate from same-name custom text and preserves Jira estimates as
+custom numbers, including zero and explicit clears.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9ef700c26aec5233effac00159bc842da8ca0964">Protect imported custom values from same-name system field mappings</a>. Thanks to xet7.</summary>
+
+Jira and OpenProject Sync now ignore fields marked for other uses when
+matching system fields by name. A custom field called Jira environment
+keeps its own value. API exports also check field settings before using
+a same-name value for a system field.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1b6719bdf517ec105e8b465fd32fe9dd7bc822ae">Keep Jira formatting in multiline custom fields during JSON transfers</a>. Thanks to xet7.</summary>
+
+Whole and streamed Jira exports preserve task IDs, dates and quote
+markers in multiline fields. Board and scoped imports use the field
+schema to retain those markers while removing active markup. Plain
+text fields keep their usual filtering.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a74fa7a5406842359b6d8f65dfc8272bf761b61f">Match single-line and multiline fields between Jira and OpenProject</a>. Thanks to xet7.</summary>
+
+API and JSON exports map Jira multiline fields to OpenProject Formattable
+fields and single-line fields to String fields in both directions. This
+keeps same-name controls separate. Jira import also preserves explicit
+blank single-line values without filling in missing fields.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ca57ccde4108b18c4ac8c1639f2a0c5f4e08cf91">Map Jira URL and OpenProject Link custom fields in both directions</a>. Thanks to xet7.</summary>
+
+API exports match links to writable URL fields even when a text field
+has the same name. WeKan skips links over 255 characters on Jira API
+export. Jira JSON keeps the whole field as text in that case so that
+short links, long links and empty values survive reimport together.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/094fd5bf520172ef99918542a72e4f2aeb6d3019">Keep custom date types when exporting between Jira and OpenProject</a>. Thanks to xet7.</summary>
+
+Jira calendar dates stay dates in OpenProject. OpenProject timestamps
+keep their time in Jira. API and JSON exports use the imported field type
+while ordinary WeKan date fields keep their existing defaults.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f779dd0c25ac947cc53d1debc7cfde6907338e9f">Keep standalone Jira formatting through JSON export and reimport</a>. Thanks to xet7.</summary>
+
+A date could turn into plain text when it was the only formatting in a
+field. Round-trip tests now cover Cloud dates, highlighting and tables
+as well as Data Center citations, panels and quotes in descriptions,
+environment fields and comments. Scripts and event handlers are removed.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/11f1d96bda32e38890701c9739e702634d5d818d">Keep Jira Cloud task lists through Jira JSON export and reimport</a>. Thanks to xet7.</summary>
+
+WeKan keeps task markers in descriptions, environment fields and comments
+while removing scripts and event handlers. Tests cover whole and streamed
+issue exports, board and scoped imports, and tasks inside tables.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/40d6f1b930d2dd55ccab8ccd76416abb2c65554b">Read Sync mapping metadata from the sanitized API import</a>. Thanks to xet7.</summary>
+
+The parser and Sync setup now use the same checked provider document
+when an import is sanitized before parsing. Integration tests cover
+imported cards moving between mapped lists.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/012e7bbb92a511e187c293a9ce795e35f0802572">Export imported tasks to new Jira Cloud issues</a>. Thanks to xet7.</summary>
+
+New imports record task type and completion state so export can recreate
+tasks, including subtasks and tasks in tables. Ordinary bullets stay
+bullets. Older imports without task markers still export as bullets.
+Tests check the outgoing issue, invalid markers and both viewer sanitizers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/871beeb075cedffd728c0f8ede2849e72b48a90b">Edit Jira Cloud tasks in panels, expandable sections, tables and lists</a>. Thanks to xet7.</summary>
+
+WeKan displays task completion symbols and keeps task lists inside their
+original containers during text edits. Tests cover six placements,
+including panels and disclosures inside tables. Adding prose before a
+panel works. Moving its task list to another panel stops write-back.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bd887c1f0ffa1fc5906591c4e93d7d8776fd2b00">Edit nested Jira Cloud tasks and tasks with multiple paragraphs</a>. Thanks to xet7.</summary>
+
+Sync preserves parent tasks, paragraph boundaries, IDs and completion
+states during text edits. Tests cover three levels of tasks, adjacent
+sublists, empty tasks and small text. Sync rejects changes that move
+a sublist to another parent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e7fce89819fb1d54d5d402b3d711d3329b9ba103">Edit text in top-level Jira Cloud task lists</a>. Thanks to xet7.</summary>
+
+WeKan shows open and completed tasks separately. Sync preserves the
+task IDs and completion states when writing text edits back to Jira.
+Tests cover adjacent lists, empty tasks, formatted text and a Jira
+response that changes an ID or completion state.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ca03c21a9a352b685ef465244b794ae9ff4a68e1">Check small paragraph edits before writing to Jira Cloud</a>. Thanks to xet7.</summary>
+
+Set `WEKAN_LIVE_JIRA_SMALL_TEXT_ISSUE` for the read-only description
+check. It edits text locally and compares paragraph size and placement
+in panels, list items, expandable sections and table disclosures.
+Fixture tests verify that missing examples fail the check.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a067541bb77e0607cc0c119d7eb8b246b2e2268">Keep small paragraphs in Jira Cloud descriptions</a>. Thanks to xet7.</summary>
+
+Card details show small text in panels, lists and expandable sections,
+including disclosures inside tables. Sync preserves the size when you
+edit the text. Tests cover each container, sanitization and rejection
+of unsupported sizes or placements.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/34ec3d1b70f9b0354943c64fe76d2e3cffd6fb1c">Verify milestone changes with Gitea and Forgejo</a>. Thanks to xet7.</summary>
+
+With local Gitea 1.27.3 and Forgejo 17.0.3 servers, assigning and then
+clearing a milestone moved the same WeKan card in both directions.
+Syncing the origin first preserved the card ID and local note. A repeat
+Sync created no duplicate. Regression tests also cover the return trip
+with simulated GitHub and GitLab responses.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b22eec11125faffa2723693eb33b1a5c2162460a">Move the existing card when a repository issue changes milestone</a>. Thanks to xet7.</summary>
+
+GitHub, GitLab, Gitea and Forgejo Sync keep the original card until a
+mapped destination confirms the move. Meteor tests with simulated
+repository responses verify that assigning a milestone preserves the
+card ID and local note and leaves a whole-repository copy independent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7a463544d140da88cb812d37ec0bf6525f56a45e">Map GitLab, Gitea and Forgejo issues without a milestone to a separate list</a>. Thanks to xet7.</summary>
+
+Choose `milestone=none` in Board Sync or append `@none` to a GitLab
+project or Gitea or Forgejo repository in Board or List Sync. Tests cover
+multiple pages, missing milestone data and combining this filter with
+numbered milestones on the same board.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/208d64c73c30de4491113b8f5e8880a543e39c76">Map GitHub issues without a milestone to a separate WeKan list</a>. Thanks to xet7.</summary>
+
+Choose `milestone=none` in Board Sync or enter `owner/repo/none` in
+Board or List Sync. The same repository can have separate lists for
+numbered milestones. Tests cover lookup, overlapping mappings and
+responses that omit the milestone field or include an assigned issue.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b847ae06ef61cdfcd41a6b25382750c5a1f937c5">Keep existing cards when OpenProject reports conflicting page counts during Sync</a>. Thanks to xet7.</summary>
+
+Sync stops before applying work packages if the last expected page
+still advertises more results. Tests cover empty whole-project and
+status lists and a saved query that reports another page after its
+second and final expected result.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/46e99807ec003b577f30f093c7691357d136de00">Reject conflicting OpenProject page counts and links</a>. Thanks to xet7.</summary>
+
+When OpenProject reports all rows received but still links to another
+page, WeKan stops the work package import. Export skips version assignments
+from such a catalog. Tests cover an empty project list, a second work
+package page and a destination version catalog.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a1275d76227964120bf068c175580e8817a2ae35">Read OpenProject hierarchy choices across pages</a>. Thanks to xet7.</summary>
+
+Import, export and Sync now read later pages of a project's hierarchy
+catalog. This lets WeKan match a choice to its parent branch even when
+the two appear on separate pages. Tests cover duplicate labels, a
+second-page selection and rejection of repeated or inconsistent pages.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/eb5ba998d700433cfffcd5c379c06d68661c45d9">Check linked OpenProject catalogs before writing custom choices</a>. Thanks to xet7.</summary>
+
+Sync verifies hierarchy and version IDs against the current project's
+linked catalog. It skips a selection when the catalog is unavailable
+or incomplete. API export also rejects duplicate or mismatched hierarchy
+IDs. Local tests verified branch selection with a URL prefix and matching
+leaf names under different parents.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1903bf1e2699be86ac041df78538cb81dc21989d">Respect OpenProject choice restrictions during write-back</a>. Thanks to xet7.</summary>
+
+Sync checks every selection against the form's inline allowed values.
+It skips a later edit if that edit would invalidate an earlier confirmed
+change. Local tests cover catalogs under a URL prefix, optional clears,
+form and save confirmations, and restricted choices.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/aae071374a819e28348e560df1dc3d7fc59baecd">Recheck OpenProject fields and choices before creating a work package</a>. Thanks to xet7.</summary>
+
+When the preview returns a changed schema, API export skips a renamed,
+missing or ambiguous field and its paired comment. It also skips a
+selection that no longer resolves to the same destination IDs, even
+when the preview echoes the submitted values.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b0ba49c61c42b4cbdeaa13d9a8126415e03e47d6">Keep markup in OpenProject field comments</a>. Thanks to xet7.</summary>
+
+When the schema declares a Formattable comment, WeKan keeps its raw
+markup through import, Sync and JSON export. API export and write-back
+require the form to confirm the matching comment type and value.
+Only optional comments can be cleared.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/254d499970931e1e4f9be4001c9534dbd1e792ee">Import and export Jira custom version pickers</a>. Thanks to xet7.</summary>
+
+Jira JSON preserves single and multiple version selections, including
+explicit clears. API export looks up each name on the destination
+create screen and uses its version ID. WeKan skips the entire field
+when any selected version is unavailable or ambiguous.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a4396f08046884b8098a8b52189d847f3f4b365c">Skip missing Jira selects on the destination create screen</a>. Thanks to xet7.</summary>
+
+If an imported select or multi-select is missing, API export skips its
+value or clear. A radio group, checkbox group or custom label field
+with the same title stays untouched. WeKan dropdowns without a Jira
+type can still populate compatible fields.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/277119ee9318ed15daa2ae71f57c83367fe3e881">Keep Jira radio buttons and checkboxes distinct from same-name dropdowns</a>. Thanks to xet7.</summary>
+
+Jira JSON preserves the original control type when a card is exported
+and reimported. API export matches each control to its own destination
+options. If multiple writable fields have the same title and type,
+WeKan skips the ambiguous field and exports the others.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fb1ffdf998149b6eae99e3f2f42a410242f5a815">Apply Redmine changes when an imported issue moves before first Sync</a>. Thanks to xet7.</summary>
+
+An imported issue keeps its card ID and local notes when it changes
+status and the Redmine description stays the same. The first Sync can
+update its title, tracker label, dates and completion even when the
+issue was temporarily missing from a status list.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5bc944339e3a372b942416b7b6361f5dc5f488e6">Keep imported Taiga files on first Sync and correct the move preview</a>. Thanks to xet7.</summary>
+
+Taiga API imports record the attachment path and revision so Sync can
+reuse the original copy. After a move between mapped statuses, preview
+recognises unchanged files and reports a new revision when it appears.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ba47fbef2450d6bde7975ab67a05d4ed5276aa5a">Reuse verified OpenProject attachments on first Sync</a>. Thanks to xet7.</summary>
+
+When OpenProject supplies a complete attachment list and matching
+content links, WeKan checks file sizes and supported checksums during
+linked import. A work package moved between mapped statuses keeps its
+existing file copies when their revisions match. This also works for
+OpenProject installations under a URL prefix.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0ed018c550e8b8d33f39f6f640b3ca01e43cf560">Check Jira Cloud attachment visibility across projects</a>. Thanks to xet7.</summary>
+
+The read-only check now confirms that anonymous visitors can read the
+public issue containing the restricted comment. An optional third file
+checks that the signed-in account can read a private project, issue and
+attachment while Jira denies anonymous access to all three.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f60ef7d86db7511412dc85ffe3bf98ebd498bffe">Reuse imported Basecamp files after moving a card</a>. Thanks to xet7.</summary>
+
+Basecamp imports now save the source, file ID and revision with each
+downloaded attachment. Repeated references share one copy. Moving the
+card between mapped columns before the first Sync keeps the original
+WeKan file ID and avoids downloading the same revision again.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2ca61f536fb7ccd970ab8a93515676ff6fc056cd">Keep Fizzy files and steps on the first Sync after import</a>. Thanks to xet7.</summary>
+
+WeKan records the imported title, labels and a digest identifying each
+copied file. Moving a renamed card between mapped columns keeps the same
+card and file IDs. Clearing tags in Fizzy removes the imported labels,
+and a local step edit survives a remote change to its completion status.
+
+A local SeaweedFS check verified Fizzy's signed S3 redirect and the exact
+bytes returned by storage. Public CDN verification remains in TODO.md.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/251abf4f033de90b20061538276099b8799a479f">Keep OpenProject field comments paired through JSON export and import</a>. Thanks to xet7.</summary>
+
+Empty and cleared comments retain their field keys. When a field and
+its comment share a name, JSON export restores that name in the schema
+so a later API export can match the pair across projects. Local renames
+remain intact.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5040b1abce40fbefe475333ac25b39c04b06655a">Export same-name OpenProject fields and comments across projects</a>. Thanks to xet7.</summary>
+
+New imports remember the shared name behind the distinct field and
+comment labels. API export can now match the pair when destination
+field numbers differ. Local renames take precedence. Older imports
+keep their existing matching behavior.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0b357fcc8f77ba94d11675a0ec13e0ccd5ed15eb">Keep OpenProject field names stable when a comment is missing</a>. Thanks to xet7.</summary>
+
+Import and Sync use the schema to distinguish a field from a comment
+with the same name even if the response omits the comment. API export
+can match the pair while still skipping ambiguous destination fields.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f93c32dc94427b07ce4edec294032b568577a9d6">Export comments with linked OpenProject fields</a>. Thanks to xet7.</summary>
+
+API export now pairs comments with dropdown choices, versions, hierarchy
+items, users and groups even when destination field numbers differ. If
+the create form rejects the linked value, WeKan omits its comment too.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/97c175a694f449cccd9ea09160a2240d3de616ca">Export OpenProject scalar field comments and write back text edits</a>. Thanks to xet7.</summary>
+
+API export pairs a comment with the destination field even when the
+field number changes. Manual Sync checks the edit form and current
+remote comment before writing. A concurrent change preserves the
+remote value. Only optional comments can be cleared.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2d9be46e007929ea96aa2912cb2c6ee58575c186">Sync comments attached to OpenProject custom fields</a>. Thanks to xet7.</summary>
+
+Select Custom Fields to receive updates and clears for imported text
+comments. Sync checks the comment key and field name. Comments cannot
+fill ordinary text fields with the same name.
+OpenProject JSON export keeps the pairing.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/11089268402a711793539401c9a57c7b0eedcf61">Apply Basecamp changes when imported cards move between columns</a>. Thanks to xet7.</summary>
+
+Linked imports now distinguish open cards and to-dos from records with
+no completion information. The first Sync can apply a rename, clear a
+due date and mark a moved card complete. Server tests with simulated
+responses verify that local step edits survive and an existing file
+reference prevents a duplicate download.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1f9e9e5d91f7a1ebc66566fa015bb3cf7c0039e0">Apply Asana changes when imported tasks move between sections</a>. Thanks to xet7.</summary>
+
+The first Sync now uses imported values to apply renames and clear dates.
+Server tests with simulated responses confirm that an inherited subtask
+moves with its parent and keeps its local note. Both cards keep their IDs
+and the other project's card stays unchanged.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a8e1690abf283e06069833afb949e23afde93513">Apply ClickUp changes when imported tasks move to a closed status</a>. Thanks to xet7.</summary>
+
+The first Sync now uses imported task values to apply renames and clear
+selected dates. Server tests with simulated responses confirm that the
+card keeps its ID, parent and local note. A shared task from another
+workflow stays visible in the whole list and stays out of status moves.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/afda82e4cc0aa577ed4a193c61330c53cc195c37">Apply monday.com changes when imported items move between groups</a>. Thanks to xet7.</summary>
+
+The first Sync can apply item and subitem renames, cleared dates and
+completion changes. Server tests with simulated responses verify that
+a move on the second page keeps both card IDs, the parent link and a
+local note when the old group syncs first.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7f7e249801fbf36b9a02a8dfdfe5bb94471119d1">Sync Linear labels and apply issue renames after import</a>. Thanks to xet7.</summary>
+
+Select labels in List Sync to follow Linear label changes while keeping
+local labels. Sync skips incomplete label lists. Server tests with
+simulated responses verify that moving a renamed issue before the first
+Sync preserves its card ID, local notes, parent and dependency.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9648fce329cb55f83f1693545d4e720f0c254167">Apply Wrike changes when an imported task moves before the first Sync</a>. Thanks to xet7.</summary>
+
+Sync now compares incoming changes with the original Wrike task values.
+Server tests with simulated responses cover renaming a descendant task
+and clearing its dates while moving it between statuses. The card keeps
+its ID, parent and local notes, and the other folder stays independent.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4397f2832cb9092e7bf127a18b2d0027e5d69b89">Apply Notion changes on the first Sync after import</a>. Thanks to xet7.</summary>
+
+When a page moves between statuses, Sync can now apply a remote rename
+and clear dates and tags while keeping local description edits. Server
+tests with simulated Notion responses verify that the card keeps its ID
+and relations even when the old status syncs first.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/19bcf9baef40a3974f1fa5435c2f395732c7d4e7">Keep local notes when a OneNote page moves before the first Sync</a>. Thanks to xet7.</summary>
+
+WeKan remembers the title and description imported from OneNote. When
+Graph keeps the page ID during a move, Sync applies a rename to the
+existing card and keeps a local note. A server test with simulated Graph
+responses also verified that a copy with a different ID gets its own
+card and a temporarily hidden page stays in place.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05c8f20430f2fc0f1d62a0edc8e15d1ac056e654">Accept Businessmap deadlines with offsets and keep imported cards linked across swimlanes</a>. Thanks to xet7.</summary>
+
+Sync converts deadlines to UTC and keeps the original text for export.
+A server test with simulated Businessmap responses moved a second-page
+card before the first Sync. WeKan applied the new title and cleared the
+deadline and labels. The card kept its parent, dependency and local note.
+The completed checklist item kept its local title.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bac408663d356176c5712e0f755d69e6dd071e9c">Accept Microsoft Planner timestamps and keep imported cards linked across bucket moves</a>. Thanks to xet7.</summary>
+
+Sync now reads start and due dates with offsets, whole seconds or extra
+fractional digits. Workbook exports keep the original timestamp text.
+A server test with simulated Graph responses verified that the first
+Sync applied a rename, completion and cleared labels and date. The card
+kept its locally edited checklist item even when access to task details
+was later denied.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a8912556980f76d60dfcc2dbb13c381457d611cf">Update imported Quire comments in place when subtasks change status</a>. Thanks to xet7.</summary>
+
+WeKan remembers Quire comment IDs and the original task values. The
+first Sync can now apply a rename and clear a due date and labels.
+A server test with simulated Quire responses moved a subtask between
+completed statuses and reopened it. The card kept its parent, dependency
+and local note, and the same comment received both edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a731477eb1d00339316c6a1da79af2118218bf2d">Keep MeisterTask subtasks linked when they move before the first Sync</a>. Thanks to xet7.</summary>
+
+The first Sync now uses imported values to apply a rename, completion,
+and cleared labels and due dates to the existing card. A server test
+with simulated MeisterTask responses verified the parent link, local
+note and later title write-back. A new read-only check compares the
+project import with two mapped sections that share a name.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1fe9042cdc5310298df1642359428c1910680d7e">Keep Teamwork cards linked when tasks move before the first Sync</a>. Thanks to xet7.</summary>
+
+WeKan now remembers the values and labels it imported from Teamwork.
+When a task moves between mapped lists, the first Sync can apply a new
+title and completion state, remove cleared dates and tags, and keep a
+local subtask note. A server test with simulated Teamwork responses
+also checked that later title edits go to the destination list.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1f60da454a8808e80c16d0f09ab638f8183f5ccf">Keep local edits when imported Plane work items move</a>. Thanks to xet7.</summary>
+
+New Plane imports remember the original fields and labels. A Meteor test
+with simulated API v2 responses verified that a restricted read left the
+card in place. Once visible, it moved to the renamed state with its ID,
+local note and parent link intact. Sync also applied the new title and
+completion flag and cleared the target date and imported label.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bdce8371759cbb7332aa4bb241194a58a5b3dc68">Keep local notes when imported Todoist subtasks move</a>. Thanks to xet7.</summary>
+
+Linked imports now use the same calendar day as Sync for scheduled
+times without a timezone. A Meteor test with simulated Todoist responses
+verified that a recurring subtask could move between same-name sections
+before the first Sync. The card kept its ID, parent and local note while
+picking up the new title and date.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/03d82631854c9b8ecd9890de80d5e89e6f69c918">Keep local notes when imported TickTick tasks move</a>. Thanks to xet7.</summary>
+
+New TickTick imports save the original task values for the first Sync.
+A Meteor test with simulated responses verified that a renamed task
+moved between same-name columns with its original card ID and local
+description. It also checked that clearing the due date and completing
+the task worked together and that an unassigned task stayed in Tasks.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/54b39edec92c9fece043a49e4a086fcab3eeaa3e">Keep local edits when imported Azure DevOps work items move</a>. Thanks to xet7.</summary>
+
+New imports remember the original work item fields and tags. A Meteor
+test with simulated Azure DevOps responses verified that the first Sync
+moved the same card and kept its local note and label. It also applied
+a rename, replaced imported tags, cleared the due date and updated
+completed hours and the completion flag.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d538dca28581223155d9abcb9497347a14d6dfe3">Keep local notes when imported Jira and OpenProject cards move</a>. Thanks to xet7.</summary>
+
+A rename and status change before the first Sync can now update an
+imported card without conflicting with a local description edit.
+Meteor tests with simulated Jira Cloud, Jira Data Center and OpenProject
+responses verified that the original card moved after visibility returned.
+Conflicting description edits still need review.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f60d123f2c8ceafe69358285aeea7cb17f44fe15">Keep KanbanFlow edits when a task moves before its first Sync</a>. Thanks to xet7.</summary>
+
+New API imports remember task titles and descriptions. A Meteor test with
+simulated KanbanFlow responses synced the origin first and found the
+renamed task on the second page of another column with the same name.
+The original card kept its swimlane and completed local checklist item.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f3b9db72671409d5acef2353f922c052b58ab5ee">Apply Zenkit edits on the first Sync after import</a>. Thanks to xet7.</summary>
+
+New Zenkit API imports remember the original text, dates and imported
+labels. A Meteor test with 101 simulated entries verified that a rename
+and a cleared due date updated the same card. The card kept its local
+label and dependency when it disappeared from the response and returned
+in a different stage with the same name.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/add5b556414f3487993f9f9fbe0f3c3d8afbba59">Apply Microsoft Lists edits on the first Sync after import</a>. Thanks to xet7.</summary>
+
+New API imports remember titles, descriptions and dates so changes in
+SharePoint before the first Sync no longer cause false conflicts.
+A Meteor test with simulated Graph responses verified that renaming an
+item and clearing its due date updated the original card without writing
+back. Later local edits sent one update with the expected item ETag.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/09aa09002219fd97d38d2c3b0d3cb282e63a0a2c">Apply YouTrack edits on the first Sync after import</a>. Thanks to xet7.</summary>
+
+New imports remember the title, description and resolution state so a
+source-only edit no longer triggers a conflict. Removing a tag in YouTrack
+removes its imported label while keeping locally added labels. A Meteor
+test with simulated API responses verified that the card and comment
+retain their IDs after edits and that concurrent renames still need review.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a46a3856be2fd8bccec05dc5253931c958dc36f2">Apply Taiga renames on the first Sync after import</a>. Thanks to xet7.</summary>
+
+New Taiga API imports keep the initial title and description, including an
+empty description. Sync can now distinguish a source rename from a local edit.
+A local Taiga project confirmed that the first Sync updated a story, issue
+and epic in place, kept a local note and accepted a changed issue description.
+The list containing a story and its task stayed available for manual setup.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/651f237616680f058279adae85eaf655d0bc6d57">Import whole Taiga projects and suggest status mappings</a>. Thanks to xet7.</summary>
+
+Taiga interpreted shared API options as a status filter and could reject
+a project import. Only filtered Sync reads now apply that filter.
+Importing an unchanged API document keeps the project ID and links cards
+to their source references. Board Sync suggests unique user story, issue
+and epic statuses. Lists containing tasks stay blank because tasks follow
+the parent story or default column during import.
+
+</details>
+
+This release fixes the following database issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7a6483eb60c1ce0bfcf3cd55a9e5ea44e5000b4e">Retry startup checks interrupted by SQLite schema changes</a>. Thanks to xet7.</summary>
+
+A concurrent schema change during a read could delay an upgrade check
+for 24 hours. WeKan now retries the check once without repeating writes.
+Replaying the recorded error against FerretDB verified that a board
+missing its archived flag was repaired and the version check recorded.
+
+</details>
+
+This release fixes the following release packaging issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a56095eb8bea17dfe1a58cc1c82712995b791a5">Reject leftover FerretDB state after BSD and musl startup checks</a>. Thanks to xet7.</summary>
+
+The build now stops if the bundle still contains a root `state.json`
+after shutdown, including files left by a previous run.
+
+Restaged FreeBSD ARM64 ZIPs and single-file executables for v13.56
+through v13.58 and v13.62 through v13.68 without that file. All other
+archive entries retained their contents and permissions. Verified new
+SHA-256 checksums for all twenty downloads. All ten executables reported
+the expected version under FreeBSD 14.5 ARM64 in QEMU. The v13.56 and
+v13.68 executables also passed health and sign-in checks with bundled
+FerretDB.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6e6ec5b40d12e79558f3c19ec7a58729eaa2b55b">Keep FerretDB test state out of BSD and Linux musl bundles</a>. Thanks to xet7.</summary>
+
+Startup checks now write FerretDB's process UUID to a temporary
+directory and remove it after the check. Single-file builds also skip
+the root `state.json` left by earlier checks in older ZIPs.
+
+Recovered the v13.67 Linux musl ZIPs and AppImages for ARM64 and
+x86-64. All four passed health and sign-in checks in clean Alpine
+containers, with x86-64 running under emulation. The downloads and
+their checksums are staged locally for the maintainer to attach.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/60bf8f329d221cfc43ea553a16e0f59a7f8314b7">Count all thirteen staged v13.67 downloads in release checks</a>. Thanks to xet7.</summary>
+
+Recovery scans now flag the missing Intel Mac ZIP and the four Linux
+and Mac single-file builds even before any part of them is published.
+Offline inventories include the staged FreeBSD ARM64 pairs for v13.67
+and v13.68. A partial Intel Mac or Win32 upload also identifies a ZIP
+that needs its matching checksum. A simulated scan counted all thirteen
+recovered downloads only after their required checksums were present.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/94e409c5e9516fd25f40ee5c3620b22e67f82289">Verify the recovered v13.67 Mac disk images</a>. Thanks to xet7.</summary>
+
+The packager now mounts each writable image inside its temporary
+directory so builds can run without write access to `/Volumes`.
+Rebuilt the Apple Silicon and Intel disk images from the recovered
+macOS ZIPs. Both images passed checksum and disk verification. Mounted
+read-only, each contained the Applications shortcut and an ad-hoc signed
+app that served the sign-in page with bundled Node.js and FerretDB.
+The Intel app ran under Rosetta on Apple Silicon.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/632be46ddcd06f2aff367621e56b0052781b4935">Include the MongoDB Database Tools in Intel Mac ZIPs</a>. Thanks to xet7.</summary>
+
+The mac-x64 build now fetches the published mac-amd64 tools. A backup
+and restore with the recovered v13.67 ZIP's tools preserved a sample
+document. Both the ZIP and single-file executable passed checksum and
+HTTP checks under Rosetta on Apple Silicon. The executable passed 22
+Chromium checks. Its initial SQLite schema check needed a forced recheck,
+which completed successfully. The automatic retry is in the next release.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bef12fd38c7d11f9aff7df3e59d9fb5aece1fadd">Verify the recovered v13.67 macOS ARM64 packages</a>. Thanks to xet7.</summary>
+
+Rebuilt the ZIP and single-file executable from the published amd64
+ZIP and verified both SHA-256 checksums. On Apple Silicon both started
+with bundled FerretDB and returned HTTP 200 for `/`, `/healthz` and
+`/sign-in`. The ad-hoc signed executable passed all 22 Chromium checks
+with the release workflow's polling interval and attachment directory.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/81a004e2a7ddf09a0f13a2e4aa9257c7caf14665">Recover the v13.67 x86_64 and aarch64 glibc AppImages</a>. Thanks to xet7.</summary>
+
+Repacked the verified Linux ZIPs and checked both AppImages against
+their SHA-256 and MD5 files. Both served `/healthz` and `/sign-in`
+on Ubuntu 24.04 with bundled FerretDB. The x86_64 test used emulation.
+
+One ARM64 startup logged a SQLite schema change during the card
+migration. A fresh database passed the schema check and retained
+the completion marker across a restart.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d48b53047be26507bc34d6e4a0e961f6d6109457">Verify the recovered v13.67 Linux ARM64 packages</a>. Thanks to xet7.</summary>
+
+Rebuilt the ZIP and single-file executable from the published amd64
+ZIP and verified both SHA-256 checksums. On ARM64 Ubuntu 24.04, both
+packages started with bundled FerretDB and returned HTTP 200 for
+`/`, `/healthz` and `/sign-in`. The executable also passed all 22
+Chromium tests covering board membership, attachments and startup.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a24d32e14e7a3c704bc79154c1b10b45ed56cb9">Verify the recovered v13.67 Linux amd64 executable</a>. Thanks to xet7.</summary>
+
+The executable built from the published ZIP passed its SHA-256 check
+and started with bundled FerretDB under x64 emulation on Ubuntu 24.04.
+Chromium verified sign-in, board membership and attachment handling,
+including a byte-for-byte comparison after download.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/80ed6be700794574dd9ed45b2ccb5139e9992296">Verify the recovered v13.67 and v13.68 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+All four packages matched their SHA-256 checksums and served health and
+sign-in with FerretDB 1.135.0 on FreeBSD 14.5 ARM64 in QEMU. Both
+extracted ZIPs loaded the native bcrypt and Argon2 modules.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.69 2026-12-17 WeKan ® release
 
 **In short:** The recovered v13.66 **RISC-V Snaps** for WeKan and Ondra

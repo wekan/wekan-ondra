@@ -79,10 +79,18 @@ class BunReleaseTests(unittest.TestCase):
                 input='\n'.join(names), capture_output=True, text=True, check=True)
             return [line.split()[1] for line in result.stdout.splitlines()]
 
-        self.assertEqual(set(expected('v13.56', [])), {
+        staged = [
             'linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl',
             'macos-x64', 'macos-arm64',
-        })
+        ]
+        for version in ('13.56', '13.67'):
+            for names in ([], [f'wekan-{version}-bun-{target}-single-file.sha256sum' for target in staged]):
+                self.assertCountEqual(expected('v' + version, names), staged)
+        self.assertEqual(expected('v13.68', []), [])
+        for version, count in [('13.56', 6), ('13.67', 6), ('13.68', 0)]:
+            inventory = subprocess.check_output(
+                ['bash', 'releases/expected-assets.sh', version], cwd=ROOT, text=True)
+            self.assertEqual(sum(row.startswith('bun-single-file ') for row in inventory.splitlines()), count)
         partial = 'wekan-13.57-bun-windows-arm64-single-file.exe.sha256sum'
         self.assertEqual(expected('v13.57', [partial]), ['windows-arm64'])
         self.assertEqual(expected('v13.57', ['wekan-13.57-bun-windows-arm64.zip']), [])
@@ -119,6 +127,8 @@ class BunReleaseTests(unittest.TestCase):
                 Path('bundle').mkdir()
                 with self.assertRaises(ValueError): assets.package('v12.34', 'linux-x64')
                 Path('bundle/.bun-smoke-ok').write_text('ok')
+                Path('bundle/._start-wekan.sh').write_bytes(bytes.fromhex('0005160700020000'))
+                Path('bundle/._config').write_text('keep')
                 launcher = Path('bundle/start-wekan.sh')
                 launcher.write_text('#!/bin/sh\nexit 0\n')
                 launcher.chmod(0o755)
@@ -144,6 +154,8 @@ class BunReleaseTests(unittest.TestCase):
                     self.assertEqual(zipped.read('bundle/node_modules/.bin/launcher'), launcher.read_bytes())
                     self.assertNotIn('bundle/node_modules/.bin/uuid', zipped.namelist())
                     self.assertNotIn('bundle/.bun-smoke-ok', zipped.namelist())
+                    self.assertNotIn('bundle/._start-wekan.sh', zipped.namelist())
+                    self.assertEqual(zipped.read('bundle/._config'), b'keep')
                 self.assertEqual(Path(str(archive) + '.sha256sum').read_text(),
                                  hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + name + '\n')
             finally:

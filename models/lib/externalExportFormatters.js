@@ -61,12 +61,16 @@ import { formatMbox } from './mailFormat.js';
 import { formatEnex } from './enexFormat.js';
 import { formatWxr, formatWordPressJson, formatGhost, formatBlogger, markdownSiteFiles, htmlSiteFiles } from './websiteFormat.js';
 import { formatMattermostBulk, formatRocketChat, formatTeams } from './chatExportFormats.js';
-import { validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
+import { jiraChoiceSchema, validJiraSourceFieldName } from './jiraCustomFieldTypes.js';
 import { formatOrgMode } from './orgModeFormat.js';
 
 function portableFieldMetadata({ scoped, portableFieldDefinitions }) {
   const definitions = scoped ? portableFieldDefinitions?.flatMap(field => {
     const { name, type, currencyCode, stringtemplateFormat, stringtemplateSeparator, jiraSourceFieldName } = field;
+    if (jiraChoiceSchema(field.jiraFieldType, type)) {
+      return [{ name, type, jiraFieldType: field.jiraFieldType,
+        ...(validJiraSourceFieldName(jiraSourceFieldName) ? { jiraSourceFieldName } : {}) }];
+    }
     if (validJiraSourceFieldName(jiraSourceFieldName)) return [{ name, type, jiraSourceFieldName }];
     if (!SCOPED_PORTABLE_CUSTOM_FIELD_TYPES.includes(type)) return [];
     return [{ name, type, ...(type === 'currency' ? { currencyCode } : { stringtemplateFormat, stringtemplateSeparator }) }];
@@ -603,6 +607,7 @@ export const formatters = {
     const choiceCatalogs = collected.openProjectChoiceCatalogs || [];
     for (const { name } of choiceCatalogs) if (!fieldNames.includes(name)) fieldNames.push(name);
     const commentKeys = new Map(all.flatMap(item => Object.entries(item.openProjectCommentKeys || {})));
+    const pairNames = new Map(all.flatMap(item => Object.entries(item.openProjectPairNames || {})));
     const fieldKeys = new Map();
     const pairs = new Map();
     const usedKeys = new Set();
@@ -628,6 +633,9 @@ export const formatters = {
       if (!linkedTypesByField.has(name)) linkedTypesByField.set(name, new Set());
       linkedTypesByField.get(name).add(type);
     };
+    for (const { name, type, jiraFieldType } of collected.portableFieldDefinitions || []) {
+      noteLinkType(name, jiraChoiceSchema(jiraFieldType, type));
+    }
     for (const item of all) {
       for (const name of item.openProjectHiddenPrincipalFields || []) noteLinkType(name, 'User');
       for (const [name, resources] of Object.entries(item.openProjectEmptyChoiceResources || {})) {
@@ -660,6 +668,7 @@ export const formatters = {
         : { _links: { self: { href, title } } })];
     }));
     const choiceLink = ({ title, href }) => ({ title, ...(href ? { href } : {}) });
+    const namesByKey = new Map([...fieldKeys].map(([name, key]) => [key, name]));
     const schemas = Object.fromEntries(fieldNames.map(name => {
       const fieldType = fieldTypes.get(name);
       const candidates = linkedTypesByField.get(name);
@@ -667,7 +676,11 @@ export const formatters = {
       let type = schemaTypes.get(fieldType);
       if (linkType && fieldType === 'dropdown') type = linkType;
       if (linkType && fieldType === 'dropdownMultiSelect') type = `[]${linkType}`;
-      return [fieldKeys.get(name), { name, ...(type ? { type } : {}) }];
+      const key = fieldKeys.get(name);
+      const other = key.startsWith('customComment') ? key.replace('Comment', 'Field') : key.replace('Field', 'Comment');
+      const shared = pairNames.get(name);
+      const title = shared && pairNames.get(namesByKey.get(other)) === shared ? shared : name;
+      return [key, { name: title, ...(type ? { type } : {}) }];
     }));
     return {
       ...(has(collected.board?.title) ? { _links: { self: { title: collected.board.title } } } : {}),
@@ -972,10 +985,15 @@ export const formatters = {
       !(validJiraResolutionTimestamp(value) && timestampFields.some(field => field.name === name)) &&
       !(computedTimeFields.some(field => field.name === name && validJiraCount(value, field.max))));
     const typesByName = new Map();
+    const longLinks = new Set();
     for (const item of all) {
-      for (const [name] of customFieldsOf(item)) {
+      for (const [name, value] of customFieldsOf(item)) {
         const types = typesByName.get(name) || new Set();
-        types.add(item.customFieldTypes?.[name]);
+        const kind = item.customFieldTypes?.[name];
+        // Jira uses one schema per field. Preserve every value as text
+        // if even one OpenProject link exceeds Jira's URL length limit.
+        if (kind === 'openProjectLink' && value?.length > 255) longLinks.add(name);
+        types.add(kind === 'openProjectLink' ? 'jiraUrl' : kind);
         typesByName.set(name, types);
       }
     }
@@ -1056,7 +1074,9 @@ export const formatters = {
     };
     for (const [name, types] of typesByName) {
       if (types.size !== 1) continue;
-      const [type] = types;
+      const [kind] = types;
+      const type = longLinks.has(name) ? 'jiraSingleLine'
+        : kind === 'jiraSelect' ? 'dropdown' : kind === 'jiraMultiSelect' ? 'dropdownMultiSelect' : kind;
       if (Object.hasOwn(JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS, type)) {
         schema[fieldKey(name)] = JIRA_PORTABLE_CUSTOM_FIELD_SCHEMAS[type];
       }
@@ -1183,7 +1203,12 @@ export const formatters = {
           ...(checklistItems(i).length ? { subtasks: checklistItems(i).map(x => ({
             fields: { summary: x.title, status: { statusCategory: { key: x.done ? 'done' : 'new' } } } })) } : {}),
           ...(list(i.comments).length ? { comment: { comments: threadedComments(i.comments, jiraComment) } } : {}),
-          ...Object.fromEntries(customFieldsOf(i).map(([name, value]) => [fieldKey(name), value])),
+          ...Object.fromEntries(customFieldsOf(i).map(([name, value]) => {
+            const type = i.customFieldTypes?.[name];
+            if (type === 'jiraProject' || type === 'jiraVersion') return [fieldKey(name), value ? { name: value } : null];
+            if (type === 'jiraVersions') return [fieldKey(name), value.map(version => ({ name: version }))];
+            return [fieldKey(name), value];
+          })),
         },
       })),
     };

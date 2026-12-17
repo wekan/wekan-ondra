@@ -651,7 +651,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   }));
   const customKeys = object => Object.keys(object || {}).filter(key => /^customField\d+$/.test(key));
   const commentKeys = object => Object.keys(object || {}).filter(key => /^customComment[1-9]\d{0,15}$/.test(key));
-  const associatedFields = new Set(elements.flatMap(wp => commentKeys(wp).map(key => key.replace('Comment', 'Field'))));
+  const associatedFields = new Set();
   const fieldIdentity = (schema, key) => JSON.stringify([key, schema?.[key]?.type || '']);
   const definitions = new Map();
   const choiceResources = new Map([
@@ -663,7 +663,10 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
   const schemaOwners = elements.length ? elements : [{}];
   for (const wp of schemaOwners) {
     const schema = schemaFor(wp);
-    for (const key of [...customKeys(wp), ...customKeys(wp._links), ...commentKeys(wp), ...customKeys(schema)]) {
+    // A missing comment value must not change its parent's name or pairing.
+    const comments = new Set([...commentKeys(schema), ...commentKeys(wp)]);
+    for (const key of comments) associatedFields.add(key.replace('Comment', 'Field'));
+    for (const key of [...customKeys(wp), ...customKeys(wp._links), ...comments, ...customKeys(schema)]) {
       const name = openProjectSchemaFieldName(schema, key);
       if (!definitions.has(name)) definitions.set(name, new Map());
       definitions.get(name).set(fieldIdentity(schema, key), key);
@@ -735,6 +738,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     const choiceFieldTypes = Object.create(null);
     const scalarSelections = Object.create(null);
     const commentKeysByName = Object.create(null);
+    const pairNames = Object.create(null);
     const schema = schemaFor(wp);
     const fieldType = key => fieldTypes.get(schema?.[key]?.type);
     const resolvedFieldName = key => resolvedOpenProjectFieldName(schema, key);
@@ -746,7 +750,13 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       custom[name] = value;
       if (type) customTypes[name] = type;
       if (references?.length) choiceLinks[name] = references;
-      if (associatedFields.has(key) || /^customComment/.test(key)) commentKeysByName[name] = key;
+      if (associatedFields.has(key) || /^customComment/.test(key)) {
+        commentKeysByName[name] = key;
+        const other = key.startsWith('customComment') ? key.replace('Comment', 'Field') : key.replace('Field', 'Comment');
+        const title = schema?.[key]?.name;
+        if (typeof title === 'string' && title.trim() && title === schema[other]?.name &&
+            title.trim() === openProjectSchemaFieldName(schema, key)) pairNames[name] = title.trim();
+      }
     };
     const objectSource = Object.fromEntries(Object.entries(wp)
       .filter(([key]) => schema?.[key]?.type !== 'WeKan::StringTemplate'));
@@ -759,6 +769,23 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
         unsupported.push({ path: at + '/' + key, reason: 'Unsupported OpenProject calculated field errors.' });
       }
     }
+    const addScalar = (key, property, value) => {
+      const selection = openProjectScalarSelection(property.type, value);
+      if (!selection) {
+        unsupported.push({ path: `${at}/${key}`, reason: 'Value does not match the OpenProject scalar field type.' });
+        return;
+      }
+      // A clipped value must never become the baseline for the next Sync.
+      if (selection.localType === 'text' && selection.value?.length > MAX_OPENPROJECT_TEXT) {
+        unsupported.push({ path: `${at}/${key}`, reason: `OpenProject text exceeds ${MAX_OPENPROJECT_TEXT} UTF-16 code units.` });
+        return;
+      }
+      scalarSelections[resolvedFieldName(key)] = { ...selection, key };
+      const keys = openProjectScalarFieldKeys.get(index) || new Set();
+      keys.add(key);
+      openProjectScalarFieldKeys.set(index, keys);
+      addField(key, selection.value);
+    };
     customKeys(wp).forEach(key => {
       const value = wp[key];
       const property = schema?.[key];
@@ -767,21 +794,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
         return;
       }
       if (property?.location == null && Object.hasOwn(openProjectScalarLocalTypes, property?.type)) {
-        const selection = openProjectScalarSelection(property.type, value);
-        if (!selection) {
-          unsupported.push({ path: `${at}/${key}`, reason: 'Value does not match the OpenProject scalar field type.' });
-          return;
-        }
-        // A clipped value must never become the baseline for the next Sync.
-        if (selection.localType === 'text' && selection.value?.length > MAX_OPENPROJECT_TEXT) {
-          unsupported.push({ path: `${at}/${key}`, reason: `OpenProject text exceeds ${MAX_OPENPROJECT_TEXT} UTF-16 code units.` });
-          return;
-        }
-        scalarSelections[resolvedFieldName(key)] = { ...selection, key };
-        const keys = openProjectScalarFieldKeys.get(index) || new Set();
-        keys.add(key);
-        openProjectScalarFieldKeys.set(index, keys);
-        addField(key, selection.value);
+        addScalar(key, property, value);
         return;
       }
       if (isOpenProjectCustomFieldObject(value)) {
@@ -795,7 +808,10 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       }
     });
     commentKeys(wp).forEach(key => {
-      if (typeof wp[key] === 'string') addField(key, wp[key], 'String');
+      const property = schema?.[key];
+      if (['String', 'Formattable'].includes(property?.type) && property.location == null) {
+        addScalar(key, property, wp[key]);
+      } else if (typeof wp[key] === 'string') addField(key, wp[key], 'String');
     });
     customKeys(links).forEach(key => {
       const link = links[key];
@@ -973,14 +989,16 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
     // The files are downloaded from each one's documented downloadLocation,
     // relative to the instance, with the API key the import page asks for
     // (models/lib/importAttachmentAuth.js); without it, they are reported.
-    const syncAttachments = forSync && includesField('attachments')
+    const syncAttachments = includesField('attachments')
       ? openProjectSyncAttachmentSnapshot(wp._embedded?.attachments, wp.id) : undefined;
-    const files = embeddedElements(wp, 'attachments').map(file => {
+    const files = embeddedElements(wp, 'attachments').map((file, index) => {
       const fileLinks = (file && file._links) || {};
       const href = (fileLinks.downloadLocation && fileLinks.downloadLocation.href)
         || (fileLinks.staticDownloadLocation && fileLinks.staticDownloadLocation.href);
       if (typeof href !== 'string' || !href) return null;
       const name = (file.fileName || file.title || 'attachment').toString();
+      const snapshot = syncAttachments?.[index];
+      if (snapshot && href === snapshot.path) return snapshot;
       return /^https?:\/\//i.test(href) ? { name, url: href } : { name, path: href };
     }).filter(Boolean);
     if (!forSync && includesField('attachments')) {
@@ -1096,6 +1114,7 @@ export function parseOpenProject(data, importFields, { forSync = false } = {}) {
       ...(Object.keys(scalarSelections).length ? { openProjectScalarSelections: scalarSelections } : {}),
       ...(Object.keys(catalogChoices).length ? { openProjectChoiceCatalogs: catalogChoices } : {}),
       ...(Object.keys(customTypes).length ? { custom_field_types: { ...customTypes } } : {}),
+      ...(Object.keys(pairNames).length ? { openProjectPairNames: pairNames } : {}),
       ...(Object.keys(commentKeysByName).length ? { openProjectCommentKeys: commentKeysByName } : {}),
       ...(Object.keys(choiceLinks).length ? { custom_field_choice_links: choiceLinks } : {}),
       ...(watchers.length ? { watchers } : {}),
@@ -1510,6 +1529,7 @@ function asanaProjectSections(items, projectId) {
 
 export function parseAsana(data) {
   const sectionIds = new Map();
+  const unsectionedTitles = new Set();
   const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
   const sections = asanaProjectSections(items, data.project?.gid);
   const listed = new Set(items.map(t => t && t.gid).filter(Boolean).map(String));
@@ -1519,7 +1539,8 @@ export function parseAsana(data) {
     const membershipSection = sections.has(t) ? sections.get(t) : t.memberships?.[0]?.section;
     const section = membershipSection?.name || (t.completed ? 'Done' : 'In Progress');
     if (sections.has(t)) {
-      const id = typeof membershipSection?.gid === 'string' && /^\d{1,32}$/.test(membershipSection.gid) &&
+      if (membershipSection === null) unsectionedTitles.add(section);
+      const id = membershipSection === null ? '~' : typeof membershipSection?.gid === 'string' && /^\d{1,32}$/.test(membershipSection.gid) &&
         typeof membershipSection.name === 'string' && membershipSection.name.trim() ? membershipSection.gid : null;
       if (!sectionIds.has(section)) sectionIds.set(section, id);
       else if (sectionIds.get(section) !== id) sectionIds.set(section, null);
@@ -1599,6 +1620,11 @@ export function parseAsana(data) {
         }),
     };
   });
+  // Unsectioned tasks can be split between Done and In Progress. A
+  // single Sync target cannot be suggested for both lists.
+  if (unsectionedTitles.size > 1) {
+    for (const title of unsectionedTitles) sectionIds.delete(title);
+  }
   // Milestone tasks as releases; Asana has no sprint record.
   const scrum = asanaScrumPlanning(items);
   return {

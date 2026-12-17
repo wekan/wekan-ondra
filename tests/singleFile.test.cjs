@@ -723,6 +723,8 @@ test('build, start, status, version, menu and stop a real single executable', {
     const bundle = path.join(dir, 'bundle');
     fakeBundle(bundle);
     const { build, archiveEntries, excludedFromBundle } = await import(path.join(SF, 'build.mjs'));
+    fs.writeFileSync(path.join(bundle, 'state.json'), '{}');
+    assert.equal(excludedFromBundle('programs/server/state.json'), false);
     // What goes in: the bundle without what a single file does not carry.
     const { entries, manifest } = archiveEntries({ bundle, target: 'amd64', version: '0.0', ferretdb: path.join(bundle, 'ferretdb'), nodeVersion: process.version, built: 'now' });
     const names = entries.map(e => e.name);
@@ -730,7 +732,7 @@ test('build, start, status, version, menu and stop a real single executable', {
       'releases/single-file/launcher.cjs', 'releases/single-file/lib/cli.cjs', 'releases/single-file/lib/vfsWorkarounds.cjs', 'releases/ferretdb/sqlite-recovery.mjs']) {
       assert.ok(names.includes(want), want);
     }
-    for (const never of ['bundle/ferretdb', 'bundle/start-wekan.sh', 'bundle/mongodump', 'bundle/node']) assert.ok(!names.includes(never), never);
+    for (const never of ['bundle/state.json', 'bundle/ferretdb', 'bundle/start-wekan.sh', 'bundle/mongodump', 'bundle/node']) assert.ok(!names.includes(never), never);
     assert.ok(excludedFromBundle('qemu-x86_64') && excludedFromBundle('mongo-tools.exe') && !excludedFromBundle('programs/server/node'));
     assert.equal(manifest.meteor, '3.6-test');
 
@@ -953,6 +955,54 @@ test('release inventory counts the three failed v13.58 Windows single-file smoke
   assert.deepEqual(expected('13.57'), []);
 });
 
+test('recovery inventory includes staged v13.67 executables and partial best-effort ZIPs exactly once', () => {
+  const inventory = (version, names = []) => execFileSync(
+    'bash', ['releases/expected-assets.sh', version, '--published-assets'],
+    { cwd: ROOT, encoding: 'utf8', input: names.join('\n') },
+  ).trim().split('\n');
+  const stagedTargets = [
+    'amd64', 'arm64', 'mac-arm64', 'mac-x64', 'freebsd-arm64', 'riscv64', 'ppc64le', 's390x', 'win64', 'win-arm64',
+    'armhf', 'armv6', 'armv7', 'i386', 'win32',
+    'loong64', 'android-arm64', 'android-x64', 'freebsd-x64', 'netbsd-x64', 'openbsd-x64',
+  ];
+  const staged = stagedTargets
+    .map(target => `single-file ${target} wekan-13.67-${target}-single-file${target.startsWith('win') ? '.exe' : ''} sums`);
+  staged.push('repack mac-x64 wekan-13.67-mac-x64.zip sums', 'bsd freebsd-arm64 wekan-13.67-freebsd-arm64.zip sums');
+  staged.push('extra armv7 wekan-13.67-armv7.zip sums', 'repack win32 wekan-13.67-win32.zip sums');
+  for (const os of ['freebsd', 'netbsd', 'openbsd']) staged.push(`bsd ${os}-x64 wekan-13.67-${os}-x64.zip sums`);
+  assert.match(read('.github/workflows/release-all-missing.yml'), /arch: armv7,.*platform: linux\/arm\/v7,.*node_arch: armv7l,.*ferretdb_arch: armhf/);
+  const standalone = execFileSync('bash', ['releases/expected-assets.sh', '13.67'], {
+    cwd: ROOT, encoding: 'utf8',
+  }).trim().split('\n');
+  for (const row of staged) assert.ok(standalone.includes(row), row);
+  const files = staged.map(row => row.split(' ')[2]);
+  for (const names of [[], files, files.map(name => name + '.sha256sum')]) {
+    const rows = inventory('13.67', names);
+    for (const row of staged) assert.equal(rows.filter(line => line === row).length, 1, row);
+  }
+  const executables = rows => rows.filter(row => row.startsWith('single-file ')).sort();
+  assert.deepEqual(executables(inventory('13.67')), executables(staged));
+  const other = inventory('13.68');
+  assert.ok(!other.some(row => /^(extra armv7|bsd (?:free|net|open)bsd-x64) /.test(row)));
+  for (const suffix of ['', '.sha256sum']) {
+    assert.ok(inventory('13.68', ['wekan-13.68-armv7.zip' + suffix]).includes('extra armv7 wekan-13.68-armv7.zip sums'));
+  }
+  assert.ok(!other.some(row => /^repack (mac-x64|win32) /.test(row)));
+  for (const target of stagedTargets.filter(name => name !== 'freebsd-arm64')) {
+    assert.ok(!other.some(row => row.startsWith('single-file ' + target + ' ')), target);
+  }
+  assert.ok(other.includes('bsd freebsd-arm64 wekan-13.68-freebsd-arm64.zip sums'));
+  assert.ok(other.includes('single-file freebsd-arm64 wekan-13.68-freebsd-arm64-single-file sums'));
+  for (const target of ['win32', 'mac-x64']) {
+    const archive = `wekan-13.68-${target}.zip`;
+    const executable = archive.slice(0, -4) + '-single-file' + (target === 'win32' ? '.exe' : '');
+    for (const name of [archive, archive + '.sha256sum', executable, executable + '.sha256sum']) {
+      const rows = inventory('13.68', [name]);
+      assert.ok(rows.includes(`repack ${target} ${archive} sums`), name);
+    }
+  }
+});
+
 test('single-file staging retries a published bundle download and reports failure', () => {
   const workflow = read('.github/workflows/single-file.yml');
   const fetch = workflow.match(/        id: fetch\n[\s\S]*?        run: \|\n([\s\S]*?)\n      # The SEA/)[1].replace(/^ {10}/gm, '');
@@ -1102,4 +1152,31 @@ test('a 32-bit target is built only by a 32-bit Node.js (negative: win32 from x6
   assert.doesNotMatch(host, /resolve-node-source\.sh i386 "?(2[0-9]|\$NODE_MAJOR)/, 'not the newest of a major');
   assert.doesNotMatch(wf, /HOST_LIBS/);
   assert.match(wf, /\$\{HOST_NODE:\+--host-node "\$HOST_NODE"\}/);
+});
+
+test('single-file builder rejects opposite byte order even at the correct pointer width', async () => {
+  const { build, archBits } = await import(path.join(SF, 'build.mjs'));
+  if (archBits(process.arch) !== 64) return;
+  const dir = tmp('sf-order-');
+  try {
+    const bundle = path.join(dir, 'bundle');
+    fs.mkdirSync(path.join(bundle, 'programs/server'), { recursive: true });
+    for (const name of ['main.js', 'programs/server/boot.js', 'programs/server/program.json', 'ferretdb']) {
+      fs.writeFileSync(path.join(bundle, name), '{}');
+    }
+    fs.writeFileSync(path.join(bundle, 'node'), 'nodejs.org/download/release/' + process.version + '/');
+    const target = os.endianness() === 'LE' ? 's390x' : 'amd64';
+    const out = path.join(dir, 'out');
+    for (const hostNode of [undefined, process.execPath]) {
+      assert.throws(() => build({ bundle, target, version: '1.0', hostNode, out }), /byte order/);
+      assert.equal(fs.existsSync(out), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const workflow = read('.github/workflows/single-file.yml');
+  assert.ok(workflow.includes('cp .tools/sea-builder/releases/single-file/{build.mjs,sea-inject-pie.py} releases/single-file/'));
+  assert.match(workflow, /exec qemu-s390x .*"\$PWD\/bundle\/node" "\$@"/);
+  assert.match(workflow, /if \[ "\$TARGET" = s390x \]; then HOST_NODE="\$RUNNER_TEMP\/node-s390x"/);
+  assert.match(workflow, /qemu-s390x .*"\.\/\$out" --help/);
 });
