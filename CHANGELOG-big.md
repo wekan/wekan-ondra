@@ -97,6 +97,46 @@ Which databases WeKan supports
 
 </details>
 
+# v13.66 2026-12-17 WeKan ® release
+
+**In short:** The recovered v13.64 **FreeBSD ARM64** ZIP and single-file
+executable passed startup checks. Both served the sign-in page with
+bundled FerretDB. **Release All Missing** now detects the skipped
+v13.65 FreeBSD ARM64 packages. Snap startup now includes the running
+database when comparing MongoDB and FerretDB after migration.
+
+This release fixes the following Snap issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/951c1187ea3aaa97f49403c377465a9a3f99fbde">Keep live database results readable during Snap startup</a>. <a href="https://github.com/wekan/wekan/issues/7037">#7037</a>. Thanks to markusst1982 and xet7 !</summary>
+
+A status message made the comparison ignore the running database.
+With the reported data, WeKan now recognizes FerretDB as the newer
+copy and no longer claims a merge happened when none ran.
+
+</details>
+
+This release fixes the following release packaging issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d4f14da46873a0595f813c6d74ca88e0301709f8">Detect missing v13.65 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+Release All Missing checks for the standard ZIP, single-file executable
+and both checksums even when the hosted job skipped all uploads.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c4b6d36a47a5f5d10d89debc515a3a34286f627d">Verify the recovered v13.64 FreeBSD ARM64 packages</a>. Thanks to xet7.</summary>
+
+Both packages matched their SHA-256 checksums and served health and
+sign-in on FreeBSD 14.5 ARM64 in QEMU. The extracted ZIP also loaded
+the native bcrypt and Argon2 modules.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.65 2026-12-17 WeKan ® release
 
 **In short:** The v13.63 **FreeBSD ARM64** packages and v13.63 and v13.64
