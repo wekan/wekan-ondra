@@ -98,6 +98,38 @@ Which databases WeKan supports
 
 </details>
 
+# v13.69 2026-12-17 WeKan ® release
+
+**In short:** The recovered v13.66 **RISC-V Snaps** for WeKan and Ondra
+passed startup checks. Both served the sign-in page with bundled FerretDB.
+Snap startup now repairs older OAuth and Sandstorm indexes that could
+still cause repeated restarts after upgrading to v13.68.
+
+This release fixes the following Snap issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6d147a06b359a2de9df3cf5d7924cecce864625b">Repair legacy sign-in provider indexes on Snap startup</a>. <a href="https://github.com/wekan/wekan/issues/7037">#7037</a>. Thanks to markusst1982 and xet7 !</summary>
+
+Meteor registers provider IDs separately from password tokens. The Snap
+now repairs missing sparse options on nine built-in provider indexes
+while preserving unique IDs and leaving custom indexes alone.
+
+</details>
+
+This release fixes the following release packaging issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b63893068102bae4ccfb38a2bc7e1fa9e6421f46">Verify the recovered v13.66 RISC-V Snaps</a>. Thanks to xet7.</summary>
+
+Both packages include the v13.66 database selection fix. They matched
+their SHA-256 checksums and served health and sign-in on Ubuntu 24.04.5
+RISC-V in QEMU. AppArmor enforced both service profiles, and each
+desktop entry used its own brand’s launcher.
+
+</details>
+
+Thanks to above GitHub users for their contributions.
+
 # v13.68 2026-12-17 WeKan ® release
 
 **In short:** A typo in a card member or assignee ID sent through the
