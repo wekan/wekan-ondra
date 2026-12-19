@@ -98,6 +98,89 @@ Which databases WeKan supports
 
 </details>
 
+# v13.73 2026-12-19 WeKan ® release
+
+**In short:** **OpenProject** live checks cover List Sync in Chromium and can
+require a custom-field array with typed values before reporting success. macOS
+editor sandboxes can use **Docker Desktop**, with an opt-out and documented
+security trade-offs. A shared editor entry point exposes the contributor rules.
+Documentation now reflects Undo / Redo, custom board roles and the current
+compliance and release-recovery information.
+
+This release improves the following developer tests:
+
+**OpenProject** - live import and List Sync verification.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/680fbf57f6c5d182530ce24166ddc81741fc97d0">Verify typed arrays through the List Sync UI</a>. Thanks to xet7.</summary>
+
+The Chromium test sends arrays containing numbers, booleans, nulls and strings
+through a simulated OpenProject response. It checks initial Sync, updates,
+sparse responses, clearing and JSON export while retaining unrelated records.
+Verification against a real source returning typed arrays remains open.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/719dc19a456f6c26b547888aa57fff368dabcd9c">Test real List Sync in Chromium</a>. Thanks to xet7.</summary>
+
+The opt-in UI test connects to a scratch OpenProject project, syncs its work
+package through the list popup, changes its title remotely and verifies the
+updated card. It restores the source title afterwards. The full affected
+Chromium spec passed against OpenProject 18.0.2.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b010e963a0ddf659c0c4388d355652f8626caa41">Check typed OpenProject custom-field arrays</a>. Thanks to xet7.</summary>
+
+The read-only import, JSON round-trip and Sync planning check can now require
+an array containing a number, boolean or null. It selects a matching work
+package rather than passing on an unrelated object field. Local fixtures cover
+each value type and missing arrays; live workspace verification remains open.
+
+</details>
+
+and improves the following developer tooling:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/625d16610f6722a902a366b7e52ad2e962676245">Allow Docker Desktop in macOS editor sandboxes</a>. Thanks to xet7.</summary>
+
+The three editor launchers grant access to the account's Docker Desktop
+socket and report daemon availability in their checks. The grant can be
+disabled and its effect on sandbox isolation is documented. Tests cover each
+generated profile and opt-out; live Docker access still needs verification
+from outside an existing macOS sandbox.
+
+</details>
+
+and documents the following repository guidance:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1bcf63debac922209121f41bc479019864bdba7e">Provide repository rules through an editor-specific entry point</a>. Thanks to xet7.</summary>
+
+Editors that load repository-specific instructions now have an entry point
+that directs them to the canonical `AGENTS.md` rather than maintaining a
+second copy of workflow rules. A regression assertion keeps the entry point
+linked to those rules.
+
+</details>
+
+and refreshes the following documentation:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/96532fd1926cd564fc59e00476953d04a064297f">Refresh Undo, roles, compliance and release documentation</a>. Thanks to xet7.</summary>
+
+The backup and testing guidance now names Undo / Redo controls and records
+the role and compliance changes already implemented by the codebase.
+Current release-recovery tasks no longer remain duplicated in the maintainer
+backlog, and compliance inventory, data sources and API guidance use the
+newest project names and evidence.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.72 2026-12-17 WeKan ® release
 
 **In short:** The s390x launcher starts under QEMU. Sixteen v13.67 ZIPs,

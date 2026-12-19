@@ -68,6 +68,29 @@ Then run List Sync with attachments selected for both projects. On fresh
 cards, verify that only the public file is copied. Repeat Sync and check
 that no second copy appears. The read-only check does not run List Sync.
 
+## OpenProject custom-field arrays
+
+Set `WEKAN_LIVE_OPENPROJECT_REQUIRE_SCALAR_ARRAY=1` when running
+`openproject-custom-field-objects` to require a visible custom-field array
+containing a number, boolean or null. The check compares the imported values
+and their order with the source, then checks the JSON round trip and Sync
+planning. It fails instead of passing on an unrelated object field.
+The Chromium List Sync spec also exercises typed arrays with a simulated
+OpenProject response; that fixture does not replace this real-service check.
+
+## OpenProject List Sync UI
+
+For the Chromium test in `list-sync-time-estimates.e2e.js`, set
+`WEKAN_LIVE_OPENPROJECT_URL`, `WEKAN_LIVE_OPENPROJECT_TOKEN`,
+`WEKAN_LIVE_OPENPROJECT_PROJECT` and
+`WEKAN_LIVE_OPENPROJECT_UI_WORK_PACKAGE`. The last two are numeric IDs.
+Use a dedicated scratch project containing only that open work package: the test
+changes its title and restores it afterwards. It checks initial sync and a source
+update via the list popup. The WeKan server must be allowed to reach the
+OpenProject host, including `LIST_SYNC_ALLOWED_PRIVATE_HOSTS` when applicable.
+Without the work package variable the test is skipped. Run it with
+`./build.sh --playwright-spec list-sync-time-estimates.e2e.js chromium`.
+
 ## OpenProject calculation recovery
 
 Use a test work package whose calculated field returns an error. Add

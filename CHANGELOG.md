@@ -5,6 +5,17 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.73 2026-12-19 WeKan ® release
+
+**OpenProject** live checks cover List Sync in Chromium and can
+require a custom-field array with typed values before reporting success. macOS
+editor sandboxes can use **Docker Desktop**, with an opt-out and documented
+security trade-offs. A shared editor entry point exposes the contributor rules.
+Documentation now reflects Undo / Redo, custom board roles and the current
+compliance and release-recovery information.
+
+[All changes in v13.73](CHANGELOG-big.md#v1373-2026-12-19-wekan--release)
+
 # v13.72 2026-12-17 WeKan ® release
 
 The s390x launcher starts under QEMU. Sixteen v13.67 ZIPs,
@@ -57,14 +68,3 @@ Snap startup now repairs older OAuth and Sandstorm indexes that could
 still cause repeated restarts after upgrading to v13.68.
 
 [All changes in v13.69](CHANGELOG-big.md#v1369-2026-12-17-wekan--release)
-
-# v13.68 2026-12-17 WeKan ® release
-
-A typo in a card member or assignee ID sent through the
-REST API no longer locks the caller out of WeKan.
-The recovered v13.66 **FreeBSD ARM64** ZIP and single-file
-executable passed startup checks. Both served the sign-in page with
-bundled FerretDB. **Release All Missing** now checks the tagged Node.js
-version to detect skipped FreeBSD ARM64 builds.
-
-[All changes in v13.68](CHANGELOG-big.md#v1368-2026-12-17-wekan--release)
