@@ -98,6 +98,184 @@ Which databases WeKan supports
 
 </details>
 
+# v13.74 2026-12-20 WeKan ® release
+
+**In short:** **Jira** issue views in XML, RSS, CSV and HTML formats can be
+imported and exported. Jira imports report batch results and missing pages;
+CSV labels retain hyphens without mistaking their suffixes for colors. An
+admin-only PostgreSQL importer now creates boards from supported Jira Data
+Center snapshots, with warnings for restricted or unsupported data.
+**Nextcloud Assistant** can use WeKan with the signed-in user's permissions.
+
+This release adds the following new features:
+
+**Jira issue views** - exchange issue views with clear data-loss warnings.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/72b5a8d64e">Import Jira issue-navigator XML</a>. Thanks to xet7.</summary>
+
+Jira XML issue exports can be imported from the board import page or into a
+selected board scope. Available issue fields, comments, attachments and subtask
+references are mapped; missing pages and data not in the export are reported.
+The XML reader rejects malformed documents and external entities. Browser and
+unit tests cover both import paths and the loss warnings.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/16c29b8593">Export Jira issue-navigator XML</a>. Thanks to xet7.</summary>
+
+Export selected cards or whole boards to Jira-style XML, including available
+issue fields, comments and subtask references. The format does not carry
+attachment bytes or all WeKan metadata. Tests cover round trips, field
+selection, access checks and multi-board exports.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/30c6d4c5e2">Exchange issue and comment RSS views</a>. Thanks to xet7.</summary>
+
+Jira RSS feeds import available issue or comment information, with warnings
+about missing pages and fields. WeKan can export both views for a selected
+scope or multiple boards. Tests cover real Jira feed shapes, round trips,
+access checks and malformed or excessively complex input.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a3ec11124">Exchange CSV and HTML issue views</a>. Thanks to xet7.</summary>
+
+Import Jira CSV, Excel CSV, HTML, printable, full-content and Word HTML views
+and export Jira-style CSV, HTML and Word HTML. The importer preserves
+available displayed fields and warns about information absent from these
+partial views. Node and browser tests cover scoped and board imports, exports
+and malformed input; imports were compared with an evaluation Jira instance.
+
+</details>
+
+**Jira Data Center snapshots** - import supported project data without
+pretending a PostgreSQL snapshot preserves Jira's permissions or plugins.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d1185a655d">Import Jira Data Center project snapshots</a>. Thanks to xet7.</summary>
+
+Site administrators can select one or more Jira Data Center 12.0.0 projects
+for an import using a server-configured, read-only PostgreSQL account. The
+snapshot maps supported issue data and public comments, reports restricted
+issues and comments, and includes project descriptions and role definitions
+as reference metadata. Role memberships do not change WeKan permissions.
+Attachment file bytes, user profiles, audit logs, app records and most project
+configuration are not imported. Node tests and a Chromium UI test verify
+authorization, multi-project import and the visible role catalog.
+
+</details>
+
+**Nextcloud Assistant** - user-bound WeKan actions from the existing header.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9c72848ffa">Use WeKan from Nextcloud Assistant</a>. Thanks to xet7.</summary>
+
+The [Nextcloud companion](https://github.com/wekan/nextcloud/commit/bf86094)
+adds user-bound API tools and confirmation for actions. A local Ollama test
+creates a private board through the existing Assistant; tests also check
+administrator restrictions, private-board isolation and forged identities.
+
+</details>
+
+and fixes the following bugs:
+
+**Dependency compatibility** - keep imports and installation working after
+dependency updates.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5f3dd626ed">Fix AWS SDK and XML parser compatibility</a>. Thanks to xet7.</summary>
+
+The S3 client now satisfies the storage library's peer dependency. Jira XML
+and CalDAV imports use the updated XML parser's error callback, preserving
+malformed-document rejection. Dependency and import tests cover the changes.
+
+</details>
+
+- [Keep BOM-prefixed Jira and CalDAV XML working](https://github.com/wekan/wekan/commit/0084d1200c). Thanks to xet7.
+
+**Jira imports** - clearer results and safer handling of imported data.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d5d6a5a6b4">Fix batch and CSV imports from Jira</a>. Thanks to xet7.</summary>
+
+Batch API imports wait for the server's result before reporting which boards
+were imported. CSV labels retain hyphenated names unless their suffix is a
+valid color. Browser and mapping tests cover both fixes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/03a3403a34">Warn when earlier Jira result pages are missing</a>. Thanks to xet7.</summary>
+
+Jira imports now report earlier pages omitted from an offset search response,
+as well as later pages. Regression tests cover both directions and the
+warning's scoped-import UI path.
+
+</details>
+
+**Jira XML export** - retain available links in exported issue views.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/db77cfab62">Preserve remote links in issue descriptions</a>. Thanks to xet7.</summary>
+
+Remote links are included in the exported description without duplicating an
+existing links footer. The round-trip test also checks that unsafe links are
+not exported.
+
+</details>
+
+and improves the following developer tooling:
+
+**macOS sandbox** - narrowly scoped access to Docker Desktop settings.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c7d4db650d">Allow access to Docker Desktop settings files</a>. Thanks to xet7.</summary>
+
+The editor launchers grant access to specific Docker Desktop settings files
+while keeping the rest of the user's Library closed. The Docker opt-out
+removes the settings grant too. Tests check each generated profile; live
+Seatbelt checks still require an editor started outside the existing sandbox.
+
+</details>
+
+**Jira snapshots** - preparing and validating read-only snapshot access.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e33051b53f">Prepare a Jira PostgreSQL snapshot reader</a>. Thanks to xet7.</summary>
+
+An experimental, read-only snapshot reader targets Jira Data Center 12.0.0.
+Its records and timestamps were compared with an evaluation Jira instance,
+and tests cover role, version, timestamp-schema and resource checks. The
+subsequent admin-only import flow and its verified mapping limits are
+documented in the Jira snapshot feature entry above.
+
+</details>
+
+**Nextcloud** - validating the ExApp and its publication workflow.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/93389f204e">Check the ExApp before publication</a>. Thanks to xet7.</summary>
+
+The workflow tests the companion and checks the bridge's version guard and
+unauthorized requests against Docker Nextcloud 32 and 35. A container lifecycle
+test checks the ExApp's graceful shutdown and retained storage. The companion
+sets the stop signal explicitly, and the native test runner uses its current
+checkout path. Full Assistant compatibility and deployment tests remain
+separate.
+
+</details>
+
+and updates the following documentation:
+
+- [Describe the Jira Cloud form-data export limitation](https://github.com/wekan/wekan/commit/dce1d4cc22). Thanks to xet7.
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.73 2026-12-19 WeKan ® release
 
 **In short:** **OpenProject** live checks cover List Sync in Chromium and can

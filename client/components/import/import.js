@@ -25,6 +25,8 @@ import TrelloImportJobs from '/models/trelloImportJobs';
 import GithubImportJobs from '/models/githubImportJobs';
 import { csvMappingData, startCsvMapping } from './csvMapping';
 import { parseCsvImportText } from '/models/lib/csvImportMapping';
+import { parseJiraMarkup } from '/models/lib/jiraHtmlImport';
+import { isJiraCsv, parseJiraCsv } from '/models/lib/jiraCsvImport';
 
 const { jiraEstimateCandidates, discoveredJiraEstimateMapping } = require('/models/lib/jiraEstimateMapping');
 const { attachmentAuthFields, isAttachmentAuthShape } = require('/models/lib/importAttachmentAuth');
@@ -400,10 +402,13 @@ Template.import.onCreated(function () {
           this.setError('error-json-malformed');
           return;
         }
-        doc = dataSource === 'csv' ? parseCsvImportText(text) : spec.send === 'text' ? text : JSON.parse(text);
+        doc = dataSource === 'csv' ? parseCsvImportText(text)
+          : dataSource === 'jira' && text.trimStart().startsWith('<') ? parseJiraMarkup(text)
+            : dataSource === 'jira' && !/^[\[{]/.test(text.trimStart()) && isJiraCsv(text) ? parseJiraCsv(text)
+            : spec.send === 'text' ? text : JSON.parse(text);
       }
     } catch (e) {
-      this.setError('error-json-malformed');
+      this.setError(dataSource === 'jira' && e?.message ? e.message : 'error-json-malformed');
       return;
     }
 
@@ -711,7 +716,7 @@ Template.import.onCreated(function () {
         settled = true;
         Meteor.clearTimeout(watchdog);
         if (err) {
-          this.setError(err.error);
+          this.setError(err.error === 'invalid-jira-visibility' ? err.reason : err.error);
         } else {
           Session.set('fromBoard', null);
             openOrReportImportedBoard(res, boardSlug(importedData));
@@ -764,7 +769,9 @@ Template.import.helpers({
     // groups the Export menu uses; WeKan's own is headed by the product name,
     // and a company with several products by the company's name.
     const { groupTools } = require('/models/lib/toolGroups');
-    return groupTools(IMPORT_SOURCES.map(source => ({
+    return groupTools(IMPORT_SOURCES
+      .filter(source => !source.adminOnly || Meteor.user()?.isAdmin === true)
+      .map(source => ({
       key: source.key,
       // "a previous export of <Product name>", which for an unbranded WeKan is
       // "WeKan" and for a rebranded one is whatever it was rebranded to.
@@ -801,6 +808,11 @@ Template.import.helpers({
 });
 
 Template.import.events({
+  'click .js-import-many-open-board'(event) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    openOrReportImportedBoard(this.boardId, 'board');
+  },
   'click .js-import-many-all-boards'(event) {
     event.preventDefault();
     FlowRouter.go('home');
@@ -1526,6 +1538,7 @@ Template.apiImportFetch.onCreated(function () {
 Template.apiImportFetch.helpers({
   fields() { return (apiImportService(Template.currentData().service) || { fields: [] }).fields; },
   batch() { return !Template.currentData().scopedImport && apiImportService(Template.currentData().service)?.batch; },
+  notice() { return apiImportService(Template.currentData().service)?.notice || ''; },
   rememberSyncAvailable() { return !Template.currentData().scopedImport && ['jira', 'openproject'].includes(Template.currentData().service); },
   items() { return Template.instance().items.get(); },
   busy() { return Template.instance().busy.get(); },
@@ -1578,12 +1591,12 @@ Template.apiImportFetch.events({
       const result = await Meteor.applyAsync('apiImportProjects',
         [service, credentials, selected.map(option => option.value), selectedFields(), chosenMembersMode(true),
           !!tpl.find('.js-api-import-remember-sync')?.checked],
-        { noRetry: true });
+        { noRetry: true, returnServerResultPromise: true });
       const names = new Map(selected.map(option => [option.value, option.text]));
       const completed = new Set(result.filter(row => row.ok).map(row => row.id));
       tpl.items.set(tpl.items.get().filter(item => !completed.has(item.id)));
       parent.manyResults.set(result.map(row => ({
-        name: names.get(row.id), boardId: row.boardId, ok: row.ok, error: row.ok ? '' : TAPi18n.__(row.error || 'error-json-malformed'),
+        name: names.get(row.id), boardId: row.boardId, ok: row.ok, error: row.ok ? '' : row.reason || TAPi18n.__(row.error || 'error-json-malformed'),
       })));
     } catch (error) {
       apiImportFailed(tpl, error);

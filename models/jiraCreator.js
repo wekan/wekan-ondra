@@ -47,6 +47,7 @@ import {
 import { JIRA_VOTES_FIELD, jiraDescriptionWithLinks, jiraImportTitle, jiraIssueExtras, jiraPageWarnings, jiraPortableLabelColors, jiraPortableSwimlane, planJiraCustomFields } from '/models/lib/jiraIssueExtras';
 import { getImportExportSecuritySettings } from '/models/lib/importExportSecurity';
 import { jiraGetMembersToMap } from '/models/lib/jiraMembersMapper';
+import { assertJiraImportVisibility } from '/models/lib/jiraImportVisibility';
 import { normalizeDependency } from '/models/metadata/dependencies';
 import { jiraIssueDependency, jiraIssueReferenceResolver } from './lib/jiraIssueDependencies';
 
@@ -132,7 +133,7 @@ export class JiraCreator {
         ...(this.planning ? this.planning.skipFields : [])];
       this.extras.set(issue, jiraIssueExtras(issue, {
         names: data?.names ?? {}, schema: data?.schema, importedKeys, skipFields, resolveReference: this.resolveIssueReference,
-        markdown: jiraTextIsMarkdown(data), includePeopleReferences: this.includePeopleReferences, includeDates: this.includeDates,
+        markdown: jiraTextIsMarkdown(data), textMarkdown: data?.jiraXmlExport === true, includePeopleReferences: this.includePeopleReferences, includeDates: this.includeDates,
       }));
     }
     return this.extras.get(issue);
@@ -333,12 +334,12 @@ export class JiraCreator {
       const fields = issue.fields || {};
       const statusName = jiraImportListName(issue, jiraTextIsMarkdown(data));
       const cardToCreate = {
-        archived: jiraTextIsMarkdown(data) && issue.wekanArchived === true,
+        archived: (jiraTextIsMarkdown(data) || data.jiraPostgresExport === true) && issue.wekanArchived === true,
         boardId,
         dateLastActivity: this._now(),
         // ADF from Cloud's API v3; wiki markup from Server, Data Center and v2.
         description: this.includeDescription ? jiraTextToMarkdown(fields.description, adfPlainText,
-          { markdown: jiraTextIsMarkdown(data), baseUrl: jiraWikiBaseUrl(issue) }) : '',
+          { markdown: jiraTextIsMarkdown(data) || data?.jiraXmlExport === true, baseUrl: jiraWikiBaseUrl(issue) }) : '',
         listId: this.lists[statusName],
         swimlaneId: this.swimlanes.get((jiraTextIsMarkdown(data) && jiraPortableSwimlane(issue.wekanSwimlane)) || 'Default'),
         // Search order, which is the JQL's ORDER BY.
@@ -601,6 +602,8 @@ export class JiraCreator {
   }
 
   async create(board, currentBoardId) {
+    try { assertJiraImportVisibility(board); }
+    catch (error) { throw new Meteor.Error('invalid-jira-visibility', error.message); }
     if (Meteor.isServer && (await getImportExportSecuritySettings()).anonymizeImportUsers) this.includePeopleReferences = false;
     // Validate before archiving a Sandstorm board or creating any documents.
     try { this.estimateMapping = this.includeProjectPlanning ? validateJiraEstimateMapping(board) : null; }

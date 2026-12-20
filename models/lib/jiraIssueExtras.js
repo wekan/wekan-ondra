@@ -31,8 +31,8 @@ export { jiraDescriptionWithLinks, jiraDescriptionWithoutLinks, jiraRemoteLinkRe
 //   watchers      the watchers' keys: the issue's `watchers` (GET
 //                 /issue/<key>/watchers, as OpenProject's Jira Migrator adds
 //                 it) or fields.watches.watchers
-//   worklogs      fields.worklog.worklogs: { seconds, day, author, authorName,
-//                 note } - time entries of the card (JiraCreator)
+//   worklogs      fields.worklog.worklogs: { seconds, day, started, author,
+//                 authorName, note } - time entries of the card (JiraCreator)
 //   remoteLinks   the issue's `remotelinks` (GET /issue/<key>/remotelink):
 //                 { title, url }, web addresses only
 //   unsupported   an attachment with no address, a parent outside the import,
@@ -140,8 +140,8 @@ export function jiraPortableSwimlane(title) {
   return typeof title === 'string' && title.trim() ? title : undefined;
 }
 
-export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys = new Set(), skipFields = [], markdown = false, includePeopleReferences = false, includeDates = true, resolveReference = jiraIssueReferenceKey } = {}) {
-  const textOptions = { markdown, baseUrl: jiraWikiBaseUrl(issue) };
+export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys = new Set(), skipFields = [], markdown = false, textMarkdown = false, includePeopleReferences = false, includeDates = true, resolveReference = jiraIssueReferenceKey } = {}) {
+  const textOptions = { markdown: markdown || textMarkdown, baseUrl: jiraWikiBaseUrl(issue) };
   const text = value => jiraTextToMarkdown(value, adfPlainText, textOptions);
   const fields = (issue && issue.fields) || {};
   const color = markdown ? importedColor(issue?.wekanCardColor, ALLOWED_COLORS) : undefined;
@@ -192,6 +192,7 @@ export function jiraIssueExtras(issue, { names = {}, schema = {}, importedKeys =
       return {
         seconds: w.timeSpentSeconds,
         day: /^\d{4}-\d\d-\d\d$/.test(started) ? started : null,
+        ...(validJiraResolutionTimestamp(w.started) ? { started: w.started } : {}),
         author: userKey(w.author),
         authorName: w.author && (w.author.displayName || w.author.name),
         note: text(w.comment).slice(0, 500),
@@ -423,14 +424,41 @@ export function jiraPageWarnings(data) {
   if (!data || Array.isArray(data)) return [];
   const warnings = data.jiraProjectDetailsUnavailable === true
     ? [{ path: '/board', reason: 'Jira project details were temporarily unavailable.' }] : [];
+  if (data.jiraPostgresExport === true) {
+    warnings.push({ path: '/postgresql', reason: 'Jira database imports bypass Jira permissions; project role definitions are reference-only, and most project configuration, role memberships, some custom field types and attachment bytes are not imported.' });
+    if (data.jiraPostgresRestrictedIssues || data.jiraPostgresRestrictedComments || data.jiraPostgresRestrictedWorklogs) {
+      warnings.push({ path: '/postgresql/security', priority: true, reason: `${data.jiraPostgresRestrictedIssues || 0} issue(s), ${data.jiraPostgresRestrictedComments || 0} comment(s) and ${data.jiraPostgresRestrictedWorklogs || 0} worklog(s) were omitted because their Jira visibility restrictions cannot be enforced in WeKan. For affected issues, time spent includes only imported unrestricted worklogs and the remaining estimate is omitted.` });
+    }
+  }
+  if (data.jiraCsvExport === true) {
+    warnings.push({ path: '/csv', reason: 'Jira CSV is not a full backup; timezone-free dates remain as text and missing fields cannot be imported.' });
+    if (data.jiraCsvMissingSummary === true) warnings.push({ path: '/csv/summary', reason: 'The Summary column was absent; issue keys are used as card titles.' });
+  }
+  if (data.jiraHtmlExport === true) {
+    warnings.push({ path: '/html', reason: 'Jira HTML is a partial view, not a backup; only visible fields are imported and omitted data cannot be recovered.' });
+    if (data.jiraHtmlMissingSummary === true) warnings.push({ path: '/html/summary', reason: 'The Summary column was absent; issue keys are used as card titles.' });
+  }
+  if (data.jiraRssExport) {
+    const page = data.jiraRssPage;
+    warnings.push({ path: '/rss', reason: `Jira ${data.jiraRssExport} RSS is a partial view, not a backup; fields and attachment bytes absent from the feed cannot be imported.` });
+    if (data.jiraRssExport === 'comments') warnings.push({ path: '/rss/comments', reason: 'Comment feeds create cards from issue titles; they do not merge comments into existing cards.' });
+    if (page?.startAt > 0) warnings.push({ path: '/rss/startAt', reason: `${page.startAt} feed item(s) are on earlier result pages; only this file was imported` });
+    if (page?.total > page?.startAt + page?.count) warnings.push({ path: '/rss/total', reason: `${page.total - page.startAt - page.count} feed item(s) are on later result pages; only this file was imported` });
+  } else if (data.jiraXmlExport === true && !data.jiraHtmlExport) {
+    warnings.push({ path: '/xml', reason: 'Jira issue-navigator XML is not a full backup; issue history and other fields absent from the export cannot be imported.' });
+  }
   const issues = Array.isArray(data.issues) ? data.issues.length : 0;
+  const offset = Number(data.startAt);
+  const startAt = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+  if (startAt) {
+    warnings.push({ path: '/startAt', reason: `${startAt} issue(s) are on earlier result pages; only this file was imported` });
+  }
   if (data.isLast === false || (typeof data.nextPageToken === 'string' && data.nextPageToken && data.isLast !== true)) {
-    return [...warnings, { path: '/nextPageToken', reason: 'more result pages exist; only the pages in this file were imported' }];
+    warnings.push({ path: '/nextPageToken', reason: 'more result pages exist; only the pages in this file were imported' });
   }
   const total = Number(data.total);
-  const startAt = Number(data.startAt) || 0;
   if (Number.isFinite(total) && total > startAt + issues) {
-    return [...warnings, { path: '/total', reason: `${total - startAt - issues} issue(s) are on other result pages; only this file was imported` }];
+    warnings.push({ path: '/total', reason: `${total - startAt - issues} issue(s) are on later result pages; only this file was imported` });
   }
   return warnings;
 }

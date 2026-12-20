@@ -1,10 +1,307 @@
 # Jira
 
+## Jira-to-WeKan mass-import status
+
+Implemented: Jira API and file imports, partial Data Center PostgreSQL
+snapshots, supported Jira exports and List Sync, with the limitations below.
+Worklog start timestamps are retained when available. See the
+[outstanding Jira work](#outstanding-jira-work) for missing features and live
+verification.
+
+Local tests against Jira Data Center 12.0.0 covered API import and sync,
+read-only PostgreSQL import, and rejection of a restricted comment and
+worklog. Chromium also covered worklog timestamp display and Jira JSON
+round-tripping. These checks do not establish complete Jira data or
+permission coverage, and the Cloud and other live checks below remain open.
+
+Status checked against the current import code. One row is one Jira feature
+area, not one Jira record or field.
+
+| Summary | Status |
+| --- | ---: |
+| Feature areas with some data imported through Jira API (partial mappings included) | 15 |
+| Feature areas with no Jira API import path | 4 |
+| Feature areas with some data imported through PostgreSQL (partial mappings included) | 13 |
+| Feature areas with no PostgreSQL import path | 6 |
+| Total feature areas | 19 |
+| Jira API import-path coverage | 79% (15 of 19) |
+| PostgreSQL import-path coverage | 68% (13 of 19) |
+
+The percentages measure feature areas with at least some import through each
+path; they are **not** percentages of all Jira data copied. A red WeKan
+feature means its mapping is missing or incomplete even if an import path can
+supply some of its data. A green check means that an import path exists for
+some of the data described in that row, not that every setting or record is
+preserved.
+
+| Jira Feature | WeKan Feature | API | PostgreSQL |
+| --- | --- | :---: | :---: |
+| Jira project | WeKan board created from the selected project | ✅ | ✅ |
+| Issues and issue fields | Cards with issue key, title, description, status and available standard fields | ✅ | ✅ |
+| Workflow statuses | Lists; each issue is placed in its status list | ✅ | ✅ |
+| Jira users and issue people | <span style="color:#cf222e">Issue people can be mapped by username; Jira profile fields and project role memberships are not preserved</span> | ✅ | ✅ |
+| Issue comments | Card comments with available author and date | ✅ | ✅ |
+| Issue attachments | <span style="color:#cf222e">API imports can fetch file bytes; PostgreSQL imports preserve metadata only, without the file</span> | ✅ | ❌ |
+| Labels, priority, components and versions | <span style="color:#cf222e">Board labels; Jira priority, component and version semantics are flattened into labels</span> | ✅ | ✅ |
+| Custom fields | <span style="color:#cf222e">WeKan custom fields; supported Jira field types and value shapes are only a subset</span> | ✅ | ✅ |
+| Issue dates | Card creation, modified and due dates, plus supported WeKan dates | ✅ | ✅ |
+| Estimates, time tracking and worklogs | <span style="color:#cf222e">Card estimates and time entries with available author, date and note; restricted PostgreSQL worklogs are omitted and per-entry details are not preserved in full</span> | ✅ | ✅ |
+| Issue links, parents and subtasks | Card dependencies and parent/subtask relationships when referenced issues are included | ✅ | ✅ |
+| Remote issue links | Card description link references | ✅ | ✅ |
+| Issue changelog | <span style="color:#cf222e">Jira issue history is shown on cards; it is not replayed as WeKan Undo history</span> | ✅ | ✅ |
+| Jira Software sprints, epics and rank | <span style="color:#cf222e">WeKan Scrum planning fields and available sprint snapshots; not every Jira planning record is represented</span> | ✅ | ❌ |
+| Project description, category, roles and configuration | <span style="color:#cf222e">Board description and role definitions are reference metadata; role membership, permission schemes and most Jira configuration are not recreated</span> | ✅ | ✅ |
+| Issue security and restricted comment visibility | <span style="color:#cf222e">No equivalent Jira issue-security or comment-visibility permissions in WeKan</span> | ❌ | ❌ |
+| Jira Agile board filters, columns and board settings | <span style="color:#cf222e">No Jira Agile board configuration import</span> | ❌ | ❌ |
+| Jira Service Management forms, request types and SLAs | <span style="color:#cf222e">Some issue and comment data can become cards; forms, request types and SLA behavior are not mapped</span> | ❌ | ❌ |
+| Global Jira configuration, audit logs and app-specific records | <span style="color:#cf222e">No equivalent full-site configuration or plugin-data import</span> | ❌ | ❌ |
+
+**Visibility limitation:** WeKan does not reproduce Jira's issue, comment or
+worklog restrictions. Import stops when it detects an explicit restriction or
+an unrecognized explicit comment visibility flag rather than copying that
+record without its permissions. API import verifies
+that each Service Management comment appears as explicitly public in the
+service request comments API; if verification fails, the import stops. API
+import and sync also stop if an issue has a security level or its security
+cannot be verified. Data Center may omit the security field for unrestricted
+issues; WeKan checks those issues against a `level IS EMPTY` search and
+requires their IDs and update timestamps to match before importing or syncing.
+This is not an atomic Jira snapshot: permissions can change after the check.
+Jira may omit issues the sync account can no longer see, so absence from a
+search cannot establish why an issue is missing. Previously
+synchronized data is not automatically secured or removed when access changes
+and must be reviewed separately. For
+other records and exported files, omitted visibility metadata does not prove
+that records are unrestricted. Only share an
+imported board with people authorized to see every record; do not use this
+import when Jira visibility differences must be preserved.
+
+**PostgreSQL column:** ✅ means the admin-only Jira Data Center 12.0.0
+PostgreSQL import path maps at least some data in that row. It is not a
+complete database migration: it uses the `JIRA_POSTGRESQL_URL`,
+`JIRA_POSTGRESQL_TIMEZONE`, and optional `JIRA_POSTGRESQL_SSL` server
+environment variables, requires a read-only unprivileged database role, and
+imports only Jira issues with no issue-security level and comments with no
+visibility restriction. It also excludes worklogs with group or role
+restrictions, reporting their count. Affected issues show the sum of imported
+unrestricted worklogs instead of Jira's total, and omit the remaining estimate.
+It cannot copy attachment bytes or recreate Jira's
+visibility rules. Project descriptions and role definitions are imported as
+reference metadata; role memberships are not imported or applied as WeKan
+permissions. The database reader refuses Service Management and unknown
+project types because it cannot verify their comment visibility. It also does
+not cover Jira Software planning records, Service Management,
+global configuration, audit, or installed-app schemas represented by the
+remaining rows.
+
+## Outstanding Jira work
+
+These items have not been completed or verified. Where a live Cloud or Data
+Center project, specific permissions, or representative export is required,
+fixture coverage alone is not a substitute for that verification.
+
+- **Record-level access:** implement and verify per-issue, per-comment and
+  per-worklog read permissions, principal and role mapping, revocation, and
+  protection across exports, sync, notifications and time totals. Current
+  safeguards reject or omit known restricted records; they do not reproduce
+  Jira access controls or automatically secure previously synchronized data.
+- **Additional sync:** extend card and swimlane write-back and two-way sync
+  to remaining Jira operations and custom fields.
+- **Current export formats:** compare a real export from the newest Jira
+  release with the parsers and loss reports; the view formats are not a full
+  backup.
+
+- **Jira Cloud and Data Center** need live verification of moves between
+  mapped statuses. Add a local note to an imported issue, then rename it
+  in Jira and change its status before the first Sync. Sync the origin
+  first. After a destination read with reduced visibility, restore access
+  and confirm the renamed card keeps its ID and local note.
+
+- **Jira Cloud and Data Center** still need additional rich formatting
+  in write-back. Verify that a live Jira Cloud project accepts edits to
+  descriptions containing inline media, embedded links, Jira-managed
+  links with metadata, or a block link card inside an expandable section
+  or table cell. Include an embedded link next to media in an expandable
+  section. Verify centered and end-aligned headings and paragraphs,
+  including text in table cells. Use the [read-only Jira Cloud description check](../../../../../../releases/live-tests/README.md#jira-cloud-description)
+  with the alignment issue to verify the outgoing document before testing
+  the write. Use its indentation issue option to verify the outgoing
+  description before testing indented headings, paragraphs and table
+  cells in a live write.
+  Run the read-only check with `WEKAN_LIVE_JIRA_PANEL_EMPHASIS_ISSUE`.
+  Check adjacent strikethrough, bold and italic text after editing a
+  paragraph in a Jira Cloud panel. Confirm that no literal tildes appear.
+  Run the read-only check with `WEKAN_LIVE_JIRA_TASK_ISSUE` before
+  testing writes. On that issue with adjacent and nested lists, edit open and
+  completed tasks, including a subtask with multiple paragraphs. Confirm
+  Jira retains each task ID, parent, paragraph boundary and state.
+  Repeat inside a panel, disclosure, table cell and ordinary list item,
+  adding a paragraph before the container during the edit. Export to
+  a new Cloud issue and verify that Jira shows the same open, completed
+  and nested tasks, including tasks in table cells.
+  Run the read-only check with `WEKAN_LIVE_JIRA_SMALL_TEXT_ISSUE`, then
+  verify a live text edit in a small paragraph inside a panel, list item,
+  expandable section and table disclosure. Confirm Jira retains the size.
+  Use its panel issue option to verify outgoing code blocks, dividers and
+  block link cards in panels, and dividers in table disclosures, before
+  testing the write. Include wrapped code and hidden line numbers and
+  verify that Jira keeps both settings after a code edit.
+  Use its external media issue option to verify the outgoing media blocks
+  in an expandable section and a table cell before testing the write.
+  Include a media group with an external image and an uploaded file.
+  Use the caption issue option to verify a captioned image at the top
+  level, in an expandable section, and in a table cell before live write-back.
+  For Data Center,
+  [Atlassian documents multiline quotes and complex markup](https://confluence.atlassian.com/spaces/JIRA042/pages/231932484/Editing%2BRich-Text%2BFields).
+  Nested multiline quote macros still need a Data Center renderer test
+  before WeKan writes that combination. Use the optional nested quote issue in
+  the [read-only Data Center description check](../../../../../../releases/live-tests/README.md#jira-data-center-description).
+  Verify that a live Data Center project accepts description edits around
+  an inline image with a Unicode filename, spaces, a thumbnail, a colored
+  border, and a hover title. Check a clickable image in a table cell with
+  the [read-only Data Center description check](../../../../../../releases/live-tests/README.md#jira-data-center-description).
+  Use the Data Center check’s optional attachment issue to verify
+  exact attachment URLs and a clickable table thumbnail together in an
+  original Jira comment.
+
+- **Jira PostgreSQL import**: an admin-only Jira Data Center 12.0.0 import
+  flow now uses server-configured read-only snapshots, reports restricted
+  issues/comments, and has a passing multi-project UI test. It maps supported
+  issue data, public comments, project descriptions and role definitions;
+  role definitions are reference metadata and do not change WeKan
+  permissions. Still outstanding: preserve user-profile fields and role
+  memberships safely, import attachment bytes, cover remaining custom-field
+  types and project configuration, and assess Jira audit and app-specific
+  records. Audit events cannot be replayed as WeKan Undo actions unless their
+  effects have a safe, reversible WeKan operation. Do not import credentials,
+  password hashes or private Jira records into WeKan.
+- **Jira-authoritative List Sync**: add an opt-in mode, mutually exclusive
+  with write-back, that applies present Jira values across all selected
+  supported field families. Preserve local-only items and previously synced
+  comments, labels and attachments missing upstream; report omissions and
+  keep concurrency safeguards and reversible history. Test each reconciler,
+  incomplete responses, undo and resync, permissions and the UI. Current
+  conflict-preserving sync remains the default.
+- **Remaining Jira format compatibility**: obtain representative Jira Cloud
+  form-data XLSX and applicable dashboard-chart exports, then implement and
+  test formats whose data can be interpreted. Verify whether Jira itself
+  accepts the generated CSV, HTML and Word output where supported. Document
+  omissions and formats that cannot represent a complete Jira backup; current
+  Data Center view exports were tested for import into WeKan, not for Jira
+  consumption.
+- **More Jira project records**: verify supplied SprintOpenClose events with
+  a real Jira Data Center audit export. Verify supplied sprint dates,
+  membership events, status intervals, and historical estimates from a
+  real Jira Cloud Data Lake export. Compare the reconstructed
+  snapshots with a Jira Sprint Report using the supplied boundary column
+  configuration, including a rightmost column that differs from the Done
+  status category. Use the
+  [offline Sprint Report comparison](#compare-reconstructed-snapshots-with-a-jira-sprint-report).
+  Preserve other project-wide records. Verify field scheme import, including
+  field-to-work-type associations and per-work-type settings, on a live
+  tenant with the [Field Schemes API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-field-schemes/)
+  beta enabled and global Jira administration permission. Verify the legacy
+  field configuration fallback on a company-managed Jira Cloud project where
+  the beta API is unavailable. Both modes are covered by the
+  [read-only Jira metadata check](../../../../../../releases/live-tests/README.md#jira-project-metadata).
+  Verify classification configuration import on
+  a live Jira Cloud project with data classification enabled, including the
+  project default, organization default, and permitted levels.
+- **Export to the service**: extend field coverage beyond the scalar,
+  list, version, cascading select, single-project picker and custom label
+  mappings. Verify Jira
+  Cloud hierarchy export against a live project with levels above Epic.
+  Jira issue descriptions link back to the original WeKan files. Linking
+  descriptions to the uploaded copies still needs a Jira update that can
+  reject concurrent description edits. Atlassian's published
+  [Cloud edit issue API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-put)
+  and [Data Center update guide](https://developer.atlassian.com/server/jira/platform/updating-an-issue-via-the-jira-rest-apis-6848604/)
+  describe setting fields but document no precondition for this update.
+
+- Verify direct sprint export on live Jira Cloud and Data Center projects.
+  Check a renamed sprint selected by ID, duplicate sprint names, and an
+  issue type without a writable Sprint field.
+  Verify List Sync of a planned sprint rename, goal edit, and reschedule,
+  including a conflicting local goal and a non-UTC Jira timestamp.
+  Verify manual write-back from a board administrator for a future sprint,
+  and check Jira’s behavior when clearing a sprint date.
+- Verify that a Jira Cloud project with hidden time tracking fields omits
+  them when explicitly requested. Verify behavior when tracking is disabled
+  on Jira Data Center.
+
+- Verify that Jira attachment List Sync skips files restricted to private
+  comments or private projects. Use the
+  [read-only Jira Cloud attachment check](../../../../../../releases/live-tests/README.md#jira-cloud-attachment-visibility)
+  with a public issue containing a private-comment file and a credential
+  that can read it. Set `WEKAN_LIVE_JIRA_PRIVATE_ISSUE` and
+  `WEKAN_LIVE_JIRA_PRIVATE_ATTACHMENT` for the private project. Confirm
+  that only the public file appears after two Sync runs on fresh cards.
+- Verify issue type screen schemes, operation screens, tabs, and fields
+  against a live company-managed Jira Cloud project with administrator
+  access to the scheme.
+- Verify issue type scheme import against a live company-managed Jira Cloud
+  project with administrator access to the scheme.
+- Verify feature catalog import on live Jira Software Cloud team-managed and
+  company-managed projects, including disabled features and locked toggles.
+- Verify issue type hierarchy import on a live Jira Cloud team-managed project,
+  including its named levels and issue types.
+- Verify assigned issue security schemes on live Jira Cloud and Data Center
+  projects, including a default level and a project without an assigned scheme.
+- Verify assigned permission scheme and grant import on live Jira Cloud and
+  Data Center projects with project administration access.
+- Verify notification scheme import on live Jira Cloud and Data Center projects.
+  Check which Data Center versions return event details and how they expose them.
+- Verify project role detail import on live Jira Cloud and Data Center
+  projects using credentials with access to role details.
+- Verify project priority import against live Jira Cloud and Data Center
+  projects with a restricted priority catalog and a configured default.
+  The public projects checked returned HTTP 401 for the priority metadata
+  endpoints. Use credentials that can read the project's priority settings.
+- Verify workflow scheme import against live Jira Cloud and Data Center
+  projects using a default scheme and a project-specific scheme.
+- Verify dated worklog export against live Jira Cloud and Data Center projects
+  with time tracking enabled. Check the logged day and duration, the remaining
+  estimate, and the receipt when the account cannot log work.
+- Verify numeric, single-line text, date, and date-time field export on live Jira
+  Cloud and Data Center create screens, including duplicate source titles,
+  destination fields of different types sharing a title, and a field missing
+  from the create screen. Verify
+  single- and multi-select dropdowns, radio buttons, checkboxes, and cascading
+  selects in each issue type's option context. Include a radio group and a
+  select with the same name, and a checkbox group and multi-select with the
+  same name, after a Jira JSON round trip. Hide each select on the create
+  screen and verify that exporting values or clears leaves the other
+  controls untouched. Verify custom single- and multi-version pickers
+  with different source and destination version IDs, an archived choice
+  and an optional clear. Check custom labels alongside
+  standard issue labels and same-name multi-select fields. Verify URL and
+  multiline fields alongside same-name single-line fields, including Cloud
+  ADF and the Data Center wiki renderer for multiline content. Export empty
+  single-line and URL fields with destination defaults. Verify optional
+  clears, skipped required fields and reporting of retained defaults.
+- Verify API attachment export on live Jira Cloud and Data Center projects.
+  Check a Unicode filename, the attachment bytes, and exported comment links
+  including one for an inline image. Check the receipt for an account without
+  permission to attach files.
+  The Chromium Data Center fixture verified the comment link to the uploaded
+  copy and the description link back to WeKan. Node fixtures passed for both
+  Cloud and Data Center.
+- Verify web link export and List Sync on live Jira Cloud and Data Center
+  projects with issue linking enabled. Check the export receipt when the
+  account cannot link issues and confirm that a denied Sync lookup keeps
+  saved links.
+- Verify that live Jira Cloud and Data Center projects accept release date
+  clears through the version API and explicitly confirm both fields.
+
 ## What it is
 
 WeKan imports boards from [Jira](https://www.atlassian.com/software/jira) and
 exports a board in the same shape. It reads the JSON of Jira's REST API issue
 search, `{ "issues": [...] }`: statuses become lists and issues become cards.
+Jira Data Center issue-navigator XML, issue or comment RSS feeds, and
+issue-navigator CSV exports can also be imported.
+Jira issue-navigator HTML, printable, full-content and Word HTML views can
+be imported too.
 Comments, sub-tasks, custom fields, time tracking, estimates, issue types,
 status categories, sprints, fix versions, rank, epics and issue links are
 mapped as described below.
@@ -73,6 +370,130 @@ same from a script through the REST API.
 
 ### How to import
 
+#### Import a Jira Data Center database snapshot
+
+The PostgreSQL option appears in **Import from API** for site administrators.
+Configure it on the WeKan server (never in a browser or client-visible
+setting):
+
+```sh
+JIRA_POSTGRESQL_URL='postgresql://wekan_reader:<password>@<jira-db-host>:5432/<jira-database>'
+JIRA_POSTGRESQL_TIMEZONE='UTC'
+JIRA_POSTGRESQL_SSL='false'
+```
+
+`JIRA_POSTGRESQL_SSL` is optional and accepts only `true` or `false`. The
+database role must be non-superuser, have no elevated role memberships, have
+SELECT access to the Jira tables, have no write or schema-creation privileges,
+and set `default_transaction_read_only=on`. The importer independently checks
+these restrictions and opens a repeatable-read, read-only transaction. It
+supports Jira Data Center **12.0.0** only. The WeKan server must be able to
+reach the Jira PostgreSQL host; use the database container's private network
+address when both services share a Docker network.
+
+Select **Jira PostgreSQL (Data Center 12.0.0)**, choose one or more projects,
+and import. The reader omits issue-secured issues, comments and worklogs with
+role or group visibility, and links involving an issue-secured issue. This is deliberate:
+WeKan does not implement Jira's per-issue visibility permissions. Most project
+configuration, role memberships, installed-app/global records and attachment
+file bytes are not included, so this is not a full Jira backup or a
+permission-preserving migration.
+Opening an imported board from the batch results first shows its import-loss
+report when one is available.
+
+For a Jira Data Center issue-navigator **XML** export, select the `.xml` file
+on the Jira import page, or paste its contents. Multiple XML and JSON files
+can also be imported together. Issue descriptions and comments are converted
+from the HTML in the export; available labels, people, dates, custom-field
+values and subtask references are mapped. Attachment bytes require access to
+the originating Jira server and the attachment sign-in on the import page.
+This XML is a search view, not a Jira backup: it omits issue history and other
+data, and WeKan reports this and any missing result pages. Jira backup XML is
+a different format and is not accepted as issue-navigator XML.
+
+Jira issue and comment RSS feeds (`.xml` or `.rss`) can also be imported.
+Issue feeds include the visible description, comments and identifiable fields;
+field names in the rendered feed are recognized in English. A comment feed
+creates cards from its issue titles and groups its comments by issue; it does
+not merge them into existing cards. Feeds are partial views, not backups:
+missing fields, full comment dates in issue feeds and attachment bytes cannot
+be recovered. WeKan warns about missing pages and these limitations.
+
+Jira Data Center's **CSV (All fields)**, **CSV (Current fields)** and
+Excel CSV variants can be selected or pasted on the Jira import page. They
+require the `Issue key` and `Issue id` columns; if `Summary` is absent the
+issue key becomes the card title. Repeated labels, comments and attachment
+columns are recognized, and other columns are retained as custom-field text.
+The source issue ID is retained as custom-field text when custom fields are
+selected for import.
+Jira CSV timestamps without a timezone remain text rather than being assigned
+an invented timezone. Comment dates and attachment metadata are retained as
+custom-field text. Attachment files are not included in CSV and require the
+attachment sign-in to the originating Jira server.
+
+### Format coverage
+
+| Jira view | Import | Export | Important limits |
+| --- | --- | --- | --- |
+| REST issue-search JSON | yes | yes | Only fields and pages in the response are available. |
+| Issue-navigator XML | yes | yes | Not a Jira backup; attachment bytes require Jira access. |
+| Issue and comment RSS | yes | yes | Partial views; a comment feed creates cards rather than merging comments. |
+| CSV and Excel CSV | yes | yes | Timezone-free dates remain text; files are not included. |
+| HTML and printable issue table | yes | HTML table | Only visible columns; comments and files are absent. |
+| Full-content and Word HTML | yes | Word HTML | Visible descriptions and comments; Word export omits custom fields and files. |
+| Jira Cloud form-data XLSX | no | no | Form responses are a separate Cloud export and cannot be reconstructed from issue views. |
+| Jira PostgreSQL database | yes (admin-only) | no | Jira Data Center 12.0.0 only; partial project snapshot; restricted issues/comments omitted; attachment bytes unavailable. |
+
+HTML table, printable, full-content and Word import were compared with exports
+from an evaluation Jira Data Center instance. WeKan's HTML and Word output
+round-trips through WeKan; importing those files into Jira itself has not been
+verified. These views cannot reconstruct Jira history or omitted fields.
+[Jira Cloud form-data XLSX exports](https://support.atlassian.com/jira-software-cloud/docs/export-search-results/)
+contain only issues with the selected form and are not Jira Excel CSV files.
+
+The PostgreSQL API import reads a Jira Data Center 12.0.0 snapshot using
+server-side configuration. It is visible only to site administrators and
+requires an unprivileged read-only database role. Because the database read
+bypasses Jira permissions and WeKan cannot reproduce Jira's issue and comment
+visibility rules, restricted issues and comments are deliberately omitted;
+attachment metadata may be present, but file bytes are not imported. Project
+role definitions are imported as reference metadata without their assigned
+users or groups, and do not alter WeKan permissions.
+
+Create a dedicated login on the Jira database, as its database administrator;
+use an actual secret in place of the placeholder and keep it out of source
+control:
+
+```sql
+CREATE ROLE wekan_reader LOGIN PASSWORD '<secret>'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+GRANT CONNECT ON DATABASE jira TO wekan_reader;
+GRANT USAGE ON SCHEMA public TO wekan_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO wekan_reader;
+ALTER ROLE wekan_reader SET default_transaction_read_only = on;
+```
+
+Set the three server environment variables before starting WeKan. Grant
+SELECT again after Jira adds new tables. The importer refuses database roles
+with write privileges or elevated role memberships.
+
+Jira's HTML issue table and printable table contain only the displayed
+columns. WeKan imports identifiable fields and preserves other visible cell
+text as custom fields; labels and dates in these views remain text. They are
+not backups and cannot restore omitted issues, fields, comments, attachment
+bytes or history. Full-content and Word exports include visible descriptions
+and comments; their labels are recognized in English. Jira's `.doc` export is
+HTML, not a generic binary Word document. Other displayed field values,
+issue dates and comment headers remain custom-field text rather than parsed
+timestamps or structured Jira data.
+WeKan can also export an issue-table HTML view or a full-content Word HTML
+view. These formats are for viewing and reimport into WeKan, not complete Jira
+backups; the table excludes comments and the Word view excludes custom fields.
+
+The export menu also offers Jira-style issue and comment RSS views. They
+contain only the selected fields represented by each feed and can be
+reimported into WeKan. They are not a Jira backup or a Jira database import.
+
 1. In Jira, save the issues of the project from the REST API issue search.
    On Jira Cloud this is
    [`GET /rest/api/3/search/jql`](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/).
@@ -116,7 +537,7 @@ searches, for example by project or by date, and import each one.
 
 ### How to import many boards at once
 
-- On the import page, under **Import many boards**, choose several Jira JSON
+- On the import page, under **Import many boards**, choose several Jira JSON, XML, RSS or CSV
   files, or one `.zip` that holds them. Each file becomes its own board,
   imported without member mapping. Members can be mapped later. Click **Import**
   to import them.
@@ -126,7 +547,11 @@ searches, for example by project or by date, and import each one.
   own file and import the files together.
 - From a script:
   `python3 api.py importboardsfrom jira FILE_OR_DIR ...` takes files,
-  directories of files, or `.zip` files.
+  directories of files, or `.zip` files containing Jira JSON. XML, RSS and
+  CSV are currently supported through the WeKan import UI, not this script.
+
+The generic **CSV / TSV** importer remains available for column mapping.
+Direct access to Jira's PostgreSQL database is not an import source.
 
 ### How to export
 
@@ -141,6 +566,26 @@ searches, for example by project or by date, and import each one.
    ([Import and export your data](https://support.atlassian.com/jira-cloud-administration/docs/import-and-export-your-data-to-and-from-jira-cloud/)).
    The file is what WeKan's own Jira import reads, so a board round-trips
    through it.
+
+The export menu also offers **Jira (.xml)** for a Jira issue-navigator-style
+XML view. It includes the available issue titles, descriptions, statuses,
+labels, people, dates, comments, custom-field values and parent relationships.
+Jira remote links are included in the description as Markdown links.
+It is not a Jira backup: typed custom-field definitions, checklists, issue
+history, and attachment bytes are not included. Attachment names and sizes
+are recorded, but the XML does not contain a download address for their bytes,
+so WeKan reports them as unavailable when the file is reimported. Use WeKan's
+native ZIP export when those bytes are needed.
+
+The **Jira CSV** and **Jira Excel CSV** options export issue-navigator-style
+CSV with the selected WeKan fields. Excel CSV adds a UTF-8 byte-order mark.
+They include repeated label, component, version and comment columns; custom
+values are text, with structured values serialized as JSON. Issue keys and IDs
+are generated for the export, not original Jira identifiers. Spreadsheet
+formula-like cells receive a leading apostrophe for safety, which remains in
+the text if reimported. These views omit attachment bytes, board structure,
+checklists, issue relationships, history and typed custom-field definitions;
+use the native ZIP for a fuller backup. They are not Jira database backups.
 
 ### How to export all boards at once
 
@@ -335,8 +780,12 @@ Older fields without markers, duplicate mappings and invalid values are omitted.
 Native WeKan export/import and whole-board duplication retain the markers,
 remap custom-field IDs and preserve Scrum's selected estimate field. Browser
 regression coverage exports the resulting boards back to Jira and verifies
-the original numeric seconds. This preserves time totals, not
-individual worklog entries or all Jira Scrum data.
+the original numeric seconds. Jira worklogs with an available start timestamp
+retain its time and timezone in their WeKan time entry and in Jira JSON or
+API export. The time entry displays that timestamp; changing its day clears it
+and a later Jira export uses midnight on the new day. Native WeKan board
+export preserves the time total, not the individual worklog entries. Not all
+Jira Scrum data is preserved.
 
 #### Explicit Scrum estimate mapping
 
@@ -761,8 +1210,8 @@ The import reports these on the loss report:
 - an attachment that could not be downloaded, and why (no sign-in given, a
   refused address, an HTTP error);
 - a parent or Epic Link to an issue that is not in the file;
-- more result pages than the file holds (`nextPageToken`, or a `total`
-  larger than the issues in the file);
+- result pages missing before or after the file (`startAt`, `nextPageToken`,
+  or `total`);
 - active sprints without enough data to establish a commitment (imported as
   planned), and closed sprint snapshots rebuilt from the issues or unavailable
   because a boundary date is missing;
@@ -826,6 +1275,14 @@ Through the REST API (`POST /api/boards/import/<source>`), send the same as
   `jira-scrum-import.e2e.js`, `duplicate-dependencies.e2e.js` (Jira duplicate
   links through native board transfer), and the `list-sync-*.e2e.js` cases
   for Sync, all in `tests/playwright/specs/`.
+- The optional live tests in `api-import.e2e.js` use
+  `WEKAN_LIVE_JIRA_URL`, `WEKAN_LIVE_JIRA_PROJECT`, and
+  `WEKAN_LIVE_JIRA_TOKEN`. The restricted-record test additionally requires
+  `WEKAN_LIVE_JIRA_MUTATION=1`, a loopback URL, and a disposable Jira
+  project with a Task issue type and an Administrators role. It creates and
+  deletes a test issue, comment and worklog; do not run it on production.
+  The WeKan test server must allow the Jira loopback host for API import and
+  List Sync. These checks do not establish that WeKan preserves Jira permissions.
 
 ## Commits
 

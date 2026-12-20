@@ -259,7 +259,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
   if (['jira', 'openproject'].includes(format) && want('dates') && !light && cardIds.length) {
     const TimeEntries = require('/models/timeEntries').default;
     const entries = await TimeEntries.find({ boardId, openProjectTimeRemovedAt: { $exists: false }, cardId: { $in: cardIds }, date: { $type: 'string' }, hours: { $gt: 0, $lte: 1000 } },
-      { fields: { cardId: 1, date: 1, hours: 1, userId: 1, note: 1 }, sort: { date: 1, _id: 1 } }).fetchAsync();
+      { fields: { cardId: 1, date: 1, hours: 1, userId: 1, note: 1, jiraStartedAt: 1 }, sort: { date: 1, _id: 1 } }).fetchAsync();
     for (const entry of entries) {
       if (!timeEntriesByCard.has(entry.cardId)) timeEntriesByCard.set(entry.cardId, []);
       timeEntriesByCard.get(entry.cardId).push(entry);
@@ -599,6 +599,7 @@ async function collect(boardId, fields, format, pageCardIds, light, cardSelector
         ? { spentTime: Number(c.spentTime) } : {}),
       ...(timeEntriesByCard.has(c._id) ? { timeEntries: timeEntriesByCard.get(c._id).map(entry => ({
         date: entry.date, hours: entry.hours,
+        ...(format === 'jira' && entry.jiraStartedAt ? { jiraStartedAt: entry.jiraStartedAt } : {}),
         ...(want('people') && entry.userId ? { author: username(entry.userId) } : {}),
         ...(!anonymized && want('comments') && entry.note ? { note: entry.note } : {}),
       })) } : {}),
@@ -774,7 +775,9 @@ export async function buildExternalExport(boardId, format, fields, cardSelector)
   // the HTML sanitizer stripped its markup (OPML's <outline text="..."> lost
   // every card), logged its own tags as unsafe markup on every export, and held
   // a whole board to the size of one string.
-  const collected = await collect(boardId, fields, format, undefined, false, cardSelector);
+  const jiraView = ['jiraxml', 'jirarss', 'jiracommentrss', 'jiracsv', 'jiraexcelcsv', 'jirahtml', 'jiraword'].includes(format);
+  const collected = await collect(boardId, fields, jiraView ? 'jira' : format, undefined, false, cardSelector,
+    format === 'jiraxml');
   if (cardSelector && format === 'kanboard') {
     const listIds = new Set(collected.items.map(item => item.listId));
     const laneIds = new Set(collected.items.map(item => item.swimlaneId));

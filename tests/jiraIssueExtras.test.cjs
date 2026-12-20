@@ -183,8 +183,27 @@ async function main() {
   assert.equal(jiraPageWarnings({ issues: [{}], nextPageToken: 'abc' }).length, 1);
   assert.equal(jiraPageWarnings({ issues: [{}], nextPageToken: 'abc', isLast: true }).length, 0);
   assert.match(jiraPageWarnings({ issues: [{}, {}], startAt: 0, total: 5 })[0].reason, /^3 issue/);
-  assert.deepEqual(jiraPageWarnings({ issues: [{}, {}], startAt: 3, total: 5 }), []);
+  assert.match(jiraPageWarnings({ issues: [{}, {}], startAt: 3, total: 5 })[0].reason, /^3 issue.*earlier/);
+  assert.deepEqual(jiraPageWarnings({ issues: [{}], startAt: 2, total: 5, isLast: false }).map(w => w.path),
+    ['/startAt', '/nextPageToken', '/total']);
+  assert.deepEqual(jiraPageWarnings({ issues: [{}, {}], startAt: 0, total: 2 }), []);
+  assert.deepEqual(jiraPageWarnings({ issues: [{}], startAt: -1, total: 1 }), []);
   assert.deepEqual(jiraPageWarnings([{}]), []);
+  const databaseWarnings = jiraPageWarnings({
+    jiraPostgresExport: true, jiraPostgresRestrictedIssues: 1, jiraPostgresRestrictedComments: 2,
+    jiraPostgresRestrictedWorklogs: 3,
+  });
+  assert.match(databaseWarnings[0].reason, /bypass Jira permissions/);
+  assert.match(databaseWarnings[1].reason, /1 issue\(s\), 2 comment\(s\) and 3 worklog\(s\)/);
+  assert.match(databaseWarnings[1].reason, /were omitted/);
+  const { importLossReport } = await import('../models/lib/importLossReport.js');
+  const crowdedReport = importLossReport({
+    source: 'jira', warnings: databaseWarnings,
+    unsupported: Array.from({ length: 25 }, (_, i) => ({ path: `/issues/${i}`, reason: 'not imported' })),
+  });
+  assert.match(crowdedReport.detail, /3 worklog\(s\) were omitted/);
+  assert.match(jiraPageWarnings({ jiraPostgresExport: true, jiraPostgresRestrictedWorklogs: 1 })[1].reason, /1 worklog/);
+  assert.equal(jiraPageWarnings({ jiraPostgresExport: true }).length, 1);
 
   // Negative: an issue with nothing extra yields nothing.
   assert.deepEqual(jiraIssueExtras({ key: 'E-1', fields: {} }),

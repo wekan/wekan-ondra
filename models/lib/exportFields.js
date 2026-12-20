@@ -135,6 +135,15 @@ const SCOPED_FILE_FORMATS = {
   json: { label: 'JSON', path: 'export', mimeType: 'application/json',
     providers: ['WeKan', ...SCOPED_EXTERNAL_JSON_FORMATS.map(({ label, importLabel }) => importLabel || label)],
     externalExports: EXTERNAL_JSON_FILE_FORMATS.filter(format => !format.boardOnly).map(format => format.key) },
+  xml: { label: 'XML', mimeType: 'application/xml', providers: ['Jira issue navigator and RSS'], importTransport: 'jira-xml',
+    externalExports: ['jiraxml'] },
+  rss: { label: 'RSS', mimeType: 'application/rss+xml', providers: ['Jira issue and comment feeds'], importTransport: 'jira-xml',
+    externalExports: ['jirarss', 'jiracommentrss'] },
+  html: { label: 'HTML', mimeType: 'text/html', providers: ['Jira issue navigator'], importTransport: 'jira-xml',
+    externalExports: ['jirahtml'] },
+  htm: { label: 'HTML', mimeType: 'text/html', providers: ['Jira issue navigator'], importTransport: 'jira-xml' },
+  doc: { label: 'Word', mimeType: 'application/msword', providers: ['Jira Word HTML'], importTransport: 'jira-xml',
+    externalExports: ['jiraword'] },
   zip: { label: 'ZIP', path: 'exportZip', mimeType: 'application/zip',
     providers: ['WeKan'], importTransport: 'archive' },
   md: { label: 'Markdown', mimeType: 'text/markdown', providers: ['Markdown Kanban', 'Obsidian Kanban'],
@@ -148,7 +157,7 @@ const SCOPED_FILE_FORMATS = {
   leo: { label: 'Leo', mimeType: 'application/xml', providers: ['Leo'],
     scopedTextFormat: 'leo', externalExports: ['leo'] },
   csv: { label: 'CSV', mimeType: 'text/csv', providers: ['WeKan'], scopedTextFormat: 'csv',
-    externalExports: ['csv', 'scsv', 'todoist', 'meistertask', 'linear', 'ticktick', 'clickup', 'pivotal',
+    externalExports: ['csv', 'scsv', 'jiracsv', 'jiraexcelcsv', 'todoist', 'meistertask', 'linear', 'ticktick', 'clickup', 'pivotal',
       'redmine', 'quire', 'notion', 'mslists', 'azuredevops'] },
   tsv: { label: 'TSV', mimeType: 'text/tab-separated-values', providers: ['WeKan'],
     scopedTextFormat: 'csv', externalExports: ['tsv'] },
@@ -173,7 +182,7 @@ const EXPORT_FILE_EXTENSIONS = {
   superproductivity: 'json', vikunja: 'zip', fizzy: 'zip', mattermost: 'jsonl', rocketchat: 'zip',
   wordpress: 'xml', wordpressjson: 'json', ghost: 'json', blogger: 'xml', markdownsite: 'zip', htmlsite: 'zip',
   sandstormprioritize: 'zip', sandstormyatl: 'zip', sandstormmutodo: 'zip', sandstormsandchat: 'zip', sandstormethercalc: 'zip', sandstormradicalecalendar: 'zip', sandstormradicalecontacts: 'zip', sandstormdavros: 'zip', sandstormhackercms: 'zip',
-  msproject: 'xml', outlook: 'zip', onenote: 'zip', teams: 'json',
+  msproject: 'xml', jiraxml: 'xml', outlook: 'zip', onenote: 'zip', teams: 'json',
 };
 const exportFileExtension = format =>
   SCOPED_EXTERNAL_EXPORT_EXTENSIONS[format] || EXPORT_FILE_EXTENSIONS[format] || 'json';

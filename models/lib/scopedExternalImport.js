@@ -21,6 +21,7 @@ import { scopedGithubIssues, scopedGitlabIssues, SCOPED_EXTERNAL_JSON_FORMATS } 
 import { importedPeople, membersMappingFor } from './importMembersMode.js';
 import { importedReactions } from './importedReactions.js';
 import { jiraTextIsMarkdown } from './jiraWikiMarkup.js';
+import { assertJiraImportVisibility } from './jiraImportVisibility.js';
 import { importedBlockedFlow, importedContainerColors, importedChecklists, importedComment, importedDate, importedCustomFieldValues, importedListLimits, importedListFlow, planImportedCustomFields, planImportedLinks, SCOPED_PORTABLE_CUSTOM_FIELD_TYPES } from './importedTaskPlan.js';
 
 function jiraTasks(document, includeScrum, planning, estimateMapping, includePeopleReferences, includeDates) {
@@ -32,7 +33,7 @@ function jiraTasks(document, includeScrum, planning, estimateMapping, includePeo
   const importedKeys = new Set(issues.map(issue => issue.key));
   return tasks.map((task, index) => {
     const issue = issues[index];
-    const extra = jiraIssueExtras(issue, { importedKeys, resolveReference, names: document.names ?? {}, schema: document.schema, markdown: jiraTextIsMarkdown(document), includePeopleReferences, includeDates,
+    const extra = jiraIssueExtras(issue, { importedKeys, resolveReference, names: document.names ?? {}, schema: document.schema, markdown: jiraTextIsMarkdown(document), textMarkdown: document.jiraXmlExport === true, includePeopleReferences, includeDates,
       skipFields: [...(planning?.skipFields || []), ...(estimateMapping ? [estimateMapping.estimateFieldId] : [])] });
     const time = jiraTimeTracking(issue.fields);
     const estimates = JIRA_ESTIMATE_FIELDS
@@ -182,6 +183,7 @@ export function scopedExternalDocument(document, { includeScrum = true, includeL
   const sourceKey = apiSource || parsedFileFormat || textFormat || scopedJsonSource(document);
   if (!sourceKey) throw new Error('Unknown scoped import document');
   const jira = sourceKey === 'jira';
+  if (jira) assertJiraImportVisibility(document);
   const estimateMapping = jira && includeScrum && includeCustomFields && Array.isArray(document.issues)
     ? validateJiraEstimateMapping(document) : null;
   const estimate = estimateMapping ? { sourceId: 'jira-estimate', unit: estimateMapping.estimateUnit, mapping: estimateMapping } : null;

@@ -4,6 +4,7 @@ import { BOARD_API_IMPORT_SERVICES, DIRECT_API_EXPORT_SERVICES } from '/models/l
 import { documentForFile } from '/models/lib/importManyFiles';
 import { cleanPart } from '/models/lib/exportFilename';
 import { EXTERNAL_JSON_FILE_FORMATS, SCOPED_EXTERNAL_EXPORT_FORMATS, SCOPED_EXTERNAL_JSON_FORMATS, SCOPED_FILE_FORMATS, SINGLE_BOARD_STREAMING_FORMATS, externalExportScope, exportFileExtension, scopedImportFileFormat } from '/models/lib/exportFields';
+import { isJiraCsv, parseJiraCsv } from '/models/lib/jiraCsvImport';
 // ITS OWN TEMPLATE FIRST. This module is imported by sidebar.js, by
 // cardDetails.js and by the import page, and any of them can be evaluated
 // before client/features/boards.js gets to the .jade - at which point
@@ -121,7 +122,9 @@ async function readExportFile(file) {
   if (isArchiveImport(file)) throw new Error('import-zip-must-stream-to-server');
   const { importTransport, scopedTextFormat } = scopedImportFileFormat(file.name) || {};
   if (importTransport === 'excel') return documentForFile('excel', file.name, new Uint8Array(await file.arrayBuffer()));
+  if (importTransport === 'jira-xml') return documentForFile('jira', file.name, new Uint8Array(await file.arrayBuffer()));
   const text = await file.text();
+  if (scopedTextFormat === 'csv' && /issue key/i.test(text.split(/\r?\n/, 1)[0]) && isJiraCsv(text)) return parseJiraCsv(text);
   const document = scopedTextFormat ? { scopedTextFormat, text } : JSON.parse(text);
   return Array.isArray(document) ? { scopedJsonRows: document } : document;
 }
@@ -215,6 +218,8 @@ const EXPORT_FORMAT_GROUPS = [
       { key: 'csv', icon: 'fa-upload', label: '(,)', path: 'export/csv', ext: 'csv', query: { delimiter: ',' } },
       { key: 'scsv', icon: 'fa-upload', label: '(;)', path: 'export/csv', ext: 'csv', query: { delimiter: ';' } },
       { key: 'tsv', icon: 'fa-upload', label: 'TSV', path: 'export/csv', ext: 'csv', query: { delimiter: '\t' } },
+      { key: 'jiracsv', icon: 'fa-file-text-o', label: 'Jira CSV', path: 'export/jiracsv', ext: 'csv' },
+      { key: 'jiraexcelcsv', icon: 'fa-file-excel-o', label: 'Jira Excel CSV', path: 'export/jiraexcelcsv', ext: 'csv' },
     ],
   },
   {
@@ -257,6 +262,11 @@ const EXPORT_FORMAT_GROUPS = [
       // the Trello import reads (server/lib/renderExternalExport.js streamTrelloZip).
       { key: 'trellozip', icon: 'fa-file-archive-o', labelKey: 'attachments', labelPrefix: 'Trello .zip', path: 'export/trellozip', ext: 'zip', scopes: BOARD_ONLY },
       { key: 'markdown', icon: 'fa-file-text-o', label: 'Markdown', path: 'export/markdown', ext: 'md' },
+      { key: 'jiraxml', icon: 'fa-file-code-o', label: 'Jira (.xml)', path: 'export/jiraxml', ext: 'xml' },
+      { key: 'jirahtml', icon: 'fa-file-code-o', label: 'Jira (.html)', path: 'export/jirahtml', ext: 'html' },
+      { key: 'jiraword', icon: 'fa-file-word-o', label: 'Jira (.doc)', path: 'export/jiraword', ext: 'doc' },
+      { key: 'jirarss', icon: 'fa-rss', label: 'Jira issues (.rss)', path: 'export/jirarss', ext: 'rss' },
+      { key: 'jiracommentrss', icon: 'fa-rss', label: 'Jira comments (.rss)', path: 'export/jiracommentrss', ext: 'rss' },
       { key: 'leo', icon: 'fa-sitemap', label: 'Leo', path: 'export/leo', ext: 'leo' },
       { key: 'opml', icon: 'fa-indent', label: 'OPML', path: 'export/opml', ext: 'opml' },
       { key: 'orgmode', icon: 'fa-list-alt', label: 'Org mode', path: 'export/orgmode', ext: 'org' },
@@ -467,7 +477,8 @@ Template.exportScopeBody.helpers({
     return DIRECT_API_EXPORT_SERVICES.map(service => ({ ...service, target }));
   },
   scopedApiServices() {
-    return Meteor.settings.public?.sandstorm ? [] : BOARD_API_IMPORT_SERVICES;
+    return Meteor.settings.public?.sandstorm ? [] : BOARD_API_IMPORT_SERVICES
+      .filter(service => !service.adminOnly);
   },
   scopedApiImportSelection() {
     const template = Template.instance();

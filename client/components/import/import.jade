@@ -25,7 +25,7 @@ template(name="import")
             li.import-report-row(class="{{#if ok}}is-imported{{else}}is-failed{{/if}}")
               | {{name}}:
               if boardUrl
-                a(href="{{boardUrl}}") {{_ 'import-report-open-board'}}
+                a.js-import-many-open-board(href="{{boardUrl}}") {{_ 'import-report-open-board'}}
               else if ok
                 | {{_ 'import-many-imported'}}
               else
@@ -365,8 +365,11 @@ template(name="importMapMembersAddPopup")
 
 template(name="apiImportFetch")
   .api-import-fetch
+    if notice
+      p.quiet.js-api-import-notice {{notice}}
     unless rememberSyncAvailable
-      p.quiet {{_ 'api-import-desc'}}
+      if fields.length
+        p.quiet {{_ 'api-import-desc'}}
     //- API buttons validate credentials independently of the pasted-file form.
     each fields
       p

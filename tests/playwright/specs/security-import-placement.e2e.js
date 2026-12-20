@@ -152,7 +152,7 @@ test('scoped Jira and OpenProject JSON import places cards and their relations b
     settings: { dropdownItems: [{ _id: 'local-choice', name: 'Public' }] } });
   try {
     const sources = [
-      { isLast: false, nextPageToken: 'private-page-cursor',
+      { isLast: false, nextPageToken: 'private-page-cursor', startAt: 2, total: 5,
         names: { customfield_11: 'Points', customfield_12: 'Risk score' }, issues: [
         { key: 'J-1', remotelinks: [{ object: { title: 'Reference', url: 'https://example.invalid/reference' } }],
           fields: { summary: 'Jira parent', created: '2028-02-28T12:00:00Z', updated: '2028-03-01T14:00:00Z',
@@ -193,8 +193,10 @@ test('scoped Jira and OpenProject JSON import places cards and their relations b
       });
     }, target);
     await expect(page.locator('.js-scoped-import-people-mode')).toBeVisible();
-    await expect(page.locator('.js-import-file-label')).toContainText('JSON (WeKan, GitHub / Gitea / Forgejo, GitLab, Jira, OpenProject, Nextcloud Deck, Kanboard, Taiga, Asana, Zenkit, Taskwarrior), ZIP (WeKan)');
-    await expect(page.locator('.pop-over input.js-import-file')).toHaveAttribute('accept', '.json,application/json,.zip,application/zip,.md,text/markdown,.org,text/x-org,.txt,text/plain,.opml,text/x-opml,.leo,application/xml,.csv,text/csv,.tsv,text/tab-separated-values,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    await expect(page.locator('.js-import-file-label')).toContainText('JSON (WeKan, GitHub / Gitea / Forgejo, GitLab, Jira, OpenProject, Nextcloud Deck, Kanboard, Taiga, Asana, Zenkit, Taskwarrior), XML (Jira issue navigator and RSS), RSS (Jira issue and comment feeds)');
+    await expect(page.locator('.js-import-file-label')).toContainText('HTML (Jira issue navigator)');
+    await expect(page.locator('.js-import-file-label')).toContainText('Word (Jira Word HTML)');
+    await expect(page.locator('.pop-over input.js-import-file')).toHaveAttribute('accept', '.json,application/json,.xml,application/xml,.rss,application/rss+xml,.html,text/html,.htm,text/html,.doc,application/msword,.zip,application/zip,.md,text/markdown,.org,text/x-org,.txt,text/plain,.opml,text/x-opml,.leo,application/xml,.csv,text/csv,.tsv,text/tab-separated-values,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     await page.locator('.pop-over input.js-import-file').setInputFiles({
       name: 'jira.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(sources[0])),
     });
@@ -251,6 +253,8 @@ test('scoped Jira and OpenProject JSON import places cards and their relations b
       boardIds: scope.boardId, type: 'import-completed-with-warnings', source: `import:${source}`,
     });
     await expect.poll(() => recovery('jira')?.detail).toContain('more result pages exist');
+    expect(recovery('jira').detail).toContain('2 issue(s) are on earlier result pages');
+    expect(recovery('jira').detail).toContain('1 issue(s) are on later result pages');
     expect(recovery('jira').detail).not.toContain('private-page-cursor');
     expect(recovery('jira').detail).toContain('/tasks/0/dependencies linked item is not part of this import');
     expect(recovery('jira').detail).toContain('/tasks/0/assignees Assignees require a mapping');
@@ -316,7 +320,8 @@ test('scoped Jira and OpenProject JSON import places cards and their relations b
     expect(jiraItem.title).toContain('Checklist step');
     expect(jiraItem.boardId).toBe(scope.boardId);
     expect(db.findOne('card_comments', { cardId: card(pairs[1][0])._id }).text).toContain('Imported change');
-    expect(await upload(sources[0])).toMatchObject({ cards: 2, attachments: 0, attachmentsSkipped: 1, warnings: 4 });
+    // Both earlier and later missing pages now count as warnings as well.
+    expect(await upload(sources[0])).toMatchObject({ cards: 2, attachments: 0, attachmentsSkipped: 1, warnings: 6 });
     const planning = { names: { customfield_20: 'Sprint' },
       issues: [{ key: 'J-4', fields: { summary: 'Planning import', issuetype: { name: 'Story' }, updated: '2028-03-02T14:00:00Z',
         comment: { comments: [{ body: 'Planning note', author: { displayName: 'Source author' } }] },
@@ -469,6 +474,266 @@ test('scoped Jira and OpenProject JSON import places cards and their relations b
   }
 });
 
+test('scoped Jira XML import creates a card with converted rich text', async ({ loggedInPage: page, board }) => {
+  const { openBoard } = require('../helpers/auth');
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await openBoard(page, board.boardId, board.slug);
+  await page.evaluate(card => {
+    Popup.open('importCard', { dataContext: card })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, target);
+  const xml = '<rss><channel><issue start="0" end="1" total="1"/><item><key>XML-1</key><summary>XML card</summary><description>&lt;p&gt;&lt;strong&gt;Text&lt;/strong&gt;&lt;/p&gt;</description></item></channel></rss>';
+  await page.locator('.pop-over input.js-import-file').setInputFiles({
+    name: 'jira.xml', mimeType: 'application/xml', buffer: Buffer.from(xml),
+  });
+  await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title: '[XML-1] XML card' }))
+    .toMatchObject({ description: '**Text**', listId: target.listId, swimlaneId: target.swimlaneId });
+});
+
+test('Jira HTML issue table imports into a card scope and a new board', async ({ loggedInPage: page, board }) => {
+  const { openBoard, navigateInApp } = require('../helpers/auth');
+  const { waitForImportedBoard } = require('../helpers/import');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '../../fixtures/import-formats/jira-issues.html'));
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await openBoard(page, board.boardId, board.slug);
+  await page.evaluate(card => {
+    Popup.open('importCard', { dataContext: card })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, target);
+  await page.locator('.pop-over input.js-import-file').setInputFiles({
+    name: 'jira.html', mimeType: 'text/html', buffer: html,
+  });
+  await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title: '[HTML-1] HTML & task' }))
+    .toMatchObject({ listId: target.listId, swimlaneId: target.swimlaneId });
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/jira');
+    await page.locator('.js-import-file').setInputFiles({ name: 'jira.html', mimeType: 'text/html', buffer: html });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    expect(db.findOne('cards', { boardId, title: '[HTML-1] HTML & task' })).toBeTruthy();
+  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+});
+
+test('Jira Word HTML imports multiple issues and comments into a new board', async ({ loggedInPage: page }) => {
+  const { navigateInApp } = require('../helpers/auth');
+  const { waitForImportedBoard } = require('../helpers/import');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const word = fs.readFileSync(path.join(__dirname, '../../fixtures/import-formats/jira-full-content.html'));
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/jira');
+    await page.locator('.js-import-file').setInputFiles({ name: 'jira.doc', mimeType: 'application/msword', buffer: word });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const first = db.findOne('cards', { boardId, title: '[FULL-1] First issue' });
+    expect(first.description).toBe('**Important** work');
+    const estimate = db.findOne('customFields', { boardIds: boardId, name: 'Jira HTML Original Estimate' });
+    expect(first.customFields).toContainEqual({ _id: estimate._id, value: '2 hours' });
+    expect(db.findOne('card_comments', { cardId: first._id }).text).toContain('First comment');
+    expect(db.findOne('cards', { boardId, title: '[FULL-2] Second issue' })).toBeTruthy();
+  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+});
+
+test('Jira CSV imports repeated comments and labels in scoped and board uploads', async ({ loggedInPage: page, board }) => {
+  const { openBoard, navigateInApp } = require('../helpers/auth');
+  const { waitForImportedBoard } = require('../helpers/import');
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  const csv = 'Summary,Issue key,Issue id,Status,Labels,Labels,Comment,Comment\r\n' +
+    '"CSV, card",CSV-1,123,Doing,release-ready,second,"19/Dec/26 6:40 AM;bob;First; comment;;;","19/Dec/26 6:41 AM;alice;Second comment;;;"\r\n';
+  await openBoard(page, board.boardId, board.slug);
+  await page.evaluate(card => {
+    Popup.open('importCard', { dataContext: card })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, target);
+  await page.locator('.pop-over input.js-import-file').setInputFiles({
+    name: 'jira.csv', mimeType: 'text/csv', buffer: Buffer.from(csv),
+  });
+  await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title: '[CSV-1] CSV, card' }))
+    .toMatchObject({ listId: target.listId, swimlaneId: target.swimlaneId });
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/jira');
+    await page.locator('.js-import-file').setInputFiles({
+      name: 'jira.csv', mimeType: 'text/csv', buffer: Buffer.from(csv),
+    });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const card = db.findOne('cards', { boardId, title: '[CSV-1] CSV, card' });
+    expect(card).toBeTruthy();
+    expect(db.find('card_comments', { cardId: card._id }).map(comment => comment.text).sort())
+      .toEqual(expect.arrayContaining(['bob: First; comment', 'alice: Second comment']));
+    const labels = db.findOne('boards', { _id: boardId }).labels.filter(label => card.labelIds.includes(label._id));
+    expect(labels.map(label => label.name).sort()).toEqual(['release-ready', 'second']);
+  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+});
+
+test('Jira RSS imports issues into a card scope and comment feeds into a new board', async ({ loggedInPage: page, board, user, user2 }) => {
+  const { openBoard, navigateInApp } = require('../helpers/auth');
+  const { waitForImportedBoard } = require('../helpers/import');
+  const { parseJiraIssueXml } = await import('../../../models/lib/jiraXmlImport.js');
+  const { unzipSync, strFromU8 } = require('../../../node_modules/fflate');
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await openBoard(page, board.boardId, board.slug);
+  await page.evaluate(card => {
+    Popup.open('importCard', { dataContext: card })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, target);
+  const issueFeed = '<rss><channel><issue start="0" end="1" total="1"/><item><title>[RSS-1] Feed card</title><description><![CDATA[<table><tr><td id="descriptionArea"><p><b>Feed</b> text</p></td></tr></table>]]></description></item></channel></rss>';
+  await page.locator('.pop-over input.js-import-file').setInputFiles({
+    name: 'issues.rss', mimeType: 'application/rss+xml', buffer: Buffer.from(issueFeed),
+  });
+  await expect.poll(() => db.findOne('cards', { boardId: board.boardId, title: '[RSS-1] Feed card' }))
+    .toMatchObject({ description: '**Feed** text', listId: target.listId, swimlaneId: target.swimlaneId });
+  const commentFeed = '<rss><channel><comment start="0" end="1" total="1"/><item><title>RE: [RSS-2] Comment card</title><author>Feed author</author><description><![CDATA[<p>A feed comment</p>]]></description></item></channel></rss>';
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/jira');
+    await page.locator('.js-import-file').setInputFiles({
+      name: 'comments.rss', mimeType: 'application/rss+xml', buffer: Buffer.from(commentFeed),
+    });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const card = db.findOne('cards', { boardId, title: '[RSS-2] Comment card' });
+    expect(card).toBeTruthy();
+    expect(db.findOne('card_comments', { cardId: card._id }).text).toContain('A feed comment');
+    for (const format of ['jirarss', 'jiracommentrss']) {
+      const url = `/api/boards/${boardId}/export/${format}`;
+      const response = await page.request.get(url, { params: { authToken: user.token, cardId: card._id } });
+      expect(response.status()).toBe(200);
+      expect(response.headers()['content-type']).toContain('application/rss+xml');
+      const feed = await response.text();
+      expect(feed).toContain(`/b/${boardId}/`);
+      const exported = parseJiraIssueXml(feed);
+      expect(exported.issues).toHaveLength(1);
+      expect(exported.issues[0].fields.comment.comments[0].body).toContain('A feed comment');
+      expect((await page.request.get(url, { params: { authToken: user2.token } })).status()).toBe(403);
+      const bulk = await page.request.get(`/api/export-all-boards/${format}`, {
+        params: { authToken: user.token, boardIds: boardId },
+      });
+      expect(bulk.status()).toBe(200);
+      const entries = unzipSync(new Uint8Array(await bulk.body()));
+      expect(Object.keys(entries)[0]).toMatch(/\.rss$/);
+      expect(parseJiraIssueXml(strFromU8(Object.values(entries)[0])).issues).toHaveLength(1);
+    }
+  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+});
+
+test('Jira XML uploaded on the import page creates a board', async ({ loggedInPage: page }) => {
+  const { navigateInApp } = require('../helpers/auth');
+  const { waitForImportedBoard } = require('../helpers/import');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const xml = fs.readFileSync(path.join(__dirname, '../../fixtures/import-formats/jira-issues.xml'));
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/jira');
+    await page.locator('.js-import-file').setInputFiles({ name: 'jira.xml', mimeType: 'application/xml', buffer: xml });
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    expect(db.find('cards', { boardId }).map(card => card.title).sort()).toEqual(['[DEMO-1] Parent', '[DEMO-2] Child']);
+    expect(db.findOne('cards', { boardId, title: '[DEMO-1] Parent' }).description).toBe('**Important** work');
+  } finally { if (boardId) db.cleanup({ boardIds: [boardId] }); }
+});
+
+test('Jira HTML and Word exports respect card scope and board access', async ({ boardPage: page, board, user, user2 }) => {
+  const { parseJiraMarkup } = await import('../../../models/lib/jiraHtmlImport.js');
+  const { unzipSync, strFromU8 } = require('../../../node_modules/fflate');
+  const target = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  for (const [format, extension, mime] of [
+    ['jirahtml', 'html', 'text/html'],
+    ['jiraword', 'doc', 'application/msword'],
+  ]) {
+    const url = `/api/boards/${board.boardId}/export/${format}`;
+    const response = await page.request.get(url, { params: { authToken: user.token, cardId: target._id } });
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain(mime);
+    expect(response.headers()['content-disposition']).toBe('attachment');
+    expect(response.headers()['x-content-type-options']).toBe('nosniff');
+    const document = parseJiraMarkup(await response.text());
+    expect(document.issues).toHaveLength(1);
+    expect(document.issues[0].fields.summary).toBe('Alpha Card');
+    expect((await page.request.get(url, { params: { authToken: user2.token } })).status()).toBe(403);
+    const bulk = await page.request.get(`/api/export-all-boards/${format}`, {
+      params: { authToken: user.token, boardIds: board.boardId },
+    });
+    expect(bulk.status()).toBe(200);
+    const entries = unzipSync(new Uint8Array(await bulk.body()));
+    expect(Object.keys(entries)[0]).toMatch(new RegExp(`\\.${extension}$`));
+    expect(parseJiraMarkup(strFromU8(Object.values(entries)[0])).issues.length).toBeGreaterThan(0);
+  }
+});
+
+test('Jira XML export respects card scope and board access', async ({ boardPage: page, board, user, user2 }) => {
+  const { parseJiraIssueXml } = await import('../../../models/lib/jiraXmlImport.js');
+  const { unzipSync, strFromU8 } = require('../../../node_modules/fflate');
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('cards', { _id: card._id }, { $set: { description: '**Exported** text' } });
+  const url = `/api/boards/${board.boardId}/export/jiraxml`;
+  const response = await page.request.get(url, { params: { authToken: user.token, cardId: card._id, fields: 'description' } });
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toContain('application/xml');
+  const document = parseJiraIssueXml(await response.text());
+  expect(document.issues).toHaveLength(1);
+  expect(document.issues[0].fields).toMatchObject({ summary: 'Alpha Card', description: '**Exported** text' });
+  const withoutDescription = await page.request.get(url, {
+    params: { authToken: user.token, cardId: card._id, fields: 'labels' },
+  });
+  expect(withoutDescription.status()).toBe(200);
+  expect(parseJiraIssueXml(await withoutDescription.text()).issues[0].fields.description || '').toBe('');
+  expect((await page.request.get(url, { params: { authToken: user2.token } })).status()).toBe(403);
+  expect((await page.request.get(url, { params: { authToken: user.token, cardId: '../invalid' } })).status()).toBe(400);
+  const bulk = await page.request.get('/api/export-all-boards/jiraxml', {
+    params: { authToken: user.token, boardIds: board.boardId, fields: 'description' },
+  });
+  expect(bulk.status()).toBe(200);
+  const entries = unzipSync(new Uint8Array(await bulk.body()));
+  expect(Object.keys(entries)).toHaveLength(1);
+  expect(Object.keys(entries)[0]).toMatch(/\.xml$/);
+  const bulkDocument = parseJiraIssueXml(strFromU8(Object.values(entries)[0]));
+  expect(bulkDocument.issues.some(issue => issue.fields.summary === 'Alpha Card')).toBe(true);
+});
+
+test('Jira CSV exports respect card scope, selected fields, and board access', async ({ boardPage: page, board, user, user2 }) => {
+  const { parseJiraCsv } = await import('../../../models/lib/jiraCsvImport.js');
+  const { unzipSync, strFromU8 } = require('../../../node_modules/fflate');
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  db.updateOne('cards', { _id: card._id }, { $set: { description: 'CSV description' } });
+  for (const format of ['jiracsv', 'jiraexcelcsv']) {
+    const url = `/api/boards/${board.boardId}/export/${format}`;
+    const response = await page.request.get(url, { params: { authToken: user.token, cardId: card._id, fields: 'description' } });
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/csv');
+    const document = parseJiraCsv(await response.text());
+    expect(document.issues).toHaveLength(1);
+    expect(document.issues[0].fields).toMatchObject({ summary: 'Alpha Card', description: 'CSV description' });
+    const withoutDescription = await page.request.get(url, { params: { authToken: user.token, cardId: card._id, fields: 'labels' } });
+    expect(parseJiraCsv(await withoutDescription.text()).issues[0].fields.description || '').toBe('');
+    expect((await page.request.get(url, { params: { authToken: user2.token } })).status()).toBe(403);
+    expect((await page.request.get(url, { params: { authToken: user.token, cardId: '../invalid' } })).status()).toBe(400);
+    const bulk = await page.request.get(`/api/export-all-boards/${format}`, {
+      params: { authToken: user.token, boardIds: board.boardId, fields: 'description' },
+    });
+    expect(bulk.status()).toBe(200);
+    const entries = unzipSync(new Uint8Array(await bulk.body()));
+    expect(Object.keys(entries)).toHaveLength(1);
+    expect(Object.keys(entries)[0]).toMatch(/\.csv$/);
+    expect(parseJiraCsv(strFromU8(Object.values(entries)[0])).issues.some(issue => issue.fields.summary === 'Alpha Card')).toBe(true);
+  }
+});
+
 test('scoped JSON export menu offers each supported provider once in order', async ({ boardPage: page, board }) => {
   const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
   await page.locator(`#js-list-${card.listId} .js-open-list-menu`).click();
@@ -480,7 +745,7 @@ test('scoped JSON export menu offers each supported provider once in order', asy
     await expect(options.and(page.locator(`a[href*="/export/${format}?"]`))).toHaveCount(1);
   }
   await expect(options.and(page.locator('a[href*="/export/trello?"]'))).toHaveCount(0);
-  for (const [format, extension] of [['opml', 'opml'], ['planner', 'xlsx'], ['redmine', 'csv'], ['mbox', 'mbox']]) {
+  for (const [format, extension] of [['opml', 'opml'], ['planner', 'xlsx'], ['redmine', 'csv'], ['mbox', 'mbox'], ['jiraxml', 'xml']]) {
     const link = options.and(page.locator(`a[href*="/export/${format}?"]`));
     await expect(link).toHaveAttribute('download', new RegExp(`-${format}\\.${extension}$`));
   }

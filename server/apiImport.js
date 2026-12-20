@@ -26,6 +26,7 @@ import { createOpenProjectWorkPackages, openProjectExportWorkFields, openProject
 import { openProjectActivity } from '/models/lib/externalExportFormatters';
 import { createPlannerTasks, MAX_PLANNER_EXPORT_CARDS } from '/models/lib/plannerApiExport';
 import { createJiraIssues, jiraExportCustomFields } from '/models/lib/jiraApiExport';
+import { JiraImportVisibilityError, JIRA_VISIBILITY_ERROR } from '/models/lib/jiraImportVisibility';
 import { JIRA_ENVIRONMENT_FIELD, jiraDescriptionWithoutLinks, jiraRemoteLinkRecords } from '/models/lib/jiraIssueExtras';
 import { JIRA_RESOLUTION_FIELD, JIRA_STATUS_FIELD, JIRA_SYNC_PEOPLE_FIELDS } from '/models/lib/jiraSyncTextFields';
 import { secureTransfer } from '/server/lib/secureTransfer';
@@ -55,6 +56,7 @@ import * as ticktickapi from '/models/lib/apiImport/ticktickapi';
 import * as googlekeep from '/models/lib/apiImport/googlekeep';
 import * as trellolist from '/models/lib/apiImport/trellolist';
 import * as jira from '/models/lib/apiImport/jira';
+import * as jirapostgres from '/models/lib/apiImport/jirapostgres';
 import * as openproject from '/models/lib/apiImport/openproject';
 import * as todoistapi from '/models/lib/apiImport/todoistapi';
 
@@ -69,7 +71,7 @@ import * as taiga from '/models/lib/apiImport/taiga';
 
 const { apiImportService, boardApiImportService, cleanApiImportCredentials, DIRECT_API_EXPORT_SERVICES } = require('/models/lib/apiImportServices');
 
-const CLIENTS = { tasksorgcaldav, youtrackapi, focalboardapi, zenkit, azuredevopsapi, planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, mslistsapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, ticktickapi, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, taiga, notionapi };
+const CLIENTS = { tasksorgcaldav, youtrackapi, focalboardapi, zenkit, azuredevopsapi, planeapi, vikunjaapi, teamworkapi, kanboard, deck, planka, mstodo, onenote, teams, kanbanflow, basecamp, plannerapi, mslistsapi, businessmapapi, fizzyapi, quireapi, meistertaskapi, googletasks, googlekeep, ticktickapi, trellolist, todoistapi, openproject, redmineapi, wrikeapi, mondayapi, asana, clickupapi, linearapi, jira, jirapostgres, taiga, notionapi };
 const MAX_ID_LENGTH = 200;
 
 async function prepare(userId, service, credentials) {
@@ -77,7 +79,12 @@ async function prepare(userId, service, credentials) {
   // Sandstorm reaches other sites only through Powerbox grants.
   if (Meteor.settings?.public?.sandstorm) throw new Meteor.Error('api-import-unavailable', 'Not available in Sandstorm.');
   await assertImportEnabled();
-  if (!apiImportService(service) || !CLIENTS[service]) throw new Meteor.Error('api-import-unknown-service');
+  const serviceInfo = apiImportService(service);
+  if (!serviceInfo || !CLIENTS[service]) throw new Meteor.Error('api-import-unknown-service');
+  if (serviceInfo.adminOnly) {
+    const user = await Meteor.users.findOneAsync(userId, { fields: { isAdmin: 1, loginDisabled: 1 } });
+    if (user?.isAdmin !== true || user.loginDisabled === true) throw new Meteor.Error('error-notAuthorized');
+  }
   try { return cleanApiImportCredentials(service, credentials); }
   catch (error) { throw new Meteor.Error('api-import-credentials', error.message); }
 }
@@ -136,10 +143,10 @@ async function prepareExportTimeEntries(boardId, records) {
   const TimeEntries = require('/models/timeEntries').default;
   const entries = await TimeEntries.find({ boardId, cardId: { $in: [...byId.keys()] },
     openProjectTimeRemovedAt: { $exists: false }, date: { $type: 'string' }, hours: { $gt: 0 } },
-  { fields: { cardId: 1, date: 1, hours: 1 }, sort: { date: 1, _id: 1 } }).fetchAsync();
-  for (const { cardId, date, hours } of entries) {
+  { fields: { cardId: 1, date: 1, hours: 1, jiraStartedAt: 1 }, sort: { date: 1, _id: 1 } }).fetchAsync();
+  for (const { cardId, date, hours, jiraStartedAt } of entries) {
     const record = byId.get(cardId);
-    (record.timeEntries ||= []).push({ date, hours });
+    (record.timeEntries ||= []).push({ date, hours, ...(jiraStartedAt ? { jiraStartedAt } : {}) });
   }
 }
 
@@ -221,17 +228,22 @@ Meteor.methods({
         } else {
           document = await CLIENTS[service].fetch(clean, id, apiImportRequest, fields);
         }
+        const importSource = boardApiImportService(service)?.importSource || service;
         const boardId = await Meteor.callAsync('importBoard', pruneImportDocument(document, fields),
           { membersMapping: {}, membersMode, importFields: fields, attachmentAuth: clean, apiImportProject: id,
-            ...(rememberSyncCredential ? { rememberSyncCredential } : {}) }, service, null);
+            ...(rememberSyncCredential ? { rememberSyncCredential } : {}) }, importSource, null);
         if (boardId && checkpointId) {
           // A cleanup error must not tell the client to retry a created board.
           await writeNotionBulkCheckpoint(checkpointId, null).catch(() => undefined);
         }
         result.push({ id, ok: Boolean(boardId), ...(boardId ? { boardId } : {}) });
       } catch (error) {
-        // Return only an error code; request details can contain private data.
-        result.push({ id, ok: false, error: error instanceof Meteor.Error ? error.error : 'api-import-failed' });
+        // Request details can contain private data; only the fixed visibility
+        // message is safe to return alongside an error code.
+        const visibilityError = service === 'jira' && (error instanceof JiraImportVisibilityError ||
+          (error instanceof Meteor.Error && error.error === 'invalid-jira-visibility'));
+        result.push({ id, ok: false, error: error instanceof Meteor.Error ? error.error : 'api-import-failed',
+          ...(visibilityError ? { reason: JIRA_VISIBILITY_ERROR } : {}) });
       }
     }
     return result;
