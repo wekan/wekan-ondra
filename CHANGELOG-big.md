@@ -98,6 +98,69 @@ Which databases WeKan supports
 
 </details>
 
+# v13.78 2026-12-21 WeKan ® release
+
+**In short:** Native ZIP imports can now place checklists and their items
+beside an existing checklist without creating extra cards or lists. Destination
+validation and permissions protect the selected card. The Jira project sidebar
+no longer repeats its roles.
+
+This release fixes the following bugs:
+
+**Native imports** - place imported checklists at their intended destination.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/21740cbb3dfd302453684a208619bb00228356a0">Place ZIP-imported checklists on the selected card</a>. Thanks to AhmedLukman and xet7.</summary>
+
+A native ZIP import targeting a checklist previously imported the whole
+archive into the board instead. It now inserts the imported checklists and
+items after that checklist, preserves their relative order, respects selected
+fields, and checks the destination card and list permissions before writing.
+Invalid targets and ambiguous or exhausted sort positions are rejected.
+Regression coverage checks placement validation, saved records, permissions
+and visible checklist order. See [#7058](https://github.com/wekan/wekan/pull/7058).
+
+</details>
+
+**Jira sidebar** - show imported project roles once.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e15a60e2677df0ef1bd5fedad78ea4b48355d4b1">Remove duplicate project roles</a>. Thanks to xet7.</summary>
+
+The project sidebar rendered the same Jira roles in two separate sections.
+It now keeps the labeled section once, only when roles are present. A source
+regression checks the conditional section, and the browser test requires
+exactly one section. The OpenProject selective-import browser test also expects
+the source author path retained when People is selected.
+
+</details>
+
+and fixes the following browser tests:
+
+**Calendar** - test resizing from the actual grip.
+
+- [Drag the popup by its resize grip](https://github.com/wekan/wekan/commit/c656adfdc739ed607a27d27244def145a6539739). Thanks to xet7.
+
+**Jira import** - check placement and wait for project results reliably.
+
+- [Verify scoped imports create the next list](https://github.com/wekan/wekan/commit/c818e392203ca8600eaf274c0a33d30df41f10cd). Thanks to xet7.
+- [Avoid blocking PostgreSQL import test polling](https://github.com/wekan/wekan/commit/8469513b02774ac3d2551b5d6525231f539466af). Thanks to xet7.
+
+**OpenProject export** - make mock responses confirm submitted values.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e200d981f5f3f97d4ee2ba8ffac1090e2aaf6009">Correct the browser export fixtures</a>. Thanks to xet7.</summary>
+
+The simulated form and work package responses retain submitted fields and
+links, so the exporter can verify assignments as it would against a real
+response. The test checks the additional validation requests and reports
+unconfirmed automatic-scheduling dates instead of treating them as saved.
+The card and list scenarios passed in Chromium and WebKit.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.77 2026-12-21 WeKan ® release
 
 **In short:** WeKan JSON imports keep each list attached to its original
