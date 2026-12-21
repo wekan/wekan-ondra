@@ -98,6 +98,92 @@ Which databases WeKan supports
 
 </details>
 
+# v13.76 2026-12-21 WeKan ® release
+
+**In short:** **Bun AOT** is available as a separate experimental build, with
+local builds and optional GitHub release assets gated by a startup check.
+Pending invitations are also protected from reissue by an unauthorized inviter.
+OIDC and OAuth login writes now remain compatible with FerretDB deployments
+that include a `readConcern` option. Jira imports and List Sync now respect
+board-local fields and literal project names, while release checks reject
+bundled FerretDB instance state.
+
+This release fixes the following CRITICAL SECURITY ISSUE:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c0ceeff89b">Prevent an unauthorized inviter from reissuing another user's pending board grant</a>. Thanks to a1barad1 and xet7.</summary>
+
+The `sendInvitation` method could replace a pending invitation's board grant
+when any domain-authorized caller re-invited the same email, including with an
+empty board list. Re-invites now require the original invitation author or a
+site administrator before changing the pending grant or sending the invitation
+email again. Unit and browser regressions cover ownership, empty board lists
+and unchanged pending invitation records.
+
+</details>
+
+This release fixes the following bugs:
+
+**Database compatibility** - OAuth and OIDC login writes work across the
+supported database backends.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/dcd0bff708">Keep OAuth pending-credential writes compatible with FerretDB read concerns</a>. Thanks to Alishara and xet7.</summary>
+
+The Meteor OAuth package can issue an update command that carries a top-level
+`readConcern` option. FerretDB rejected that option as an unknown update field,
+which stopped OIDC callback handling and could leave the browser unable to find
+the matching login attempt. The FerretDB fork now ignores read concerns on
+insert, update, delete and find-and-modify write commands, while the WeKan
+database conformance catalogue verifies upsert and replace operations with the
+option. Fixes [#7055](https://github.com/wekan/wekan/issues/7055).
+
+</details>
+
+and fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6004001c96">Fix import, sync and release validation regressions</a>. Thanks to xet7.</summary>
+
+Jira dropdown imports now reuse only matching fields scoped to the destination
+board, and Redmine List Sync escapes project and scope values before building
+regular expressions. The admin custom-field checkbox uses its immediately
+updated target state, and checklist date badges use their existing translated
+titles.
+
+Release bundle validation rejects symlinked, non-regular or initialized
+FerretDB `state.json` files, and ZIP archives containing that file. Regression
+tests also authenticate CSV exports with the Bearer header, exercise the
+current import/export shapes, and keep the documented external-tool and
+sandbox paths aligned with the repository.
+
+Focused Node regression suites passed. The full browser and database test run
+was still in progress when this entry was written, so it does not claim that
+the whole run passed.
+
+</details>
+
+This release adds the following new feature:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5614cfe029">Build experimental Bun AOT release bundles</a>. Thanks to xet7.</summary>
+
+The manually dispatched workflow builds AOT executables for the documented
+Linux, musl Linux, macOS and Windows targets and attaches each tested archive
+to the latest published release as `bunaot` assets. The local `build.sh bun-aot`
+and `build.bat bun-aot` commands build the current host's archive without
+uploading it. Each archive keeps the matching JIT bundle because Meteor still
+loads manifests and modules from disk. Its smoke test checks that the AOT
+executable boots WeKan through database selection; it does not claim full
+database or production testing.
+
+Bun AOT rejected `wekan-ldap`'s mutation of `Object.prototype`. LDAP attribute
+lookups now use a local, case-insensitive own-property helper instead. Tests
+cover the AOT workflow, safe and checksummed archive handling, release
+attachment, and LDAP lookup behavior without the global prototype extension.
+
+</details>
+
 # v13.75 2026-12-20 WeKan ® release
 
 **In short:** **REST API** board background uploads now activate validated

@@ -205,6 +205,8 @@ test('every script in releases/ is reachable from BOTH menus', () => {
     'snapcraft-remote-compat.sh': 'internal Launchpad workflow launcher using the installed Snapcraft runtime',
     'github-release-upload.sh': 'internal release-workflow helper: bounded, verified upload of already-built assets, called by every job that builds a release file as its own last step',
     'ensure-github-release.sh': 'internal release-workflow helper: creates the GitHub Release right before build-amd64 attaches the first file',
+    'production-sbom.mjs': 'internal release-workflow helper that creates the release SBOM',
+    'verify-recovery-assets.mjs': 'manual recovery helper that validates explicitly staged release assets',
     'prepare-launchpad-source.sh': 'internal release-workflow helper: prepares the isolated per-architecture source for snap-launchpad',
     'debug-speed-ferretdb.sh': 'diagnostic launcher: starts only an instrumented '
       + 'local FerretDB for a restore investigation, not a release action',
@@ -416,12 +418,14 @@ test('every script in releases/ is reachable from BOTH menus', () => {
   // (Android/Termux, FreeBSD VM, musl container, Windows/macOS runners): these
   // take the target from the job's environment and have nothing to build on a
   // developer's machine. start-wekan.sh ships inside the finished bundle.
-  for (const helper of ['build-target.sh', 'check-native.mjs', 'live-smoke.mjs',
+  for (const helper of ['aot-smoke.mjs', 'build-aot-target.sh', 'build-target.sh',
+    'check-native.mjs', 'live-smoke.mjs',
     'native-check-verdict.mjs', 'prepare-meteor.sh', 'rebuild.mjs', 'run-native-check.mjs',
     'smoke.mjs', 'wait-mongo.mjs']) {
-    SKIP[`bun/${helper}`] = 'Bun target-build internal run by bun.yml on the target runner';
+    SKIP[`bun/${helper}`] = 'Bun target-build internal run by the Bun workflow on the target runner';
   }
   SKIP['bun/start-wekan.sh'] = 'runs INSIDE the built Bun bundle, to start it';
+  SKIP['bun/start-wekan-bunaot.sh'] = 'runs INSIDE the built Bun AOT bundle, to start it';
   // BSD bundles are built by .github/workflows/bsd.yml INSIDE a FreeBSD,
   // OpenBSD or NetBSD VM (docs/Platforms/FOSS/OS/BSD.md); there is nothing to
   // build on a developer's Linux machine. Covered by bsdBundles.
