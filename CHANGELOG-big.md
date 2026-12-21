@@ -98,6 +98,86 @@ Which databases WeKan supports
 
 </details>
 
+# v13.77 2026-12-21 WeKan ® release
+
+**In short:** WeKan JSON imports keep each list attached to its original
+swimlane. The **List Watch** icon now renders correctly on desktop and mobile.
+Dependency badge colors and icons are restricted to safe allowlisted values,
+with rejected presentation values recorded in Admin Panel / Problems.
+**FerretDB**'s causal readConcern fix has regression coverage for the driver's
+`afterClusterTime` timestamp across all four write commands.
+
+This release fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e93836753c1f0dcb7ea2dd41e847cf5852bdcedd">Render the List Watch eye icon in both layouts</a>. Thanks to Nich01asFox and xet7.</summary>
+
+Both responsive branches now apply Font Awesome's `fa` and `fa-eye` classes
+to the watch marker itself. Previously, Jade rendered the icon shorthand as
+literal text. The source regression guard checks both branches, and a browser
+test covers the rendered icon and rejects the literal text. See [#7057](https://github.com/wekan/wekan/issues/7057).
+
+</details>
+
+and fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/efe9fdad11e7be03c1f6b6d5cb223bc42e24a71c">Keep imported lists in their original swimlanes</a>. Thanks to titver968 and xet7.</summary>
+
+WeKan JSON imports now create swimlanes before lists and map each list's source
+`swimlaneId` to the new lane ID. A missing or unknown source lane stays
+unassigned, preserving the existing shared-list behavior. Regression coverage
+checks the mapping and imports two separate swimlanes, where each lane renders
+only its own list. Fixes [#7056](https://github.com/wekan/wekan/issues/7056).
+
+</details>
+
+and fixes the following security bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/368919b051">Restrict dependency badge colors and icons</a>. Thanks to a1barad1 and xet7.</summary>
+
+Card dependencies could store arbitrary CSS colors and Font Awesome icon names
+that were rendered in dependency badges and overlays. The shared dependency
+normalizer now accepts only six-digit hex colors and the curated dependency icon
+list. DDP, REST and import paths reject or normalize invalid presentation
+values,
+and rejected attempts are summarized as DependencyBleed in Admin Panel /
+Problems. The fix covers both Board Dependencies and My Dependencies.
+
+</details>
+
+and strengthens the following developer-facing test coverage:
+
+<details>
+<summary><a href="https://github.com/wekan/FerretDB/commit/132666c0b3bfb4f423e2ba5b76ae4bf64fb38072">Pin the causal readConcern timestamp in write-command parser tests</a>. Thanks to Alishara and xet7.</summary>
+
+The FerretDB write-command parser fix accepts top-level `readConcern` on
+insert, update, delete and find-and-modify. The follow-up test supplies the
+driver-shaped `afterClusterTime` BSON timestamp to all four parsers, rather
+than only testing `level: "local"`. This pins the causal-consistency form in
+[#7055](https://github.com/wekan/wekan/issues/7055). The runtime fix is
+already recorded in v13.76; this follow-up strengthens its regression
+coverage. See the [FerretDB fix](https://github.com/wekan/FerretDB/commit/7a3b9fe826a654a1d8669048835a5275b8d09a79).
+
+</details>
+
+and improves the following developer-facing build and test tools:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1d0a243f3b609b6227c8de9542188c77b904f9b8">Keep Bun AOT helpers and test guards aligned with current behavior</a>. Thanks to xet7.</summary>
+
+The local and target Bun AOT scripts now source `releases/tools-env.sh`, so
+temporary files use `.tools/tmp` and the repository toolchain. Regression
+guards now reflect the checkbox handler's updated `aria-checked` state, use a
+curated List Sync dependency icon, and include DependencyBleed in the Hall of
+Fame inventory. The REST 404 harness supplies the dependency helpers needed to
+reach the intended missing-dependency behavior. The ZIP extractor names its
+handle `archive` to avoid a false positive in the UTF-8 release-script guard.
+Focused Node suites and shell/Python syntax checks pass.
+
+</details>
+
 # v13.76 2026-12-21 WeKan ® release
 
 **In short:** **Bun AOT** is available as a separate experimental build, with
