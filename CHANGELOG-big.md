@@ -98,6 +98,32 @@ Which databases WeKan supports
 
 </details>
 
+# v13.79 2026-12-22 WeKan ® release
+
+**In short:** Existing-file sanitization now fails closed if dangerous stored
+XML/SVG cannot be safely processed. Export backpressure cleanup now handles
+compression streams across board, admin CSV, and external exports. Regression
+coverage also exercises uploaded SVG versions and rejection of unsigned SAML
+responses.
+
+This release fixes the following security bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e270bbf7e7a0232505a4089e8f0ba5f0a261bdbb">Refuse existing dangerous files that cannot be sanitized</a>. Thanks to xet7.</summary>
+
+The serve-time sanitizer previously passed suspicious existing files through
+unchanged when they exceeded its 8 MiB buffer or sanitization threw. The
+download path now refuses those files instead of sending raw bytes. It also
+stops a download if the sanitizer cannot be initialized, and rejects an
+over-limit first chunk without buffering the whole chunk.
+
+Regression tests cover sanitizing existing XML/SVG files, oversized documents
+in both initial and later stream chunks, and sanitizer failures with no bytes
+emitted. The upload test checks both original and thumbnail SVG versions, and
+the SAML profile test verifies that unsigned responses are rejected.
+
+</details>
+
 # v13.78 2026-12-21 WeKan ® release
 
 **In short:** Native ZIP imports can now place checklists and their items
@@ -156,6 +182,24 @@ links, so the exporter can verify assignments as it would against a real
 response. The test checks the additional validation requests and reports
 unconfirmed automatic-scheduling dates instead of treating them as saved.
 The card and list scenarios passed in Chromium and WebKit.
+
+</details>
+
+and fixes the following export bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/40dee274f8">Clean up drain listeners on compressed exports</a>. Thanks to titver968 and xet7.</summary>
+
+The `compression@1.8.2` middleware proxies `res.on('drain')` to its
+compression stream. Removing that listener from the response left it on the
+stream after each backpressured write, so large exports could accumulate
+listeners. A shared wait now removes the drain listener from the emitter that
+accepted it, and clears the response's error and close listeners when settled.
+Board JSON/CSV, admin CSV, and external exports all use the helper.
+
+Regression tests repeat 100 backpressured writes through a compression-style
+response proxy and verify cleanup after drain, error, and close. See
+[#7059](https://github.com/wekan/wekan/issues/7059).
 
 </details>
 
