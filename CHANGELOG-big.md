@@ -98,6 +98,26 @@ Which databases WeKan supports
 
 </details>
 
+# v13.81 2026-12-23 WeKan ® release
+
+**In short:** Select multiple **Planka** boards to import in one session. Import and Sync wait for rate limits to reset. A blocked Planka import now leaves the WeKan account active. The error points administrators to the setting for trusted private hosts.
+
+This release updates API imports and Sync.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f156baf2a1ff48006da3f401519261785b4d2f10">Import multiple Planka boards and retry throttled requests</a>. Thanks to xet7.</summary>
+
+Select several Planka boards or all of them and choose **Import many boards**. Each board gets its own result. Import and Sync wait and retry throttled sign-ins and reads up to twice. Writes are never replayed by this retry logic.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/342f26d90ba213839816be45e06ca76f68c79703">Keep accounts active when an API import resolves to a private address</a>. Thanks to F-Stop and xet7 !</summary>
+
+[Issue #7061](https://github.com/wekan/wekan/issues/7061) affected self-hosted services behind private DNS. WeKan still refuses and logs the request. Administrators can allow a trusted hostname with `API_IMPORT_ALLOWED_PRIVATE_HOSTS` and reactivate previously disabled accounts in People.
+
+</details>
+
 # v13.80 2026-12-23 WeKan ® release
 
 **In short:** WeKan now uses **domutils 4.1.2** throughout its HTML and email

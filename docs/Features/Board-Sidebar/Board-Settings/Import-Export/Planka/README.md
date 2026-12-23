@@ -47,13 +47,28 @@ same from a script through the REST API.
 The WeKan server makes the requests, so it must be able to reach the Planka
 address. A Planka on the server's own network (a private address) is refused
 unless the WeKan administrator allows its host in
-`API_IMPORT_ALLOWED_PRIVATE_HOSTS`. A Planka login that needs a two-factor
-code or accepting terms first cannot be used.
+`API_IMPORT_ALLOWED_PRIVATE_HOSTS`. For example, if
+`https://planka.example.org` resolves to a private reverse proxy, set
+`API_IMPORT_ALLOWED_PRIVATE_HOSTS=planka.example.org` in the WeKan service
+environment and recreate the container. Use only trusted hostnames, without
+a scheme, port or path. The exception applies to all API imports on that host.
+A refused private address leaves the importing account active. If an earlier
+attempt disabled it, an administrator must reactivate it in **People**.
+
+Complete any first-login terms prompt in Planka before importing. The importer
+cannot answer a terms prompt or a two-factor challenge.
 
 ### How to import many boards at once
 
-Planka boards are fetched one at a time: press **Fetch** for each board and
-import it. Each becomes its own WeKan board.
+Press **List**, select several boards or **Select all**, then press
+**Import many boards**. Each successful import creates a separate WeKan board.
+Only failed boards remain in the picker for another attempt.
+
+WeKan signs in once for the batch and signs out at the end. Import and Sync
+retry throttled logins and reads up to twice. They follow `Retry-After` delays
+of up to two minutes and otherwise wait 61 seconds when no delay is supplied.
+Longer delays stop the request. WeKan never retries a write automatically
+because of a rate limit.
 
 ### How to export
 
@@ -64,8 +79,9 @@ Trello**) and Planka's **Import from Trello**, with what that format keeps.
 
 ### How to export all boards at once
 
-WeKan does not export to Planka, so there is no all-boards export for it
-either. See [How to export](#how-to-export).
+Choose **Export all boards** and select **Trello**. Extract the ZIP, then use
+**Import from Trello** in Planka for each JSON file. Only data represented
+in Trello JSON can make this round trip.
 
 ### REST API
 

@@ -45,6 +45,9 @@ export async function apiImportRequest(url, { method = 'GET', headers = {}, body
       const length = Number(response.headers.get('content-length'));
       if (Number.isFinite(length) && length > MAX_RESPONSE_BYTES) throw new Error('too large');
     } else response = await fetchSafe(url, {
+      // A self-hosted import can resolve privately by design. Keep the
+      // refusal and audit event without disabling the importer (#7061).
+      blocksAccount: false,
       method,
       headers: { Accept: binary ? '*/*' : 'application/json', ...headers,
         ...(payload === undefined ? {} : { 'Content-Type': contentType, 'Content-Length': String(Buffer.byteLength(payload)) }) },
@@ -52,7 +55,9 @@ export async function apiImportRequest(url, { method = 'GET', headers = {}, body
       timeoutMs: TIMEOUT_MS, totalTimeoutMs: TIMEOUT_MS, maxRedirects: 0, maxResponseBytes: MAX_RESPONSE_BYTES,
     });
   } catch (error) {
-    const failed = new Error(/^SSRF_GUARD:/.test(error && error.message) ? `${origin} is not an address WeKan may reach` : `${origin} could not be reached`);
+    const failed = new Error(/^SSRF_GUARD: Blocked IP/.test(error?.message)
+      ? `${origin} is blocked. Ask the administrator to check API_IMPORT_ALLOWED_PRIVATE_HOSTS for this trusted service.`
+      : /^SSRF_GUARD:/.test(error && error.message) ? `${origin} is not an address WeKan may reach` : `${origin} could not be reached`);
     failed.status = 0;
     throw failed;
   }
@@ -63,6 +68,13 @@ export async function apiImportRequest(url, { method = 'GET', headers = {}, body
   if (!response.ok) {
     const error = new Error(`${origin} answered HTTP ${response.status}`);
     error.status = response.status;
+    if (response.status === 429 || response.status === 409) {
+      const after = response.headers?.get?.('retry-after')?.trim();
+      if (after) {
+        const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+        if (Number.isFinite(ms)) error.retryAfterMs = Math.max(0, ms);
+      }
+    }
     throw error;
   }
   if (xmlReport && response.status !== 207) throw new Error(`${origin} did not return a CalDAV multi-status report`);
