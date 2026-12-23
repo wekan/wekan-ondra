@@ -729,7 +729,7 @@ test('YouTrack import saves the project used to prefill List Sync', async ({ log
 });
 
 test('API batch selection reports each project and keeps failed projects available', async ({ loggedInPage: page }) => {
-  for (const service of ['jira', 'openproject', 'notionapi', 'planka']) {
+  for (const service of ['jira', 'openproject', 'notionapi', 'planka', 'kanboard']) {
     await navigateInApp(page, `/import/${service}`);
     await page.evaluate(() => {
       const meteor = window.Meteor;
@@ -755,13 +755,13 @@ test('API batch selection reports each project and keeps failed projects availab
       };
     });
     if (service !== 'notionapi') await page.locator('#api-import-url').fill('https://example.test');
-    if (service === 'planka') await page.locator('#api-import-username').fill('test-user');
+    if (['planka', 'kanboard'].includes(service)) await page.locator('#api-import-username').fill('test-user');
     const secret = page.locator(service === 'planka' ? '#api-import-password' : '#api-import-token');
     await secret.fill('test-token');
     await page.locator('.js-api-import-list').click();
     await page.locator('.js-api-import-select-all').click();
     const remember = page.locator('.js-api-import-remember-sync');
-    if (['notionapi', 'planka'].includes(service)) await expect(remember).toHaveCount(0);
+    if (['notionapi', 'planka', 'kanboard'].includes(service)) await expect(remember).toHaveCount(0);
     else await expect(remember).not.toBeChecked();
     if (service === 'jira') await remember.check();
     await page.locator('.js-api-import-projects').click();
@@ -3233,5 +3233,174 @@ test('Tasks.org CalDAV imports tasks and syncs changes by UID without archiving 
   } finally {
     if (importedBoardId) db.deleteMany('boards', { _id: importedBoardId });
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Planka repeat import fills missing files and card details without duplicating local data', async ({ loggedInPage: page }) => {
+  const downloads = [];
+  let backgrounds = 0;
+  let retry = false;
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const json = data => res.end(JSON.stringify(data));
+    if (req.url === '/api/access-tokens') return json({ item: 'test-session' });
+    if (req.url === '/api/access-tokens/me') return json({});
+    if (req.url === '/api/projects') return json({ items: [], included: { boards: [{ id: 'B', name: 'Files' }] } });
+    if (req.url === '/api/projects/P') return json({ included: { backgroundImages: [
+      { id: 'img', url: 'https://other.invalid/background-images/bg/original.png' },
+    ] } });
+    if (req.url === '/background-images/bg/original.png' && req.headers.cookie === 'accessToken=test-session') {
+      backgrounds++;
+      res.setHeader('Content-Type', 'image/png');
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    }
+    if (req.url === '/api/boards/B/actions') return json({ items: [
+      { id: 'act', type: 'createCard', cardId: 'C', createdAt: '2025-01-02', data: { list: { id: 'L' } } },
+    ] });
+    if (req.url === '/api/boards/B') return json({ item: { id: 'B', name: 'Files', projectId: 'P' }, included: {
+      projects: [{ id: 'P', name: 'Project', backgroundType: 'image', backgroundImageId: 'img' }],
+      lists: [{ id: 'L', name: 'Todo' }],
+      cards: [{ id: 'C', listId: 'L', name: 'Original', description: retry ? 'New detail' : '' },
+        ...(retry ? [{ id: 'D', listId: 'L', name: 'Original', commentsTotal: 0 }] : [])],
+      taskLists: [{ id: 'T', cardId: 'C', name: 'Steps' }, { id: 'E', cardId: 'C', name: 'Empty' }],
+      tasks: [{ id: 'I', taskListId: 'T', name: 'Check', isCompleted: true, linkedCardId: 'D' }],
+      attachments: ['first', 'second'].map(id => ({ id, cardId: 'C', name: 'same.txt', type: 'file',
+        data: { url: 'https://other.invalid/file.txt', size: id.length } })),
+    } });
+    if (req.url === '/api/cards/C/comments') return json({ items: [{ id: 'N', text: 'Note' }] });
+    const file = req.url.match(/^\/attachments\/(first|second)\/download\/file$/);
+    if (file && req.headers.cookie === 'accessToken=test-session') {
+      downloads.push(file[1]);
+      if (retry || file[1] === 'first') {
+        res.setHeader('Content-Type', 'text/plain');
+        return res.end(file[1]);
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const url = await listenReachable(server);
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/planka');
+    await page.locator('#api-import-url').fill(url);
+    await page.locator('#api-import-username').fill('reader');
+    await page.locator('#api-import-password').fill('fixture');
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-item').selectOption('B');
+    await page.locator('.js-api-import-fetch').click();
+    await expect(page.locator('#import-textarea')).toHaveValue(/same.txt/);
+    await expect(page.locator('#api-import-password')).toHaveValue('');
+    await page.locator('.js-import-without-mapping').click();
+    await waitForImportedBoard(page);
+    boardId = page.url().match(/\/b\/([^/]+)/)[1];
+    const card = db.findOne('cards', { boardId, syncExternalId: 'C' });
+    const files = () => db.find('attachments', { 'meta.cardId': card._id }).map(row => row.meta.plankaId).sort();
+    expect(files()).toEqual(['first']);
+    db.updateOne('cards', { _id: card._id }, { $set: { title: 'Local edit' } });
+    db.deleteOne('checklistItems', { cardId: card._id });
+    retry = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const [result] = await page.evaluate(url => Meteor.callAsync('apiImportProjects', 'planka',
+        { url, username: 'reader', password: 'fixture' }, ['B'], [], 'me'), url);
+      expect(result.boardId).toBe(boardId);
+      expect(files()).toEqual(['first', 'second']);
+      expect(db.find('cards', { boardId })).toHaveLength(2);
+      expect(db.findOne('cards', { _id: card._id })).toMatchObject({ title: 'Local edit', description: 'New detail' });
+      expect(db.find('checklists', { boardId })).toHaveLength(2);
+      expect(db.findOne('checklistItems', { boardId }).linkedCardId).toBe(db.findOne('cards', { boardId, syncExternalId: 'D' })._id);
+      expect(db.find('activities', { boardId, activityType: 'createCard' })).toHaveLength(1);
+      const background = db.findOne('attachments', { 'meta.boardId': boardId, 'meta.source': 'board-background' });
+      const board = db.findOne('boards', { _id: boardId });
+      expect(board.backgroundImageId).toBe(background._id);
+      expect(await page.evaluate(async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        return image.naturalWidth;
+      }, board.backgroundImageURL)).toBe(1);
+      expect(backgrounds).toBe(1);
+      for (const collection of ['lists', 'swimlanes', 'checklistItems', 'card_comments']) {
+        expect(db.find(collection, { boardId })).toHaveLength(1);
+      }
+    }
+    expect(downloads).toEqual(['first', 'second', 'second']);
+  } finally {
+    server.close();
+    if (boardId) db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('Planka interrupted downloads resume at the next byte and cancellation keeps completed records', async ({ loggedInPage: page }) => {
+  test.setTimeout(120000);
+  const requests = [];
+  let lists = 0;
+  let finish = false;
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const json = data => res.end(JSON.stringify(data));
+    if (req.url === '/api/access-tokens') return json({ item: 'test-session' });
+    if (req.url === '/api/access-tokens/me') return json({});
+    if (req.url === '/api/projects') {
+      if (!lists++) { res.writeHead(504); return res.end(); }
+      return json({ items: [], included: { boards: [{ id: 'B', name: 'Interrupted' }] } });
+    }
+    if (req.url === '/api/boards/B/actions') return json({ items: [] });
+    if (req.url === '/api/boards/B') return json({ item: { id: 'B', name: 'Interrupted' }, included: {
+      lists: [{ id: 'L', name: 'Todo' }], taskLists: [], tasks: [],
+      cards: [{ id: 'C', listId: 'L', name: 'Transfer', commentsTotal: 0 }],
+      attachments: ['first', 'second'].map(id => ({ id, cardId: 'C', name: id + '.txt', type: 'file', data: { size: 6 } })),
+    } });
+    const file = req.url.match(/^\/attachments\/(first|second)\/download\/file$/);
+    if (!file) { res.writeHead(404); return res.end(); }
+    requests.push([file[1], req.headers.range]);
+    res.setHeader('Content-Type', 'text/plain');
+    if (finish) return res.end('abcdef');
+    if (req.headers.range === 'bytes=3-') {
+      res.writeHead(206, { 'Content-Range': 'bytes 3-5/6' });
+      if (file[1] === 'second') return res.write('d');
+      return res.end('def');
+    }
+    res.writeHead(200, { 'Content-Length': 6 });
+    res.write('abc');
+    if (requests.length === 1) setTimeout(() => res.destroy(), 400);
+    // Otherwise stall until Pause or Cancel aborts the request.
+  });
+  const url = await listenReachable(server);
+  let boardId;
+  try {
+    await navigateInApp(page, '/import/planka');
+    await page.locator('#api-import-url').fill(url);
+    await page.locator('#api-import-username').fill('reader');
+    await page.locator('#api-import-password').fill('fixture');
+    await page.locator('.js-api-import-list').click();
+    await expect(page.locator('.js-planka-retry')).toBeVisible();
+    await page.locator('.js-api-import-item').selectOption('B');
+    expect(lists).toBe(2);
+    await page.locator('.js-api-import-projects').click();
+    await page.locator('.js-planka-retry').click();
+    await expect(page.locator('.js-planka-transfer')).toContainText('second.txt');
+    await page.locator('.js-planka-pause').click();
+    await expect(page.locator('.js-planka-resume')).toBeVisible();
+    expect(requests).toEqual([['first', undefined], ['first', 'bytes=3-'], ['second', undefined]]);
+    const file = db.findOne('attachments', { 'meta.plankaId': 'first', name: 'first.txt' });
+    boardId = file.meta.boardId;
+    expect(file.size).toBe(6);
+    await page.locator('.js-planka-resume').click();
+    await expect.poll(() => requests.at(-1)).toEqual(['second', 'bytes=3-']);
+    await page.locator('.js-planka-cancel').click();
+    await expect(page.locator('.js-planka-transfer')).toHaveCount(0);
+    finish = true;
+    await page.locator('#api-import-password').fill('fixture');
+    await page.locator('.js-api-import-projects').click();
+    await expect(page.locator('.js-import-many-open-board')).toBeVisible();
+    expect(requests.at(-1)).toEqual(['second', undefined]);
+    expect(requests).toHaveLength(5);
+    expect(db.find('cards', { boardId })).toHaveLength(1);
+    expect(db.find('attachments', { 'meta.boardId': boardId })).toHaveLength(2);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    if (boardId) db.cleanup({ boardIds: [boardId] });
   }
 });

@@ -111,6 +111,11 @@ Meteor.methods({
     // List Sync setup. Credentials are never logged.
     check(data.attachmentAuth, Match.Maybe(Match.Where(isAttachmentAuthShape)));
     check(data.apiImportProject, Match.Optional(String));
+    check(data.plankaTransferId, Match.Optional(String));
+    check(data.plankaBatchId, Match.Optional(String));
+    check(data.plankaBatchKey, Match.Optional(String));
+    check(data.kanboardOperation, Match.Optional(String));
+    check(data.kanboardBatchKey, Match.Optional(String));
     check(data.apiImportUrl, Match.Optional(String));
     check(data.rememberSyncCredential, Match.Optional(Boolean));
     // An upload streamed to the local disk (server/routes/importUpload.js):
@@ -908,6 +913,15 @@ Meteor.methods({
         if (mapping) {
           creator.importSyncSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
           importedBoard.importStatusIds = mapping.statusIds;
+          const ids = new Set();
+          for (const task of importedBoard.tasks) {
+            if (!task.externalId || ids.has(task.externalId)) throw new Meteor.Error('invalid-import-format');
+            ids.add(task.externalId);
+          }
+          for (const lane of importedBoard.swimlanes) {
+            const id = board.swimlanes?.find(row => row.name === lane.name)?.id;
+            if (/^[1-9]\d*$/.test(String(id))) lane.kanboardId = String(id);
+          }
           importedBoard.tasks.forEach((task, index) => { task.column_index = mapping.taskColumns[index]; });
         }
       }
@@ -945,14 +959,49 @@ Meteor.methods({
         }
       }
       const replaceId = await replaceableBoardId(this.userId, currentBoard);
-      const tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource, creator,
-        execute: () => createWithProfile(creator, importedBoard, replaceId) });
-      const boardId = await withDeadline(
-        tracked.promise,
-        importDeadlineFor(importDeadlineMs(), importedBoard),
-        () => { tracked.abort(); return new Meteor.Error('import-timeout', 'Import took too long and was aborted'); },
-      );
-      if (boardId && data.rememberSyncCredential && data.attachmentAuth && creator.importSyncSource) {
+      let tracked;
+      const create = () => {
+        tracked = require('/server/importRuns').trackImport({ userId: this.userId, source: importSource, creator,
+          execute: () => createWithProfile(creator, importedBoard, replaceId) });
+        return tracked.promise;
+      };
+      const begin = () => ['planka', 'kanboard'].includes(importSource) && creator.importSyncSource && !Meteor.settings.public?.sandstorm
+        ? require('/server/lib/apiBoardReimport').importApiBoard(creator, this.userId, importedBoard, create)
+        : create();
+      if (importSource === 'planka' && (data.plankaTransferId || data.plankaBatchId)) {
+        const { run, lookup } = require('/server/lib/plankaTransfer');
+        const execute = async job => {
+          await job.checkpoint();
+          creator.plankaTransfer = job;
+          return begin();
+        };
+        if (data.plankaTransferId) return run(this, data.plankaTransferId, execute);
+        const batch = lookup(this.userId, data.plankaBatchId);
+        if (!batch?.batchKey || batch.batchKey !== data.plankaBatchKey) throw new Meteor.Error('error-notAuthorized');
+        return execute(batch);
+      }
+      const operation = creator.importSyncSource?.type === 'kanboard' && data.kanboardOperation;
+      let boardId;
+      if (operation) {
+        const { run, lookup } = require('/server/lib/kanboardOperation');
+        const execute = async job => {
+          creator.kanboardJob = job;
+          await job.checkpoint();
+          const id = await begin();
+          if (job.cancelled) throw new Meteor.Error('cancelled');
+          return id;
+        };
+        const batch = lookup(this.userId, operation);
+        if (batch && (!batch.batchKey || batch.batchKey !== data.kanboardBatchKey)) throw new Meteor.Error('error-notAuthorized');
+        boardId = await (batch ? execute(batch) : run(this, operation, execute));
+      } else {
+        boardId = await withDeadline(
+          begin(),
+          importDeadlineFor(importDeadlineMs(), importedBoard, importSource),
+          () => { creator.importAborted = true; tracked?.abort(); return new Meteor.Error('import-timeout', 'Import took too long and was aborted'); },
+        );
+      }
+      if (boardId && importSource !== 'planka' && data.rememberSyncCredential && data.attachmentAuth && creator.importSyncSource) {
         const { rememberImportSyncCredential } = require('/server/lib/importSyncCredentials');
         await rememberImportSyncCredential(boardId, this.userId, creator.importSyncSource, data.attachmentAuth);
       }
@@ -967,7 +1016,8 @@ Meteor.methods({
   // used - a swimlane below that swimlane, a list after that list, a card below
   // that card. The document is the same one the export writes, and `fields` is
   // the same selection popup; on this side it means what to BRING IN.
-  async importScoped(target, doc, fields, attachmentAuth, peopleOptions) {
+  async importScoped(target, doc, fields, attachmentAuth, peopleOptions, transferId) {
+    check(transferId, Match.Optional(String));
     check(target, Object);
     check(target.boardId, String);
     check(target.swimlaneId, Match.Maybe(String));
@@ -1059,9 +1109,21 @@ Meteor.methods({
       fields,
       source: 'method:importScoped',
     });
+    if (transferId && scopedDoc.externalSource === 'kanboard' && scopedDoc !== safeDoc) {
+      return require('/server/lib/kanboardOperation').run(this, transferId, job => {
+        importer.kanboardJob = job;
+        return importer.run();
+      });
+    }
+    if (transferId && scopedDoc.externalSource === 'planka' && scopedDoc !== safeDoc) {
+      return require('/server/lib/plankaTransfer').run(this, transferId, job => {
+        importer.plankaTransfer = job;
+        return importer.run();
+      });
+    }
     return withDeadline(
       importer.run(),
-      importDeadlineFor(importDeadlineMs(), safeDoc),
+      importDeadlineFor(importDeadlineMs(), scopedDoc, scopedDoc.externalSource),
       () => new Meteor.Error('import-timeout', 'Import took too long and was aborted'),
     );
   },

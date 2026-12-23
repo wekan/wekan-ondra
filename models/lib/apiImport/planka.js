@@ -1,3 +1,5 @@
+import { readWithBackoff } from '../apiReadBackoff.js';
+
 // Planka (https://github.com/plankanban/planka, self-hosted) client for the
 // import page (models/lib/apiImportServices.js).
 // credentials: { url, username, password } - the Planka address and a login.
@@ -28,21 +30,6 @@ const idOf = value => {
   return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '';
 };
 
-// Planka 2.3 returns 409 on login throttling, without Retry-After.
-// Only repeat authentication and reads. Never replay a sync mutation.
-async function readWithBackoff(send, signingIn = false) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await send();
-    } catch (error) {
-      if (attempt >= 2 || !(error?.status === 429 || (signingIn && error?.status === 409))) throw error;
-      const delay = error.retryAfterMs ?? 61000;
-      if (delay > 120000) throw error;
-      await new Promise(resolve => setTimeout(resolve, Math.max(1000, delay)));
-    }
-  }
-}
-
 async function login(credentials, request) {
   const url = base(credentials);
   const username = credentials && typeof credentials.username === 'string' ? credentials.username.trim() : '';
@@ -50,12 +37,12 @@ async function login(credentials, request) {
   if (!username || !password) throw new Error('A Planka username and password are required');
   const answer = await readWithBackoff(() => request(`${url}/api/access-tokens`, {
     method: 'POST', headers: {}, body: { emailOrUsername: username, password },
-  }), true);
+  }), { plankaLogin: true });
   const token = answer && typeof answer.item === 'string' ? answer.item : '';
   // Planka asks for a TOTP code or accepting its terms with a pending token
   // instead; neither can be answered from the import page.
   if (!token) throw new Error('Planka did not log in (two-factor login or terms to accept are not supported)');
-  return { url, headers: { Authorization: `Bearer ${token}` } };
+  return { url, token, headers: { Authorization: `Bearer ${token}` } };
 }
 
 async function logout(session, request) {
@@ -112,6 +99,9 @@ async function cardComments(session, cardId, request, state) {
     users.forEach(user => { if (user && idOf(user.id)) state.users[idOf(user.id)] = { username: user.username || '', name: user.name || '' }; });
     for (const item of items) {
       if (!item) continue;
+      if (state.version === 1 && state.activities && item.type !== 'commentCard') {
+        state.activities.push(activityRecord(item, cardId));
+      }
       const text = state.version === 1
         ? (item.type === 'commentCard' && item.data && typeof item.data.text === 'string' ? item.data.text : '')
         : (typeof item.text === 'string' ? item.text : '');
@@ -435,10 +425,107 @@ async function fetchBoard(credentials, id, request, options) {
 export async function withBoardSession(credentials, request, run) {
   const session = await login(credentials, request);
   try {
-    return await run((id, options = { comments: true }) => readBoard(session, id, request, options));
+    return await run((id, options = { comments: true }) => readBoard(session, id, request, options), session.token);
   } finally {
     await logout(session, request);
   }
+}
+
+// Planka authenticates /attachments via the accessToken cookie. Never send
+// it to a URL supplied by the board, including a link attachment.
+export async function downloadPlankaFile(auth, file, request) {
+  if (file.link) return { buffer: Buffer.from(file.link, 'utf8'), type: 'text/plain' };
+  const id = idOf(file.plankaId);
+  if (!id || !auth?.token) return { lost: 'fetch the board from Planka to copy this file' };
+  const url = new URL(base(auth));
+  if (url.username || url.password || url.search || url.hash) return { lost: 'invalid Planka address' };
+  return readWithBackoff(() => request(
+    url.href.replace(/\/+$/, '') + '/attachments/' + id + '/download/file',
+    { transfer: auth.transfer, name: file.name, size: file.size, expectedType: file.type, headers: { Cookie: 'accessToken=' + encodeURIComponent(auth.token) } },
+  ));
+}
+
+// A batch already has a token. For a single board, the preview session
+// has ended and the one-use attachment sign-in opens a fresh session.
+export function withPlankaFiles(auth, request, run) {
+  if (!auth?.username) return run(auth);
+  return withBoardSession({ ...auth, password: auth.token }, request,
+    (_, token) => run({ url: auth.url, token }));
+}
+
+// Current v2 only embeds the active and closed lists' cards in a board.
+async function readArchive(session, included, request) {
+  const archive = included.lists?.find(list => list?.type === 'archive');
+  const listId = idOf(archive?.id);
+  if (!listId || included.cards.some(card => idOf(card.listId) === listId)) return;
+  let query = '';
+  for (;;) {
+    const page = await get(session, '/api/lists/' + listId + '/cards' + query, request);
+    if (!Array.isArray(page?.items)) throw new Error('Invalid Planka archive page');
+    included.cards.push(...page.items);
+    if (included.cards.length > 20000) throw new Error('Planka board has more than 20000 cards');
+    for (const key of ['users', 'cardMemberships', 'cardLabels', 'taskLists', 'tasks',
+      'customFieldGroups', 'customFields', 'customFieldValues', 'attachments']) {
+      if (Array.isArray(page.included?.[key])) (included[key] ||= []).push(...page.included[key]);
+    }
+    if (page.items.length < PAGE) return;
+    const last = page.items.at(-1);
+    const next = '?before[id]=' + idOf(last.id) + '&before[listChangedAt]=' + encodeURIComponent(last.listChangedAt);
+    if (!idOf(last.id) || !last.listChangedAt || next === query) throw new Error('Invalid Planka archive cursor');
+    query = next;
+  }
+}
+
+// Only retain the selected background's relative path. Project responses
+// can also contain managers and notification endpoints.
+export function plankaBackgroundPath(url) {
+  return typeof url === 'string' && url.match(/\/(?:project-)?background-images\/[a-zA-Z0-9_-]+\/original\.(?:png|jpe?g|webp|gif)$/i)?.[0];
+}
+
+async function readBackground(session, board, request) {
+  const projectId = idOf(board.item.projectId);
+  const project = board.included.projects?.find(row => idOf(row?.id) === projectId);
+  if (project?.background?.type === 'image') {
+    const path = plankaBackgroundPath(project.backgroundImage?.url);
+    if (!path) throw new Error('Missing Planka background');
+    return path;
+  }
+  if (!projectId || project?.backgroundType !== 'image' || !idOf(project.backgroundImageId)) return;
+  const response = await get(session, '/api/projects/' + projectId, request);
+  const image = response?.included?.backgroundImages?.find(row => idOf(row?.id) === idOf(project.backgroundImageId));
+  const path = plankaBackgroundPath(image?.url);
+  if (!path) throw new Error('Missing Planka background');
+  return path;
+}
+
+// Avoid retaining snapshots of unrelated users or card contents in history.
+function activityRecord(action, cardId = action.cardId) {
+  const { id, userId, type, createdAt } = action;
+  const data = {};
+  for (const key of ['list', 'fromList', 'toList', 'user', 'task']) {
+    const ref = idOf(action.data?.[key]?.id);
+    if (ref) data[key] = { id: ref };
+  }
+  return { id, cardId, userId, type, createdAt, data };
+}
+
+async function boardActivities(session, boardId, request, state) {
+  const cursors = new Set();
+  let query = '';
+  for (let page = 0; page < MAX_COMMENT_PAGES; page += 1) {
+    const answer = await get(session, '/api/boards/' + boardId + '/actions' + query, request);
+    if (!Array.isArray(answer?.items)) return false;
+    for (const user of answer.included?.users || []) {
+      if (idOf(user?.id)) state.users[idOf(user.id)] = { username: user.username || '', name: user.name || '' };
+    }
+    for (const action of answer.items) if (action) state.activities.push(activityRecord(action));
+    if (answer.items.length < PAGE) return true;
+    const cursor = idOf(answer.items.at(-1)?.id);
+    if (!cursor || cursors.has(cursor)) return false;
+    cursors.add(cursor);
+    query = '?beforeId=' + cursor;
+  }
+  return false;
 }
 
 async function readBoard(session, id, request, options) {
@@ -446,11 +533,16 @@ async function readBoard(session, id, request, options) {
   if (!boardId) throw new Error('Choose a Planka board');
   const raw = await get(session, `/api/boards/${encodeURIComponent(boardId)}`, request);
   if (!raw?.item || !raw.included) throw new Error('Planka returned an unexpected answer for the board');
+  if (!options.sync && Array.isArray(raw.included.cards)) await readArchive(session, raw.included, request);
   const planka = selectSyncList(raw, boardId, options.listId);
   if (!options.comments) return { planka };
   const cards = Array.isArray(planka.included.cards) ? planka.included.cards : [];
   const comments = {};
-  const state = { version: 0, users: {} };
+  // v1.26 returns the HTML app with status 200 for unknown API routes.
+  // Its board includes projects and has tasks directly on cards.
+  const legacy = Array.isArray(raw.included.projects) && !Array.isArray(raw.included.taskLists);
+  const state = { version: legacy ? 1 : 0, users: {} };
+  if (!options.sync) state.activities = [];
   let skipped = 0;
   let asked = 0;
   for (const card of cards) {
@@ -468,9 +560,21 @@ async function readBoard(session, id, request, options) {
       const ids = new Set(items.map(item => item.id));
       if (complete && !ids.has('') && ids.size === items.length) comments[cardId] = items;
       else skipped += 1;
-    } else if (items.length) comments[cardId] = items.map(({ text, userId, createdAt }) => ({ text, userId, createdAt }));
+    } else if (items.length) comments[cardId] = items;
   }
   const result = { planka, comments, commentUsers: state.users };
+  if (!options.sync) {
+    result.activities = state.activities;
+    if (state.version !== 1) {
+      try {
+        if (!await boardActivities(session, boardId, request, state)) result.activitiesIncomplete = true;
+      } catch { result.activitiesIncomplete = true; }
+    }
+    try {
+      const background = await readBackground(session, planka, request);
+      if (background) result.background = background;
+    } catch { result.backgroundMissing = true; }
+  }
   if (skipped) result.commentsSkipped = skipped;
   return result;
 }

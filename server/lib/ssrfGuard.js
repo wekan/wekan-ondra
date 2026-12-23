@@ -328,6 +328,7 @@ function requestViaProxy(parsed, resolvedIp, proxy, options, deadline) {
     deadline?.assertActive();
     const connect = proxyTransport.request({
       method: 'CONNECT',
+      ...(options.signal ? { signal: options.signal } : {}),
       hostname: proxy.hostname,
       port: proxyPort,
       path: authority,
@@ -359,6 +360,7 @@ function requestViaProxy(parsed, resolvedIp, proxy, options, deadline) {
 function sendRequest(transport, reqOptions, options, deadline, resolve, reject) {
   {
     deadline?.assertActive();
+    if (options.signal) reqOptions.signal = options.signal;
     const req = transport.request(reqOptions, (res) => {
       // The caller reads the body a microtask later (or destroys the response
       // and follows a redirect). Hold onto an error that arrives in between so
@@ -410,14 +412,21 @@ function readResponse(res, options = {}) {
     // timeout still applies while it is read.
     if (options.stream) {
       const { Transform } = require('stream');
+      // A file streamed to storage can exceed the buffered response ceiling.
+      // Keep a finite wire limit derived from the declared file length.
+      const streamLimit = Number.isSafeInteger(options.maxStreamBytes) && options.maxStreamBytes > 0
+        ? options.maxStreamBytes : maxBytes;
       let streamed = 0;
       const body = new Transform({
         transform(chunk, encoding, done) {
           streamed += chunk.length;
-          if (streamed > maxBytes) return done(new Error(`outbound response exceeds ${maxBytes} bytes`));
+          if (streamed > streamLimit) return done(new Error(`outbound response exceeds ${streamLimit} bytes`));
           return done(null, chunk);
         },
       });
+      // A short response can fail before the caller starts consuming it.
+      // Keep the error on the stream for the reader, without an uncaught event.
+      body.on('error', () => {});
       res.on('error', error => body.destroy(error));
       body.on('close', () => { if (!res.complete) res.destroy(); });
       res.pipe(body);

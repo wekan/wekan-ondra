@@ -98,16 +98,114 @@ Which databases WeKan supports
 
 </details>
 
+# v13.82 2026-12-23 WeKan ® release
+
+**In short:** **Planka** imports retry interrupted downloads, copy project
+backgrounds
+and fill gaps on repeat imports. Import several **Kanboard** projects,
+pause and resume large downloads, retry missing files and sync task metadata.
+**Overview** shows list counts and recent activity.
+**Bigboard** lets members choose and fold boards and shows separate rows
+for multiple swimlanes.
+
+This release updates Planka and Kanboard imports and board views:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9f81cd34cb5c8d307c0d772c9e5dabcab3bf646a">Resume interrupted Planka imports</a>. Thanks to F-Stop and xet7.</summary>
+
+[Planka imports](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Planka/README.md)
+show file progress and a retry countdown. Pause, resume, retry immediately
+or cancel while keeping completed records. If Planka resends the whole file,
+WeKan verifies the existing bytes before appending the rest.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c17e450b047a95414a1a928a764875c125ce2af5">Resume Kanboard imports and skip completed records</a>. Thanks to xet7.</summary>
+
+Repeat a live project import to add missing tasks, metadata and attachments
+while keeping local edits. WeKan shows the retry wait after a timeout,
+respects server rate limits and lets you pause, resume or cancel.
+The [Kanboard guide](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Kanboard/README.md)
+explains how the streaming image resumes at the next byte.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cb8eaec1b385fea126917656fc803448a329e991">Stream Planka files and import project background images</a>. Thanks to F-Stop and xet7.</summary>
+
+WeKan streams attachments within the configured upload limit and keeps
+existing board backgrounds on repeat imports. It also brings over empty
+checklists, linked tasks, subscriptions and supported activity history.
+The [Planka guide](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Planka/README.md)
+compares the fields available through import, Sync, write-back and export.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ec61fe57399e85a8f58dde902b3094124bf4dbea">Stream Kanboard attachments using the WeKan upload limit</a>. Thanks to xet7.</summary>
+
+Live imports transfer files individually without a project size cap.
+The [Kanboard guide](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Kanboard/README.md)
+lists the fields supported by import, Sync and export. It also explains how
+to use the optional Docker image to stream files larger than PHP memory.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/997967c2131795839fe12af47fe2264ac200b341">Keep Kanboard task details across imports and exports and add Board Overview</a>. Thanks to xet7.</summary>
+
+[Kanboard imports](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Kanboard/README.md)
+read comments, subtasks, tags, links and files. List Sync can update tracked
+task metadata, including MetaMagik values, while preserving local edits.
+Single-board JSON and bulk ZIP exports include attachment contents.
+[Overview](docs/Features/Board-Header/Board-Views/Overview.md) shows the
+board description, members, list counts, work limits and recent activity.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a88b6c5e4f7cd697a5d03984e131a0239ad11043">Copy Planka attachments and retry missing files without duplicating cards</a>. Thanks to F-Stop and xet7.</summary>
+
+[Planka imports](docs/Features/Board-Sidebar/Board-Settings/Import-Export/Planka/README.md)
+now copy files and covers, save links as text files and read archived cards.
+Fetching the same board again adds missing records and keeps local edits.
+The browser test retries a failed download and checks that two files with the
+same name stay separate. This fixes [#7062](https://github.com/wekan/wekan/issues/7062).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c81aa21ce4240e0f7b7dd33cba493c8517132d99">Import multiple Kanboard projects and retry throttled reads</a>. Thanks to xet7.</summary>
+
+Each selected project gets its own board and result. Import and Sync respect
+HTTP 429 responses and retry reads up to twice. Task writes are never replayed
+by this retry logic.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/437229fe306f9383a54df26f8974e2fa9750d117">Select and fold boards and keep shared columns scoped to each Bigboard swimlane</a>. Thanks to xet7.</summary>
+
+Bigboard starts with active memberships. Boards with several swimlanes show each card in its own row. The [Bigboard guide](docs/Features/Board-Header/Board-Views/Bigboard.md) includes an optional patch for Kanboard’s Bigboard 1.5.2 plugin to show active projects and open tasks by default.
+
+</details>
+
 # v13.81 2026-12-23 WeKan ® release
 
-**In short:** Select multiple **Planka** boards to import in one session. Import and Sync wait for rate limits to reset. A blocked Planka import now leaves the WeKan account active. The error points administrators to the setting for trusted private hosts.
+**In short:** Select multiple **Planka** boards to import in one session. Import
+and Sync wait for rate limits to reset. A blocked Planka import now leaves the
+WeKan account active. The error points administrators to the setting for trusted
+private hosts.
 
 This release updates API imports and Sync.
 
 <details>
 <summary><a href="https://github.com/wekan/wekan/commit/f156baf2a1ff48006da3f401519261785b4d2f10">Import multiple Planka boards and retry throttled requests</a>. Thanks to xet7.</summary>
 
-Select several Planka boards or all of them and choose **Import many boards**. Each board gets its own result. Import and Sync wait and retry throttled sign-ins and reads up to twice. Writes are never replayed by this retry logic.
+Select several Planka boards or all of them and choose **Import many boards**.
+Each board gets its own result. Import and Sync wait and retry throttled
+sign-ins and reads up to twice. Writes are never replayed by this retry logic.
 
 </details>
 

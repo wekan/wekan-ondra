@@ -11,19 +11,25 @@ import { importLossReport } from '/models/lib/importLossReport';
 // models/lib/importedTaskPlan.js), written the same way for every source.
 // .direct inserts bypass the hooks that would derive boardId, and the writer
 // keeps each source creation date.
-export async function insertImportedChecklists(checklists, { boardId, cardId, now, syncChecklist }) {
+export async function insertImportedChecklists(checklists, { boardId, cardId, now, syncChecklist, onItem, missingOnly = false }) {
   for (const checklist of checklists) {
     const identity = Array.isArray(syncChecklist) ? syncChecklist[checklist.sort] : syncChecklist;
-    const checklistId = await writeImportedEntity(Checklists, {
+    const existing = missingOnly && identity && await Checklists.findOneAsync({
+      boardId, cardId, _id: identity.checklistId,
+    });
+    const checklistId = existing?._id || await writeImportedEntity(Checklists, {
       ...(identity ? { _id: identity.checklistId, ...identity.fields } : {}),
       boardId, cardId, title: checklist.title, sort: checklist.sort, createdAt: now,
     });
     for (const item of checklist.items) {
-      await ChecklistItems.direct.insertAsync({
-        ...identity?.itemFields(item),
+      const fields = identity?.itemFields(item);
+      const previous = missingOnly && fields?._id && await ChecklistItems.findOneAsync({ boardId, cardId, _id: fields._id });
+      const itemId = previous?._id || await ChecklistItems.direct.insertAsync({
+        ...fields,
         boardId, cardId, checklistId, title: item.title, sort: item.sort, isFinished: item.isFinished,
         ...(item.dueAt ? { dueAt: item.dueAt } : {}), ...(item.assigneeId ? { assigneeId: item.assigneeId } : {}),
       });
+      onItem?.(item, itemId, checklistId, checklist.sort);
     }
   }
 }

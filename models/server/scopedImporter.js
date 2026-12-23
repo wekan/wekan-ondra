@@ -402,6 +402,8 @@ class ScopedImporter {
     const labelBySource = await this._labelMap(board, cards);
 
     for (const [index, card] of cards.entries()) {
+      await this.kanboardJob?.checkpoint();
+      await this.plankaTransfer?.checkpoint();
       const listId = this._listIdMap[card.listId] || fallbackListId;
       const swimlaneId = this._swimlaneIdMap[card.swimlaneId] || fallbackSwimlaneId;
       if (!listId || !swimlaneId) continue;
@@ -516,7 +518,17 @@ class ScopedImporter {
 
     await this._importCardLinks(cards, importedCardIds);
     await this._importChecklists(board);
-    const attachmentUrls = await this._importAttachments();
+    let attachmentUrls;
+    if (this._externalSource === 'planka' && this.hasField('attachments') && this._doc.attachments?.length) {
+      const { withPlankaFiles } = require('/models/lib/apiImport/planka');
+      const { apiImportRequest } = require('/server/lib/apiImportRequest');
+      const transfer = this.plankaTransfer;
+      const request = transfer ? transfer.request(apiImportRequest) : apiImportRequest;
+      attachmentUrls = await withPlankaFiles(this._attachmentAuth, request, auth => this._importAttachments({ ...auth, transfer }));
+      await transfer?.checkpoint();
+    } else {
+      attachmentUrls = await this._importAttachments();
+    }
     await this._importComments(board, attachmentUrls);
   }
 
@@ -605,7 +617,7 @@ class ScopedImporter {
   // server-side Meteor-Files `writeAsync`, one attachment at a time, and a
   // failure on one attachment must never abort the rest of the import - a card
   // that arrives without one of its files is worth more than no import at all.
-  async _importAttachments() {
+  async _importAttachments(auth = this._attachmentAuth) {
     if (!this.hasField('attachments')) return;
     const rows = this._rows('attachments');
     if (!rows.length) return;
@@ -624,6 +636,7 @@ class ScopedImporter {
       }
     }
     for (const attachment of rows) {
+      await this.plankaTransfer?.checkpoint();
       const cardId = this._cardIdMap[attachment.cardId];
       if (!cardId) continue;
       try {
@@ -655,11 +668,31 @@ class ScopedImporter {
           }
         }
 
+        if (this._externalSource === 'kanboard' && !attachment.file) {
+          const { writeKanboardFile } = require('/server/lib/kanboardAttachment');
+          const result = await writeKanboardFile(auth, attachment, {
+            userId: this._userId, meta: { boardId: this._target.boardId, cardId, source: 'import',
+              listId: this._cardListId[cardId], swimlaneId: this._cardSwimlaneId[cardId] },
+          }, this.kanboardJob);
+          if (result.skipped) this._counts.attachmentsSkipped = (this._counts.attachmentsSkipped || 0) + 1;
+          else this._counts.attachments += 1;
+          continue;
+        }
         let buffer = null;
         let type = attachment.type;
         if (this._externalSource) {
           const { downloadImportAttachment } = require('/models/lib/importAttachmentDownload');
-          const result = await downloadImportAttachment(this._externalSource, attachment, this._attachmentAuth);
+          const result = await downloadImportAttachment(this._externalSource, attachment, auth);
+          if (this._externalSource === 'planka' && result.stream) {
+            const written = await require('/server/lib/plankaAttachment').storePlankaFile(result, {
+              fileName: attachment.name, userId: this._userId,
+              meta: { boardId: this._target.boardId, cardId, source: 'import', plankaId: attachment.plankaId,
+                listId: this._cardListId[cardId], swimlaneId: this._cardSwimlaneId[cardId] },
+            });
+            if (written.skipped) this._counts.attachmentsSkipped = (this._counts.attachmentsSkipped || 0) + 1;
+            else this._counts.attachments += 1;
+            continue;
+          }
           if (result.lost || !result.buffer?.length) {
             this._counts.attachmentsSkipped = (this._counts.attachmentsSkipped || 0) + 1;
             continue;
@@ -709,6 +742,7 @@ class ScopedImporter {
           if (uniqueName) urls[attachment.name] = url;
         }
       } catch (error) {
+        if (this.plankaTransfer?.cancelled || this.kanboardJob?.cancelled) throw error;
         // One unreadable attachment is not a reason to lose the rest.
         if (!this._externalSource) {
           console.warn('scoped import: could not import attachment',
@@ -922,6 +956,8 @@ class ScopedImporter {
         boardId: this._target.boardId,
         cardId,
         checklistId,
+        ...(this._externalSource === 'planka' && !target && item.linkedCardId && this._cardIdMap[item.linkedCardId]
+          ? { linkedCardId: this._cardIdMap[item.linkedCardId] } : {}),
         title: item.title || '',
         isFinished: Boolean(item.isFinished),
         sort: typeof item.sort === 'number' ? item.sort : 0,

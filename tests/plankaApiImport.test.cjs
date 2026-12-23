@@ -170,7 +170,7 @@ async function main() {
     const reasons = parsed.unsupported.map(u => u.reason).join('\n');
     assert.match(reasons, /two lists named "Todo"/);
     assert.match(reasons, /1 card\(s\) in the Planka trash/);
-    assert.match(reasons, /1 Planka attachment/);
+    assert.deepEqual(c1.attachments, [{ plankaId: 'at1', name: 'a.png' }]);
     assert.match(reasons, /due date "soon" is not a date/);
   });
 
@@ -269,7 +269,7 @@ async function main() {
   await test('fetch falls back to v1 comment actions when /comments is 404', async () => {
     const { request, calls } = fakePlanka({ version: 1, board: v1Board() });
     const data = await client.fetch(credentials, '2', request);
-    assert.deepEqual(data.comments, { c1: [{ text: 'v1 note', userId: '100', createdAt: '2024-01-01T00:00:00.000Z' }] });
+    assert.deepEqual(data.comments, { c1: [{ id: 'x1', text: 'v1 note', userId: '100', createdAt: '2024-01-01T00:00:00.000Z' }] });
     assert.ok(calls.some(c => c.url.endsWith('/api/cards/c1/actions')));
   });
 
@@ -694,4 +694,158 @@ require('node:test').test('Planka list Sync scopes reads and writes to the selec
   currentList = 'L2';
   await writeCardChanges(credentials, '1/L1', request, plan);
   assert.deepEqual(requests.filter(([method]) => method === 'PATCH'), [['PATCH', '/api/cards/c1']]);
+});
+
+require('node:test').test('Planka downloads use the configured origin, fixed route and a short-lived cookie', async () => {
+  const { downloadPlankaFile, withPlankaFiles } = await import('../models/lib/apiImport/planka.js');
+  const { parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+  const board = v2Board();
+  board.included.cards.find(row => row.id === 'c1').coverAttachmentId = 'a';
+  board.included.attachments = [
+    { id: 'a', cardId: 'c1', type: 'file', name: 'Photo', data: { size: 3, url: 'https://other.invalid/image.png' } },
+    { id: 'b', cardId: 'c1', name: 'Photo.png', url: '/attachments/b/download/photo.png' },
+    { id: 'b', cardId: 'c1', name: 'duplicate' },
+    { id: 'link', cardId: 'c1', type: 'link', name: 'Docs', data: { url: 'https://example.org/' } },
+    { id: '../bad', cardId: 'c2', name: 'bad' },
+  ];
+  const parsed = parsePlankaApi({ planka: board });
+  const files = parsed.tasks.find(row => row.ref === 'c1').attachments;
+  assert.deepEqual(files.map(row => row.name), ['Photo.png', 'Photo.png', 'Docs.txt']);
+  assert.ok(files[0].cover);
+  assert.ok(parsed.unsupported.some(row => row.path === '/attachments'));
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push(url);
+    if (options.method === 'POST') return { item: 'session' };
+    if (options.method === 'DELETE') return null;
+    assert.equal(options.size, 3);
+    assert.deepEqual(options.headers, { Cookie: 'accessToken=session' });
+    return { stream: require('node:stream').Readable.from([Buffer.from([1, 0, 3])]), type: 'image/png' };
+  };
+  await withPlankaFiles({ ...credentials, token: credentials.password }, request, async auth => {
+    assert.equal((await downloadPlankaFile(auth, files[2], request)).buffer.toString(), 'https://example.org/');
+    assert.deepEqual(await require('node:stream/consumers').buffer((await downloadPlankaFile(auth, files[0], request)).stream), Buffer.from([1, 0, 3]));
+    assert.ok((await downloadPlankaFile(auth, { plankaId: '../x' }, request)).lost);
+    assert.ok((await downloadPlankaFile(null, files[0], request)).lost);
+  });
+  assert.deepEqual(calls, ['/api/access-tokens', '/attachments/a/download/file', '/api/access-tokens/me']
+    .map(path => credentials.url + path));
+});
+
+require('node:test').test('Planka v2 reads archived cards and their attachments beyond the first page', async () => {
+  const client = await import('../models/lib/apiImport/planka.js');
+  const { parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+  const board = v2Board();
+  board.included.cards = [];
+  const archive = Array.from({ length: 51 }, (_, i) => ({ id: 'old' + i, listId: 'a', name: 'Archive',
+    commentsTotal: 0, listChangedAt: '2026-01-02T03:04:05.000Z' }));
+  const data = await client.fetch(credentials, '1', async (url, options) => {
+    if (options.method === 'POST') return { item: 'session' };
+    if (options.method === 'DELETE') return null;
+    if (url.endsWith('/boards/1')) return board;
+    assert.match(url, /lists\/a\/cards/);
+    if (!url.includes('?')) return { items: archive.slice(0, 50) };
+    assert.equal(new URL(url).searchParams.get('before[id]'), 'old49');
+    return { items: archive.slice(50), included: { attachments: [{ id: 'file', cardId: 'old50', name: 'abc' }] } };
+  });
+  const parsed = parsePlankaApi(data);
+  assert.equal(parsed.tasks.length, 51);
+  assert.equal(parsed.tasks.at(-1).attachments[0].plankaId, 'file');
+});
+
+require('node:test').test('v1.26 bypasses the HTML fallback and keeps the original comment ID', async () => {
+  const client = await import('../models/lib/apiImport/planka.js');
+  const board = v1Board();
+  board.included.projects = [{ id: '9' }];
+  const { request, calls } = fakePlanka({ board, version: 1 });
+  const result = await client.fetch(credentials, '2', request);
+  assert.equal(result.comments.c1[0].id, 'x1');
+  assert.ok(!calls.some(call => call.url.endsWith('/comments')));
+});
+
+require('node:test').test('Planka keeps unused labels and task assignees and budgets time for nested files', async () => {
+  const { parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+  const { importRecordCount } = await import('../models/lib/importDeadline.js');
+  const board = v2Board();
+  board.included.labels.push({ id: 'unused', name: 'Ready', color: 'berry-red' });
+  board.included.tasks[0].assigneeUserId = '101';
+  const parsed = parsePlankaApi({ planka: board });
+  assert.ok(parsed.boardLabels.some(label => label.name === 'Ready' && label.color === 'red'));
+  assert.equal(parsed.tasks.find(task => task.ref === 'c1').checklists[1].items[1].assignee, 'bob');
+  assert.equal(importRecordCount({ planka: board }), board.included.cards.length + 1);
+  assert.equal(importRecordCount({ tasks: parsed.tasks }), parsed.tasks.length + 1);
+});
+
+require('node:test').test('repeat imports require the original importer and current board admin, and refuse ambiguity', async () => {
+  const code = require('node:fs').readFileSync(require.resolve('../server/lib/apiBoardReimport.js'), 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+  const source = { type: 'planka', url: credentials.url, projectKey: 'B' };
+  const board = { _id: 'local', importRunId: 'run', hasAdmin: user => user !== 'former' };
+  const candidates = [board];
+  const { importApiBoard, missingImportedComments } = Function('require', 'Boards', 'ImportRuns', 'Meteor', 'CardComments',
+    code + '\nreturn { importApiBoard, missingImportedComments };')(
+    () => require('../models/lib/listSyncSourceIdentity.js'),
+    { find: selector => {
+      assert.equal(selector['importSyncSource.url'], source.url);
+      assert.equal(selector['importSyncSource.projectKey'], source.projectKey);
+      return { fetchAsync: async () => candidates };
+    } },
+    { findOneAsync: async selector => selector.userId !== 'other' && selector.source === 'planka' },
+    { Error },
+    { find: () => ({ fetchAsync: async () => [{ text: 'Older comment' }, { syncCommentId: 'planka:1', text: 'Local' }] }) },
+  );
+  const run = user => importApiBoard({ importSyncSource: source, create() { return this.resumeBoard._id; } },
+    user, {}, () => 'new');
+  assert.equal(await run('former'), 'new');
+  assert.equal(await run('other'), 'new');
+  assert.equal(await run('owner'), 'local');
+  candidates.push({ ...board, _id: 'second' });
+  await assert.rejects(run('owner'), /ambiguous-planka-import/);
+  const added = await missingImportedComments('local', 'card', [
+    { text: 'Older comment', syncCommentId: 'planka:2' }, { text: 'Remote', syncCommentId: 'planka:1' },
+    { text: 'Older comment', syncCommentId: 'planka:3' },
+  ]);
+  assert.deepEqual(added, [{ text: 'Older comment', syncCommentId: 'planka:3' }]);
+});
+
+require('node:test').test('Planka streams validate exact lengths, including chunked responses above 1 GiB', async () => {
+  const { checkedBody } = require('../server/lib/plankaAttachment');
+  const chunk = Buffer.alloc(65536);
+  async function* large() {
+    for (let i = 0; i < 16385; i++) yield chunk;
+  }
+  let count = 0;
+  for await (const part of checkedBody(large(), 16385 * chunk.length)) {
+    assert.equal(part, chunk);
+    count++;
+  }
+  assert.equal(count, 16385);
+  const read = size => Array.fromAsync(checkedBody([Buffer.from('abc')], size));
+  await assert.rejects(read(4), /Incomplete/);
+  await assert.rejects(read(2), /Oversized/);
+  assert.equal((await read(undefined))[0].toString(), 'abc');
+  const { importDeadlineFor } = await import('../models/lib/importDeadline.js');
+  const doc = { tasks: [{ attachments: [{ plankaId: 'A' }] }] };
+  assert.equal(importDeadlineFor(120000, doc, 'planka'), 0);
+  assert.ok(importDeadlineFor(120000, doc, 'kanboard') > 0);
+  assert.ok(importDeadlineFor(120000, { tasks: [] }, 'planka') > 0);
+});
+
+require('node:test').test('Planka v1 background paths stay relative and field selection excludes pictures', async () => {
+  const { fetch, plankaBackgroundPath } = await import('../models/lib/apiImport/planka.js');
+  const { parsePlankaApi } = await import('../models/lib/plankaApiFormat.js');
+  const path = '/project-background-images/ab-12/original.jpg';
+  const raw = await fetch(credentials, 'B', async (url, options) => {
+    if (options.method === 'POST') return { item: 'session' };
+    if (options.method === 'DELETE') return null;
+    return { item: { id: 'B', projectId: 'P' }, included: { lists: [], cards: [], projects: [
+      { id: 'P', background: { type: 'image' }, backgroundImage: { url: 'https://other.invalid' + path } },
+    ] } };
+  });
+  assert.equal(raw.background, path);
+  assert.equal(parsePlankaApi(raw).board.background, path);
+  assert.equal(parsePlankaApi(raw, ['description']).board.background, undefined);
+  for (const bad of [path + '?next=secret', path.replace('ab-12', '..'), '/api/access-tokens']) {
+    assert.ok(!plankaBackgroundPath(bad));
+  }
 });

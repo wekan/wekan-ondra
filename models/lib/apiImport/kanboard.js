@@ -1,3 +1,4 @@
+import { kanboardAttempts } from '../apiReadBackoff.js';
 import { assigneeEmailSnapshots } from '../notionSyncMembers.js';
 
 // Kanboard's JSON-RPC API, with every request sent by the caller's guard.
@@ -9,7 +10,7 @@ function idOf(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
-function client({ url, username, token }, request) {
+export function kanboardEndpoint({ url, username, token }) {
   const base = new URL(url);
   if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash ||
       typeof username !== 'string' || !username.trim() || username.includes(':') || typeof token !== 'string' || !token) {
@@ -17,10 +18,26 @@ function client({ url, username, token }, request) {
   }
   const endpoint = base.href.replace(/\/+$/, '').replace(/\/jsonrpc\.php$/, '') + '/jsonrpc.php';
   const headers = { Authorization: 'Basic ' + Buffer.from(username + ':' + token).toString('base64') };
+  return { endpoint, headers };
+}
+
+function client(credentials, request) {
+  const { endpoint, headers } = kanboardEndpoint(credentials);
   let id = 0;
   return async (method, params) => {
     const body = { jsonrpc: '2.0', method, id: ++id, ...(params ? { params } : {}) };
-    const response = await request(endpoint, { method: 'POST', headers, body });
+    // JSON-RPC uses POST for reads and writes alike. Only retry reads.
+    const attempts = kanboardAttempts(endpoint, request.kanboardJob, !method.startsWith('get'));
+    let response;
+    for (;;) {
+      await attempts.before();
+      try {
+        response = await request(endpoint, { method: 'POST', headers, body });
+        break;
+      } catch (error) {
+        await attempts.failed(error);
+      }
+    }
     if (response?.jsonrpc !== '2.0' || response.id !== body.id || response.error || !Object.hasOwn(response, 'result')) {
       throw new Error('Kanboard did not return a valid result for ' + method + '.');
     }
@@ -117,16 +134,16 @@ export async function listSyncKanboardColumns(credentials, project, request) {
 
 export async function fetchForSync(credentials, target, request, fields) {
   const { projectId, columnId } = syncTarget(target);
-  return fetchProject(credentials, projectId, request, fields?.includes('kanboardPeople'), columnId);
+  return fetchProject(credentials, projectId, request, { people: fields?.includes('kanboardPeople'), columnId, syncFields: fields || [] });
 }
 
-export async function fetch(credentials, id, request, { people = false } = {}) {
+export async function fetch(credentials, id, request, options = {}) {
   const projectId = idOf(id);
   if (!projectId) throw new Error('Choose a Kanboard project.');
-  return fetchProject(credentials, projectId, request, people);
+  return fetchProject(credentials, projectId, request, { people: options.people, importFields: options });
 }
 
-async function fetchProject(credentials, project_id, request, people, columnId) {
+async function fetchProject(credentials, project_id, request, { people, columnId, syncFields, importFields }) {
   const rpc = client(credentials, request);
   const scope = { project_id };
   const board = await confirmProject(rpc, project_id);
@@ -152,7 +169,76 @@ async function fetchProject(credentials, project_id, request, people, columnId) 
     ids.add(taskId);
   }
   const tasks = columnId ? projectTasks.filter(task => idOf(task.column_id) === columnId) : projectTasks;
-  return { board: { id: project_id, name: board.name }, columns, swimlanes, tasks,
+  const selected = field => syncFields ? syncFields.includes(field)
+    : !Array.isArray(importFields) || !importFields.length || importFields.includes(field);
+  const users = !syncFields && selected('people') && tasks.some(task => idOf(task.creator_id) || idOf(task.owner_id))
+    ? await rpc('getProjectUsers', scope) : {};
+  for (const task of tasks) {
+    if (typeof users?.[task.owner_id] === 'string') task.owner_name = users[task.owner_id];
+    if (typeof users?.[task.creator_id] === 'string') task.creator_name = users[task.creator_id];
+  }
+  const categories = selected('labels') || selected('custom-fields') ? await rpc('getAllCategories', scope) : [];
+  if (!Array.isArray(categories) || categories.some(row => !idOf(row?.id) || typeof row.name !== 'string' ||
+      (row.project_id !== undefined && idOf(row.project_id) !== project_id))) {
+    throw new Error('Invalid Kanboard categories.');
+  }
+  // Limit concurrent requests even when importing many thousands of tasks.
+  const reads = [
+    ['labels', 'tags', 'getTaskTags'],
+    ['checklists', 'subtasks', 'getAllSubtasks'],
+    ['comments', 'comments', 'getAllComments'],
+    ['description', 'external_links', 'getAllExternalTaskLinks'],
+    ...(!syncFields ? [
+      ['subtasks', 'links', 'getAllTaskLinks'],
+      ['attachments', 'files', 'getAllTaskFiles'],
+    ] : []),
+    ['custom-fields', 'metadata', 'getTaskMetadata'],
+  ].filter(([field]) => selected(field) || (field === 'subtasks' && selected('dependencies')));
+  for (let offset = 0; offset < tasks.length && reads.length; offset += 6) {
+    await Promise.all(tasks.slice(offset, offset + 6).map(async task => {
+      const task_id = idOf(task.id);
+      for (const [, key, method] of reads) {
+        const rows = await rpc(method, { task_id });
+        if (key === 'tags' || key === 'metadata') {
+          if (!rows || typeof rows !== 'object' || Object.values(rows).some(value => typeof value !== 'string')) {
+            throw new Error('Invalid Kanboard ' + key + '.');
+          }
+        } else {
+          const seen = new Set();
+          for (const row of Array.isArray(rows) ? rows : [null]) {
+            const id = idOf(row?.id);
+            // Internal links point at the other task.
+            if (!id || seen.has(id) || (key !== 'links' && row.task_id !== undefined && idOf(row.task_id) !== task_id) ||
+                (key === 'subtasks' && (typeof row.title !== 'string' || !row.title.trim() || !['0', '1', '2'].includes(String(row.status)))) ||
+                (key === 'comments' && typeof row.comment !== 'string')) {
+              throw new Error('Invalid Kanboard ' + key + '.');
+            }
+            seen.add(id);
+          }
+        }
+        if (key === 'files') {
+          // Only references cross the preview, DDP and batch import boundaries.
+          // The server downloads each file directly into storage during creation.
+          task.kanboardFiles = [];
+          task.files = [];
+          for (const file of rows) {
+            const size = idOf(file.size);
+            if (size && idOf(file.task_id) === task_id && typeof file.name === 'string' && file.name.trim()) {
+              task.kanboardFiles.push({ kanboardFileId: idOf(file.id), name: file.name, size });
+            } else {
+              task.files.push({ name: file.name, size: file.size });
+            }
+          }
+        } else {
+          task[key] = rows;
+        }
+      }
+    }));
+  }
+  if (!syncFields) tasks.sort((a, b) => Number(a.position) - Number(b.position));
+  return { board: { id: project_id, name: board.name,
+    ...(selected('description') && typeof board.description === 'string' ? { description: board.description } : {}) },
+    columns, swimlanes, categories, tasks,
     ...(people ? { memberSnapshots: await readKanboardMemberSnapshots(rpc, tasks) } : {}) };
 }
 

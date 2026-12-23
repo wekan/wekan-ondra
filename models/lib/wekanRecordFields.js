@@ -35,12 +35,12 @@ export const RECORDS = {
       importSyncStatus: SYNC, syncSource: SYNC, syncWriteBackError: SYNC,
     },
   },
-  swimlanes: { copied: ['height'], notCopied: { scrum: SCRUM, scrumRevision: SCRUM } },
+  swimlanes: { copied: ['height'], notCopied: { kanboardId: 'Kanboard import identity belongs to the source board', scrum: SCRUM, scrumRevision: SCRUM } },
   checklists: {
     copied: ['hideAllChecklistItems', 'hideCheckedChecklistItems', 'showChecklistAtMinicard', 'resetInterval'],
     notCopied: { plankaRemoteId: SYNC, plankaCreateStartedAt: SYNC, plankaSyncSourceKey: SYNC, plankaSyncSort: SYNC, plankaSyncTitle: SYNC },
   },
-  checklistItems: { copied: [], notCopied: { focalboardSyncSourceKey: SYNC, focalboardSyncBaseline: SYNC, basecampSyncSourceKey: SYNC, basecampSyncBaseline: SYNC, fizzySyncSourceKey: SYNC, fizzySyncBaseline: SYNC, plannerSyncSourceKey: SYNC, plannerSyncBaseline: SYNC, businessmapSyncSourceKey: SYNC, businessmapSyncBaseline: SYNC, plankaRemoteId: SYNC, plankaCreateStartedAt: SYNC, plankaSyncSourceKey: SYNC, plankaSyncSort: SYNC, plankaSyncTitle: SYNC, plankaSyncFinished: SYNC } },
+  checklistItems: { copied: [], notCopied: { kanboardSyncSourceKey: SYNC, kanboardSyncBaseline: SYNC, focalboardSyncSourceKey: SYNC, focalboardSyncBaseline: SYNC, basecampSyncSourceKey: SYNC, basecampSyncBaseline: SYNC, fizzySyncSourceKey: SYNC, fizzySyncBaseline: SYNC, plannerSyncSourceKey: SYNC, plannerSyncBaseline: SYNC, businessmapSyncSourceKey: SYNC, businessmapSyncBaseline: SYNC, plankaRemoteId: SYNC, plankaCreateStartedAt: SYNC, plankaSyncSourceKey: SYNC, plankaSyncSort: SYNC, plankaSyncTitle: SYNC, plankaSyncFinished: SYNC } },
   customFields: { copied: ['adminOnly', 'readOnly', 'cardKinds', 'showSumAtTopOfList', 'sort'], notCopied: {} },
   cardComments: {
     copied: [],
