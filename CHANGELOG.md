@@ -5,6 +5,15 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.80 2026-12-23 WeKan ® release
+
+WeKan now uses **domutils 4.1.2** throughout its HTML and email
+parsers. Searches through deeply nested documents no longer take quadratic time.
+Release builds recover missing 32-bit binaries and delayed Mac disk image
+detaches, and leave time to report queued Launchpad builds.
+
+[All changes in v13.80](CHANGELOG-big.md#v1380-2026-12-23-wekan--release)
+
 # v13.79 2026-12-22 WeKan ® release
 
 Existing-file sanitization now fails closed if dangerous stored
@@ -46,11 +55,3 @@ board-local fields and literal project names, while release checks reject
 bundled FerretDB instance state.
 
 [All changes in v13.76](CHANGELOG-big.md#v1376-2026-12-21-wekan--release)
-
-# v13.75 2026-12-20 WeKan ® release
-
-**REST API** board background uploads now activate validated
-images reliably. **Card Settings** checkboxes change immediately, including on
-slower connections.
-
-[All changes in v13.75](CHANGELOG-big.md#v1375-2026-12-20-wekan--release)

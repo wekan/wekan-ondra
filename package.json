@@ -1,6 +1,6 @@
 {
   "name": "wekan-ondra",
-  "version": "v13.79.0",
+  "version": "v13.80.0",
   "description": "Open-Source kanban",
   "private": true,
   "repository": {
@@ -163,7 +163,8 @@
     },
     "file-entry-cache": {
       "flat-cache": "4.0.1"
-    }
+    },
+    "domutils": "^4.1.2"
   },
   "optionalDependencies": {
     "@img/sharp-wasm32": "^0.35.5"
