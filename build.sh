@@ -1,5 +1,35 @@
 #!/bin/bash
+# When sourced from zsh, keep the menu in Bash and activate the installed
+# Node in the caller. Never replace the interactive shell with the menu.
+if [ -n "${ZSH_VERSION:-}" ] && [[ ${ZSH_EVAL_CONTEXT:-} == *:file ]]; then
+	WEKAN_FROM_ZSH=1 /bin/bash "${${(%):-%x}:A}" "$@" || return $?
+	_wekan_zsh_bin="${${(%):-%x}:A:h}/.tools/nvm/current/bin"
+	if [[ -x "$_wekan_zsh_bin/node" && "${path[1]-}" != "$_wekan_zsh_bin" ]]; then
+		export PATH="$_wekan_zsh_bin:$PATH"
+		rehash
+	fi
+	unset _wekan_zsh_bin
+	return 0
+fi
 if [ -n "${ZSH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
+
+# An executed menu cannot change its parent zsh. Keep the build environment
+# in a child so a replacement prompt inherits the original terminal settings,
+# without the build's heap limits, tool paths, caches or log settings.
+# Status 42 is the macOS installer requesting that prompt after success.
+if [[ "$OSTYPE" == darwin* && ${SHELL##*/} == zsh && $# == 0 &&
+      -t 0 && -t 1 && -z ${WEKAN_FROM_ZSH:-} && -z ${WEKAN_ZSH_MENU:-} ]]; then
+	WEKAN_ZSH_MENU=1 /bin/bash "$0"
+	_menu_status=$?
+	if [[ $_menu_status == 42 ]]; then
+		_node_bin="$(cd "$(dirname "$0")" && pwd)/.tools/nvm/current/bin"
+		[[ -x "$_node_bin/node" ]] || exit 1
+		export PATH="$_node_bin:$PATH"
+		echo "Opening zsh with Node.js $(node -v). Type exit to return to the previous shell."
+		exec /bin/zsh -i
+	fi
+	exit "$_menu_status"
+fi
 
 echo "Recommended for development: Newest Debian, Ubuntu, Fedora or Arch/Omarchy amd64 based distro, directly to SSD disk or dual boot, not VM. Works fast."
 echo "Note1: If you use other locale than en_US.UTF-8 , you need to additionally install en_US.UTF-8"
@@ -102,6 +132,7 @@ mkdir -p "$WEKAN_LOG_ROOT"
 WEKAN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WEKAN_TOOLS_DIR="$WEKAN_DIR/.tools"
 export WEKAN_DIR WEKAN_TOOLS_DIR
+_wekan_initial_node="$(command -v node || true)"
 export PATH="$WEKAN_TOOLS_DIR/bin:${GOBIN:+$GOBIN:}$PATH"
 . "$WEKAN_DIR/releases/ensure-tools.sh"
 # Everything this script and the releases/ scripts write - temporary files,
@@ -3461,13 +3492,11 @@ for _once in 1; do
 			# clear it before installing anything.
 			npm config delete prefix >/dev/null 2>&1 || true
 			nvm install "$_wekan_node_version" || exit 1
-			nvm alias default "$_wekan_node_version"
-			nvm use "$_wekan_node_version" || exit 1
+			nvm alias default "$_wekan_node_version" || exit 1
+			# A stable PATH entry follows upgrades even in an already running zsh.
+			NVM_SYMLINK_CURRENT=true nvm use "$_wekan_node_version" || exit 1
 			npm install -g "npm@${_wekan_npm_version:-latest}"
 			echo "Node $(node --version), npm $(npm --version)"
-			# No shell rc file is edited: build.sh and the releases/ scripts put
-			# .tools/nvm's Node.js and .tools/.meteor on PATH themselves
-			# (releases/tools-env.sh).
 			# Meteor as https://docs.meteor.com/about/install.html installs it:
 			# `npx meteor`, as this user, never sudo, with HOME=.tools for the
 			# installer only (see the Linux branch).
@@ -3477,7 +3506,14 @@ for _once in 1; do
 				HOME="$WEKAN_TOOLS_DIR" npx -y meteor
 			fi
 			. "$WEKAN_DIR/releases/tools-env.sh"
-			exit;
+			/bin/bash "$WEKAN_DIR/releases/configure-node-zsh.sh" || exit 1
+			if [[ $_wekan_initial_node != "$NVM_DIR/current/bin/node" && ${WEKAN_FROM_ZSH:-} != 1 ]]; then
+				if [[ ${WEKAN_ZSH_MENU:-} == 1 ]]; then
+					exit 42
+				fi
+				printf 'Activate Node.js in an existing zsh with: export PATH=%q:$PATH\n' "$NVM_DIR/current/bin"
+			fi
+			exit 0
 		elif [[ "$OSTYPE" == "cygwin" ]]; then
 		        # POSIX compatibility layer and Linux environment emulation for Windows
 		        echo "TODO: Add Cygwin";
