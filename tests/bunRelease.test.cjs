@@ -70,7 +70,8 @@ assert(!workflow.includes('git push'));
 for (const name of ['release-all.yml', 'release-all-missing.yml']) {
   assert(read(`.github/workflows/${name}`).includes('uses: ./.github/workflows/bun.yml'));
 }
-assert(read('.github/workflows/release-all-missing.yml').includes('only: ${{ needs.plan.outputs.bun }}'));
+assert(workflow.indexOf('github-release-upload.sh') < workflow.lastIndexOf('actions/upload-artifact@'));
+assert.match(workflow, /if: needs.plan.outputs.count != '0' && !inputs.prepared_bun_tag/);
 const expected = spawnSync('bash', ['releases/expected-assets.sh', '12.34'], { cwd: root, encoding: 'utf8' });
 assert.equal(expected.status, 0, expected.stderr);
 for (const { target } of targets) assert(expected.stdout.includes(`bun ${target} wekan-12.34-bun-${target}.zip sums`));
@@ -100,6 +101,31 @@ if (process.platform !== 'win32') {
       assert.equal(fs.existsSync(marker), success);
       assert(!/^::error::/m.test(result.stdout + result.stderr), 'expected errors must not create CI annotations');
       if (!success && output) assert(result.stderr.includes(output.split('\n')[0]), 'real failure diagnostics must remain visible');
+    }
+    // Exercise both Windows smoke gates with a silent child. A TCP connect
+    // alone is insufficient, and AOT must still prove the driver was embedded.
+    for (const [aot, hello, loaded, success] of [
+      [false, true, false, true], [false, false, false, false],
+      [true, true, false, false], [true, true, true, true],
+    ]) {
+      const exe = path.join(tmp, aot ? 'bunaot.exe' : 'bun.exe');
+      const flag = path.join(tmp, aot ? '.bunaot-smoke-ok' : '.bun-smoke-ok');
+      fs.rmSync(flag, { force: true });
+      fs.writeFileSync(exe, `#!/usr/bin/env node
+        if (${loaded}) console.log('AOT MongoDB driver loaded');
+        const socket = require('node:net').connect(Number(new URL(process.env.MONGO_URL).port), '127.0.0.1');
+        const header = Buffer.alloc(16);
+        header.writeInt32LE(2013, 12);
+        socket.write(header);
+        socket.end(${hello} ? 'hello\\0' : 'other\\0');
+      `, { mode: 0o755 });
+      const script = './releases/bun/' + (aot ? 'aot-' : '') + 'smoke.mjs';
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `Object.defineProperty(process, 'platform', { value: 'win32' }); await import('${script}');`,
+        'smoke', tmp], { cwd: root, encoding: 'utf8', timeout: 5000 });
+      assert.ifError(result.error);
+      assert.equal(result.status === 0, success, result.stdout + result.stderr);
+      assert.equal(fs.existsSync(flag), success);
     }
     const launch = spawnSync('sh', ['releases/bun/start-wekan.sh'], {
       cwd: root, encoding: 'utf8', env: { ...process.env, MONGO_URL: '', ROOT_URL: '' },
