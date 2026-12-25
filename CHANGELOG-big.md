@@ -98,6 +98,68 @@ Which databases WeKan supports
 
 </details>
 
+# v13.92 2026-12-25 WeKan ® release
+
+**In short:** **Currency custom fields** once again save whole and
+fractional amounts. WeKan now packages **Intel Mac installers** on Apple Silicon
+to avoid disk eject timeouts. Release recovery can also reconnect to a
+single cancelled **Launchpad** snap build. Finnish documentation now
+covers browser compatibility, account security and accessibility.
+
+This release fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/cffa7537dff066dcae653c34f5de0549c5b92224">Save whole and fractional amounts in Currency custom fields</a>. Thanks to F-Stop and xet7 !</summary>
+
+In v13.91, saving an amount in a new or existing Currency field could
+fail before the server wrote it to the card. The decimal parser and shop
+now use the same named BigNumber export in both module formats.
+Fixes [#7064](https://github.com/wekan/wekan/issues/7064#issuecomment-8076697214).
+
+</details>
+
+This release fixes the following release builds:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/11193a7c70f9f44ce9b624fb6f440a4ac0c442cd">Package Intel Mac installers on Apple Silicon</a>. Thanks to xet7.</summary>
+
+Intel runners timed out even after six attempts to eject the writable
+disk image. The native Intel bundle still builds on Intel. Packaging now
+checks that the bundled x64 Node.js runs under Rosetta before creating
+the installer and testing the mounted app.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b1e5ab35feafaa8ebb5b0a74d6c0689138e1a9c7">Recover a single cancelled Launchpad snap build</a>. Thanks to xet7.</summary>
+
+The v13.91 release was cancelled while the RISC-V snap was still queued.
+Release All Missing can now retry that job for the newest release when
+only one job was cancelled and it stopped during the Launchpad build step.
+Tests cover multiple cancellations and interrupted uploads, which remain
+excluded from automatic retries.
+
+</details>
+
+This release adds the following documentation translations:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/720f5503d488d9188147c477f5dedc413b1c1fd4">Translate the browser compatibility guide into Finnish</a>. Thanks to xet7.</summary>
+
+The Finnish guide includes browser families, device support and installation
+notes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3b2d1952525704099d64148f0e6a743022c75d6f">Translate the documentation menu and current guides into Finnish</a>. Thanks to xet7.</summary>
+
+The Finnish menu distinguishes old status reports from current instructions.
+The guides explain sign-in settings, keyboard navigation and the accessibility
+statement.
+
+</details>
+
 # v13.91 2026-12-25 WeKan ® release
 
 **In short:** OIDC profile updates now require provider confirmation
