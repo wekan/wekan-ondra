@@ -98,6 +98,55 @@ Which databases WeKan supports
 
 </details>
 
+# v13.90 2026-12-25 WeKan ® release
+
+**In short:** **Planka imports** restore card covers. Batch imports can
+match active usernames or keep people separate. Site admins can review
+and combine numbered imported accounts. The **WeKan website** uses
+existing translations for visitors who enable JavaScript. Untranslated
+text stays in English.
+Release updates keep the Markdown installation guide and version
+manifest in sync.
+
+This release improves board imports:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bfc923ff079688be7fb2c19684bdf9e2ed441880">Restore Planka covers and choose how batch imports match users</a>. Thanks to F-Stop and xet7.</summary>
+
+[Issue #7062](https://github.com/wekan/wekan/issues/7062#issuecomment-8049341555)
+reported missing covers and numbered users after importing several boards.
+Repeat the Planka import with Attachments selected to fill empty covers.
+WeKan uses the source attachment ID and keeps any local cover.
+
+Under People, choose an exact active username match or separate numbered
+inactive accounts. Unmatched people stay disabled. In Admin Panel → People
+→ People, site admins can review and combine numbered imported accounts
+without granting board access. Browser tests cover duplicate filenames,
+repeat imports, account collisions and administrator permissions.
+
+</details>
+
+This release updates the website and release tools:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/17207e4fb28ed75f0af532caf805cf3c7674dece">Add English source strings for wekan.fi</a>. Thanks to xet7.</summary>
+
+The website reuses WeKan labels such as Home and Boards. New website
+and documentation menu strings are in the English catalog only, ready
+for future translation. The other catalogs retain their existing keys.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d5fc0ed0365e25437d7c7cd82fc6324c307086a9">Update the Markdown installation guide during releases</a>. Thanks to xet7.</summary>
+
+Both release paths update the version block and download links in
+`install/index.md`. GitHub Pages builds the HTML at the existing
+[installation address](https://wekan.fi/install/). Tests check that the
+Markdown header survives and the displayed versions match `version.txt`.
+
+</details>
+
 # v13.89 2026-12-25 WeKan ® release
 
 **In short:** Each **Bun** target now publishes its tested files as soon as

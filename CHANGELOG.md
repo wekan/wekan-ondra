@@ -5,6 +5,18 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.90 2026-12-25 WeKan ® release
+
+**Planka imports** restore card covers. Batch imports can
+match active usernames or keep people separate. Site admins can review
+and combine numbered imported accounts. The **WeKan website** uses
+existing translations for visitors who enable JavaScript. Untranslated
+text stays in English.
+Release updates keep the Markdown installation guide and version
+manifest in sync.
+
+[All changes in v13.90](CHANGELOG-big.md#v1390-2026-12-25-wekan--release)
+
 # v13.89 2026-12-25 WeKan ® release
 
 Each **Bun** target now publishes its tested files as soon as
@@ -37,11 +49,3 @@ directory fields. Organization administrators can no longer include site
 administrators in their People results or change their group memberships.
 
 [All changes in v13.86](CHANGELOG-big.md#v1386-2026-12-24-wekan--release)
-
-# v13.85 2026-12-24 WeKan ® release
-
-Choose individual **Planka** boards to retry an attachment
-import. WeKan now extracts **PDF** search text in a separate process with
-its own memory and time limits.
-
-[All changes in v13.85](CHANGELOG-big.md#v1385-2026-12-24-wekan--release)
