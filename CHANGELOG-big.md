@@ -98,6 +98,195 @@ Which databases WeKan supports
 
 </details>
 
+# v13.91 2026-12-25 WeKan ® release
+
+**In short:** OIDC profile updates now require provider confirmation
+before marking an email address as verified. Number and Currency custom
+fields now keep decimal precision when edited and summed. Mac installer builds
+recover from stalled ejects, and release recovery can retry pending
+Launchpad snaps. **WeKan documentation** now lives on wekan.fi. Release
+builds update the Windows offline installation guide there alongside
+the main installation page. The API overview and archive link to the
+same current reference. The website and app now share translation
+catalogs maintained in WeKan.
+
+This release fixes the following CRITICAL SECURITY ISSUE of [OidcEmailBleed](https://wekan.fi/hall-of-fame/oidcemailbleed/):
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c53c30293925064f36bc1c457bff475e18685afb">Preserve email verification during OIDC profile updates</a>. Thanks to inanna-malick and xet7 !</summary>
+
+With `PROPAGATE_OIDC_DATA` enabled, changing the order or capitalization
+of an address could mark it as verified. WeKan now matches addresses
+regardless of case and requires provider confirmation to grant verification.
+Existing verification stays intact. Administrators who used this option
+should review previously synchronized addresses.
+
+A provider can legitimately omit the verification claim, so this creates
+no alert in Admin Panel → Problems.
+
+</details>
+
+and fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/576f0e7a04b657022d8345dea929e2ee5f3e5a2a">Allow decimals in Number custom fields</a>. Thanks to F-Stop and xet7 !</summary>
+
+The card editor could reject decimals or drop the fractional part when
+saving. Existing Number fields now accept decimals without a fixed limit
+on decimal places, including values imported from other boards.
+Tests cover negative fractions, scientific notation, whole numbers, zero
+and clearing a field. Fixes [#7064](https://github.com/wekan/wekan/issues/7064).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/beb80635d15033704ee05e9c0f10076bd08305fe">Keep exact decimals in Number and Currency list totals</a>. Thanks to F-Stop and xet7 !</summary>
+
+Adding 0.1 and 0.2 now gives 0.3. List totals and ranges use decimal
+arithmetic. Currency values show all significant fractional digits, and
+the shop rounds prices once when converting to the currency's minor unit.
+WeKan stores amounts as decimal strings when a JavaScript number would
+lose digits. Integrations reading these fields should accept both forms.
+Tests cover long fractions, cancellation, localized currency and Trello
+exports. See [#7064](https://github.com/wekan/wekan/issues/7064).
+
+</details>
+
+and updates the following documentation links and release steps:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ec3b07c12f9305a76043190fdf38fa18e5501a02">Retry pending Launchpad snaps and report failed release jobs</a>. Thanks to xet7.</summary>
+
+When the local wait ends before Launchpad produces a snap, the job now
+fails so Release All Missing can reconnect to the build. Release recovery
+and security reports fetch 30 jobs per page to avoid the HTTP 502 seen
+with 100 jobs on v13.90.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5a8452114dc3c76e1b6e33dc118d121688b8bbb3">Recover when ordinary Mac disk ejects keep timing out</a>. Thanks to xet7.</summary>
+
+After two failed attempts, packaging flushes writes and can force an
+eject only for the disk identified from its own temporary image. An
+unresolved mount still blocks conversion and cleanup.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ce39945cfec738ed9b82c2bdc24fe755f5c6ba67">Finish building the Mac disk image after a delayed eject</a>. Thanks to xet7.</summary>
+
+The Intel Mac build for v13.90 ejected its writable disk image during
+cleanup, too late to create the installer. Packaging now uses all six
+eject attempts before giving up. A successful retry lets the build
+compress and verify the DMG and write its checksum. If the disk stays
+busy, the build preserves the working directory.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c8dd065ec8340b1e65c81af40875631c8f28ef83">Update the Windows guide in the website release job and point readers to wekan.fi</a>. Thanks to xet7.</summary>
+
+The version bump no longer needs a local copy of the Windows guide.
+The website job checks out wekan.fi under `.tools/w/` and updates the
+download URL and archive filenames together. Documentation tests and
+report generators use the same companion checkout. Release tests verify
+that a stale link is updated and that a missing link fails the job.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ea7a9a6507b4eeb2a1987b933f5c307a267afed5">Keep both API entry points on the current release</a>. Thanks to xet7.</summary>
+
+Release All checks that the new API archive contains HTML and YAML before
+updating the link. It replaces stale versions even after skipped releases.
+The [API documentation](https://wekan.fi/docs/API/) uses that same link
+directly below the heading.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/57a1ed8e6c307b308f06e5f7889d71b445293a14">Keep development sandboxes with the WeKan checkout</a>. Thanks to xet7.</summary>
+
+The [sandbox guides and launchers](releases/Sandboxes/README.md) for
+Linux, macOS, Windows and KVM live under `releases/Sandboxes/`.
+The desktop scripts resolve their checkout from that directory.
+Website guides link to the same files.
+
+</details>
+
+This release updates the following translations:
+
+**Languages updated:** 234 languages.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9af174aebfce1a232b7069a9ac54f771968c520b">Translate the Rules and IFTTT guides on wekan.fi</a>. Thanks to xet7.</summary>
+
+Finnish, Swedish, German, Spanish and French readers can follow the
+Rules and IFTTT guides in their language. Additional locales include
+translated headings and API table labels. The examples keep the
+original commands and API paths.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d1c954b1bbf6dba465d2a3263667461719b18f7c">Translate the Finnish feature index and sidebar and membership labels</a>. Thanks to xet7.</summary>
+
+The Finnish feature index now explains each menu and its links. Shared
+documentation catalogs include labels for the right sidebar, board
+members, card members and permissions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a2c1ec0a7deaea7bf465783987b2842c7beebd83">Translate recurring documentation headings and refine Finnish Kanban terminology</a>. Thanks to xet7.</summary>
+
+Six shared headings now have translations in all non-English catalogs.
+Release All also copies documentation translations from
+`imports/i18n/docs/` so a label can have a different meaning on a
+specific page. Finnish updates cover the documentation index, cards,
+permissions and flow metrics.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d53df335636475ed5055ec2e499e8d6c2ebdd520">Refresh website translations from WeKan during Release All</a>. Thanks to xet7.</summary>
+
+WeKan maintains the application and website strings in
+`imports/i18n/data/`. Release All exports the complete catalogs and
+the browser language mapping to wekan.fi. The website keeps English
+content visible when JavaScript is disabled or a translation is missing.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b7a5677f03fa6208e2fe02e5e980d2bc5802ca39">Add website translations and check examples across locales</a>. Thanks to xet7.</summary>
+
+The website uses the browser language when a translation is available.
+Some passages still use English. Tests check that placeholders, domains,
+download URLs and example file paths match the English source.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2cbf7cf9ba1a8fd594c49347959cb28f53a60f84">Complete personal API token labels in 97 more catalogs</a>. Thanks to xet7.</summary>
+
+All 234 non-English locales now include the token permissions, expiry,
+board restrictions, copy warning and revocation action. Tests check for
+empty labels, English fallbacks and changed placeholders.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/706caef40e626201a828fc19032305187855b0f1">Translate more website labels and guide text</a>. Thanks to xet7.</summary>
+
+The website uses the updated catalogs for navigation, documentation
+and installation instructions. Tests check that translated guides
+keep the notices about REST API availability and retention of the
+original MongoDB data. Some passages still use English.
+
+</details>
+
 # v13.90 2026-12-25 WeKan ® release
 
 **In short:** **Planka imports** restore card covers. Batch imports can

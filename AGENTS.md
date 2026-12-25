@@ -216,7 +216,7 @@ When asked to fix an open issue (one issue at a time):
    - npm — https://www.npmjs.com
 4. **After fixing, add tests** — unit tests, negative tests, and UI tests where
    appropriate — and **run the new tests to verify they pass** (see Tests / the sandbox
-   build+test instructions in `docs/Security/Sandboxes/vscodium/README.md`).
+   build+test instructions in `releases/Sandboxes/Linux/README.md`).
 5. **Commit** (maintainer only — when the current git user is `Lauri Ojansivu
    <x@xet7.org>`), with no "Co-Authored" / AI trailer, a message body ending:
 
@@ -445,7 +445,7 @@ directly after the merge.
     | `.tools/sandstorm` | sandstorm-io/sandstorm | — | upstream Sandstorm, when present — somebody else's project, cloned for reference |
 
     **Unpacked toolchains and caches.** Downloads, not repositories — put there by
-    the sandbox instructions in `docs/Security/Sandboxes/vscodium/README.md`, deleted
+    the sandbox instructions in `releases/Sandboxes/Linux/README.md`, deleted
     and re-fetched freely, never committed anywhere:
     `node-v<version>-linux-<arch>/` (the Node.js the test suites are run with),
     `go/` with `gopath/`, `gomodcache/` and `gocache/` (FerretDB's Go builds),
@@ -551,7 +551,7 @@ directly after the merge.
   2. Check whether a release was cut since the last update (`release-all.sh`
      renames Upcoming to `# v<NEW> …` and opens no new one). If there is no
      `# Upcoming WeKan ® release` heading, add it from
-     [docs/DeveloperDocs/Changelog-Upcoming-Template.md](docs/DeveloperDocs/Changelog-Upcoming-Template.md)
+     [docs/DeveloperDocs/Changelog-Upcoming-Template.md](https://wekan.fi/docs/DeveloperDocs/Changelog-Upcoming-Template/)
      above the newest release - never add an entry to a released section.
   3. Write the entries into that Upcoming section of `CHANGELOG-big.md`, in the
      format described below (subsections, topic groups, `<details>` entries
@@ -872,7 +872,7 @@ have cost a released section its accuracy:
   release was cut until the first real entry replaced it. Instead: **add `#
   Upcoming WeKan ® release` yourself, by hand, the moment you have a real
   entry for it** — not before — using the skeleton at
-  [docs/DeveloperDocs/Changelog-Upcoming-Template.md](docs/DeveloperDocs/Changelog-Upcoming-Template.md).
+  [docs/DeveloperDocs/Changelog-Upcoming-Template.md](https://wekan.fi/docs/DeveloperDocs/Changelog-Upcoming-Template/).
   An entry appended above the closing `Thanks to above GitHub users …` line
   with no Upcoming section yet lands INSIDE the release just published — the
   same mistake the auto-created section used to prevent — but it is caught
@@ -1121,15 +1121,15 @@ have cost a released section its accuracy:
 ## Environment
 
 - The editor (VSCodium) runs inside a **Flatpak sandbox**, launched by
-  `docs/Security/Sandboxes/vscodium/vscodium-sandbox.sh`. What the sandbox allows/blocks and
-  how it is set up is documented in `docs/Security/Sandboxes/vscodium/README.md` in that
+  `releases/Sandboxes/Linux/vscodium.sh`. What the sandbox allows/blocks and
+  how it is set up is documented in `releases/Sandboxes/Linux/README.md` in that
   same directory — read it when something behaves differently than a normal host (file
   access, network, running services).
 
 ### Flatpak sandbox: install task tools under `.tools/`
 
 - In the Flatpak sandbox launched by
-  `docs/Security/Sandboxes/vscodium/vscodium-sandbox.sh`,
+  `releases/Sandboxes/Linux/vscodium.sh`,
   the repository may be the only writable/shared host directory. When a command
   needs a tool that is missing, install its binary, virtual environment, models
   and caches under the repository-local `.tools/` directory. Do not install it
@@ -1144,7 +1144,7 @@ have cost a released section its accuracy:
   scripts or module files. Use the architecture reported by `uname -m`. Reuse an
   existing matching `.tools` installation before downloading another copy.
 - Follow the complete, tested bootstrap commands and environment variables in
-  `docs/Security/Sandboxes/vscodium/README.md`, especially its "Reuse same
+  `releases/Sandboxes/Linux/README.md`, especially its "Reuse same
   in-sandbox toolchain" and test-runtime sections. Prefer repository setup
   helpers such as
   `build.sh` and `releases/ensure-tools.sh` when they already install the needed

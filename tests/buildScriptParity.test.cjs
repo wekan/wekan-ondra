@@ -193,6 +193,17 @@ test('every script in releases/ is reachable from BOTH menus', () => {
   // Deliberately not in the Releases menu, each for a stated reason. A script
   // added here must be given one.
   const SKIP = {
+    'Sandboxes/KVM/AsahiFedora/install.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/KVM/AsahiFedora/start.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/KVM/AsahiFedora/stop.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/KVM/AsahiUbuntu/install.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/KVM/AsahiUbuntu/start.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/KVM/AsahiUbuntu/stop.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/Linux/vscodium.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/Windows/sandbox.bat': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/macOS/vscode-insiders.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/macOS/vscode.sh': 'host-specific sandbox setup or launcher, documented beside the script',
+    'Sandboxes/macOS/vscodium.sh': 'host-specific sandbox setup or launcher, documented beside the script',
     'externalize-server-source-maps.mjs': 'internal source-map helper imported by bundle-trim.mjs, not a standalone menu action',
     'recover-scrum-import.cjs': 'manual offline database recovery requires a board ID; not a release action',
     'translations/import-blockly.cjs': 'translation catalog helper; invoked explicitly for Blockly updates',
@@ -297,6 +308,7 @@ test('every script in releases/ is reachable from BOTH menus', () => {
       + '      128 KiB MAX_ARG_STRLEN, and v10.92 failed to start bash at all',
     'ferretdb-asset.sh': 'release-workflow: the build jobs, the preflight and\n      build-release-bundle.sh call it to choose and download a FerretDB\n      binary - it has no release step of its own',
     'ferretdb-latest-tag.sh': 'release-workflow: a lookup the build jobs call so\n      the provenance table can name the version `latest` resolved to - it prints\n      a tag and downloads nothing',
+    'update-api-link.sh': 'release-website.sh updates the shared API link after copying the archive',
     'update-website-version-info.sh': 'release-workflow helper: release-website.sh\n      and version.sh call it with the website checkout and the already-selected\n      release version; it has no standalone release action of its own',
     'prepare-variant-repo.sh': 'release-workflow helper: the Ondra/Gantt sync\n      calls it with a checked-out source, a checked-out mirror and that mirror\'s\n      package identity; it has no standalone release action',
     'repack-bundle-for-arch.sh': 'release-workflow: needs ./bundle, docker and '
