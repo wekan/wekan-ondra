@@ -1,0 +1,656 @@
+'use strict';
+const { test, expect } = require('../fixtures');
+const db = require('../helpers/db');
+const { loginWithToken, openBoard, navigateInApp, waitForMeteor } = require('../helpers/auth');
+const { selectBoardView } = require('../helpers/boardView');
+
+test('3D walls, walking, elevator order and private board rooms', async ({ page, user, board }) => {
+  db.updateOne('boards', { _id: board.boardId }, { $set: { title: 'Ala' } });
+  const longName = 'Alakerran pitkä taulun nimi ' + 'x'.repeat(48);
+  const extra = db.seedBoard({ ownerId: user.id, title: longName });
+  const other = db.seedBoard({ ownerId: user.id, title: 'Ylä', cardTitlesPerList: [['Upper card']] });
+  db.updateOne('users', { _id: user.id }, { $set: {
+    'profile.dateFormatOverride': true,
+    'profile.dateFormat': 'DD-MM-YYYY-date-only',
+    'profile.boardWorkspacesTree': [{ id: 'b', name: 'Yläkerta', children: [{ id: 'a', name: 'Alakerta' }] }],
+    'profile.boardWorkspaceAssignments': { [board.boardId]: 'a', [other.boardId]: 'b', [extra.boardId]: 'a' },
+  } });
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await selectBoardView(page, '.js-open-3d-view');
+    await expect(page.locator('.room-wall')).toHaveCount(4);
+    const sunlitWalls = () => page.locator('.room-tall-window').evaluateAll(panes =>
+      panes.filter(pane => getComputedStyle(pane, '::before').content !== 'none')
+        .map(pane => pane.closest('.room-wall').dataset.wall));
+    await expect.poll(sunlitWalls).toEqual(['0']);
+    await expect(page.locator('.room-wall:has(.room-glass-table:visible)')).toHaveAttribute('data-wall', '0');
+    const lift = page.locator('.room-nav .room-lift');
+    const location = lift.locator('.room-location span');
+    const trim = page.locator('.is-front .room-trim');
+    const checkLocation = async (number, title, workspace) => {
+      const parts = [number, title, workspace];
+      await expect(trim.locator('.room-face, .room-titles > *')).toHaveText(parts);
+      await expect(location).toHaveText(parts);
+      await expect(lift).toHaveAttribute('title', parts.join(' · '));
+      await expect(lift).toHaveAccessibleName(parts.join(' · '));
+    };
+    await checkLocation('01', 'Ala', 'Alakerta');
+    await expect(page.locator('.room-clock')).not.toContainText('Alakerta');
+    await expect(trim.locator('.room-workspace-name')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(page.locator('.room-clock strong')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    const wallTitle = page.locator('.is-front .room-trim strong');
+    await expect(wallTitle).toHaveCSS('color', 'rgb(113, 245, 161)');
+    await expect(page.locator('.room-clock span')).toHaveText(/^\d{2}-\d{2}-\d{4}$/);
+    await expect(page.locator('.room-person .room-pants')).toHaveCount(1);
+    const frame = page.frameLocator('.is-front .room-screen');
+    await expect(frame.locator('.js-minicard').first()).toBeVisible({ timeout: 15000 });
+    await expect(frame.locator('.room-stage')).toHaveCount(0);
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.room-world')).toHaveAttribute('style', /63.75px/);
+    await page.keyboard.press('ArrowRight');
+    await checkLocation('02', 'Ala', 'Alakerta');
+    await expect.poll(sunlitWalls).toEqual(['1']);
+    await expect(page.locator('.room-wall:has(.room-glass-table:visible)')).toHaveAttribute('data-wall', '1');
+    await expect(page.locator('.is-front .room-screen')).toHaveAttribute('data-view', 'board-view-cal');
+    await page.locator('.is-front .room-choice').selectOption('board-view-table');
+    await expect(page.locator('.is-front .room-screen')).toHaveAttribute('data-view', 'board-view-table');
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(sunlitWalls).toEqual(['0']);
+    await expect(page.locator('.room-wall:has(.room-glass-table:visible)')).toHaveAttribute('data-wall', '0');
+    await expect(page.locator('.is-front .room-screen')).toHaveAttribute('data-view', 'board-view-swimlanes');
+    await page.locator('.room-speech input').fill('Private draft');
+    await page.locator('.room-exit[data-door="right"]').click();
+    await expect(page.locator('.hall-end[data-end=front]')).toBeVisible();
+    await page.locator('.hall-end[data-end=front] .room-shaft[data-lift="B"]').click();
+    const heading = page.locator('.room-elevator-panel header strong');
+    await expect(heading.locator('i.fa-sort')).toBeVisible();
+    await expect(heading).toHaveText(/^\s*B · /);
+    await expect(page.locator('.room-floor span')).toHaveText(['Yläkerta', 'Alakerta']);
+    await expect(page.locator('.room-floor b')).toHaveText(['2', '1']);
+    const shafts = page.locator('.hall-end[data-end=front] .room-shaft');
+    await expect(shafts).toHaveText(['Workspaces', 'Workspaces']);
+    await expect(page.locator('.room-floor[aria-current="true"]')).toContainText('Alakerta');
+    const lower = page.getByRole('group', { name: 'Alakerta', exact: true });
+    const upper = page.getByRole('group', { name: 'Yläkerta', exact: true });
+    const lowerDoor = lower.getByRole('button', { name: 'Ala', exact: true });
+    await expect(lowerDoor).toBeVisible();
+    await expect(lower.locator('.room-door')).toHaveCount(2);
+    await expect(lower.getByRole('button', { name: longName })).toBeVisible();
+    await expect(upper.locator('.room-door')).toHaveText(['Ylä']);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 360, height: 720 });
+    await expect.poll(() => lower.evaluate(row => row.scrollWidth <= row.clientWidth)).toBe(true);
+    const workspace = await lower.locator('.room-floor-select').boundingBox();
+    const door = await lowerDoor.boundingBox();
+    expect(door.x).toBeGreaterThanOrEqual(workspace.x + workspace.width);
+    await page.setViewportSize(viewport);
+    await upper.locator('.room-floor-select').click();
+    const hall = page.locator('.room-world.in-hall');
+    await expect(hall.locator('.hall-end strong')).toHaveText(['Yläkerta', 'Yläkerta']);
+    await expect(page.locator('.hall-back, .hall-back-door')).toHaveCount(0);
+    const rear = hall.locator('.hall-end[data-end=rear]');
+    await expect(rear).toBeHidden();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(rear).toBeVisible();
+    await expect(rear.locator('.room-shaft')).toHaveText(['Workspaces', 'Workspaces']);
+    await rear.locator('[data-lift="B"]').click();
+    await expect(heading).toHaveText(/^\s*B · /);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowUp');
+    await expect(heading).toHaveText(/^\s*A · /);
+    await page.keyboard.press('Escape');
+    await expect(hall.locator('.hall-end[data-end=front]')).toBeHidden();
+    await expect(shafts).toHaveText(['Workspaces', 'Workspaces']);
+    await expect(location).toHaveText(['Yläkerta']);
+    await expect(page.locator('.room-wall')).toHaveCount(0);
+    await expect(page.locator('.room-screen')).toHaveCount(0);
+    const workspaceBoard = hall.locator('.hall-door');
+    await expect(workspaceBoard).toHaveText(['Ylä']);
+    await page.keyboard.press('Escape');
+    await checkLocation('01', 'Ala', 'Alakerta');
+    await lift.click();
+    await upper.locator('.room-floor-select').click();
+    await expect(workspaceBoard).toHaveText(['Ylä']);
+    await page.keyboard.press('ArrowLeft');
+    await expect(hall).toHaveAttribute('style', /rotateY\(-90deg\)/);
+    await workspaceBoard.click();
+    await expect(page).toHaveURL(new RegExp(other.boardId));
+    await expect(page.locator('.room-transit')).toHaveCount(0);
+    await expect(wallTitle).toHaveText('Ylä');
+    await expect(wallTitle).toHaveCSS('color', 'rgb(113, 245, 161)');
+    await checkLocation('01', 'Ylä', 'Yläkerta');
+    await expect(page.locator('.room-speech input')).toHaveValue('');
+    await expect(frame.locator('.js-minicard').first()).toContainText('Upper card');
+    await page.locator('.room-exit[data-door="right"]').click();
+    await expect(shafts).toHaveText(['Workspaces', 'Workspaces']);
+    await expect(lift.locator('i.fa-sort')).toBeVisible();
+    await expect(lift).toHaveAccessibleName('Ylä · Yläkerta');
+    await expect(location).toHaveText(['Ylä', 'Yläkerta']);
+    await expect(location.first()).toHaveCSS('color', 'rgb(113, 245, 161)');
+    await expect(location.last()).not.toHaveCSS('color', 'rgb(113, 245, 161)');
+    await expect(page.locator('.room-nav .room-door')).toHaveCount(0);
+    await page.locator('.hall-end[data-end=front] .room-shaft[data-lift="A"]').click();
+    await expect(heading.locator('i.fa-sort')).toBeVisible();
+    await expect(heading).toHaveText(/^\s*A · /);
+    await expect(page.locator('.room-floor[aria-current="true"]')).toContainText('Yläkerta');
+    await expect(upper.locator('.room-door')).toHaveText(['Ylä']);
+    const activeBoard = page.locator('.room-levels .room-door[aria-current="true"]');
+    await expect(activeBoard).toHaveText(['Ylä']);
+    await expect(activeBoard).toHaveCSS('color', 'rgb(113, 245, 161)');
+    await lowerDoor.click();
+    await expect(page).toHaveURL(new RegExp(board.boardId));
+    await checkLocation('01', 'Ala', 'Alakerta');
+    await expect(shafts).toHaveCount(0);
+    await expect(page.locator('.room-nav .room-door')).toHaveCount(0);
+    await expect(wallTitle).toHaveText('Ala');
+    await expect(frame.locator('.js-minicard').first()).toContainText('Alpha Card');
+    await lift.click();
+    await expect(lower).toHaveAttribute('aria-current', 'true');
+    await expect(lower.locator('b')).toHaveText('1');
+    await expect(upper.locator('b')).toHaveText('2');
+    await expect(activeBoard).toHaveText(['Ala']);
+    await expect(lowerDoor).toHaveCSS('color', 'rgb(113, 245, 161)');
+    await expect(upper.locator('.room-door')).not.toHaveCSS('color', 'rgb(113, 245, 161)');
+    await lower.getByRole('button', { name: longName }).click();
+    await checkLocation('01', longName, 'Alakerta');
+    await page.locator('.room-exit[data-door="right"]').click();
+    await expect(shafts).toHaveText(['Workspaces', 'Workspaces']);
+    await page.locator('.room-home').click();
+    await expect(shafts).toHaveCount(0);
+    await lift.click();
+    await expect(activeBoard).toHaveText([longName]);
+    await expect(lowerDoor).not.toHaveCSS('color', 'rgb(113, 245, 161)');
+  } finally { db.cleanup({ boardIds: [other.boardId, extra.boardId] }); }
+});
+
+test('the room window stays below the clock while corridor logos follow the header', { tag: '@site-wide' }, async ({ page, user, board }) => {
+  const saved = db.findOne('settings', {});
+  const selector = { _id: saved._id };
+  try {
+    db.updateOne('settings', selector, { $set: { hideLogo: false, customTopLeftCornerLogoImageUrl: '' } });
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await selectBoardView(page, '.js-open-3d-view');
+    const logos = page.locator('.room-brand-logo');
+    const header = page.locator('#header-quick-access .header-logo img, #header-quick-access img.header-logo');
+    const checkLogos = async expected => {
+      await expect(header).toHaveAttribute('src', expected);
+      const src = await header.getAttribute('src');
+      await expect(logos).toHaveCount(0);
+      const sky = page.locator('.room-window');
+      await expect(sky).toBeVisible();
+      await expect(sky).toHaveCSS('background-image', /radial-gradient/);
+      const box = await sky.boundingBox();
+      const clock = await page.locator('.room-clock').boundingBox();
+      expect(clock.y + clock.height).toBeLessThan(box.y);
+      const door = await page.locator('.room-exit').boundingBox();
+      expect(box.y + box.height).toBeLessThan(door.y);
+      expect(Math.abs(box.x - clock.x)).toBeLessThan(2);
+      await page.locator('.room-exit').click();
+      await expect(logos).toHaveCount(2);
+      for (const logo of await logos.all()) {
+        await expect(logo).toHaveAttribute('src', src);
+        await logo.evaluate(img => img.decode());
+      }
+    };
+    await checkLogos(/\/logo-header\.png$/);
+    const front = page.locator('.hall-end[data-end=front]');
+    const logo = await front.locator('.room-brand-logo').boundingBox();
+    const workspace = await front.locator('strong').boundingBox();
+    expect(logo.y + logo.height).toBeLessThan(workspace.y);
+    await page.locator('.room-home').click();
+    const custom = '/android-chrome-192x192.png';
+    db.updateOne('settings', selector, { $set: { customTopLeftCornerLogoImageUrl: custom } });
+    await checkLogos(custom);
+    db.updateOne('settings', selector, { $set: { hideLogo: true } });
+    await expect(logos).toHaveCount(0);
+    await expect(front.locator('strong')).toBeVisible();
+    await page.locator('.room-home').click();
+    await expect(page.locator('.room-clock strong')).toBeVisible();
+    await expect(page.locator('.room-window')).toBeVisible();
+    await expect(logos).toHaveCount(0);
+  } finally {
+    const $set = {}, $unset = {};
+    for (const key of ['hideLogo', 'customTopLeftCornerLogoImageUrl']) {
+      if (saved[key] === undefined) $unset[key] = '';
+      else $set[key] = saved[key];
+    }
+    db.updateOne('settings', selector, { $set, $unset });
+  }
+});
+
+test('3D direction pad keeps the cube between the four movement buttons', async ({ boardPage: page }) => {
+  await selectBoardView(page, '.js-open-3d-view');
+  const pad = page.locator('.room-pad');
+  const arrow = dir => pad.locator(`[data-key="Arrow${dir}"]`);
+  const home = pad.locator('.room-home');
+  await expect(home).toBeVisible();
+  await expect(arrow('Left')).toHaveText('←');
+  await expect(arrow('Right')).toHaveText('→');
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 720 });
+    const centre = await home.boundingBox();
+    const cube = await home.locator('.fa-cube').boundingBox();
+    expect(Math.abs(cube.x + cube.width / 2 - centre.x - centre.width / 2)).toBeLessThan(1);
+    expect(Math.abs(cube.y + cube.height / 2 - centre.y - centre.height / 2)).toBeLessThan(1);
+    for (const [dir, x, y] of [['Up', 0, -1], ['Left', -1, 0], ['Right', 1, 0], ['Down', 0, 1]]) {
+      const box = await arrow(dir).boundingBox();
+      expect(Math.sign(box.x - centre.x)).toBe(x);
+      expect(Math.sign(box.y - centre.y)).toBe(y);
+    }
+    const nav = page.locator('.room-nav');
+    expect(await nav.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  const world = page.locator('.room-world');
+  const start = await world.getAttribute('style');
+  await arrow('Up').click();
+  await expect(world).toHaveAttribute('style', /63.75px/);
+  await arrow('Down').click();
+  await expect(world).toHaveAttribute('style', start);
+  await arrow('Right').click();
+  await expect(page.locator('.is-front')).toHaveAttribute('data-wall', '1');
+  await arrow('Left').click();
+  await expect(page.locator('.is-front')).toHaveAttribute('data-wall', '0');
+  await arrow('Down').click();
+  await home.click();
+  await expect(world).toHaveAttribute('style', start);
+});
+
+test('two active members see distinct shirts, black pants and live cards', async ({ browser, page, user, user2, board }) => {
+  db.updateOne('users', { _id: user.id }, { $set: { 'profile.avatarUrl': '/android-chrome-192x192.png' } });
+  const guest = await browser.newPage();
+  try {
+    await loginWithToken(guest, user2.id, user2.token);
+    const visit = id => guest.evaluate(async boardId => {
+      try { await Meteor.callAsync('roomPosition', boardId, 0, 0); }
+      catch (err) { return err.error; }
+    }, id);
+    expect(await visit(board.boardId)).toBe('not-authorized');
+    db.addBoardMember({ boardId: board.boardId, userId: user2.id, isAdmin: false });
+    await loginWithToken(page, user.id, user.token);
+    for (const p of [page, guest]) {
+      await openBoard(p, board.boardId, board.slug);
+      await selectBoardView(p, '.js-open-3d-view');
+      await expect(p.locator('.room-stage')).toBeVisible();
+    }
+    await expect(page.locator('.room-person')).toHaveCount(2);
+    const shirts = await page.locator('.room-shirt').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).backgroundColor));
+    expect(new Set(shirts).size).toBe(2);
+    await expect(page.locator('.room-leg')).toHaveCount(4);
+    const names = page.locator('.room-shirt .room-name');
+    await expect(names).toHaveCount(2);
+    await expect(names.first()).not.toBeEmpty();
+    expect(await names.evaluateAll(nodes => nodes.every(node => {
+      const shirt = node.parentElement.getBoundingClientRect();
+      const name = node.getBoundingClientRect();
+      return name.top >= shirt.top && name.bottom <= shirt.bottom;
+    }))).toBe(true);
+    const photo = page.locator('.room-head img.avatar-image').first();
+    await expect(photo).toBeVisible();
+    await photo.evaluate(img => img.decode());
+    // Check the visible photo and initials against the V-neck, not the head container.
+    const avatars = page.locator('.room-head .avatar');
+    await expect(avatars).toHaveCount(2);
+    const positions = await avatars.evaluateAll(nodes => nodes.map(node => {
+      const avatar = node.getBoundingClientRect();
+      const shirt = node.closest('.room-person').querySelector('.room-shirt').getBoundingClientRect();
+      return {
+        centre: Math.abs(avatar.x + avatar.width / 2 - shirt.x - shirt.width / 2),
+        overlap: (avatar.bottom - shirt.top) / shirt.height,
+      };
+    }));
+    for (const { centre, overlap } of positions) {
+      expect(centre).toBeLessThan(1);
+      expect(overlap).toBeGreaterThanOrEqual(0.09);
+      expect(overlap).toBeLessThan(0.15);
+    }
+    const input = page.locator('.room-speech input');
+    const text = '<b>Terve!</b> 🙂';
+    await input.fill(text);
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    const local = page.locator('.room-bubble');
+    const remote = guest.locator('.room-bubble');
+    await expect(remote.locator('span')).toHaveText(text);
+    await expect(remote.locator('b')).toHaveCount(0);
+    await expect.poll(async () => {
+      const bubble = await local.boundingBox();
+      const head = await photo.boundingBox();
+      return bubble.y + bubble.height < head.y;
+    }).toBe(true);
+    await page.keyboard.press('ArrowUp');
+    await expect(local.locator('span')).toHaveText(text);
+    await guest.locator('.room-dismiss').click();
+    await expect(remote).toHaveCount(0);
+    await expect(local).toHaveCount(1);
+    // Repeating the same text creates a new, independently dismissible bubble.
+    await input.fill(text);
+    await page.locator('.room-speech button').click();
+    await expect(remote.locator('span')).toHaveText(text);
+    await page.locator('.room-dismiss').click();
+    await expect(local).toHaveCount(0);
+    await expect(remote).toHaveCount(0);
+    await page.locator('.room-home').click();
+    const screen = page.frameLocator('.is-front .room-screen');
+    const card = screen.locator('.js-minicard').filter({ hasText: 'Alpha Card' }).first();
+    await expect(card).toBeVisible();
+    await expect(page.locator('.room-name').first()).toBeVisible();
+    await card.click({ timeout: 8000 });
+    await expect(screen.locator('.js-card-details').first()).toBeVisible();
+    await page.locator('.is-front .room-zoom').click();
+    await expect(page.locator('.room-window')).toBeHidden();
+    await expect(page.locator('.room-tall-window:visible, .room-glass-table:visible')).toHaveCount(0);
+    await expect(page.locator('.room-clock')).toBeHidden();
+    await expect(page.locator('.room-exit')).toBeHidden();
+    await expect(screen.locator('.js-card-details').first()).toBeVisible();
+    await page.locator('.room-back').click();
+    await expect(page.locator('.room-stage')).not.toHaveClass(/is-zoom/);
+  } finally { await guest.close(); }
+});
+
+test('3D can be disabled site-wide or with a feature profile', { tag: '@site-wide' }, async ({ page, user, adminUser, board, browser }) => {
+  const saved = db.findOne('settings', {});
+  const admin = await browser.newPage();
+  const off = async () => {
+    await openBoard(page, board.boardId, board.slug);
+    await page.locator('.js-toggle-board-view').first().click();
+    await expect(page.locator('.js-open-table-view')).toBeVisible();
+    await expect(page.locator('.js-open-3d-view')).toHaveCount(0);
+    const error = await page.evaluate(async id => {
+      try { await Meteor.callAsync('roomPosition', id, 0, 0); }
+      catch (err) { return err.error; }
+    }, board.boardId);
+    expect(error).toBe('feature-disabled');
+  };
+  try {
+    await loginWithToken(page, user.id, user.token);
+    await loginWithToken(admin, adminUser.id, adminUser.token);
+    await navigateInApp(admin, '/admin/settings/features');
+    await waitForMeteor(admin);
+    const toggle = admin.locator('.js-feature-row[data-feature="views-3d"] .js-feature-enabled');
+    await expect(toggle).toHaveClass(/is-checked/);
+    await toggle.click();
+    await admin.locator('button.js-visibility-features-save').click();
+    await expect.poll(() => db.findOne('settings', {}).featureStates?.['views-3d']).toBe(false);
+    await off();
+    await toggle.click();
+    await admin.locator('button.js-visibility-features-save').click();
+    await expect.poll(() => db.findOne('settings', {}).featureStates?.['views-3d']).toBe(true);
+    await navigateInApp(admin, '/admin/settings/feature-profiles');
+    await admin.locator('.js-feature-profile-add').click();
+    const row = admin.locator('.js-feature-profile').last();
+    await row.locator('.js-feature-profile-name').fill('No rooms');
+    await row.locator('.js-feature-profile-hide[data-feature="views-3d"]').click();
+    await row.locator('.js-feature-profile-users').fill(user.username);
+    await admin.locator('.js-feature-profiles-save').click();
+    await expect.poll(() => db.findOne('users', { _id: user.id }).featureProfileId).toBeTruthy();
+    await off();
+  } finally {
+    await admin.close();
+    const $set = {}, $unset = {};
+    for (const key of ['featureStates', 'featureApprovalRequired', 'featurePreviewAdmins', 'featureKnownKeys',
+      'geographicMap', 'cardFieldStates', 'featureProfiles']) {
+      if (saved[key] === undefined) $unset[key] = 1;
+      else $set[key] = saved[key];
+    }
+    db.updateOne('settings', { _id: saved._id }, { $set, $unset });
+  }
+});
+
+test('wall controls work at projected coordinates and the fourth wall shows Chat', async ({ boardPage: page }) => {
+  await selectBoardView(page, '.js-open-3d-view');
+  const screen = page.locator('.is-front .room-screen');
+  const wall = screen.contentFrame();
+  await expect(wall.locator('.js-minicard').first()).toBeVisible();
+  await expect(page.locator('[data-wall="3"] .room-screen')).toHaveAttribute('data-view', 'board-view-chat');
+  await expect(page.frameLocator('[data-wall="3"] .room-screen').locator('.chat-view')).toBeAttached();
+  // A short lane can put the height grip at exactly the same Y as a card.
+  const lane = wall.locator('.js-swimlane').first();
+  const grip = lane.locator('.js-swimlane-resize-handle');
+  await expect(grip).toBeVisible();
+  const offset = await lane.evaluate(el => {
+    const card = el.querySelector('.js-minicard').getBoundingClientRect();
+    const handle = el.querySelector('.js-swimlane-resize-handle').getBoundingClientRect();
+    const delta = card.y + card.height / 2 - handle.y - handle.height / 2;
+    const height = (parseFloat(getComputedStyle(el).height) + delta) + 'px';
+    for (const prop of ['height', 'min-height', 'max-height']) {
+      el.style.setProperty(prop, height, 'important');
+    }
+    const grip = el.querySelector('.js-swimlane-resize-handle').getBoundingClientRect();
+    return Math.abs(card.y + card.height / 2 - grip.y - grip.height / 2);
+  });
+  expect(offset).toBeLessThan(2);
+  // Click where the control is painted on the unexpanded, front-facing wall.
+  const [x, y] = await wall.locator('.js-minicard').first().evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return [(r.x + r.width / 2) / innerWidth, (r.y + r.height / 2) / innerHeight];
+  });
+  const box = await screen.boundingBox();
+  await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  await expect(wall.locator('.js-card-details').first()).toBeVisible();
+});
+
+test('wall controls allow adding cards from the list menu', async ({ boardPage: page }) => {
+  await selectBoardView(page, '.js-open-3d-view');
+  const wall = page.frameLocator('.is-front .room-screen');
+  await wall.locator('.js-open-list-menu').first().click();
+  await expect(wall.locator('.js-pop-over')).toBeVisible();
+  await wall.locator('.js-pop-over .js-add-card.list-header-plus-bottom').click();
+  await wall.locator('.js-inlined-form textarea.js-card-title').first().fill('Added from the wall');
+  await wall.locator('.js-inlined-form button[type=submit]').first().click();
+  await expect(wall.locator('.js-minicard').filter({ hasText: 'Added from the wall' })).toBeVisible();
+});
+
+test('corridor doors respond to distance and entering a board leaves space for active members', async ({ browser, page, user, user2, board }) => {
+  const other = db.seedBoard({ ownerId: user.id, title: 'Destination' });
+  // Five doors give the smallest window on the left and a wider one on the right.
+  const extras = ['Third', 'Fourth', 'Fifth'].map(title =>
+    db.seedBoard({ ownerId: user.id, title: title + ' room' }));
+  const guest = await browser.newPage();
+  try {
+    db.addBoardMember({ boardId: other.boardId, userId: user2.id, isAdmin: false });
+    await loginWithToken(guest, user2.id, user2.token);
+    await openBoard(guest, other.boardId, other.slug);
+    await selectBoardView(guest, '.js-open-3d-view');
+    await expect(guest.locator('.room-stage')).toBeVisible();
+    await loginWithToken(page, user.id, user.token);
+    await openBoard(page, board.boardId, board.slug);
+    await selectBoardView(page, '.js-open-3d-view');
+    const door = page.locator('.room-exit[data-door="right"]');
+    await expect(door).toBeVisible();
+    await expect(page.locator('.room-exit')).toHaveCount(1);
+    const clock = page.locator('.room-clock');
+    await expect(clock).toBeVisible();
+    await expect(clock).toHaveCSS('background-image', /repeating-radial-gradient/);
+    await expect(clock.locator('strong')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    const weekday = await clock.locator('time').evaluate(el =>
+      new Date(el.dateTime).toLocaleDateString('en', { weekday: 'long' }));
+    await expect(clock.locator('strong')).toHaveText(weekday);
+    await expect(clock.locator('span')).toHaveText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    const wall = page.locator('.room-wall.is-front');
+    await expect(wall.locator('.room-screen').contentFrame().locator('.js-minicard').first()).toBeVisible();
+    const wallBox = await wall.boundingBox();
+    const clockBox = await clock.boundingBox();
+    const panel = await wall.locator('.room-panel').boundingBox();
+    const exit = await door.boundingBox();
+    const sky = wall.locator('.room-tall-window');
+    await expect(sky).toHaveCSS('background-image', /radial-gradient/);
+    const sun = await sky.evaluate(el => {
+      const disc = getComputedStyle(el, '::before');
+      return {
+        width: parseFloat(disc.width),
+        height: parseFloat(disc.height),
+        bottom: parseFloat(disc.top) + parseFloat(disc.height),
+        paneHeight: el.clientHeight,
+      };
+    });
+    expect(sun.width).toBeGreaterThan(0);
+    expect(sun.height).toBe(sun.width);
+    expect(sun.bottom).toBeLessThan(sun.paneHeight / 4);
+    const glassTable = wall.locator('.room-glass-table');
+    await glassTable.evaluate(img => img.decode());
+    const pane = await sky.boundingBox();
+    const tableBox = await glassTable.boundingBox();
+    expect(pane.height).toBeGreaterThan(wallBox.height * 0.85);
+    expect(pane.x + pane.width).toBeLessThan(panel.x);
+    expect(tableBox.x).toBeGreaterThan(wallBox.x);
+    expect(tableBox.x + tableBox.width).toBeLessThan(panel.x);
+    expect(tableBox.y).toBeGreaterThan(pane.y + pane.height / 2);
+    expect(tableBox.y).toBeLessThan(pane.y + pane.height);
+    // The bottom of the pedestal, excluding its shadow, meets the floor
+    // just in front of the wall, below the door and baseboard.
+    const base = tableBox.y + tableBox.height * (331 / 340);
+    expect(base).toBeGreaterThanOrEqual(wallBox.y + wallBox.height);
+    expect(base).toBeLessThan(wallBox.y + wallBox.height * 1.03);
+    expect(panel.width).toBeGreaterThan(wallBox.width * 0.65);
+    expect(panel.x + panel.width).toBeLessThan(clockBox.x);
+    expect(Math.abs(panel.y + panel.height - exit.y - exit.height)).toBeLessThan(2);
+    const screen = await wall.locator('.room-screen').boundingBox();
+    expect(screen.height).toBeGreaterThan(wallBox.height * 0.74);
+    await expect(page.locator('.room-wall[data-wall="2"]')).toBeHidden();
+    expect(clockBox.y + clockBox.height).toBeLessThan(exit.y);
+    expect(Math.abs(clockBox.x + clockBox.width / 2 - exit.x - exit.width / 2)).toBeLessThan(2);
+    await expect(door.locator('.room-leaf')).toHaveCount(1);
+    await expect(door.locator('.room-handle')).toBeVisible();
+    const walk = async steps => {
+      for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowUp');
+    };
+    await page.keyboard.press('ArrowRight');
+    await walk(5);
+    await page.keyboard.press('ArrowLeft');
+    await walk(4);
+    await expect(door).toHaveClass(/is-open/);
+    const leaf = door.locator('.room-leaf');
+    await expect.poll(async () => (await leaf.boundingBox()).width / (await door.boundingBox()).width).toBeLessThan(0.5);
+    await page.keyboard.press('ArrowDown');
+    await expect(door).not.toHaveClass(/is-open/);
+    await expect.poll(async () => (await leaf.boundingBox()).width / (await door.boundingBox()).width).toBeGreaterThan(0.8);
+    await walk(3);
+    await expect(page.locator('.hall-end[data-end=front]')).toBeVisible();
+    const world = page.locator('.room-world');
+    const destination = page.locator('.hall-door', { hasText: 'Destination' });
+    const turn = dir => page.locator(`.room-pad [data-key="Arrow${dir}"]`).click();
+    await expect(page.locator('.hall-door')).toHaveCount(5);
+    const windows = world.locator('.hall-window');
+    await expect(windows).toHaveCount(4);
+    const checkLeftWindow = async () => {
+      const sun = windows.locator('.hall-sun:visible');
+      await expect(sun).toHaveCount(1);
+      const kitchen = windows.locator('.hall-kitchen:visible');
+      await expect(kitchen).toHaveCount(1);
+      await expect(windows.locator('.hall-sun:visible + .hall-kitchen')).toBeVisible();
+      await expect(windows.locator('.hall-sun:visible ~ .hall-plant-table')).toBeHidden();
+      await expect(windows.locator('.hall-plant-table:visible').first()).toBeVisible();
+      await kitchen.evaluate(img => img.decode());
+      expect(await kitchen.evaluate(img => img.offsetWidth <= img.parentElement.clientWidth)).toBe(true);
+      await expect(kitchen).toHaveCSS('pointer-events', 'none');
+      await expect.poll(async () => {
+        const box = await sun.boundingBox();
+        return box && box.x >= 0 && box.x + box.width < page.viewportSize().width / 2;
+      }).toBe(true);
+    };
+    await checkLeftWindow();
+    const tables = windows.locator('.hall-plant-table:visible');
+    await expect(tables).toHaveCount(3);
+    for (const table of await tables.all()) {
+      await table.locator('.hall-plants').evaluate(img => img.decode());
+      // Measure on the side wall before the perspective transform.
+      const bounds = await table.evaluate(el => {
+        const plants = el.querySelector('.hall-plants');
+        return {
+          glassBottom: el.parentElement.clientHeight,
+          paneWidth: el.parentElement.clientWidth,
+          tableTop: el.offsetTop,
+          tableWidth: el.offsetWidth,
+          foliageTop: el.offsetTop + plants.offsetTop,
+          potBase: plants.offsetTop + plants.offsetHeight,
+          surfaceHeight: parseFloat(getComputedStyle(el, '::after').height),
+        };
+      });
+      expect(bounds.tableWidth).toBeLessThanOrEqual(bounds.paneWidth);
+      expect(bounds.tableTop).toBeGreaterThan(bounds.glassBottom);
+      expect(bounds.foliageTop).toBeLessThan(bounds.glassBottom);
+      expect(bounds.potBase).toBeGreaterThan(0);
+      expect(bounds.potBase).toBeLessThan(bounds.surfaceHeight);
+    }
+    const windowWidth = side => world.locator('.hall-side.' + side + ' .hall-window.front')
+      .evaluate(el => el.offsetWidth);
+    const leftWidth = await windowWidth('left');
+    // The unpaired fifth door occupies space only on the left.
+    expect(leftWidth).toBeGreaterThan(0);
+    expect(await windowWidth('right')).toBeGreaterThan(leftWidth);
+    await expect(windows.first()).toHaveCSS('pointer-events', 'none');
+    await page.keyboard.press('ArrowDown');
+    await expect(world).toHaveClass(/in-hall/);
+    await turn('Left');
+    await expect(world).toHaveAttribute('style', /rotateY\(-90deg\)/);
+    await expect(world.locator('.hall-side.left .hall-window.front')).toBeVisible();
+    await checkLeftWindow();
+    await expect(world).toHaveClass(/in-hall/);
+    await page.keyboard.press('ArrowRight');
+    await expect(world).toHaveAttribute('style', /rotateY\(0deg\)/);
+    await walk(1);
+    await expect(page.locator('.hall-door').nth(2)).toHaveAttribute('style', /--depth:0px/);
+    expect(await windowWidth('left')).toBeGreaterThan(leftWidth);
+    await turn('Right');
+    await checkLeftWindow();
+    await turn('Right');
+    await expect(world).toHaveAttribute('style', /rotateY\(180deg\)/);
+    await checkLeftWindow();
+    await walk(1);
+    await expect(page.locator('.hall-door').first()).toHaveAttribute('style', /--depth:0px/);
+    await expect(world).toHaveClass(/in-hall/);
+    await expect(page).toHaveURL(new RegExp(board.boardId));
+    await turn('Left');
+    await turn('Left');
+    const row = await page.locator('.hall-door').evaluateAll(nodes =>
+      nodes.findIndex(node => node.textContent.includes('Destination')));
+    await walk(Math.floor(row / 2));
+    await turn(row % 2 ? 'Right' : 'Left');
+    await expect(destination).toHaveAttribute('style', /--depth:0px/);
+    await destination.click({ trial: true, position: { x: 90, y: 120 } });
+    await walk(1);
+    await expect(world).toHaveClass(/in-hall/);
+    await expect(page).toHaveURL(new RegExp(board.boardId));
+    await walk(4);
+    await expect(page).toHaveURL(new RegExp(other.boardId));
+    await expect(page.locator('.room-transit')).toHaveCount(0);
+    await expect(page.locator('.room-world')).toHaveAttribute('style', /-142.5px/);
+    await expect(guest.locator('.room-person[data-player="' + user.id + '"]')).toHaveAttribute('style', /190px/);
+  } finally {
+    await guest.close();
+    db.cleanup({ boardIds: [other.boardId, ...extras.map(b => b.boardId)] });
+  }
+});
+
+test('flower pots stay in view when facing either corridor door', async ({ boardPage: page, user }) => {
+  const other = db.seedBoard({ ownerId: user.id, title: 'Opposite room' });
+  const third = db.seedBoard({ ownerId: user.id, title: 'Next room' });
+  try {
+    await selectBoardView(page, '.js-open-3d-view');
+    await page.locator('.room-exit[data-door="right"]').click();
+    const hall = page.locator('.room-world.in-hall');
+    await expect(hall.locator('.hall-door')).toHaveCount(3);
+    for (const side of ['left', 'right']) {
+      await page.keyboard.press('ArrowLeft');
+      if (side === 'right') await page.keyboard.press('ArrowLeft');
+      const plants = hall.locator('.hall-side.' + side + ' .hall-plants:visible');
+      // Ladybird clips a mirrored image inside the 3D wall even when its
+      // bounding box is fully on screen.
+      await expect(plants).toHaveCSS('transform', 'none');
+      await plants.evaluate(img => img.decode());
+      await plants.evaluate(async img => {
+        const wall = img.closest('.hall-side');
+        await Promise.all(wall.getAnimations().map(animation => animation.finished));
+      });
+      const stage = await page.locator('.room-stage').boundingBox();
+      const box = await plants.boundingBox();
+      expect(box.x).toBeGreaterThan(stage.x + stage.width / 2);
+      expect(box.x + box.width).toBeLessThanOrEqual(stage.x + stage.width);
+    }
+  } finally {
+    db.cleanup({ boardIds: [other.boardId, third.boardId] });
+  }
+});

@@ -1,0 +1,165 @@
+template(name="roomView")
+  .room-stage.nodragscroll(class="{{#if zoom}}is-zoom{{/if}}")
+    if inHall
+      .room-camera
+        .hall-surfaces.in-hall(style=camera)
+          .room-ground
+          .room-ceiling
+    .room-camera
+      .room-world(style=camera data-facing=facing class="{{#if inHall}}in-hall{{/if}}")
+        unless inHall
+          .room-ground
+          .room-ceiling
+        each walls
+          section.room-wall(style=transform class="{{#if front}}is-front{{/if}}" data-wall=index)
+            .room-strip
+            .room-tall-window(aria-hidden="true")
+            if front
+              img.room-glass-table(src="{{pathFor '/room-glass-table.svg'}}" alt="" draggable="false")
+            .room-panel
+              .room-trim
+                button.room-face(type="button" data-index=index) 0{{number}}
+                .room-titles
+                  strong.room-board-name(title=title) {{title}}
+                  if floor.title
+                    |  ·
+                    span.room-workspace-name(title=floor.title) {{floor.title}}
+                if view
+                  select.room-choice(aria-label="{{_ 'board-view'}} {{number}}")
+                    each options
+                      option(value=view selected=selected) {{_ labelKey}}
+                if front
+                  button.room-zoom(type="button" title="{{_ 'maximize-window'}}")
+                    i.fa.fa-expand
+              each screens
+                iframe.room-screen(src=src data-view=view data-index=index title="{{_ 'board-view'}}")
+              else
+                button.room-preview.room-face(type="button" data-index=index)
+                  strong {{_ 'no-results'}}
+            if front
+              unless inHall
+                +roomClock
+              button.room-exit(type="button" data-door="right" class="{{#if openDoor 'right'}}is-open{{/if}}" aria-label="{{_ 'blockly-SHORTCUTS_ESCAPE'}}")
+                span.room-leaf
+                  i.fa.fa-sign-out
+                  span.room-handle
+        if inHall
+          .hall-side.left(style="{{hallWindowStyle 0}}" aria-hidden="true")
+            .hall-window.front
+              +hallWindowContents
+            .hall-window.rear
+              +hallWindowContents
+          .hall-side.right(style="{{hallWindowStyle 1}}" aria-hidden="true")
+            .hall-window.front
+              +hallWindowContents
+            .hall-window.rear
+              +hallWindowContents
+          +roomElevatorWall(title=floor.title end="front")
+          +roomElevatorWall(title=floor.title end="rear")
+          each hallRooms
+            button.hall-door.room-door(type="button" data-side=direction style=style aria-current="{{isCurrentRoom}}")
+              span {{title}}
+              span.room-handle
+        each avatars
+          .room-person(data-player=_id style=style class="{{#if walking}}walking{{/if}}")
+            .room-head
+              if userId
+                +userAvatar(userId=userId noRemove=true)
+              else
+                i.fa.fa-user
+            .room-arms
+            .room-shirt
+              .room-name(dir="auto" style=nameSize) {{name}}
+            .room-pants
+              .room-leg
+              .room-leg
+    if travelFailed
+      .room-travel-error(role="alert") {{_ 'error'}}
+    each bubbles
+      .room-bubble(data-player=userId)
+        span(dir="auto" role="status") {{bubble.text}}
+        button.room-dismiss(type="button" aria-label="{{_ 'close'}}") ×
+    .room-nav
+      .room-pad(dir="ltr")
+        button.room-arrow(type="button" data-key="ArrowUp") ↑
+        button.room-arrow(type="button" data-key="ArrowLeft") ←
+        button.room-home(type="button" title="{{_ 'board'}}")
+          i.fa.fa-cube
+        button.room-arrow(type="button" data-key="ArrowRight") →
+        button.room-arrow(type="button" data-key="ArrowDown") ↓
+      .room-tools
+        each speechRooms
+          form.room-speech(autocomplete="off")
+            input(type="text" maxlength="280" required placeholder="{{_ 'chat-view-message-placeholder'}}" aria-label="{{_ 'chat-view-message-placeholder'}}")
+            button(type="submit" disabled=sending title="{{_ 'chat-view-send'}}" aria-label="{{_ 'chat-view-send'}}")
+              i.fa.fa-paper-plane
+            if failed
+              span(role="alert") {{_ 'error'}}
+        button.room-lift(type="button" data-lift="A" title="{{locationLabel}}" aria-haspopup="dialog")
+          i.fa.fa-sort(aria-hidden="true")
+          span.room-location
+            if wallNumber
+              span.room-wall-number {{wallNumber}}
+              |  ·
+            if currentRoomName
+              span.room-board-name {{currentRoomName}}
+              if floor.title
+                |  ·
+            if floor.title
+              span.room-workspace-name {{floor.title}}
+    if zoom
+      button.room-zoom.room-back(type="button") ← 3D
+    if lift
+      .room-elevator-panel(role="dialog" aria-label="{{_ 'allboards.workspaces'}}")
+        header
+          strong
+            i.fa.fa-sort(aria-hidden="true")
+            |  {{lift}} · {{_ 'allboards.workspaces'}}
+          button.room-close(type="button" aria-label="{{_ 'close'}}") ×
+        .room-levels
+          each floors
+            .room-floor(role="group" aria-label=title aria-current="{{current}}")
+              button.room-floor-select(type="button" style=indent)
+                b {{number}}
+                span {{title}}
+                if current
+                  i.fa.fa-map-marker
+                small {{rooms.length}}
+              .room-doors
+                each rooms
+                  button.room-door(type="button" aria-current="{{isCurrentRoom}}") {{title}}
+
+template(name="hallWindowContents")
+  span.hall-sun
+  img.hall-kitchen(src="{{pathFor '/room-kitchen.svg'}}" alt="" draggable="false")
+  .hall-plant-table
+    img.hall-plants(src="{{pathFor '/room-plants.svg'}}" alt="" draggable="false")
+
+template(name="roomBrandLogo")
+  unless currentSetting.hideLogo
+    if currentSetting.customTopLeftCornerLogoImageUrl
+      img.room-brand-logo(src=currentSetting.customTopLeftCornerLogoImageUrl alt=productName)
+    else
+      img.room-brand-logo(src="{{pathFor '/logo-header.png'}}" alt=productName)
+
+template(name="roomElevatorWall")
+  .hall-end(data-end=end)
+    +roomBrandLogo
+    strong(title=title dir="auto") {{title}}
+    +roomElevator(letter="A")
+    +roomElevator(letter="B")
+
+template(name="roomElevator")
+  button.room-lift.room-shaft(type="button" data-lift=letter)
+    .room-steel
+      span {{_ 'allboards.workspaces'}}
+      i.fa.fa-sort(aria-hidden="true")
+
+template(name="roomClock")
+  .room-above-door
+    .room-clock
+      with clock
+        time(datetime=iso)
+          strong {{weekday}}
+          span {{dateTime}}
+    .room-window(aria-hidden="true")

@@ -5,6 +5,18 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v13.94 2026-12-26 WeKan ® release
+
+Explore boards as **3D rooms** and work on a different
+view on each wall, including **Chat**. See the board and workspace
+above each view. Take the right-hand door to the corridor. Both
+ends have elevators that take you to another
+workspace’s corridor or directly to a board room. Send a temporary
+**speech bubble** above your avatar. **Notifications** stay readable
+across board themes.
+
+[All changes in v13.94](CHANGELOG-big.md#v1394-2026-12-26-wekan--release)
+
 # v13.93 2026-12-26 WeKan ® release
 
 Administrators can enable a **geographic map** where
@@ -51,11 +63,3 @@ Release updates keep the Markdown installation guide and version
 manifest in sync.
 
 [All changes in v13.90](CHANGELOG-big.md#v1390-2026-12-25-wekan--release)
-
-# v13.89 2026-12-25 WeKan ® release
-
-Each **Bun** target now publishes its tested files as soon as
-they are ready. Full releases and missing-build recovery include **Bun AOT**.
-Mac disk image packaging and Windows Bun startup checks also have fixes.
-
-[All changes in v13.89](CHANGELOG-big.md#v1389-2026-12-25-wekan--release)

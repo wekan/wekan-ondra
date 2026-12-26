@@ -98,6 +98,178 @@ Which databases WeKan supports
 
 </details>
 
+# v13.94 2026-12-26 WeKan ® release
+
+**In short:** Explore boards as **3D rooms** and work on a different
+view on each wall, including **Chat**. See the board and workspace
+above each view. Take the right-hand door to the corridor. Both
+ends have elevators that take you to another
+workspace’s corridor or directly to a board room. Send a temporary
+**speech bubble** above your avatar. **Notifications** stay readable
+across board themes.
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/72661b0a2e">Visit boards as rooms in the 3D view</a>. Thanks to xet7.</summary>
+
+Use arrow keys to walk and turn. Pick a view for each wall and click
+a card to work on it. Two elevators show the current workspace and
+list floors in your All Boards order.
+
+Board members in the room see one another’s names, avatar heads,
+coloured T-shirts and black trousers. The 3D view is on by default.
+Administrators can turn it off in Features or hide it for selected
+users through Feature profiles.
+
+Tests cover switching floors, opening wall cards, two members using
+the same room and server checks when 3D is disabled.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d690726e78">Talk to other members in a 3D room</a>. Thanks to xet7.</summary>
+
+Type a message and press Enter. Close your bubble to clear it for
+everyone or dismiss another person's message on your screen. A new
+message replaces the previous one. Bubbles expire with the avatar
+and leave no chat history.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ffcd79a286">Walk through automatic doors to a corridor in 3D</a>. Thanks to xet7.</summary>
+
+Doors swing open as you approach and close when you back away. Pick
+a board along the corridor. At both ends,
+<a href="https://github.com/wekan/wekan/commit/0feaca1636">windows look out on blue sky and clouds</a>.
+As you turn, only the window on your left shows the sun.
+Potted flowers and houseplants sit on
+<a href="https://github.com/wekan/wekan/commit/c76c536b3d">wooden tables</a> on the right.
+When you face a board door, the view adjusts to
+<a href="https://github.com/wekan/wekan/commit/5894046f50">keep the flowers in sight</a>.
+<a href="https://github.com/wekan/wekan/commit/aedae8cc0b">Ladybird now shows all three plants</a>
+on both sides of the corridor.
+On the left, a kitchen counter has a wall-mounted tap, a sink,
+a pitcher and two glasses of water.
+The <a href="https://github.com/wekan/wekan/commit/6a452fd5b7">board header logo</a>
+appears above the workspace name over each pair of
+elevators. Press Escape or tap the cube to return. Choosing
+a <a href="https://github.com/wekan/wekan/commit/ac4abd6eb3">workspace</a>
+takes you <a href="https://github.com/wekan/wekan/commit/d1e0344118">directly to its corridor</a>.
+Choose a board in the elevator to enter its room directly.
+The server chooses a free spot beside another member when possible.
+
+Names appear on T-shirts. Speech bubbles stay above the avatar’s head.
+
+</details>
+
+This release fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/15bf45f695">Keep cards clickable on the Swimlanes wall in 3D</a>. Thanks to xet7.</summary>
+
+A short, visible height grip replaces the transparent strip that could
+intercept clicks across a short swimlane. Wall controls are larger.
+The fourth wall now opens Chat by default and respects saved choices.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/edabf3b61a">Centre profile photos on 3D avatar heads</a>. Thanks to xet7.</summary>
+
+Profile photos now sit in the centre of the head. The line height
+of the fallback icon could push them down over the shirt.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4cbd2eafbe">Close the gap between the avatar and the T-shirt in 3D</a>. Thanks to xet7.</summary>
+
+Both profile photos and initials now meet the shirt collar.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4e88a92498">Keep notifications readable in every board theme</a>. Thanks to xet7.</summary>
+
+The light drawer now uses dark text and blue links even when the
+header uses white lettering. Dates and the unread alert have stronger
+contrast. Browser tests cover both notification layouts in all 25
+themes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c407b0e75b">Show each workspace’s boards on its own floor in the 3D elevators</a>. Thanks to xet7.</summary>
+
+Both elevators used to repeat the current floor’s boards under every
+workspace. Selecting a board on another floor now opens that room.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0ef40e1337">Remove the list of board buttons from the 3D navigation bar</a>. Thanks to xet7.</summary>
+
+The <a href="https://github.com/wekan/wekan/commit/d3cdec449b">elevator button</a>
+beside the message field shows your workspace and
+<a href="https://github.com/wekan/wekan/commit/6a4ba63dd4">current board in green</a>.
+Both elevators are labelled Workspaces. Green text marks the current
+board in the menu.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0ade615f85">Show boards beside the workspace in each 3D elevator row</a>. Thanks to xet7.</summary>
+
+Each floor groups its workspace and board buttons in one row. Long
+board names wrap within that row on narrow screens.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b63ab669da">Group the 3D movement arrows around a centred cube</a>. Thanks to xet7.</summary>
+
+Tap up or down to walk and left or right to turn. Tap the cube in the
+middle of the direction pad to return to the centre of the room.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/34050ccc17">Number 3D elevator floors from the bottom up</a>. Thanks to xet7.</summary>
+
+The bottom row is floor 1 and the next row up is floor 2. Both
+elevators keep the workspace order from All Boards. The
+<a href="https://github.com/wekan/wekan/commit/23a9dc3394">workspace dialog</a>
+uses the same elevator icon as the doors and the message bar.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a5c328d623">Turn in 3D corridors and see the time in board rooms</a>. Thanks to xet7.</summary>
+
+Use the left and right arrows to turn in place. Walk forward to enter
+a room or click its door. Each board wall has one exit on the right.
+The <a href="https://github.com/wekan/wekan/commit/cd7c2f5b8f">workspace name</a>
+now follows the <a href="https://github.com/wekan/wekan/commit/e3bfab4b9a">green board title</a>
+on <a href="https://github.com/wekan/wekan/commit/8228522ba9">each wall and the elevator button</a>.
+The wall number comes first and updates as you turn.
+The <a href="https://github.com/wekan/wekan/commit/c5a55a0bb5">clock above the door</a>
+shows the weekday, date and time on a wooden sign above a
+<a href="https://github.com/wekan/wekan/commit/03ef28e304">window overlooking blue sky and clouds</a>.
+The board extends down to the bottom of the door. A
+<a href="https://github.com/wekan/wekan/commit/60c46e3365">tall window</a>
+stands to the left of the board. The
+<a href="https://github.com/wekan/wekan/commit/7cb381fe73">sun shines through the tall window</a>
+<a href="https://github.com/wekan/wekan/commit/9f64282be9">only on the wall you face</a>.
+Beside the board you face, a
+<a href="https://github.com/wekan/wekan/commit/36faa07fd5">glass table</a>
+holds a pitcher of water, two glasses and a rose in a vase.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.93 2026-12-26 WeKan ® release
 
 **In short:** Administrators can enable a **geographic map** where
