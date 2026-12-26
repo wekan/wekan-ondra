@@ -104,6 +104,13 @@ body:has(.room-entry) #content { min-height: 0; }
   overflow: auto; overscroll-behavior: contain; text-align: start;
   color: var(--wekan-text, #333); font: 14px/1.35 sans-serif;
 }
+/* FullCalendar 5 sets inline widths from getBoundingClientRect(), which
+   includes the camera projection. Use the local scroller width instead so
+   a turn or a redraw cannot apply the 3D scale a second time. */
+.room-screen .calendar-view .fc :is(.fc-col-header, .fc-daygrid-body, .fc-timegrid-body),
+.room-screen .calendar-view .fc :is(.fc-daygrid-body, .fc-timegrid-slots, .fc-timegrid-cols) > table {
+  width: 100% !important;
+}
 .room-stage .room-preview {
   width: 100%; height: calc(100% - 64px); background: #146070; font-size: 28px; overflow: hidden;
 }
@@ -139,21 +146,51 @@ body:has(.room-entry) #content { min-height: 0; }
    without moving the shirt, arms or feet. */
 .room-head { height: 59px; display: grid; place-items: end center; font-size: 52px; line-height: 1; }
 .room-head > :is(.member, .fa) { position: relative; top: 7px; z-index: 1; }
-.room-head .member { width: 52px; height: 52px; margin: 0; border-radius: 50%; background: #fafafa; color: #16344a; }
+.room-head .member { width: 52px; height: 52px; margin: 0; border-radius: 50%; background: transparent; color: #16344a; }
 /* Keep photos and initials centred on the head, independent of the fallback icon line height. */
 .room-head .member .avatar { position: absolute; inset: 0; }
+/* Frame the top 80% of a portrait. After scaling, the oval still ends
+   at the shirt collar and tapers away from the photographed shoulders. */
+.room-head .member img.avatar-image {
+  transform-origin: top center;
+  transform: scale(1.25);
+  clip-path: ellipse(30% 40% at 50% 40%);
+}
 .room-arms {
-  position: absolute; top: 80px; left: 49px; width: 68px; height: 37px;
-  border-inline: 7px solid #bc8359; border-radius: 6px; box-sizing: content-box;
-  z-index: -1;
+  position: absolute; top: 80px; left: 49px; width: 82px; height: 37px;
+  display: flex; justify-content: space-between;
+}
+.room-arms::before, .room-arms::after {
+  content: ''; width: 7px; border-radius: 4px; background: #bc8359;
+  box-shadow: 0 0 0 2.5px #000;
+}
+/* Draw the shirt silhouette behind the fabric so the outline follows
+   the V-neck and sleeves without shrinking the name or moving the head. */
+.room-person::after, .room-shirt {
+  clip-path: polygon(29% 0,40% 0,50% 9%,60% 0,71% 0,100% 24%,91% 52%,84% 46%,84% 100%,16% 100%,16% 46%,9% 52%,0 24%);
+}
+.room-person::after {
+  content: ''; position: absolute; top: 56px; left: 41px; width: 98px; height: 66px;
+  background: #000;
 }
 .room-shirt {
   background: linear-gradient(90deg,#0004,transparent 55%,#0003),var(--shirt);
   display: grid; place-items: center; box-sizing: border-box; padding-top: 7px;
-  margin: auto; width: 90px; height: 60px; clip-path: polygon(29% 0,40% 0,50% 9%,60% 0,71% 0,100% 24%,91% 52%,84% 46%,84% 100%,16% 100%,16% 46%,9% 52%,0 24%);
+  position: relative; z-index: 1; margin: auto; width: 90px; height: 60px;
 }
+.room-shirt::before, .room-shirt::after {
+  content: ''; position: absolute; top: 28px; width: 10px; height: 3px; background: #000;
+}
+.room-shirt::before { left: 6px; transform: rotate(-30deg); }
+.room-shirt::after { right: 6px; transform: rotate(30deg); }
 .room-pants { display: flex; justify-content: center; gap: 3px; border-top: 10px solid #090909; width: 44px; margin: auto; }
-.room-leg { width: 21px; height: 43px; border-bottom: 5px solid #050505; box-sizing: border-box; border-radius: 0 0 5px 5px; background: linear-gradient(90deg,#080808,#222,#080808); transform-origin: top; }
+.room-leg { position: relative; width: 21px; height: 43px; box-sizing: border-box; border-radius: 0 0 5px 5px; background: linear-gradient(90deg,#080808,#222,#080808); transform-origin: top; }
+.room-leg::after {
+  /* A rounded toe centred under each leg faces the viewer. */
+  content: ''; position: absolute; bottom: 0; left: 0; right: 0;
+  height: 10px; border: 2.5px solid #000; border-radius: 50% 50% 45% 45%;
+  background: radial-gradient(ellipse at 50% 62%, transparent 35%, #0004), var(--shirt);
+}
 .walking .room-leg { animation: room-step .22s alternate infinite; }
 .walking .room-leg + .room-leg { animation-delay: -.22s; }
 @keyframes room-step { to { transform: rotate(12deg) scaleY(.8); } }
@@ -312,7 +349,13 @@ body:has(.room-entry) #content { min-height: 0; }
 }
 /* Project each corridor surface independently. Rotating the zero-sized
    room parent can clip the entire hall on WebKit. */
+/* Focusing a projected door must not scroll the stage away from its camera. */
+.room-stage:has(.in-hall) { overflow: clip; }
 .room-world.in-hall { transition: none; }
+.in-hall {
+  --hall-view: var(--player-view) translateZ(var(--hall-offset));
+  --hall-length: calc(2 * var(--hall-half));
+}
 /* Keep intersecting floor and ceiling planes in a separate perspective
    context so Chromium does not clip the walls when facing sideways. */
 .hall-surfaces { transform-style: preserve-3d; pointer-events: none; }
@@ -327,11 +370,11 @@ body:has(.room-entry) #content { min-height: 0; }
 .in-hall[data-facing="0"] .hall-end[data-end=rear],
 .in-hall[data-facing="2"] .hall-end[data-end=front] { visibility: hidden; }
 .in-hall .room-wall { display: none; }
-.in-hall :is(.room-ground,.room-ceiling) { top: -1600px; left: -1600px; height: 3200px; width: 3200px; }
+.in-hall :is(.room-ground,.room-ceiling) { top: calc(-1 * var(--hall-half)); left: -1600px; height: var(--hall-length); width: 3200px; }
 .in-hall .room-ground { transform: var(--hall-view) translateY(330px) rotateX(90deg); }
 .in-hall .room-ceiling { transform: var(--hall-view) translateY(-520px) rotateX(-90deg); }
 .hall-side, .hall-end {
-  position: absolute; top: -520px; height: 850px; width: 3200px; left: -1600px;
+  position: absolute; top: -520px; height: 850px; width: var(--hall-length); left: calc(-1 * var(--hall-half));
   background: repeating-linear-gradient(90deg,#0002 0 4px,transparent 4px 300px),
     linear-gradient(#172d40,#aac5d3 14%,#40647b 74%,#203748 74%);
 }
@@ -341,7 +384,7 @@ body:has(.room-entry) #content { min-height: 0; }
    side walls face opposite ways, so their front windows are mirrored. */
 .hall-window {
   position: absolute; top: 295px; height: 330px; box-sizing: border-box;
-  width: calc(50% - 330px - var(--front-doors)); pointer-events: none;
+  width: 1270px; pointer-events: none;
 }
 .room-window {
   position: relative; flex: 1; max-height: 160px; pointer-events: none;
@@ -405,7 +448,7 @@ body:has(.room-entry) #content { min-height: 0; }
   content: ''; position: absolute; bottom: -17px; left: -16px; right: -16px;
   height: 8px; border-top: 4px solid #e8f4fc; background: #89a9bc; border-radius: 3px;
 }
-.hall-window.rear { width: calc(50% - 330px - var(--rear-doors)); }
+.right > .hall-window.front { width: calc(1270px + var(--unpaired)); }
 .left > .hall-window.front, .right > .hall-window.rear { right: 80px; }
 .right > .hall-window.front, .left > .hall-window.rear { left: 80px; }
 /* The sill ends 27px below the glass. Keep the table in front of it. */
@@ -438,10 +481,10 @@ body:has(.room-entry) #content { min-height: 0; }
   height: 16px; border-top: 6px solid #e8f4fc; background: #89a9bc; border-radius: 3px;
 }
 .hall-end {
-  transform: var(--hall-view) translateZ(-1600px); width: 880px; left: -440px; text-align: center;
+  transform: var(--hall-view) translateZ(calc(-1 * var(--hall-half))); width: 880px; left: -440px; text-align: center;
   font-size: 46px; line-height: 1.15; padding: 88px 70px 0; box-sizing: border-box; overflow-wrap: anywhere;
 }
-.hall-end[data-end=rear] { transform: var(--hall-view) translateZ(1600px) rotateY(180deg); }
+.hall-end[data-end=rear] { transform: var(--hall-view) translateZ(var(--hall-half)) rotateY(180deg); }
 .hall-end strong {
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   color: white; text-shadow: 0 2px 6px #102333;
@@ -460,7 +503,15 @@ body:has(.room-entry) #content { min-height: 0; }
 .room-stage button.hall-door[data-side=right] {
   transform: var(--hall-view) translate3d(435px,0,var(--depth)) rotateY(-90deg);
 }
-.hall-door span:first-child { margin-bottom: 140px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* Highlight the door frame without replacing the destination theme. */
+.room-stage button.hall-door[aria-current=true] { border-color: #0c776a; }
+.room-stage button.hall-door:hover { border-color: #74f2d4; }
+.hall-door span:first-child {
+  margin: 0 8px 140px; padding: 6px; border-radius: 6px;
+  background: var(--door-label, transparent); color: inherit;
+  font-weight: bold; -webkit-text-stroke: 2px #000; paint-order: stroke fill;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
 .room-travel-error { position: absolute; top: 12px; left: 12px; padding: 8px; background: #902c29; }
 @media (prefers-reduced-motion: reduce) {
   .room-leaf, .room-exit::before, .room-stage button.hall-door, .in-hall > * { transition: none; }

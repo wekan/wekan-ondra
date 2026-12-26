@@ -98,6 +98,58 @@ Which databases WeKan supports
 
 </details>
 
+# v13.99 2026-12-26 WeKan ® release
+
+**In short:** Players in the 3D board view stand out against the wooden
+floor with black outlines and shoes that match their shirts. Walking
+down a corridor now brings the entire scene closer with each step.
+Doors show the colours or background images of the boards behind them.
+
+This release improves the 3D board view:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/08667f5785">Recognise boards by their 3D corridor doors</a>. Thanks to xet7 !</summary>
+
+Doors use the destination board's theme, including custom colours and
+gradients. On image backgrounds, a theme-coloured label behind the
+outlined board name keeps it readable.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4723fc03c0">Walk through the whole 3D corridor</a>. Thanks to xet7 !</summary>
+
+The corridor grows with the number of door pairs. The floor, ceiling,
+walls, doors and elevators share one camera movement. Windows and their
+furnishings keep their positions relative to the doors.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4ce72aa217">Frame avatar faces above the 3D shirt</a>. Thanks to xet7 !</summary>
+
+The 3D view crops the sides and bottom of portrait photos to keep
+photographed collars out of the player's shirt. Other views keep the
+original avatar.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e384da254b">Keep transparent avatar backgrounds in 3D</a>. Thanks to xet7 !</summary>
+
+The room shows through transparent areas around the player's head.
+Initials keep their own background colour.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/954d8c7b5e">Outline shirts, arms and shoes in the 3D board view</a>. Thanks to xet7 !</summary>
+
+Each shoe faces the viewer and moves with its leg. Both shoes use the
+player's shirt colour, with a black edge around each rounded toe.
+
+</details>
+
 # v13.98 2026-12-26 WeKan ® release
 
 **In short:** Administrators can check data health, inspect broken links,

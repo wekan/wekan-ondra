@@ -10,15 +10,17 @@ import { enterRoom, activeWall } from '/client/lib/roomWall';
 import { allowBoardView } from '/client/lib/instanceFeatures';
 import { boardViewMenuEntries } from '/models/lib/boardViewSettings';
 import { notHelperBoardTitle } from '/models/lib/helperBoards';
-import { building, step, side, doorway, wallChoices } from '/models/lib/boardRooms';
+import { boardBackgroundStyle } from '/models/lib/boardBackground';
+import { activeAccent, activeFill } from '/models/lib/themeAccents';
+import { isKnownThemeColor, isValidCustomColors } from '/models/lib/themeCategories';
+import { contrastText } from '/models/lib/contrastColor';
+import { building, corridor, step, side, doorway, wallChoices } from '/models/lib/boardRooms';
 import { formatDateForDisplay } from '/client/lib/dateDisplay';
 import { productNameOrDefault } from '/models/lib/productName';
 import { intlLocaleFor } from '/client/lib/ganttLocale';
 import './roomView.jade';
 import './roomView.css';
 
-// Leave room for windows beyond the two visible rows in either direction.
-const HALL_ROW_SPACING = 500;
 const start = () => ({ x: 0, z: 0, turn: 0 });
 const instance = () => Template.instance();
 const board = () => Utils.getCurrentBoard();
@@ -349,13 +351,7 @@ Template.roomScene.onRendered(function () {
     const facing = side(this.position.get().turn);
     let width = 1320;
     if (row !== null && facing % 2) {
-      // Looking across the hall, fit both window tables without moving them.
-      // Their outer edges are 1195, 1445 or 1505 units from the door,
-      // projected at 950 / (950 + 440) from the centre of the corridor.
-      const count = currentFloor(this)?.rooms.length || 0;
-      const last = Math.ceil((count - (facing === 1 ? 1 : 0)) / 2) - 1;
-      const neighbours = Math.min(2, Math.max(row, last - row));
-      width = [1680, 2010, 2100][neighbours];
+      width = corridor(currentFloor(this)?.rooms.length || 0, row).sideWidth;
     }
     // Fit the unprojected top of the wall toolbar as well. WebKit can
     // flatten the projection while painting a small landscape viewport.
@@ -416,6 +412,19 @@ Template.roomScene.onDestroyed(function () {
   clearTimeout(this.stop);
 });
 
+// Resolve only the nearby doors. Each represents its destination, even
+// when the viewer has a different theme on the currently open board.
+function doorTheme(id) {
+  const b = ReactiveCache.getBoard(id);
+  const color = isKnownThemeColor(b?.color) ? b.color : 'belize';
+  const custom = isValidCustomColors(color, b?.customThemeColors) ? b.customThemeColors : null;
+  const accent = activeAccent(color, custom);
+  const image = boardBackgroundStyle(b?.backgroundImageURL);
+  const fill = image ? accent : activeFill(color, custom);
+  return 'background:' + fill + ' center / cover no-repeat;' + image +
+    'color:' + contrastText(accent) + ';' + (image ? '--door-label:' + accent + ';' : '');
+}
+
 function currentFloor(t) {
   return t.floors.get().find(f => f.id === t.hallFloorId.get()) ||
     t.floors.get().find(f => f.rooms.some(r => r.id === t.boardId));
@@ -471,24 +480,16 @@ Template.roomScene.helpers({
     const t = instance();
     return (t.opening.get() || doorway(t.position.get())) === letter;
   },
-  hallWindowStyle(sideIndex) {
-    const t = instance();
-    const row = t.hall.get();
-    const count = currentFloor(t)?.rooms.length || 0;
-    // Doors alternate left and right, so the last pair can be incomplete.
-    const last = Math.ceil((count - sideIndex) / 2) - 1;
-    const inset = rows => HALL_ROW_SPACING * Math.min(2, Math.max(0, rows));
-    return '--front-doors:' + inset(last - row) + 'px;--rear-doors:' + inset(row) + 'px';
-  },
   hallRooms() {
     const t = instance();
     const row = t.hall.get();
     const rooms = currentFloor(t)?.rooms || [];
     // Keep the nearest two rows in both directions for a half turn.
     const first = Math.max(0, row - 2);
+    const { depth } = corridor(rooms.length, row);
     return rooms.slice(first * 2, (row + 3) * 2).map((r, i) => ({
       ...r, _id: r.id, direction: i % 2 ? 'right' : 'left',
-      style: '--depth:' + (HALL_ROW_SPACING * (row - first - Math.floor(i / 2))) + 'px',
+      style: '--depth:' + depth(first + Math.floor(i / 2)) + 'px;' + doorTheme(r.id),
     }));
   },
   floor() { return currentFloor(instance()); },
@@ -510,9 +511,13 @@ Template.roomScene.helpers({
   lift() { return instance().lift.get(); },
   zoom() { return instance().zoom.get(); },
   camera() {
-    const { turn, x, z } = instance().position.get();
-    const property = instance().hall.get() === null ? 'transform' : '--hall-view';
-    return property + ':rotateY(' + turn * 90 + 'deg) translate3d(' + -x * 0.75 + 'px,0,' + -z * 0.75 + 'px)';
+    const t = instance();
+    const { turn, x, z } = t.position.get();
+    const view = 'rotateY(' + turn * 90 + 'deg) translate3d(' + -x * 0.75 + 'px,0,' + -z * 0.75 + 'px)';
+    const row = t.hall.get();
+    if (row === null) return 'transform:' + view;
+    // The local player follows the camera. Only the scenery moves past them.
+    return '--player-view:' + view + ';' + corridor(currentFloor(t)?.rooms.length || 0, row).style;
   },
   walls() {
     const t = instance();
@@ -560,7 +565,7 @@ Template.roomScene.helpers({
         _id: a.userId || 'guest', userId: a.userId, name,
         nameSize: 'font-size:' + (name.length <= 6 ? 16 : name.length <= 14 ? 13 : 10) + 'px',
         walking: a.userId === me && t.walking.get(),
-        style: '--shirt:' + (a.color || '#1975ce') + ';transform:var(--hall-view, ) translate3d(' + x +
+        style: '--shirt:' + (a.color || '#1975ce') + ';transform:var(--player-view, ) translate3d(' + x +
           'px,0,' + z + 'px) rotateY(' + -p.turn * 90 + 'deg)',
       };
     });

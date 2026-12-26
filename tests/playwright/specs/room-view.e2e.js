@@ -298,7 +298,8 @@ test('two active members see distinct shirts, black pants and live cards', async
     await expect(photo).toBeVisible();
     await photo.evaluate(img => img.decode());
     // Check the visible photo and initials against the V-neck, not the head container.
-    const avatars = page.locator('.room-head .avatar');
+    // The portrait is zoomed and clipped within the visible head bounds.
+    const avatars = page.locator('.room-head .member');
     await expect(avatars).toHaveCount(2);
     const positions = await avatars.evaluateAll(nodes => nodes.map(node => {
       const avatar = node.getBoundingClientRect();
@@ -600,16 +601,28 @@ test('corridor doors respond to distance and entering a board leaves space for a
     await expect(world).toHaveClass(/in-hall/);
     await page.keyboard.press('ArrowRight');
     await expect(world).toHaveAttribute('style', /rotateY\(0deg\)/);
+    const positions = () => page.locator('.room-stage').evaluate(stage => {
+      const depth = selector => {
+        const transform = getComputedStyle(stage.querySelector(selector)).transform;
+        return new DOMMatrixReadOnly(transform).m43;
+      };
+      return ['.room-ground', '.room-ceiling', '.hall-side.left', '.hall-side.right',
+        '.hall-end[data-end=front]', '.hall-end[data-end=rear]', '.hall-door', '.room-person'].map(depth);
+    });
+    await expect.poll(positions).toEqual([-500, -500, -500, -500, -2600, 1600, 0, 0]);
+    const frontLift = world.locator('.hall-end[data-end=front]');
+    const before = await frontLift.boundingBox();
     await walk(1);
-    await expect(page.locator('.hall-door').nth(2)).toHaveAttribute('style', /--depth:0px/);
-    expect(await windowWidth('left')).toBeGreaterThan(leftWidth);
+    await expect.poll(positions).toEqual([0, 0, 0, 0, -2100, 2100, 500, 0]);
+    expect((await frontLift.boundingBox()).width).toBeGreaterThan(before.width);
+    expect(await windowWidth('left')).toBe(leftWidth);
     await turn('Right');
     await checkLeftWindow();
     await turn('Right');
     await expect(world).toHaveAttribute('style', /rotateY\(180deg\)/);
     await checkLeftWindow();
     await walk(1);
-    await expect(page.locator('.hall-door').first()).toHaveAttribute('style', /--depth:0px/);
+    await expect(world).toHaveAttribute('style', /--hall-offset:-500px/);
     await expect(world).toHaveClass(/in-hall/);
     await expect(page).toHaveURL(new RegExp(board.boardId));
     await turn('Left');
@@ -618,8 +631,11 @@ test('corridor doors respond to distance and entering a board leaves space for a
       nodes.findIndex(node => node.textContent.includes('Destination')));
     await walk(Math.floor(row / 2));
     await turn(row % 2 ? 'Right' : 'Left');
-    await expect(destination).toHaveAttribute('style', /--depth:0px/);
-    await destination.click({ trial: true, position: { x: 90, y: 120 } });
+    await expect.poll(() => destination.evaluate(el => {
+      const offset = getComputedStyle(el).getPropertyValue('--hall-offset');
+      return parseFloat(el.style.getPropertyValue('--depth')) + parseFloat(offset);
+    })).toBe(0);
+    await destination.click({ trial: true });
     await walk(1);
     await expect(world).toHaveClass(/in-hall/);
     await expect(page).toHaveURL(new RegExp(board.boardId));
@@ -650,10 +666,9 @@ test('flower pots stay in view when facing either corridor door', async ({ board
       // bounding box is fully on screen.
       await expect(plants).toHaveCSS('transform', 'none');
       await plants.evaluate(img => img.decode());
-      await plants.evaluate(async img => {
-        const wall = img.closest('.hall-side');
-        await Promise.all(wall.getAnimations().map(animation => animation.finished));
-      });
+      // Two quick turns can replace a running transition.
+      await expect.poll(() => plants.evaluate(img =>
+        img.closest('.hall-side').getAnimations().length)).toBe(0);
       const stage = await page.locator('.room-stage').boundingBox();
       const box = await plants.boundingBox();
       expect(box.x).toBeGreaterThan(stage.x + stage.width / 2);
@@ -718,4 +733,70 @@ test('3D reload loop stops before mounting, permits one retry and offers ordinar
   await page.locator('.room-alternative[data-view="board-view-swimlanes"]').click();
   await expect(page.locator('.js-minicard').first()).toBeVisible();
   await expect(page.locator('.room-entry')).toHaveCount(0);
+});
+
+test('corridor door colours and images follow each destination board', async ({ boardPage: page, user }) => {
+  const boards = [];
+  const seed = (title, theme) => {
+    const { boardId } = db.seedBoard({ ownerId: user.id, title });
+    boards.push(boardId);
+    db.updateOne('boards', { _id: boardId }, { $set: theme });
+  };
+  try {
+    seed('Light door', { color: 'cleanlight' });
+    seed('Gradient door', { color: 'clearblue' });
+    seed('Custom door', { color: 'belize', customThemeColors: ['#440055'] });
+    seed('Photo door', { color: 'pomegranate', backgroundImageURL: '/android-chrome-192x192.png' });
+    seed('Fallback door', { color: 'nephritis', backgroundImageURL: "bad');color:red;" });
+    await selectBoardView(page, '.js-open-3d-view');
+    await page.locator('.room-exit').click();
+    const door = title => page.locator('.hall-door').filter({ hasText: title });
+    await expect(door('Light door')).toHaveCSS('background-color', 'rgb(190, 190, 190)');
+    await expect(door('Light door').locator('span').first()).toHaveCSS('color', 'rgb(0, 0, 0)');
+    await expect(door('Gradient door')).toHaveCSS('background-image', /linear-gradient/);
+    await expect(door('Custom door')).toHaveCSS('background-color', 'rgb(68, 0, 85)');
+    await expect(door('Custom door')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(door('Photo door')).toHaveCSS('background-image', /android-chrome-192x192/);
+    await expect(door('Photo door')).toHaveCSS('background-size', 'cover');
+    const label = door('Photo door').locator('span').first();
+    await expect(label).toHaveCSS('background-color', 'rgb(192, 57, 43)');
+    await expect(label).toHaveCSS('-webkit-text-stroke-color', 'rgb(0, 0, 0)');
+    await expect(door('Fallback door')).toHaveCSS('background-image', 'none');
+    await expect(door('Fallback door')).toHaveCSS('background-color', 'rgb(33, 125, 73)');
+  } finally {
+    db.cleanup({ boardIds: boards });
+  }
+});
+
+test('3D calendar width follows the wall after turns, navigation and resizing', async ({ boardPage: page }) => {
+  await page.setViewportSize({ width: 1180, height: 664 });
+  await selectBoardView(page, '.js-open-3d-view');
+  await page.locator('.room-pad [data-key="ArrowRight"]').click();
+  const screen = page.locator('.is-front .room-screen');
+  const calendar = screen.locator('.fc');
+  const checkWidth = async (grid = '.fc-daygrid-body') => {
+    await expect(calendar.locator(grid).first()).toBeVisible();
+    await expect.poll(() => screen.evaluate((el, selector) => {
+      const nodes = el.querySelectorAll('.fc-col-header, ' + selector + ', ' + selector + ' table');
+      return Math.min(...Array.from(nodes, node => node.offsetWidth / el.clientWidth));
+    }, grid), { timeout: 5000 }).toBeGreaterThan(0.95);
+  };
+  await checkWidth();
+  const title = calendar.locator('.fc-toolbar-title');
+  const month = await title.innerText();
+  await calendar.locator('.fc-next-button').click();
+  await expect(title).not.toHaveText(month);
+  await checkWidth();
+  await calendar.locator('.fc-timeGridWeek-button').click();
+  await checkWidth('.fc-timegrid-body');
+  await calendar.locator('.fc-dayGridMonth-button').click();
+  await page.setViewportSize({ width: 820, height: 1024 });
+  await checkWidth();
+  await page.locator('.is-front .room-zoom').click();
+  await checkWidth();
+  await page.locator('.room-back').click();
+  await checkWidth();
+  await page.locator('.is-front .room-choice').selectOption('board-view-multiboard-cal');
+  await expect(screen.locator('.multiboard-calendar-view')).toBeVisible();
+  await checkWidth();
 });
