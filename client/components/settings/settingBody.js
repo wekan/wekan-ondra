@@ -796,6 +796,15 @@ Template.tableVisibilityModeSettings.events({
       console.error(error);
     }
   },
+  async 'click .js-toggle-favorites-custom-url'(event, instance) {
+    event.preventDefault();
+    try {
+      await Meteor.callAsync('saveFavoritesCustomUrlEnabled',
+        !instance.$('#favorites-custom-url').hasClass('is-checked'));
+    } catch (error) {
+      console.error(error);
+    }
+  },
   // #4198
   async 'click .js-toggle-activity-pub'(event, instance) {
     event.preventDefault();
@@ -870,6 +879,11 @@ Template.tableVisibilityModeSettings.events({
     const status = instance.$('.js-visibility-features-status');
     try {
       const result = await Meteor.callAsync('saveInstanceFeatures', {
+        geographicMap: {
+          style: instance.$('#geo-style').val().trim(),
+          search: instance.$('#geo-search').is(':checked'),
+          routing: instance.$('#geo-routing').is(':checked'),
+        },
         states,
         approvalRequired: instance.$('#feature-approval-required').hasClass('is-checked'),
         previewAdmins: instance.$('#feature-preview-admins').hasClass('is-checked'),

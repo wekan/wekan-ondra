@@ -140,11 +140,12 @@ import Avatars from '/models/avatars';
 import Boards from '/models/boards';
 import Cards from '/models/cards';
 const {
-  isStarrablePageUrl, toggleStarredPage, moveStarredPage,
+  isStarrablePageUrl,
 } = require('/models/lib/starredPages');
 import InvitationCodes from '/models/invitationCodes';
 import InviteToBoardRolesSettings from '/models/inviteToBoardRolesSettings';
 const { canInviteToBoard, registrationInvitationAllowed } = require('/models/lib/invitationBoardPermission');
+import { removeBookmark, togglePage, movePage } from '/server/bookmarks';
 import AccountSettings from '/models/accountSettings';
 import Lists from '/models/lists';
 import Swimlanes from '/models/swimlanes';
@@ -653,6 +654,23 @@ Meteor.methods({
     await Users.updateAsync(targetUserId, { $set: { 'profile.avatarUrl': avatarUrl } });
   },
 
+  // Removal is idempotent even when another tab already removed the star.
+  async removeFavorite(kind, value) {
+    check(kind, Match.OneOf('board', 'page', 'swimlane', 'list', 'card', 'url'));
+    check(value, String);
+    if (!this.userId) throw new Meteor.Error('not-logged-in');
+    if (kind === 'page' || kind === 'url') {
+      return removeBookmark(this.userId, kind, value);
+    }
+    const fields = {
+      board: 'profile.starredBoards',
+      swimlane: 'profile.starredSwimlanes',
+      list: 'profile.starredLists',
+      card: 'profile.starredCards',
+    };
+    await Users.updateAsync(this.userId, { $pull: { [fields[kind]]: value } });
+  },
+
   async toggleBoardStar(boardId) {
     check(boardId, String);
     if (!this.userId) throw new Meteor.Error('not-logged-in', 'User must be logged in');
@@ -789,15 +807,7 @@ Meteor.methods({
     if (!isStarrablePageUrl(url)) {
       throw new Meteor.Error('invalid-page-url', 'Only a relative page URL can be starred');
     }
-    const user = await Users.findOneAsync(this.userId);
-    if (!user) throw new Meteor.Error('user-not-found', 'User not found');
-
-    const next = toggleStarredPage(
-      (user.profile && user.profile.starredPages) || [], url, title,
-    );
-    await Users.updateAsync(this.userId, {
-      $set: { 'profile.starredPages': next },
-    });
+    return togglePage(this.userId, url.trim(), title);
   },
 
   // Move a bookmark so it sits where another one is.
@@ -808,16 +818,11 @@ Meteor.methods({
   async moveStarredPage(url, beforeUrl) {
     check(url, String);
     check(beforeUrl, Match.OneOf(String, null));
+    if (!isStarrablePageUrl(url) || (beforeUrl !== null && !isStarrablePageUrl(beforeUrl))) {
+      throw new Meteor.Error('invalid-page-url');
+    }
     if (!this.userId) throw new Meteor.Error('not-logged-in', 'User must be logged in');
-    const user = await Users.findOneAsync(this.userId);
-    if (!user) throw new Meteor.Error('user-not-found', 'User not found');
-
-    const next = moveStarredPage(
-      (user.profile && user.profile.starredPages) || [], url, beforeUrl,
-    );
-    await Users.updateAsync(this.userId, {
-      $set: { 'profile.starredPages': next },
-    });
+    return movePage(this.userId, url.trim(), beforeUrl?.trim());
   },
 
   // Set this board as the Home board, whatever was there before. Dropping a

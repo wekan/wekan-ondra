@@ -1,0 +1,122 @@
+template(name="favoriteMenuLinks")
+  +bookmarkViewport(menu=true search=search)
+
+template(name="favoriteUrlForm")
+  hr
+  form.js-add-favorite-url
+    label
+      | {{_ 'name'}}
+      input(type="text" name="favoriteName" placeholder="{{_ 'favorite-url-example'}}" required maxlength="120")
+    label
+      | {{_ 'favorite-custom-url'}}
+      input(type="url" name="address" placeholder="https://kanban.example.org" required maxlength="2048" dir="ltr")
+    button.primary(type="submit") {{_ 'save'}}
+
+template(name="favoriteWebsitePopup")
+  if favoriteUrlsEnabled
+    .favorite-website-info
+      a.favorite-external(href=url target="_blank" rel="noopener noreferrer" title=url)
+        i.fa.fa-external-link
+        |  {{title}} ({{url}})
+      span.favorite-embedding-note {{_ 'favorite-embedding-note'}}
+    if embedUrl
+      //- YouTube requires the embedding origin. Keep the page path private.
+      iframe.favorite-website(sandbox=previewSandbox credentialless="" referrerpolicy="strict-origin" allowfullscreen="" title=title src=embedUrl)
+    else
+      iframe.favorite-website(sandbox=previewSandbox credentialless="" referrerpolicy="no-referrer" title=title src=url)
+
+template(name="bookmarkViewport")
+  if hasRows
+    .pop-over-list-title {{_ 'starred-pages'}}
+  if noMatches
+    span(role="status") {{_ 'no-results'}}
+  if failed
+    span(role="alert") {{_ 'error'}}
+  .js-bookmark-viewport(style="--bookmark-columns:{{gridColumns}}")
+    div(style="height:{{topSpace}}px")
+    each rows
+      if menuRow
+        .favorite-node(style="padding-inline-start:{{indent}}px")
+          if name
+            a.js-toggle-bookmark-folder(href="#" aria-expanded="{{#if expanded}}true{{else}}false{{/if}}")
+              i.fa.fa-folder
+              |  {{name}}
+          else if external
+            a.js-open-favorite-url(href=url target="_blank" rel="noopener noreferrer" title=url)
+              i.fa.fa-link(aria-hidden="true")
+              |  {{title}}
+          else
+            a(href=url)
+              i.fa.fa-star
+              |  {{title}}
+      else
+        .favorite-node.bookmark-tree-node
+          .bookmark-branches(aria-hidden="true")
+            each guides
+              span(class=this)
+          +favoriteLinkRow
+    div(style="height:{{bottomSpace}}px")
+
+template(name="favoriteBookmarkTools")
+  .table-page-controls.bookmark-search.favorite-file-actions
+    +starredBookmarkSearch(search=search)
+    unless importDisabled
+      button.js-import-bookmarks(type="button" disabled=bookmarkBusy) {{_ 'import-bookmarks'}}
+      input.js-bookmark-file(type="file" accept=".html,.htm,text/html" hidden)
+    unless exportDisabled
+      button.js-export-bookmarks(type="button") {{_ 'export-bookmarks'}}
+    button.js-add-bookmark-folder(type="button")
+      i.fa.fa-folder
+      |  + {{_ 'webdav-folder'}}
+    button.js-delete-all-bookmarks(type="button" disabled=bookmarkBusy)
+      i.fa.fa-trash(aria-hidden="true")
+      |  {{_ 'delete-all'}}
+    span.js-bookmark-status(role="status")
+  dialog.bookmark-delete-dialog(aria-labelledby="bookmark-delete-title")
+    h3#bookmark-delete-title {{_ 'delete'}} “{{folderToRemove}}”?
+    button.js-cancel-folder-removal(type="button" autofocus) {{_ 'cancel'}}
+    button.js-promote-bookmarks(type="button") {{_ 'bookmark-delete-folder-only'}}
+    button.js-delete-bookmark-tree(type="button") {{_ 'bookmark-delete-folder-tree'}}
+  +bookmarkViewport(menu=false search=search)
+
+template(name="favoriteLinkRow")
+  if editing
+    form.favorite-link-editor
+      label
+        | {{_ 'name'}}
+        input(type="text" name="favoriteName" value=displayName required maxlength="120")
+      unless name
+        label
+          | {{_ 'settings-group-url'}}
+          if external
+            input(type="url" name="address" value=url required maxlength="2048" dir="ltr")
+          else
+            input(type="text" name="address" value=url required maxlength="2048" dir="ltr")
+      button.primary(type="submit") {{_ 'save'}}
+      button.js-cancel-favorite-edit(type="button") {{_ 'cancel'}}
+  else
+    .favorite-row.js-favorite-link.bookmark-selectable(data-id=id data-ancestors=parentIds data-folder="{{#if name}}true{{/if}}"
+      class="{{#if selected}}is-selected{{/if}}" draggable="false")
+      if name
+        a.js-toggle-bookmark-folder(href="#" draggable="false" aria-expanded="{{#if expanded}}true{{else}}false{{/if}}" aria-label=name title=name)
+          i.fa(class="{{#if expanded}}fa-folder-open{{else}}fa-folder{{/if}}")
+      else if external
+        a.js-open-favorite-url(href=url target="_blank" rel="noopener noreferrer" title=url aria-label="{{_ 'open'}} {{title}}" draggable="false")
+          i.fa.fa-link(aria-hidden="true")
+      else
+        +openStarredPageLink
+      if selected
+        span.fa.fa-arrows.favorite-link-handle.nodragscroll(draggable="true" title="{{_ 'drag-to-move'}}")
+      button.js-select-bookmark(type="button" aria-pressed="{{selected}}" title=displayName)= displayName
+      if selected
+        button.js-edit-favorite(type="button" title="{{_ 'edit'}}" aria-label="{{_ 'edit'}} {{displayName}}")
+          i.fa.fa-pencil(aria-hidden="true")
+        if name
+          button.js-add-bookmark-folder(type="button" title="{{_ 'add'}} {{_ 'webdav-folder'}}" aria-label="{{_ 'add'}} {{_ 'webdav-folder'}}")
+            i.fa.fa-plus(aria-hidden="true")
+          button.js-remove-folder(type="button" title="{{_ 'delete'}}" aria-label="{{_ 'delete'}} {{name}}")
+            i.fa.fa-trash(aria-hidden="true")
+        else if external
+          +removeFavoriteButton(kind="url" value=url title=title)
+        else
+          +removeFavoriteButton(kind="page" value=url title=title)

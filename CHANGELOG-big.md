@@ -98,6 +98,287 @@ Which databases WeKan supports
 
 </details>
 
+# v13.93 2026-12-26 WeKan ® release
+
+**In short:** Administrators can enable a **geographic map** where
+members can save their location on a card and plan routes across a
+board. They can also enable **website bookmarks** with previews, nested
+folders and browser file exchange. Search stays visible as you scroll
+through bookmarks, and internal page bookmarks load without the
+50-page limit.
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f1f9172b46">See card locations and plan visits on a geographic map</a>. Thanks to xet7.</summary>
+
+In Admin Panel → Settings → Features, enable Geographic map. Open the
+view to see matching card locations on OpenFreeMap or your configured
+map. Filter markers, move them or click the map to add a card.
+
+The crosshair centres the map on your current location. Choose Save
+on the card to record your position. Route connects the stops on one
+card or across the board. Exchange tracks and points as GPX or GeoJSON.
+
+Address search and directions by car, bicycle or foot each require
+openrouteservice configuration. The server keeps the API key.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2e5751fde7">Save personal website links in Bookmarks</a>. Thanks to xet7.</summary>
+
+In Admin Panel → Features, turn on Bookmarks – Custom URL to let members
+save a name and a website address in their own profile. The switch is off
+by default. Turning it off hides the links and keeps them for later.
+
+Choose a link icon in Bookmarks to open the website. To remove a
+bookmark, choose Manage bookmarks, select the bookmark, click
+the trash button and confirm.
+
+Tests cover the switch, profile updates, URL validation, opening a website
+and confirming or cancelling removal.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a512cbcfdf">Organize bookmarks in folders and import or export browser bookmarks</a>. Thanks to xet7.</summary>
+
+Choose Manage bookmarks, select a bookmark and click the pencil to edit
+it. Drag its handle to the middle of a folder to put it inside, or to the
+top or bottom edge to place it before or after the folder.
+
+The Bookmarks menu shows the same folders and order. Import Bookmarks and
+Export Bookmarks use browser bookmark HTML. Import skips duplicate links.
+Both operations require Bookmarks – Custom URL to be enabled.
+
+Tests cover nested HTML files, editing, handle preferences, profile updates
+and preventing a folder from being moved into its own descendants.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d1b023f9fc">Apply the Bookmarks – Custom URL switch to bookmark tools and transfers</a>. Thanks to xet7.</summary>
+
+With the switch off, members can still star internal pages. The extra
+controls disappear and the server refuses custom links, bookmark editing,
+folder changes, imports and exports. The server generates exports from the
+signed-in member's bookmarks. Tests cover disabled and missing settings,
+direct profile updates and turning the feature back on.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/925eefb068">Load bookmark tools on demand and isolate website previews</a>. Thanks to xet7.</summary>
+
+The menu and Starred page load optional controls only when enabled. The
+HTML reader loads when a member chooses a file. The server loads its file
+handlers after checking access.
+
+Tests cover a setting change during loading. Website previews run in
+a sandbox inside the popup.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2b40c9ed8d">Search and scroll through personal bookmarks and stream browser files</a>. Thanks to xet7.</summary>
+
+On Bookmarks, type a name or address and press Enter. Search includes
+links in closed folders. Clear the search to return to the tree. Internal
+pages remain searchable with custom URLs disabled.
+
+The Bookmarks menu, Bookmarks page and All Boards fetch visible bookmarks as you
+scroll. Starring another internal page keeps the oldest stars. The profile
+holds counts and each bookmark has a private record for its name, address,
+folder and order.
+
+Import reads small batches and discards scripts, icons and other markup.
+When bookmarks already exist, each file gets a new top-level folder named
+with the UTC date and time. Export builds fresh browser HTML from the
+saved fields and streams it to the browser.
+
+Admin Panel → Features explains the switch. Tests cover 10,000 imported
+links, user isolation, search, folder order and blocked downloads.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/af79c7a2ef">Keep Search visible and expand long Bookmarks menus into columns</a>. Thanks to xet7.</summary>
+
+Search stays at the top while you scroll through the Bookmarks menu or
+page. Enter part of a name or address and press Enter to find bookmarks
+even inside closed folders.
+
+Short menus fit their contents. When the menu overflows, it fills the
+screen and uses as many columns as fit. The browser requests rows as you
+scroll or resize. Chromium and WebKit tests cover both sizes and search.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/348d328942">Explain why bookmark imports skipped links</a>. Thanks to xet7.</summary>
+
+The Bookmarks page shows how many bookmarks were skipped for each reason,
+including duplicate URLs, blocked protocols, invalid addresses, embedded
+credentials and length or folder depth limits. A URL counts as a duplicate
+even when saved in a different folder.
+
+The summary keeps counts without displaying private addresses. Tests cover
+mixed files, repeated links across batches and the browser import result.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05eb8ba7bf">Group bookmark actions beside Edit on Bookmarks</a>. Thanks to xet7.</summary>
+
+Folder rows group Edit, Add and Remove together. Bookmark rows group
+Edit and Remove together. Tests check the row order and confirmation
+before removal.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/345bb6b066">Delete all personal bookmarks from Bookmarks after confirmation</a>. Thanks to xet7.</summary>
+
+Delete all appears at the right of the bookmark tools. It clears the
+member's own page bookmarks, custom URLs and folders across all search
+results. Other starred items stay in place. Tests cover confirmation,
+cancellation, the feature switch and the owner restriction.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8f5ac83159">Show bookmark branches and offer two ways to remove a folder</a>. Thanks to xet7.</summary>
+
+Search and the bookmark buttons share one sticky row. Tree lines connect
+folders to their contents. Select a name to show its actions on the right
+and its drag handle on the left. Only the handle starts a move, regardless
+of the general drag handle setting.
+
+The trash button lets you remove a folder with its contents, move the
+contents up one level and remove just the folder, or cancel.
+
+Browser tests check the toolbar, dragging and folder choices. Database
+tests cover tree lines while scrolling and deletion across nested folders.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0768e9d87b">Open a selected bookmark from the link icon on Bookmarks</a>. Thanks to xet7.</summary>
+
+The link opens a WeKan page directly or a custom URL in the WeKan
+popup. Browser tests cover both actions.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9712930cfb">Move the selected bookmark link to the left of the drag handle</a>. Thanks to xet7.</summary>
+
+Selecting a WeKan page replaces its star with a link icon. Browser
+tests check its position beside the handle.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a8e39c4f7b">Always show the link icon for website bookmarks on Bookmarks</a>. Thanks to xet7.</summary>
+
+Click the link icon to open the website without selecting the
+row first. Browser tests cover both selected and unselected rows.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6271d5ae61">Use the full available height for bookmarks on Bookmarks</a>. Thanks to xet7.</summary>
+
+Long bookmark lists now reach the bottom of the window and scroll with
+the page. Search stays visible as the page loads more rows. Browser tests
+check the bottom edge after resizing and scrolling to the last bookmark.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4e4193e363">Remove the white strip behind the Bookmarks search controls</a>. Thanks to xet7.</summary>
+
+The sticky search row uses the page background and keeps scrolling
+bookmarks from showing through. Browser tests compare the colors with
+and without the bookmark import controls.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3b36255ce6">Run JavaScript in isolated website previews inside WeKan</a>. Thanks to xet7.</summary>
+
+The movable preview replaces the <a href="https://github.com/wekan/wekan/commit/aef41fb290">separate browser window</a>.
+Use the link above the preview if the site blocks embedding or requires
+a separate tab to sign in.
+
+WeKan filters window messages from opaque origins before application
+handlers run. Browser tests check script execution, parent page isolation,
+messages from the preview and nested frames, and local message delivery.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5a4ef2b8cf">Show a link icon for websites in the Bookmarks popup</a>. Thanks to xet7.</summary>
+
+Website bookmarks now use the same link icon as on Bookmarks.
+Browser tests check that internal pages keep their stars and folders
+keep their folder icons.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6a8d4c75d7">Use Bookmarks and Manage bookmarks in English and Finnish</a>. Thanks to xet7.</summary>
+
+Choose Manage bookmarks in the Bookmarks menu to open the full page.
+All Boards, the member menu and help use the same name. Existing links
+still work. Tests cover both languages and the browser navigation.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f4cb1245af">Translate Bookmarks and Manage bookmarks in all languages</a>. Thanks to xet7.</summary>
+
+The Bookmarks menu, All Boards, account settings and help now use the
+same name in each language. The instructions for managing bookmarks
+use the exact command shown in the menu.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1343dbfb3f">Sign in to several WeKan servers in separate bookmark previews</a>. Thanks to xet7.</summary>
+
+Each preview has its own movable, resizable window. Sites on other
+origins can read their own cookies and submit sign-in forms where the
+browser permits it. Use distinct hostnames for separate sessions.
+WeKan filters window messages from previews and their nested frames.
+Signing out or disabling website bookmarks closes all previews.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7dd866bd8a">Preview videos, maps and shared documents in Bookmarks</a>. Thanks to xet7.</summary>
+
+Open a supported sharing link to see an embedded player or viewer.
+YouTube links keep their start time. The link above the preview and
+the exported bookmark keep the original address. Site permissions
+and sign-in requirements still apply.
+
+</details>
+
+This release fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/415d65592b">Let the release audit recognize bookmark and map URLs</a>. Thanks to xet7.</summary>
+
+The source check accepts the reviewed preview links, map service URLs,
+GPX namespace and MapLibre funding link in their respective files.
+It still flags changed URLs and unexpected uses in other files.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.92 2026-12-25 WeKan ® release
 
 **In short:** **Currency custom fields** once again save whole and

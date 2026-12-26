@@ -35,7 +35,7 @@ function resizeDatePopup(element, width, height) {
 // handle alone, then, as the card's. These are the popups that may also GROW
 // past the window while open (Drawing replacing a menu), so they are kept
 // inside it as they grow; so is any popup the user has dragged.
-const MOVABLE_POPUPS = new Set(['boardViewSettingsPopup', 'cardDrawingPopup', 'boardCardSettingsPopup']);
+const MOVABLE_POPUPS = new Set(['favoriteWebsitePopup', 'boardViewSettingsPopup', 'cardDrawingPopup', 'boardCardSettingsPopup']);
 // Popups with the opened card's maximize / minimize button.
 const MAXIMIZABLE_POPUPS = new Set(['cardDrawingPopup', 'boardCardSettingsPopup']);
 
@@ -184,6 +184,7 @@ Popup.template.events({
     Popup.back();
   },
   'click .js-close-pop-over'() {
+    if (this.independent) return this.closeWindow();
     Popup.close();
   },
   'click .js-confirm'() {
@@ -228,7 +229,7 @@ Popup.template.events({
 // we need to wait for the container translation to end before removing the
 // actual DOM element. For that purpose we use the undocumented `_uihooks` API.
 Popup.template.onRendered(function () {
-  this._popupElement = this.find('.js-pop-over');
+  this._popupElement = this.find('.pop-over');
   // A popup left maximized opens maximized again, and a new drawing (#6802,
   // client/lib/newDrawing.js) always does: the whole window. Reactive, because a
   // popup opened from another one - Drawing from the card's menu - replaces it in

@@ -72,6 +72,7 @@ const SETTING_FIELDS = {
   // #6736: which optional features the instance offers. Every client needs
   // them to hide what is disabled; they hold no secret.
   featureStates: 1,
+  geographicMap: 1,
   featureApprovalRequired: 1,
   featureKnownKeys: 1,
   featurePreviewAdmins: 1,
@@ -97,6 +98,7 @@ const SETTING_FIELDS = {
   // #2217: whether boards may show their Rules to members; no secret.
   rulesReadOnlyForMembers: 1,
   // #4198: whether public boards are on the fediverse; no secret.
+  favoritesCustomUrlEnabled: 1,
   activityPubEnabled: 1,
   // Whether every webhook is turned off (models/lib/webhooksSwitch.js): every
   // client hides the webhook screens; no secret.

@@ -960,6 +960,15 @@ Users.attachSchema(
     'profile.starredCards.$': {
       type: String,
     },
+    // Rows are private userBookmarks records keyed by this profile's user id.
+    // The old bounded arrays are converted when the library is first opened.
+    'profile.bookmarkLibrary': { type: Object, optional: true, blackbox: true },
+    'profile.favoriteTree': { type: Array, optional: true },
+    'profile.favoriteTree.$': { type: Object, blackbox: true },
+    'profile.favoriteUrls': { type: Array, optional: true, maxCount: 1000 },
+    'profile.favoriteUrls.$': { type: Object },
+    'profile.favoriteUrls.$.title': { type: String, max: 120 },
+    'profile.favoriteUrls.$.url': { type: String, max: 2048 },
     'profile.starredPages': {
       /**
        * the starred PAGES - bookmarks. A board is starred by id; a page has no
@@ -1093,6 +1102,7 @@ Users.attachSchema(
         'board-view-activity-heatmap',
         'board-view-website',
         'board-view-shop',
+        'board-view-geographic-map',
       ],
     },
     'profile.listSortBy': {
@@ -1598,6 +1608,12 @@ export const USER_UPDATE_FORBIDDEN_PREFIXES = [
   'profile.invitedBoards',
   // #6732: written only by the My Dependencies methods, which check card access.
   'profile.myDependencies',
+  // Bookmark changes go through the methods that validate internal paths
+  // and enforce the instance switch for custom URLs and file transfers.
+  'profile.starredPages',
+  'profile.favoriteUrls',
+  'profile.favoriteTree',
+  'profile.bookmarkLibrary',
   'services',
   'emails',
   'roles',
@@ -2010,7 +2026,7 @@ Users.helpers({
   starredCount() {
     return (
       this.starredBoards().length +
-      this.starredPages().length +
+      (this.profile?.bookmarkLibrary?.pages ?? this.starredPages().length) +
       this.starredSwimlanes().length +
       this.starredLists().length +
       this.starredCards().length

@@ -1,3 +1,6 @@
+import { registerBookmarkWindow, loadPageStars, registerBookmarkSearch } from '/client/lib/bookmarkWindow';
+import { TAPi18n } from '/imports/i18n';
+import { favoriteToolsReady, hasFavoriteLinks, loadFavoriteTools } from '/client/lib/favoriteUrls';
 import { ReactiveCache } from '/imports/reactiveCache';
 
 // The "Starred" page (#1172): everything the CURRENT user has starred, across
@@ -14,7 +17,11 @@ import { ReactiveCache } from '/imports/reactiveCache';
 // comment for why it lives there and is only called from here and there.
 import { starredItemsByType } from './header.js';
 
+registerBookmarkWindow(Template.pageStarWindow, loadPageStars);
+Template.starredItems.onCreated(loadFavoriteTools);
+registerBookmarkSearch(Template.starredItems);
 Template.starredItems.helpers({
+  favoriteToolsReady,
   starredBoards() {
     const user = ReactiveCache.getCurrentUser();
     return user ? starredItemsByType(user).boards : [];
@@ -39,7 +46,8 @@ Template.starredItems.helpers({
       groups.boards.length === 0 &&
       groups.swimlanes.length === 0 &&
       groups.lists.length === 0 &&
-      groups.cards.length === 0
+      groups.cards.length === 0 &&
+      !hasFavoriteLinks(user)
     );
   },
 });
@@ -63,5 +71,22 @@ Template.starredItems.events({
         }
       },
     });
+  },
+});
+
+Template.removeFavoriteButton.helpers({
+  bookmarkRemoval() { return this.kind === 'page' || this.kind === 'url'; },
+});
+
+Template.removeFavoriteButton.events({
+  async 'click .js-remove-favorite'(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!window.confirm(`${TAPi18n.__('unstar-item')} “${this.title}”?`)) return;
+    try {
+      await Meteor.callAsync('removeFavorite', this.kind, this.value);
+    } catch (error) {
+      window.alert(TAPi18n.__('error'));
+    }
   },
 });

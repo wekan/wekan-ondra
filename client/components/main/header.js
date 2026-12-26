@@ -1,3 +1,4 @@
+import { registerBookmarkSearch } from '/client/lib/bookmarkWindow';
 import { Meteor } from 'meteor/meteor';
 import { Session } from 'meteor/session';
 import { Tracker } from 'meteor/tracker';
@@ -13,6 +14,7 @@ import { Utils } from '/client/lib/utils';
 // What this bar calls the page you are on. models/lib/pageTitles.js
 import { headerTitle } from '/models/lib/pageTitles';
 // The bookmark rules. docs/Features/Pages/Starred.md
+import { favoriteUrlCount, favoriteToolsReady, hasFavoriteLinks, loadFavoriteTools } from '/client/lib/favoriteUrls';
 import { isStarrablePageUrl } from '/models/lib/starredPages';
 import { headerPathVar } from '/client/lib/headerPathVar';
 import { boardCreationAllowed } from '/client/lib/boardCreationAllowed';
@@ -73,6 +75,21 @@ Template.header.onCreated(function () {
   const templateInstance = this;
   // Full screen: whether the browser offers it here, and whether the page is in it.
   // Both are set when the header is drawn (onRendered), where there is a document.
+  templateInstance.pageStar = new ReactiveVar(false);
+  let request = 0;
+  this.autorun(() => {
+    const user = ReactiveCache.getCurrentUser();
+    const path = currentPagePath();
+    const token = ++request;
+    if (!user || Utils.getCurrentBoardId() || !isStarrablePageUrl(path) ||
+        !(user.profile?.bookmarkLibrary?.pages ?? user.starredPages().length)) {
+      templateInstance.pageStar.set(false);
+      return;
+    }
+    Meteor.call('isPageStarred', path, (error, starred) => {
+      if (token === request && !templateInstance.view.isDestroyed) templateInstance.pageStar.set(!error && starred);
+    });
+  });
   templateInstance.fullscreenSupported = new ReactiveVar(false);
   templateInstance.isFullscreen = new ReactiveVar(false);
   templateInstance.currentSetting = new ReactiveVar();
@@ -138,7 +155,7 @@ Template.header.helpers({
     // of the places you keep, like a browser's bookmarks, so a count that left
     // any kind out would undercount what the dropdown actually shows.
     // docs/Features/Pages/Starred.md
-    return user.starredCount ? user.starredCount() : 0;
+    return (user.starredCount ? user.starredCount() : 0) + favoriteUrlCount();
   },
 
   // The star at the end of the group, on a page that is not a board: it stars
@@ -151,8 +168,7 @@ Template.header.helpers({
   },
 
   isCurrentPageStarred() {
-    const user = ReactiveCache.getCurrentUser();
-    return Boolean(user && user.hasStarredPage && user.hasStarredPage(currentPagePath()));
+    return Template.instance().pageStar.get();
   },
 
   // Which page's view menu to draw, if any.
@@ -407,13 +423,8 @@ Template.header.events({
 
   // The starred boards, by name. They were listed inline in this bar; the bar
   // is one row now and the names are in the popup. docs/Features/Header-Bar/Header.md
-  // Titled "Starred Boards", from the key the app already has for that phrase,
-  // rather than a `starredBoardsPopup-title` of its own: the convention key
-  // would be a second copy of one phrase in all 147 language files, English in
-  // every one of them at first, so most languages would show English for
-  // something they have already translated. A title also gives the popup its
-  // header, and with it the close button - without one it renders as a
-  // `no-title` pop-over with nothing to shut it but clicking away.
+  // Reuse the All Boards label for the Bookmarks popup title and tooltip.
+  // A titled popup also gets a close button.
   'click .js-open-starred-boards': Popup.open('starredBoards', { titleKey: 'allboards.starred' }),
 
   // Rename the board by clicking its name. The popup is the EXISTING
@@ -553,12 +564,12 @@ const DROPDOWN_ITEMS_PER_TYPE = 5;
 // was drawn under a list of starred pages, because the `each` it hung off
 // only knew about boards. docs/Features/Pages/Starred.md
 Template.starredBoardsPopup.helpers({
+  favoriteToolsReady,
   hasAnyStarred() {
     const user = ReactiveCache.getCurrentUser();
     if (!user) return false;
     const boards = user.starredBoards ? user.starredBoards() : [];
-    const pages = user.starredPages ? user.starredPages() : [];
-    return boards.length + pages.length > 0 || Template.instance().hasAnyNewStarred();
+    return boards.length > 0 || hasFavoriteLinks(user) || Template.instance().hasAnyNewStarred();
   },
 
   // #1172: swimlanes, lists and cards, each capped and most-recently-starred
@@ -577,6 +588,8 @@ Template.starredBoardsPopup.helpers({
   },
 });
 
+registerBookmarkSearch(Template.starredBoardsPopup);
+Template.starredBoardsPopup.onCreated(loadFavoriteTools);
 Template.starredBoardsPopup.onCreated(function () {
   this.hasAnyNewStarred = () => {
     const user = ReactiveCache.getCurrentUser();
