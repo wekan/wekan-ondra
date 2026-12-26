@@ -98,6 +98,63 @@ Which databases WeKan supports
 
 </details>
 
+# v13.98 2026-12-26 WeKan ® release
+
+**In short:** Administrators can check data health, inspect broken links,
+run repairs and download diagnostic ZIPs in **Problems**. Private restore
+points protect records removed by repairs. Folding the board header keeps
+the avatar and sidebar menu on the top row on narrow screens.
+
+This release improves the board header, diagnostics and recovery:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/eaac240583">Remove extra space above the 3D board controls on iPad</a>. Thanks to xet7 !</summary>
+
+On iPad the 3D view keeps the header in the page layout in both
+mobile and desktop modes. The room follows the visible window height
+when the browser toolbar changes size.
+[iPhone and other devices keep the previous layout](https://github.com/wekan/wekan/commit/a6fee142e6).
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ae241376df">Save Problems reports and restore data after repairs</a>. Thanks to xet7 !</summary>
+
+Summary shows progress and the latest check and repair ZIPs. All logs
+lists older runs, failures and private backups. Diagnostic reports omit
+personal details. Private backups retain the original data and downloads
+are logged. Repairs that remove records require separate confirmation.
+
+Administrators can back up a board with and without marked archived
+duplicates, remove verified copies and restore either version. Restoring
+first saves the current board. Permanent Delete controls ZIP removal.
+The Attachments panel also offers compaction for FerretDB with SQLite.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a1cb18dc8b">Fit the folded board header on one row</a>. Thanks to xet7 !</summary>
+
+The double arrow beside Home now also hides the logo, full screen button,
+board title and account name on a board. Expand the header to show them again.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7a1c6d4391">Inspect missing references from the Problems summary</a>. Thanks to xet7 !</summary>
+
+Open Details to see ten live findings at a time. Broken links show the
+source card and missing destination. Checklists, comments and attachments
+show their record and missing card IDs. Their CSV reports omit comment
+text and filenames.
+
+Board and duplicate number details show IDs alongside titles. The summary
+also links each problem area to its report.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v13.97 2026-12-26 WeKan ® release
 
 **In short:** **History** now checks current permission to move a card
