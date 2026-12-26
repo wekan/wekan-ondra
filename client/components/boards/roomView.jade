@@ -1,4 +1,18 @@
 template(name="roomView")
+  .room-entry
+    if blocked
+      .room-recovery.nodragscroll
+        .room-recovery-heading
+          strong(role="alert") {{_ 'room-load-failed'}}
+          button.room-retry(type="button") {{_ 'room-retry'}}
+        if otherViews.length
+          h3 {{_ 'board-view'}}
+          each otherViews
+            button.room-alternative(type="button" data-view=view) {{_ labelKey}}
+    else
+      +roomScene
+
+template(name="roomScene")
   .room-stage.nodragscroll(class="{{#if zoom}}is-zoom{{/if}}")
     if inHall
       .room-camera
@@ -35,7 +49,11 @@ template(name="roomView")
                 iframe.room-screen(src=src data-view=view data-index=index title="{{_ 'board-view'}}")
               else
                 button.room-preview.room-face(type="button" data-index=index)
-                  strong {{_ 'no-results'}}
+                  if preview
+                    i.fa(class=preview.icon aria-hidden="true")
+                    strong {{_ preview.labelKey}}
+                  else
+                    strong {{_ 'no-results'}}
             if front
               unless inHall
                 +roomClock

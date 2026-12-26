@@ -98,6 +98,51 @@ Which databases WeKan supports
 
 </details>
 
+# v13.95 2026-12-26 WeKan ® release
+
+**In short:** Scheduled **board actions** now run once per trigger, and
+recurring cards produce copies with recurrence turned off. Background
+jobs process cards in batches and skip unusually large creation runs.
+The **3D board view** loads one live wall at a time and offers a retry
+or another view after repeated reloads.
+
+This release improves scheduled rules and card recurrence:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d3543fba33">Limit scheduled card creation and memory use on large boards</a>. Thanks to xet7.</summary>
+
+A daily Create card rule previously read every card in the list and
+could create a new card for each one. Board actions now run once.
+Card actions process one card at a time. A scheduled rule that would
+copy or link more than 1,000 cards skips the run and logs a warning.
+
+Only the original card schedules future copies. The hourly job skips
+boards with more than 1,000 active recurring cards and checks again
+next hour. Existing cards and their settings are preserved.
+
+</details>
+
+This release improves the 3D board view:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d6df90bad7">Recover from repeated 3D reloads</a>. Thanks to xet7.</summary>
+
+On the fourth load of the same room in a minute, the tab offers
+another permitted view or a single retry. If the retry fails to
+open the board in 30 seconds, the choices return.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/405d4a4de3">Reuse one board frame across all four walls</a>. Thanks to xet7.</summary>
+
+Previously each wall loaded a full copy of WeKan, even behind the
+player. Side walls now show the selected view name and icon. Turning
+switches views within the same document, reducing browser memory
+pressure and the number of simultaneous server connections.
+
+</details>
+
 # v13.94 2026-12-26 WeKan ® release
 
 **In short:** Explore boards as **3D rooms** and work on a different
