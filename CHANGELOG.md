@@ -5,6 +5,21 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v14.05 2026-12-27 WeKan ® release
+
+Converting HTML to Markdown now keeps bold, italic and
+span text on the same line as the surrounding words.
+
+[All changes in v14.05](CHANGELOG-big.md#v1405-2026-12-27-wekan--release)
+
+# v14.04 2026-12-27 WeKan ® release
+
+Incomplete HTML no longer stalls the editor during Markdown
+conversion. The 3D elevator shows the active light and attendance beside
+each occupied room. Empty rooms show only their names.
+
+[All changes in v14.04](CHANGELOG-big.md#v1404-2026-12-27-wekan--release)
+
 # v14.03 2026-12-27 WeKan ® release
 
 Tall avatar photos in 3D rooms now show the mouth above the
@@ -34,20 +49,3 @@ restore confirmed repairs from private backups and assign administrators
 to boards and templates that need one.
 
 [All changes in v14.01](CHANGELOG-big.md#v1401-2026-12-27-wekan--release)
-
-# v14.00 2026-12-26 WeKan ® release
-
-Full and continuous backups work with the updated MongoDB
-Node.js driver. Database migration keeps the source driver's handling of
-document types when copying records to the destination.
-
-[All changes in v14.00](CHANGELOG-big.md#v1400-2026-12-26-wekan--release)
-
-# v13.99 2026-12-26 WeKan ® release
-
-Players in the 3D board view stand out against the wooden
-floor with black outlines and shoes that match their shirts. Walking
-down a corridor now brings the entire scene closer with each step.
-Doors show the colours or background images of the boards behind them.
-
-[All changes in v13.99](CHANGELOG-big.md#v1399-2026-12-26-wekan--release)

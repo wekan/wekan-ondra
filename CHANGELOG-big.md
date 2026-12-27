@@ -98,6 +98,49 @@ Which databases WeKan supports
 
 </details>
 
+# v14.05 2026-12-27 WeKan ® release
+
+**In short:** Converting HTML to Markdown now keeps bold, italic and
+span text on the same line as the surrounding words.
+
+This release fixes the following editor bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/83e959e823">Keep inline Markdown formatting on one line</a>. Thanks to Chostakovitch and xet7 !</summary>
+
+The bundled converter now matches version 1.0.4 of the standalone npm
+package. WeKan 14.04 already included the security fix for MarkupBleed.
+The standalone npm version 1.0.3 still needs the security update.
+
+</details>
+
+# v14.04 2026-12-27 WeKan ® release
+
+**In short:** Incomplete HTML no longer stalls the editor during Markdown
+conversion. The 3D elevator shows the active light and attendance beside
+each occupied room. Empty rooms show only their names.
+
+This release fixes the following CRITICAL SECURITY ISSUE of [MarkupBleed](https://wekan.fi/hall-of-fame/markupbleed/):
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ef5e37d9e6">Prevent incomplete HTML from stalling Markdown conversion in the editor</a>. Thanks to salemalem and xet7 !</summary>
+
+The bundled HTML converter now scans forward through each formatting
+pass. It preserves unmatched tags and only generates Markdown headings
+for HTML heading levels one through six.
+
+</details>
+
+and improves the 3D workspace menu:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/facfaf84b9">Show the active light and attendance beside occupied rooms in the 3D elevator</a>. Thanks to xet7 !</summary>
+
+The circle follows the room’s traffic light while the elevator menu
+stays open. When the last participant leaves, the circle disappears.
+
+</details>
+
 # v14.03 2026-12-27 WeKan ® release
 
 **In short:** Tall avatar photos in 3D rooms now show the mouth above the
