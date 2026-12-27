@@ -5,6 +5,22 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v14.01 2026-12-27 WeKan ® release
+
+Site administrators can review all duplicate card numbers,
+restore confirmed repairs from private backups and assign administrators
+to boards and templates that need one.
+
+[All changes in v14.01](CHANGELOG-big.md#v1401-2026-12-27-wekan--release)
+
+# v14.00 2026-12-26 WeKan ® release
+
+Full and continuous backups work with the updated MongoDB
+Node.js driver. Database migration keeps the source driver's handling of
+document types when copying records to the destination.
+
+[All changes in v14.00](CHANGELOG-big.md#v1400-2026-12-26-wekan--release)
+
 # v13.99 2026-12-26 WeKan ® release
 
 Players in the 3D board view stand out against the wooden
@@ -31,20 +47,3 @@ four walls. The controls fit the visible window on phones and tablets.
 After an interrupted start, you can retry or choose another board view.
 
 [All changes in v13.97](CHANGELOG-big.md#v1397-2026-12-26-wekan--release)
-
-# v13.96 2026-12-26 WeKan ® release
-
-**Scheduled rules** set for a time that the clocks skip
-now run once in the first minute after the clocks move forward.
-
-[All changes in v13.96](CHANGELOG-big.md#v1396-2026-12-26-wekan--release)
-
-# v13.95 2026-12-26 WeKan ® release
-
-Scheduled **board actions** now run once per trigger, and
-recurring cards produce copies with recurrence turned off. Background
-jobs process cards in batches and skip unusually large creation runs.
-The **3D board view** loads one live wall at a time and offers a retry
-or another view after repeated reloads.
-
-[All changes in v13.95](CHANGELOG-big.md#v1395-2026-12-26-wekan--release)
