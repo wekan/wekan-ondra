@@ -98,6 +98,86 @@ Which databases WeKan supports
 
 </details>
 
+# v14.03 2026-12-27 WeKan ® release
+
+**In short:** Tall avatar photos in 3D rooms now show the mouth above the
+shirt collar. Square photos keep their existing crop. Board admins can
+open public boards in read-only 3D or hide the room. Visitors can choose
+among the views available to them. Distant corridor doors stay visible
+while walking. Occupied rooms show a count above the door in the colour
+members choose on the traffic light. Red keeps newcomers at the door.
+Green and yellow let them enter directly. A sign above the vase tells
+members what public visitors see. File checks can finish large inventories
+and show which reads failed.
+
+This release improves file reports and the 3D board view:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d02c91d7a2">Keep the lower face visible on tall portraits in 3D rooms</a>. Thanks to xet7 !</summary>
+
+The avatar fits the portrait width to the head and draws the face in
+front of the shirt. The head stays connected to the collar.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5f28ed0407">Let visitors choose public board views and admins hide a default 3D room</a>. Thanks to xet7 !</summary>
+
+Signed-out visitors get a view menu when more than one view is available.
+When an admin hides a public 3D default in Board Settings, WeKan chooses
+Swimlanes or another visible view in the same update. If 3D is the only
+public view, enable another first. Members keep their own settings.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/146be38f4e">Keep distant 3D corridor doors visible while walking and turning</a>. Thanks to xet7 !</summary>
+
+Doors beyond the nearest two rows stay in view. Very large workspaces
+keep a limited number of doors mounted in each direction.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/114ea6dceb">Stream file checks and report incomplete coverage</a>. Thanks to xet7 !</summary>
+
+The full file audit reads local files in chunks and uses a temporary
+SQLite index. It can continue beyond two minutes and 256 MiB of reads.
+Admins can see how many files and checksums completed. Individual read
+failures leave the other checks running and appear in the report.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e1214030e7">Show meeting attendance and shared traffic lights in 3D rooms</a>. Thanks to xet7 !</summary>
+
+Click the red, yellow or green lamp beside the count in the window.
+The sign above the corridor door follows the selected colour. Each
+member counts once across tabs. When the last member leaves, the sign
+disappears and the next meeting starts green.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d4879910b4">Keep new arrivals outside red 3D rooms and show who knocks</a>. Thanks to xet7 !</summary>
+
+When the light is red, selecting 3D places newcomers in the corridor
+facing the board’s door. A click on the door shows a temporary notice
+above the vase inside. Choose yellow or green to let people enter.
+Board permissions and access to other views stay the same.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/33209cce39">Show a single door for closed public rooms and explain visitor access above the vase</a>. Thanks to xet7 !</summary>
+
+On a public board, a red light leaves a newcomer facing the door
+without 3D navigation controls. Click the door to knock or enter once
+the light changes. Inside, members can click the visibility sign to see
+the default and available views for signed-out visitors.
+
+</details>
+
 # v14.02 2026-12-27 WeKan ® release
 
 **In short:** Removing a shared custom field from one board keeps the

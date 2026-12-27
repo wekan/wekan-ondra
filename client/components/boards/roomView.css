@@ -145,16 +145,22 @@ body:has(.room-entry) #content { min-height: 0; }
 /* The V-neck dips 5.4px below the shoulders. Sit the head just inside it
    without moving the shirt, arms or feet. */
 .room-head { height: 59px; display: grid; place-items: end center; font-size: 52px; line-height: 1; }
-.room-head > :is(.member, .fa) { position: relative; top: 7px; z-index: 1; }
+.room-head > :is(.member, .fa) { position: relative; top: 7px; z-index: 2; }
 .room-head .member { width: 52px; height: 52px; margin: 0; border-radius: 50%; background: transparent; color: #16344a; }
 /* Keep photos and initials centred on the head, independent of the fallback icon line height. */
 .room-head .member .avatar { position: absolute; inset: 0; }
-/* Frame the top 80% of a portrait. After scaling, the oval still ends
-   at the shirt collar and tapers away from the photographed shoulders. */
+/* Keep the upper 80% of square photos, but let tall portraits narrow
+   to the head width instead of zooming a second time after square cropping.
+   The same oval meets the collar for both shapes. */
 .room-head .member img.avatar-image {
-  transform-origin: top center;
-  transform: scale(1.25);
-  clip-path: ellipse(30% 40% at 50% 40%);
+  height: 125%;
+  width: auto;
+  min-width: 100%;
+  max-width: 125%;
+  left: 50%;
+  transform: translateX(-50%);
+  object-position: center 75%;
+  clip-path: ellipse(19.5px 26px at 50% 26px);
 }
 .room-arms {
   position: absolute; top: 80px; left: 49px; width: 82px; height: 37px;
@@ -255,7 +261,7 @@ body:has(.room-entry) #content { min-height: 0; }
   position: absolute; inset: 0; width: 100%; height: 100%; transform: none !important;
   perspective: none; transition: none; border: none; box-shadow: none;
 }
-.room-stage.is-zoom :is(.room-wall:not(.is-front),.room-trim,.room-ground,.room-ceiling,.room-nav,.room-person,.room-shaft,.room-above-door,.room-tall-window,.room-glass-table,.room-exit) { display:none; }
+.room-stage.is-zoom :is(.room-wall:not(.is-front),.room-trim,.room-ground,.room-ceiling,.room-nav,.room-person,.room-shaft,.room-above-door,.room-tall-window,.room-glass-table,.room-meeting,.room-visibility,.room-knock,.room-exit) { display:none; }
 .room-stage.is-zoom .room-panel { top: 46px; height: calc(100% - 46px); }
 .room-stage .room-back { position: absolute; left: 8px; top: 4px; }
 @media (prefers-reduced-motion: reduce) {
@@ -438,6 +444,50 @@ body:has(.room-entry) #content { min-height: 0; }
   background: radial-gradient(circle at 42% 38%, #fffbd4, #ffdb55 65%, #ffb72b);
   box-shadow: 0 0 18px 5px #ffe995c9, 0 0 52px 18px #ffdc755c;
 }
+.room-stage button.room-visibility {
+  position: absolute; top: 216px; left: 21px; width: 220px; max-height: 99px;
+  overflow: auto; overflow-wrap: anywhere; white-space: normal; padding: 6px;
+  font: 22px/1.2 sans-serif; background: #0c202f; color: white; border-radius: 12px;
+}
+.room-visibility strong { display: block; color: #b7eeff; }
+.room-public-views { color: white; z-index: 5; }
+.room-public-views ul { columns: 2 190px; margin: 8px 0; }
+.room-public-views li { break-inside: avoid; padding: 3px 0; }
+.room-public-views p { color: inherit; margin: 8px 0; }
+.room-knock {
+  position: absolute; top: 101px; left: 21px; width: 220px; max-height: 108px;
+  overflow: auto; overflow-wrap: anywhere; padding: 9px; box-sizing: border-box;
+  background: #0c202f; color: white; border-radius: 12px;
+  text-align: center; font: 20px/1.15 sans-serif;
+}
+.room-knock strong { display: block; color: #ffe34b; margin-bottom: 5px; }
+.room-knock i { margin-inline-end: 6px; }
+.room-meeting {
+  position: absolute; left: 36px; top: 326px; width: 190px;
+  display: flex; align-items: center; justify-content: center; gap: 8px; direction: ltr;
+}
+.room-meeting strong, .room-lights, .hall-meeting {
+  background: #0c202f; border: 3px solid #7994a5; border-radius: 14px;
+  box-shadow: 0 5px 10px #00101d66; text-align: center;
+}
+.room-meeting strong { padding: 8px; min-width: 62px; font: bold 44px/1.2 sans-serif; color: white; }
+.room-lights { display: grid; gap: 7px; padding: 8px; }
+.room-light[data-signal=red], .hall-meeting[data-signal=red] { --signal: #ff6262; }
+.room-light[data-signal=yellow], .hall-meeting[data-signal=yellow] { --signal: #ffe34b; }
+.room-light[data-signal=green], .hall-meeting[data-signal=green] { --signal: #50ed92; }
+.room-stage button.room-light {
+  width: 46px; height: 46px; padding: 0; border-radius: 50%; border: 3px solid #020d16;
+  background: var(--signal); filter: brightness(.32); box-shadow: inset 0 4px 8px #0006;
+}
+.room-stage button.room-light:hover { background: var(--signal); filter: brightness(.7); }
+.room-stage button.room-light[aria-pressed=true] {
+  filter: none; border-color: white; box-shadow: 0 0 14px var(--signal);
+}
+.hall-meeting {
+  position: absolute; bottom: calc(100% + 28px); left: -12px; width: calc(100% + 24px);
+  box-sizing: border-box; padding: 10px; font: bold 36px/1.2 sans-serif; color: var(--signal);
+  pointer-events: none;
+}
 .room-glass-table {
   /* The pedestal base is 9 SVG units above the shadow's lower edge. */
   position: absolute; left: 10px; bottom: calc(-1 * var(--wall-trim) - 14px);
@@ -495,7 +545,7 @@ body:has(.room-entry) #content { min-height: 0; }
 }
 .hall-end .room-shaft { font-size: 16px; }
 .room-stage button.hall-door {
-  position: absolute; top: -110px; left: -185px; width: 370px; height: 440px;
+  overflow: visible; position: absolute; top: -110px; left: -185px; width: 370px; height: 440px;
   transform: var(--hall-view) translate3d(-435px,0,var(--depth)) rotateY(90deg);
   transition: transform .42s ease; font-size: 32px; border: 12px solid #142b39;
   box-shadow: inset 0 0 0 7px #c59763; overflow-wrap: anywhere; white-space: normal;
