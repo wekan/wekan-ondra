@@ -98,6 +98,35 @@ Which databases WeKan supports
 
 </details>
 
+# v14.07 2026-12-28 WeKan ® release
+
+**In short:** The **Yiddish** Board View menu and related help now use the same
+Yiddish name. The translation checker accepts the standalone **3D** label.
+The build menus put Git commands under **1** and release shortcuts under **6**.
+
+This release improves the build menus:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/61cb0d7759">Put Git and release shortcuts first in build menus 1 and 6</a>. Thanks to xet7 !</summary>
+
+On Unix and Windows, choose 1 then 1 for git pull or 1 then 2 for git push.
+Choose 6 then 1 for Release All or 6 then 2 for Release All Missing.
+
+</details>
+
+and improves translations:
+
+**Languages updated:** Yiddish
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/91961124ff">Use Yiddish throughout the Board View menu and help</a>. Thanks to xet7 !</summary>
+
+The menu, shop note and 3D help now use ברעט־אָנבליק. Translation checks
+keep the standalone 3D label and still check the surrounding text and
+placeholders.
+
+</details>
+
 # v14.06 2026-12-28 WeKan ® release
 
 **In short:** The Kanban application loads smaller language files. Website
