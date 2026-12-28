@@ -98,6 +98,37 @@ Which databases WeKan supports
 
 </details>
 
+# v14.09 2026-12-28 WeKan ® release
+
+**In short:** Releases now include a standard **Sandstorm** package and an
+experimental **Bun AOT** package. Release recovery can rebuild either package
+independently. Separate App Market workflows keep the two variants apart.
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/39584b44c8">Build both Sandstorm packages during a full release and recover missing packages</a>. Thanks to xet7 !</summary>
+
+The full release builds `wekan-<VERSION>-sandstorm.spk` and
+`wekan-<VERSION>-sandstorm-aot.spk` in parallel. Recovery checks each
+filename and builds missing packages from the requested release tag.
+Tags through v14.08 only need the standard package.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8269d4502c">Build and publish Bun AOT packages for Sandstorm</a>. Thanks to xet7 !</summary>
+
+Run `sandstorm-aot.yml` to attach a timestamped `-aot.spk` file to the
+newest GitHub release. The grain uses Node.js for database migrations
+and starts the compiled WeKan server with Bun. The manual
+`sandstorm-store-aot.yml` workflow selects the newest AOT package on the
+chosen release and publishes it as `wekan-<VERSION>-aot.spk`.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.08 2026-12-28 WeKan ® release
 
 **In short:** Members of private boards can now use **Bearer tokens** to
