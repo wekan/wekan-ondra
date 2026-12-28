@@ -190,6 +190,66 @@ test('startup registers recurrence, skips an oversized board and produces only n
   assert.deepEqual(f.errors, []);
 });
 
+test('daily jobs keep their hour: a run counts from its scheduled time, not from the clock', async () => {
+  const first = new Date('2027-01-04T09:00:00Z');
+  const nextDay = new Date('2027-01-05T09:00:00Z');
+
+  const cards = await recurrence();
+  const recur = cards.jobs['wekan-card-recurrence'];
+  await recur(first);
+  assert.equal(cards.source.lastRecurrenceAt.getTime(), first.getTime());
+  await recur(new Date('2027-01-05T08:00:00Z'));
+  assert.equal(cards.inserts.length, 1);
+  await recur(nextDay);
+  assert.equal(cards.inserts.length, 2);
+
+  const checklist = { _id: 'list', resetInterval: 'daily', createdAt: new Date(0) };
+  const resets = [];
+  const { jobs } = load('checklistResetSchedule', {
+    ...await import('../models/lib/checklistResetSchedule.js'),
+    ChecklistItems: { updateAsync: async () => 1 },
+    Checklists: {
+      find: () => ({ fetchAsync: async () => [{ ...checklist }] }),
+      updateAsync: async (id, update) => {
+        Object.assign(checklist, update.$set);
+        resets.push(checklist.lastResetAt.getTime());
+      },
+    },
+  });
+  const reset = jobs['wekan-checklist-auto-reset'];
+  await reset(first);
+  await reset(new Date('2027-01-05T08:00:00Z'));
+  await reset(nextDay);
+  assert.deepEqual(resets, [first.getTime(), nextDay.getTime()]);
+});
+
+test('old hourly job stamps keep their scheduled second without advancing new records', async () => {
+  const { isCardRecurrenceDue } = await import('../models/lib/cardRecurrenceSchedule.js');
+  const { isChecklistResetDue } = await import('../models/lib/checklistResetSchedule.js');
+  const stamp = new Date('2027-01-04T09:00:00.250Z');
+  for (const [due, interval, last] of [
+    [isCardRecurrenceDue, 'recurrenceInterval', 'lastRecurrenceAt'],
+    [isChecklistResetDue, 'resetInterval', 'lastResetAt'],
+  ]) {
+    for (const [period, day] of [['daily', '01-05'], ['weekly', '01-11'], ['monthly', '02-04']]) {
+      const tick = new Date('2027-' + day + 'T09:00:00Z');
+      const old = { [interval]: period, [last]: stamp };
+      assert.equal(due(old, tick), true);
+      assert.equal(due(old, new Date(+tick - 1)), false);
+      assert.equal(due({ [interval]: period, createdAt: stamp }, tick), false);
+      assert.equal(due({ ...old, [last]: new Date(+stamp + 1000) }, tick), false);
+    }
+  }
+  const cards = await recurrence();
+  cards.source.lastRecurrenceAt = stamp;
+  const tick = new Date('2027-01-05T09:00:00Z');
+  const run = cards.jobs['wekan-card-recurrence'];
+  await run(tick);
+  await run(tick);
+  assert.equal(cards.inserts.length, 1);
+  assert.equal(+cards.source.lastRecurrenceAt, +tick);
+});
+
 test('a failed insert releases the source for retry', async () => {
   const f = await recurrence();
   f.Cards.insertAsync = async () => { throw new Error('insertion failed'); };
