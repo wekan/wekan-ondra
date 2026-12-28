@@ -98,6 +98,69 @@ Which databases WeKan supports
 
 </details>
 
+# v14.08 2026-12-28 WeKan ® release
+
+**In short:** Members of private boards can now use **Bearer tokens** to
+download CSV, TSV and Excel files with the same permissions as in the
+export menu. New **Sandstorm** boards are visible by default to everyone
+with access to the grain, including anonymous readers. Translated **Website**
+view instructions give the exact list and swimlane names to use.
+
+This release fixes the following bugs:
+
+**Exports** - Board permissions apply to downloads through the API.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/f82897f930">Allow private board members to export CSV, TSV and Excel files with Bearer tokens</a>. Thanks to AhmedLukman and xet7 !</summary>
+
+Board and card exports previously required site administrator privileges
+for these requests. WeKan now checks the signed-in user's board permissions.
+Tests compare the downloaded data with the export menu results and check
+that anonymous visitors, nonmembers and users limited to assigned cards
+cannot download the private board's data.
+
+</details>
+
+**Sandstorm** - Grain visitors can find boards shared with them.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/12a46dad1e">Show shared boards to anonymous and signed-in Sandstorm grain visitors</a>. Thanks to ocdtrekkie and xet7 !</summary>
+
+Anonymous visitors see Public Boards. Signed-in visitors see shared boards
+in All Boards. To share an existing private board with everyone who can
+open the grain, change its visibility to Public. Private boards keep their
+current access rules, and viewing a board does not grant edit rights.
+
+</details>
+
+and adds the following regression test:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5e64424b96">Check that promoting a Sandstorm visitor grants admin rights only on the selected board</a>. Thanks to xet7 !</summary>
+
+The test promotes a signed-in visitor from the board sidebar and checks
+that they can change the board's visibility after reloading. It also checks
+that they remain outside a second board and gain no site administrator role.
+
+</details>
+
+and improves translations:
+
+**Languages updated:** Bashkir, Cornish, Dutch, Flemish, Latvian, Lithuanian,
+Macedonian, Manx, Norwegian Bokmål, Occitan, Swedish, Tatar, Ukrainian,
+Venetian, Veps and Yiddish
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/39f3143f05">Keep Published and Pages literal in translated Website view instructions</a>. Thanks to xet7 !</summary>
+
+Name the list `Published` to show only cards from that list. Without a
+recognized publication list, cards from every active list can appear.
+Name the swimlane `Pages` to put its cards in the site menu.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.07 2026-12-28 WeKan ® release
 
 **In short:** The **Yiddish** Board View menu and related help now use the same
