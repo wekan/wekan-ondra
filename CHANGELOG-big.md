@@ -98,6 +98,38 @@ Which databases WeKan supports
 
 </details>
 
+# v14.11 2026-12-28 WeKan ® release
+
+**In short:** Board search now finds matching cards on large boards without
+filtering first. Full releases now publish the standard WeKan package to the
+**Sandstorm App Market** and submit the Docker version to the **UCS App
+Center** for review.
+
+This release adds the following new feature:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/41dea8b3eb">Automate Sandstorm and UCS submissions in the full release workflow</a>. Thanks to xet7 !</summary>
+
+Sandstorm receives the standard .spk attached to that release. Publishing
+the Bun AOT package remains a manual choice. Once Docker publishing succeeds,
+the configured UCS workflow uploads and verifies a draft for the same
+version. Testing and Univention approval still precede public availability.
+
+</details>
+
+and fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/2a99e2d3f4">Find cards beyond the visible lists in board search</a>. Thanks to cmagnuson-magfin and xet7 !</summary>
+
+On large boards, the search sidebar could show only the matches already
+loaded in the browser. It now loads matching cards in batches, including
+those farther down a list, without requiring a text filter first.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.10 2026-12-28 WeKan ® release
 
 **In short:** Shared profiles no longer reveal how other users sign in or
