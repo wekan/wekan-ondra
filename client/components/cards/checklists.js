@@ -1,4 +1,5 @@
-import { isSubmitKey } from '/models/lib/editorSubmitKey';
+import { activateCollapse, copyEditorText } from '/client/lib/cardEvents';
+import { submitCardForm } from '/client/lib/editorSubmit';
 import { Meteor } from 'meteor/meteor';
 import { Tracker } from 'meteor/tracker';
 import { Random } from 'meteor/random';
@@ -199,14 +200,7 @@ Template.checklistDetail.events({
     const collapsed = user.getCollapsedCardSection(cardId, key) === true;
     user.setCollapsedCardSection(cardId, key, !collapsed);
   },
-  'keydown .js-collapse-checklist'(event) {
-    // It is a link acting as a button, so it has to answer the keys a button
-    // answers or it is unreachable without a mouse.
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    $(event.currentTarget).trigger('click');
-  },
+  'keydown .js-collapse-checklist': activateCollapse,
 });
 
 Template.checklists.onCreated(function () {
@@ -424,15 +418,7 @@ Template.checklists.events({
     event.preventDefault();
     Template.currentData().card.toggleHideFinishedChecklist();
   },
-  'keydown textarea.js-add-checklist-item'(event) {
-    // Follow the shared editor shortcut, leaving newline keys untouched.
-    if (isSubmitKey(event, { submitOnEnter: !!ReactiveCache.getCurrentUser()?.hasSubmitOnEnter?.() })) {
-      event.preventDefault();
-      event.stopPropagation();
-      const $form = $(event.currentTarget).closest('form');
-      $form.find('button[type=submit]').click();
-    }
-  },
+  'keydown textarea.js-add-checklist-item': submitCardForm,
 });
 
 // NOTE: boardsSwimlanesAndLists template was removed from jade but JS was left behind.
@@ -443,13 +429,7 @@ Template.addChecklistItemForm.onRendered(function () {
 });
 
 Template.addChecklistItemForm.events({
-  'click a.fa.fa-copy'(event, tpl) {
-    const $editor = tpl.$('textarea');
-    const promise = Utils.copyTextToClipboard($editor[0].value);
-
-    const $tooltip = tpl.$('.copied-tooltip');
-    Utils.showCopied(promise, $tooltip);
-  },
+  'click a.fa.fa-copy': copyEditorText,
 });
 
 // The board default this checklist's own setting overrides. Read here rather than
@@ -620,13 +600,7 @@ Template.editChecklistItemForm.onRendered(function () {
 });
 
 Template.editChecklistItemForm.events({
-  'click a.fa.fa-copy'(event, tpl) {
-    const $editor = tpl.$('textarea');
-    const promise = Utils.copyTextToClipboard($editor[0].value);
-
-    const $tooltip = tpl.$('.copied-tooltip');
-    Utils.showCopied(promise, $tooltip);
-  },
+  'click a.fa.fa-copy': copyEditorText,
 });
 
 Template.checklistItemDetail.helpers({

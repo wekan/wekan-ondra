@@ -1,3 +1,4 @@
+import { formatExcelDate } from './exportHelpers';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { liveAttachments } from '/models/lib/attachmentSoftDelete';
 import { TAPi18n } from '/imports/i18n';
@@ -58,19 +59,11 @@ class ExporterExcelBoard {
   hasField(key) { return this._fields === null || this._fields.has(key); }
 
   fmtDate(d) {
-    if (!d) return '';
-    const zone = this.timezone || 'UTC';
-    const formatted = formatDateByUserPreference(d, this.dateFormat, true, zone);
-    if (!formatted) return '';
-    return this.timezone ? formatted : `${formatted} UTC`;
+    return formatExcelDate(d, this.timezone, this.dateFormat, formatDateByUserPreference);
   }
 
   async canExport(user) {
-    this._customFieldViewerId = user?._id;
-    await require('/server/lib/adminOnlyCustomFields').assertFieldExport(this._boardId, this._customFieldViewerId);
-    const board = await ReactiveCache.getBoard(this._boardId);
-    const { canExportBoardData } = require('/models/lib/exportAccess');
-    return canExportBoardData(board, user);
+    return require('/server/lib/boardExportAccess').authorizeBoardExport(this, user);
   }
 
   // One pass per collection for the whole board, grouped by card - the card

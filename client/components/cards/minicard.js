@@ -1,8 +1,9 @@
+import { activateCollapse, leaveCard, dragOverCard } from '/client/lib/cardEvents';
 import { formatCurrencyValue } from '/imports/lib/customNumberFormat';
 import { riskOf } from '/client/lib/cardRiskOf';
 import { commentBadgeTitle } from '/models/lib/commentBadgeTitle';
 import { newLineLayer } from '/client/lib/dependencyLayers';
-import { isSubmitKey } from '/models/lib/editorSubmitKey';
+import { submitCardForm } from '/client/lib/editorSubmit';
 import { relativeCardSort } from '/client/lib/relativeCardPosition';
 import { ReactiveCache } from '/imports/reactiveCache';
 import { TAPi18n } from '/imports/i18n';
@@ -540,12 +541,7 @@ Template.minicard.events({
     const collapsed = Utils.getCardCollapseState(card);
     Utils.setCardCollapseState(card, !collapsed);
   },
-  'keydown .js-collapse-minicard'(event) {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    $(event.currentTarget).trigger('click');
-  },
+  'keydown .js-collapse-minicard': activateCollapse,
   /* Direct title editing on the minicard is disabled. The title must remain a
    * drag surface: it moves the card without handles and pans the board with
    * handles. Keep the former handlers commented for possible future reuse.
@@ -649,14 +645,7 @@ Template.minicard.events({
     Popup.open('cardDetailsActions').call({currentData: () => card}, event);
   },
   // Drag and drop file upload handlers
-  'dragover .minicard'(event) {
-    // Only prevent default for file drags to avoid interfering with sortable
-    const dataTransfer = event.originalEvent.dataTransfer;
-    if (dataTransfer && dataTransfer.types && dataTransfer.types.includes('Files')) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-  },
+  'dragover .minicard': dragOverCard,
   'dragenter .minicard'(event) {
     const dataTransfer = event.originalEvent.dataTransfer;
     if (dataTransfer && dataTransfer.types && dataTransfer.types.includes('Files')) {
@@ -670,14 +659,7 @@ Template.minicard.events({
       }
     }
   },
-  'dragleave .minicard'(event) {
-    const dataTransfer = event.originalEvent.dataTransfer;
-    if (dataTransfer && dataTransfer.types && dataTransfer.types.includes('Files')) {
-      event.preventDefault();
-      event.stopPropagation();
-      $(event.currentTarget).removeClass('is-dragging-over');
-    }
-  },
+  'dragleave .minicard': leaveCard,
   'drop .minicard'(event) {
     const dataTransfer = event.originalEvent.dataTransfer;
     if (dataTransfer && dataTransfer.types && dataTransfer.types.includes('Files')) {
@@ -780,12 +762,7 @@ Template.minicardChecklist.events({
     const collapsed = user.getCollapsedCardSection(cardId, key) === true;
     user.setCollapsedCardSection(cardId, key, !collapsed);
   },
-  'keydown .js-collapse-checklist'(event) {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    $(event.currentTarget).trigger('click');
-  },
+  'keydown .js-collapse-checklist': activateCollapse,
   'click .js-convert-checklist-item-to-card'(event) {
     event.stopPropagation();
     const formData = Blaze.getData(event.currentTarget);
@@ -854,14 +831,7 @@ Template.minicardChecklist.events({
       ChecklistItems.remove(item._id);
     }
   }),
-  'keydown textarea.js-add-checklist-item'(event) {
-    if (isSubmitKey(event, { submitOnEnter: !!ReactiveCache.getCurrentUser()?.hasSubmitOnEnter?.() })) {
-      event.preventDefault();
-      event.stopPropagation();
-      const $form = $(event.currentTarget).closest('form');
-      $form.find('button[type=submit]').click();
-    }
-  },
+  'keydown textarea.js-add-checklist-item': submitCardForm,
 });
 
 Template.editCardSortOrderPopup.events({
