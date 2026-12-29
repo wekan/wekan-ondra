@@ -5,6 +5,13 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v14.13 2026-12-29 WeKan ® release
+
+WeKan checks empty notification queues less often, reducing
+database work on idle servers. New outgoing mail wakes the local worker.
+
+[All changes in v14.13](CHANGELOG-big.md#v1413-2026-12-29-wekan--release)
+
 # v14.12 2026-12-29 WeKan ® release
 
 Two **security fixes** protect private automation settings
@@ -44,13 +51,3 @@ experimental **Bun AOT** package. Release recovery can rebuild either package
 independently. Separate App Market workflows keep the two variants apart.
 
 [All changes in v14.09](CHANGELOG-big.md#v1409-2026-12-28-wekan--release)
-
-# v14.08 2026-12-28 WeKan ® release
-
-Members of private boards can now use **Bearer tokens** to
-download CSV, TSV and Excel files with the same permissions as in the
-export menu. New **Sandstorm** boards are visible by default to everyone
-with access to the grain, including anonymous readers. Translated **Website**
-view instructions give the exact list and swimlane names to use.
-
-[All changes in v14.08](CHANGELOG-big.md#v1408-2026-12-28-wekan--release)
