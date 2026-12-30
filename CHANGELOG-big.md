@@ -98,6 +98,56 @@ Which databases WeKan supports
 
 </details>
 
+# v14.17 2026-12-30 WeKan ® release
+
+**In short:** Invited users stay signed in after setting their first password.
+If an invitation link has expired, WeKan shows the link error instead of
+telling the user that their account does not exist. A **minimatch security
+update** limits CPU use when compiling patterns. Release builds also fix
+desktop and Android packaging and reduce the size of Sandstorm AOT grains.
+
+This release fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/5a9a0a4f63">Keep invited users signed in after enrollment</a>. Thanks to Chemist0601 and xet7 !</summary>
+
+Meteor uses the same method for enrollment and password resets. WeKan now
+keeps the session created for the matching invitee. Resetting an existing
+password still signs out every session.
+
+Rejected enrollment and reset links no longer count as password guesses
+for an unknown user. The form shows the original token error.
+
+Fixes <a href="https://github.com/wekan/wekan/issues/7086">#7086</a>.
+
+</details>
+
+This release updates dependencies:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/63eda77cb4">Update minimatch to 11.0.31 in WeKan, ExcelJS and Jade</a>. Thanks to dependabot and xet7 !</summary>
+
+The three lockfiles now include the fix for excessive CPU use during
+pattern compilation (<a href="https://github.com/advisories/GHSA-p9q2-3w37-w9wr">CVE-2026-162207</a>).
+
+</details>
+
+This release improves packaging:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/492c3a5692">Repair desktop and Android builds and shrink Sandstorm AOT packages</a>. Thanks to xet7 !</summary>
+
+Windows builds extract the compiler directly. Intel Mac builds use the
+same deployment target as Apple Silicon. OpenBSD and Linux builds can
+ship the headless server when Free Pascal is unavailable. Android keeps
+the launcher permissions set on the build host.
+
+Sandstorm AOT packages compress the translation files and omit the server
+scripts already compiled into Bun. The browser receives the original JSON
+at the same address.
+
+</details>
+
 # v14.16 2026-12-29 WeKan ® release
 
 **In short:** WeKan checks whole-list edits, deletions and restores against
