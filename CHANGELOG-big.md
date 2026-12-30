@@ -98,6 +98,86 @@ Which databases WeKan supports
 
 </details>
 
+# v14.19 2026-12-31 WeKan ® release
+
+**In short:** Linked card assignments now return the saved members and
+assignees. Repeated ownership transfers select the active administrator,
+and old invitations cannot restore a former owner's membership.
+Windows builds skip macOS application links, and queued RISC-V snaps
+get a second wait on a fresh runner.
+
+This release updates dependencies:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/19d41e124e">Update glob to 15.0.20 in WeKan and Jade tooling</a>. Thanks to xet7 !</summary>
+
+The application and Jade's development tools now use a version that
+escapes directory names when excluding child matches
+(<a href="https://github.com/advisories/GHSA-ph72-6qx5-m2gq">CVE-2026-162270</a>).
+
+</details>
+
+This release fixes the following bugs:
+
+**Cards and boards** — REST assignments, ownership transfers and invitations.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/aa645ce22f">Return saved assignments for linked cards</a>. Thanks to AhmedLukman and xet7 !</summary>
+
+Adding or removing a member or assignee through a link returns the source
+card's updated lists and keeps the link's ID. The server checks the source
+card's permissions and the restrictions on both lists.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/fc5f2cb483">Keep assignment changes on the list that granted access</a>. Thanks to xet7 !</summary>
+
+If the card moves to another list or board during the permission checks,
+the REST request stops without changing assignments at the new location.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d41faea41f">Transfer the active board administrator role</a>. Thanks to AhmedLukman and xet7 !</summary>
+
+An inactive entry for the same person could leave the previous owner in
+charge. Transfers now use the active administrator entry and report which
+boards were completed if another membership change interrupts the operation.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7f4b79462f">Prevent stale membership edits after ownership transfers</a>. Thanks to xet7 !</summary>
+
+Member and role changes check that the board still has the same members
+before writing. Accepting an invitation clears the notification without
+restoring a membership removed since the invitation was sent.
+
+</details>
+
+**Release builds** — Windows desktop packages and RISC-V snaps.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e19846ae1f">Skip macOS application bundles on Windows</a>. Thanks to xet7 !</summary>
+
+The Windows Node.js and Bun builds now unpack the Lazarus sources without
+trying to create four dangling symbolic links in the macOS IDE bundles.
+Archive verification and extraction errors still stop the build.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d39496b20f">Resume a queued RISC-V snap on a fresh runner</a>. Thanks to xet7 !</summary>
+
+If Launchpad is still pending after 330 minutes, a second job reconnects
+to the build for the same tag. The final store check waits for that job.
+A second timeout remains visible for a manual retry.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.18 2026-12-30 WeKan ® release
 
 **In short:** Automatic OpenDocument previews now stop before oversized
