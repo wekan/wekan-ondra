@@ -43,7 +43,7 @@ export const RECORDS = {
   checklistItems: { copied: [], notCopied: { kanboardSyncSourceKey: SYNC, kanboardSyncBaseline: SYNC, focalboardSyncSourceKey: SYNC, focalboardSyncBaseline: SYNC, basecampSyncSourceKey: SYNC, basecampSyncBaseline: SYNC, fizzySyncSourceKey: SYNC, fizzySyncBaseline: SYNC, plannerSyncSourceKey: SYNC, plannerSyncBaseline: SYNC, businessmapSyncSourceKey: SYNC, businessmapSyncBaseline: SYNC, plankaRemoteId: SYNC, plankaCreateStartedAt: SYNC, plankaSyncSourceKey: SYNC, plankaSyncSort: SYNC, plankaSyncTitle: SYNC, plankaSyncFinished: SYNC } },
   customFields: { copied: ['adminOnly', 'readOnly', 'cardKinds', 'showSumAtTopOfList', 'sort'], notCopied: {} },
   cardComments: {
-    copied: [],
+    copied: ['importedOrder'],
     notCopied: {
       syncCommentId: SYNC,
       plankaCommentSendStartedAt: SYNC, plankaSentCommentId: SYNC, plankaCommentSentBaseline: SYNC,
@@ -106,6 +106,7 @@ export function wekanRecordFields(kind, doc, {
     if (doc.linkedCardId && cards[doc.linkedCardId]) out.linkedCardId = cards[doc.linkedCardId];
   }
   if (kind === 'cardComments') {
+    if (!Number.isSafeInteger(out.importedOrder) || out.importedOrder < 0) delete out.importedOrder;
     if (doc.parentId && comments[doc.parentId]) out.parentId = comments[doc.parentId];
     Object.assign(out, importedOpenProjectJournal(doc));
   }

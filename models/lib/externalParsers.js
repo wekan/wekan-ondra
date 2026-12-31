@@ -76,6 +76,7 @@ import { SANDSTORM_APPS, sandstormParser } from './sandstorm/grainApps.js';
 import { parseKanbanflowApi } from './kanbanflowApiFormat.js';
 import { parseBasecampApi } from './basecampApiFormat.js';
 import { parseTodoistApi } from './todoistApiFormat.js';
+import { parseConfluenceApi } from './confluenceApiFormat.js';
 import { parseGoogleTasksApi } from './googletasksApiFormat.js';
 import { parseTrelloListApi } from './trelloListApiFormat.js';
 import { parseQuireApi } from './quireApiFormat.js';
@@ -459,6 +460,8 @@ export function parseNextcloudDeck(data) {
           : l && l.title ? (l.color ? { name: l.title, color: String(l.color) } : l.title) : null)).filter(Boolean),
         comments: (Array.isArray(card.comments) ? card.comments : []).map(comment => ({
           text: comment && comment.message,
+          ...(comment?.id ? { ref: String(comment.id) } : {}),
+          ...(comment?.parentId && String(comment.parentId) !== '0' ? { reply_to: String(comment.parentId) } : {}),
           author: comment && (comment.actorId || comment.actorDisplayName),
           date: comment && comment.creationDateTime,
         })),
@@ -1240,6 +1243,7 @@ function issueComments(issue, path, unsupported) {
     : Array.isArray(issue.comments) ? 'comments' : null;
   const embedded = embeddedKey ? issue[embeddedKey] : [];
   const comments = [];
+  const threaded = embedded.some(row => row?.in_reply_to_id);
   embedded.forEach((c, index) => {
     const body = c && typeof c === 'object' && typeof c.body === 'string' ? c.body.trim() : '';
     if (!body) {
@@ -1253,6 +1257,8 @@ function issueComments(issue, path, unsupported) {
       text: body,
       ...(author ? { author: String(author) } : {}),
       ...(c.created_at || c.date ? { date: c.created_at || c.date } : {}),
+      ...(threaded && c.id != null ? { ref: String(c.id) } : {}),
+      ...(c.in_reply_to_id ? { reply_to: String(c.in_reply_to_id) } : {}),
       // The tracker's comment id: list sync keys the card comment by it
       // (models/lib/listSyncIssueDetails.js).
       ...(c.id != null ? { externalId: String(c.id) } : {}),
@@ -2153,6 +2159,7 @@ export const EXTERNAL_PARSERS = {
   teams: parseTeamsExport,
   kanbanflow: parseKanbanflowApi,
   basecamp: parseBasecampApi,
+  confluence: parseConfluenceApi,
   googletasks: parseGoogleTasksApi,
   todoistapi: parseTodoistApi,
   trellolist: parseTrelloListApi,

@@ -28,29 +28,27 @@ const TOOL_GROUPS = [
   // Websites and CMSes, read into a board and written from one
   // (docs/Features/Board-Sidebar/Board-Settings/Import-Export/Website/README.md).
   { group: 'website', labelKey: 'tool-group-website' },
-  { group: 'api', labelKey: 'tool-group-api' },
 ];
 
 const MEMBERS = {
   wekan: ['wekan', 'json', 'json-no-attachments', 'json-no-archive', 'zip'],
   '37signals': ['basecamp', 'fizzy', 'fizzyapi'],
-  atlassian: ['trello', 'trello-api', 'trellozip', 'jira', 'jirapostgres', 'jiraxml', 'jirahtml', 'jiraword',
+  atlassian: ['confluence', 'trello', 'trello-api', 'trellozip', 'jira', 'jirapostgres', 'jiraxml', 'jirahtml', 'jiraword',
     'jirarss', 'jiracommentrss'],
   google: ['googletakeout', 'googletasks', 'googlekeep'],
   microsoft: ['planner', 'plannerapi', 'mstodo', 'azuredevops', 'azuredevopsapi', 'mslists', 'mslistsapi', 'msproject', 'outlook', 'teams', 'onenote', 'excel', 'github'],
   sandstorm: ['sandstormwekan', 'sandstormprioritize', 'sandstormyatl', 'sandstormmutodo', 'sandstormsandchat', 'sandstormethercalc', 'sandstormradicalecalendar', 'sandstormradicalecontacts', 'sandstormdavros', 'sandstormhackercms', 'sandstormgogs', 'sandstormwordpress'],
-  kanban: ['kanboard', 'deck', 'openproject', 'asana', 'zenkit', 'monday', 'mondayapi', 'wrike',
+  kanban: ['applefreeform', 'kanboard', 'deck', 'openproject', 'asana', 'zenkit', 'monday', 'mondayapi', 'wrike', 'wrikeapi',
     'wrikeworkflow', 'teamwork', 'teamworkapi', 'businessmap', 'businessmapapi', 'clickup', 'clickupapi', 'notion', 'notionapi', 'plane', 'planeapi', 'taiga', 'focalboard', 'focalboardapi', 'nullboard', 'kanri',
-    'obsidian', 'meistertask', 'meistertaskapi', 'quire', 'quireapi'],
-  issues: ['gitlab', 'gitea', 'forgejo', 'redmine', 'redmineapi', 'wrikeapi', 'linear', 'linearapi', 'youtrackapi', 'pivotal'],
+    'obsidian', 'meistertask', 'meistertaskapi', 'quire', 'quireapi', 'planka', 'kanbanflow'],
+  issues: ['gitlab', 'gitea', 'forgejo', 'redmine', 'redmineapi', 'linear', 'linearapi', 'youtrackapi', 'pivotal'],
   tasks: ['todoist', 'todoistapi', 'ticktick', 'ticktickapi', 'tasksorg', 'tasksorgcaldav', 'superproductivity', 'todotxt', 'taskwarrior', 'vikunja', 'vikunjaapi'],
   spreadsheets: ['csv'],
   text: ['markdown', 'leo', 'opml', 'orgmode'],
   messages: ['mail', 'mbox', 'ical', 'slack', 'mattermost', 'telegram', 'whatsapp', 'discord', 'rocketchat', 'evernote', 'enex'],
   // Sandstorm's WordPress and Hacker CMS stay under Sandstorm, by the rule
   // above: a platform's apps are listed under it.
-  website: ['wordpress', 'wordpressjson', 'ghost', 'blogger', 'markdownsite', 'htmlsite', 'substack'],
-  api: ['planka', 'kanbanflow'],
+  website: ['hackernews', 'wordpress', 'wordpressjson', 'ghost', 'blogger', 'markdownsite', 'htmlsite', 'substack'],
 };
 const GROUP_OF = new Map(Object.entries(MEMBERS).flatMap(([group, keys]) => keys.map(key => [key, group])));
 const INDEX = new Map(TOOL_GROUPS.map((g, i) => [g.group, i]));
@@ -66,29 +64,29 @@ function withoutCompany(text, company) {
   return text.startsWith(prefix) && text.length > prefix.length ? text.slice(prefix.length) : text;
 }
 
-// items (each with `key`) grouped in TOOL_GROUPS order, their own order kept
-// inside a group; the first of each group carries `groupStart: true` and its
-// heading: `groupLabelKey` (a translation key) or `groupLabel` (a company's
-// name), both null for WeKan's own, whose heading is the product name. Under
-// a company's heading `name` and `label` drop the company's name.
-function groupTools(items) {
-  const sorted = (items || []).map((item, i) => ({ item, i, g: INDEX.get(toolGroupOf(item.key)) }))
-    .sort((a, b) => (a.g - b.g) || (a.i - b.i));
-  return sorted.map(({ item, g }, n) => {
-    const start = n === 0 || sorted[n - 1].g !== g;
-    const def = TOOL_GROUPS[g];
-    const out = {
-      ...item,
+// Keep the caller's order within each group unless it supplies a name
+// comparator. Sort on the displayed names before assigning group headings.
+function groupTools(items, compareNames) {
+  const sorted = (items || []).map(item => {
+    const index = INDEX.get(toolGroupOf(item.key));
+    const { label } = TOOL_GROUPS[index];
+    const tool = { ...item };
+    if (label) {
+      if ('name' in tool) tool.name = withoutCompany(tool.name, label);
+      if ('label' in tool) tool.label = withoutCompany(tool.label, label);
+    }
+    return { tool, index };
+  }).sort((a, b) => a.index - b.index || (compareNames ? compareNames(a.tool.name, b.tool.name) : 0));
+  return sorted.map(({ tool, index }, n) => {
+    const start = n === 0 || sorted[n - 1].index !== index;
+    const def = TOOL_GROUPS[index];
+    return {
+      ...tool,
       group: def.group,
       groupStart: start,
       groupLabelKey: start ? def.labelKey || null : null,
       groupLabel: start ? def.label || null : null,
     };
-    if (def.label) {
-      if ('name' in out) out.name = withoutCompany(out.name, def.label);
-      if ('label' in out) out.label = withoutCompany(out.label, def.label);
-    }
-    return out;
   });
 }
 

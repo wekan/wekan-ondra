@@ -27,10 +27,10 @@ test('every import source and every export tool is named in a group, once', () =
 
 test('the groups are in order, each with a heading in English', () => {
   assert.deepStrictEqual(TOOL_GROUPS.map(g => g.group), ['wekan', '37signals', 'atlassian', 'google', 'microsoft', 'sandstorm',
-    'kanban', 'issues', 'tasks', 'spreadsheets', 'text', 'messages', 'website', 'api']);
+    'kanban', 'issues', 'tasks', 'spreadsheets', 'text', 'messages', 'website']);
   for (const g of TOOL_GROUPS.filter(t => t.labelKey)) assert.strictEqual(typeof en[g.labelKey], 'string', g.labelKey);
-  assert.deepStrictEqual(['gitlab', 'mail', 'slack', 'csv', 'planka', 'wordpress', 'htmlsite', 'sandstormwordpress'].map(toolGroupOf),
-    ['issues', 'messages', 'messages', 'spreadsheets', 'api', 'website', 'website', 'sandstorm']);
+  assert.deepStrictEqual(['gitlab', 'mail', 'slack', 'csv', 'planka', 'kanbanflow', 'wordpress', 'htmlsite', 'sandstormwordpress'].map(toolGroupOf),
+    ['issues', 'messages', 'messages', 'spreadsheets', 'kanban', 'kanban', 'website', 'website', 'sandstorm']);
 });
 
 test('grouping keeps the order inside a group and heads only the first of each', () => {
@@ -98,4 +98,19 @@ test('both pages draw the headings', () => {
   assert.match(read('client/components/import/import.js'), /source\.groupLabel \|\| product/);
   assert.match(read('client/components/boards/exportScope.js'), /entry\.groupLabel \|\| group\.heading/);
   assert.match(read('client/components/boards/exportScope.js'), /if \(group\.key !== 'json'\) return \[group\];[\s\S]*groupTools\(group\.entries\)/);
+});
+
+test('import sorts displayed names within categories using the chosen language', () => {
+  const items = [
+    { key: 'zenkit', name: 'Ääni' },
+    { key: 'github', name: 'GitHub' },
+    { key: 'asana', name: 'Zebra' },
+    { key: 'azuredevops', name: 'Microsoft Azure DevOps Boards', selected: true },
+    { key: 'monday', name: 'monday.com' },
+  ];
+  const sorted = groupTools(items, new Intl.Collator('fi', { sensitivity: 'base' }).compare);
+  assert.deepStrictEqual(sorted.map(t => t.name), ['Azure DevOps Boards', 'GitHub', 'monday.com', 'Zebra', 'Ääni']);
+  assert.deepStrictEqual(sorted.map(t => t.groupStart), [true, false, true, false, false]);
+  assert.strictEqual(sorted[0].selected, true);
+  assert.strictEqual(items[3].name, 'Microsoft Azure DevOps Boards');
 });

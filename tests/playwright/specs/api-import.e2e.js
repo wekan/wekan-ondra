@@ -11,9 +11,10 @@ const db = require('../helpers/db');
 const BoardPage = require('../pages/BoardPage');
 const CardPage = require('../pages/CardPage');
 const { navigateInApp, loginWithToken, openBoard } = require('../helpers/auth');
-const { waitForImportedBoard } = require('../helpers/import');
+const { selectFileMethod, waitForImportedBoard } = require('../helpers/import');
 
 const FIELDS = {
+  confluence: ['url', 'username', 'token'],
   tasksorgcaldav: ['url', 'username', 'token'],
   planka: ['url', 'username', 'password'],
   mstodo: ['token'],
@@ -35,6 +36,10 @@ const FIELDS = {
 
 // What each fetch returns, small.
 const FETCHED = {
+  confluence: { space: { id: '32', name: 'Team' }, results: [
+    { id: '44', spaceId: '32', title: 'Guide', body: { storage: { value: '<p>Start here</p>' } } },
+    { id: '45', spaceId: '32', title: 'Setup', parentType: 'page', parentId: '44', body: { storage: { value: '<p>Install</p>' } } },
+  ] },
   linearapi: { team: { name: 'Pumps' }, issues: [
     { id: 'pump', title: 'Check pump', state: { name: 'Inspection' }, estimate: 0, priorityLabel: 'Urgent',
       cycle: { id: 'cycle-12', number: 12, startsAt: '2026-12-01T12:00:00Z', endsAt: '2026-12-15T12:00:00Z',
@@ -105,13 +110,15 @@ const FETCHED = {
 test('the import page offers the fetch form for every API service, secrets as password fields', async ({ loggedInPage: page }) => {
   for (const [key, fields] of Object.entries(FIELDS)) {
     await navigateInApp(page, `/import/${key}`);
+    await page.locator('.js-method-api, .js-jira-api').check();
     await expect(page.locator('.api-import-fetch')).toBeVisible();
     for (const field of fields) await expect(page.locator(`#api-import-${field}`)).toBeVisible();
     for (const secret of ['password', 'token'].filter(f => fields.includes(f))) {
       await expect(page.locator(`#api-import-${secret}`)).toHaveAttribute('type', 'password');
     }
     await expect(page.locator('.js-api-import-list')).toBeVisible();
-    // The fetched JSON can also be pasted.
+    await expect(page.locator('#import-file, #import-textarea')).toHaveCount(0);
+    await selectFileMethod(page, key);
     await expect(page.locator('#import-textarea')).toBeVisible();
   }
   // Negative: a file source has no fetch form.
@@ -124,6 +131,7 @@ for (const [service, type, projectKey, field] of [
   ['Asana', 'asana', '20', 'subtasks'],
   ['ClickUp', 'clickupapi', '20', 'subtasks'],
   ['Todoist', 'todoistapi', 'P1', 'comments'],
+  ['Confluence', 'confluence', '32', 'description'],
   ['Google Tasks', 'googletasks', 'L1', 'dueDate'],
   ['Planka', 'planka', 'P1', 'spentTime'],
   ['Microsoft To Do', 'mstodo', 'L1', 'startDate'],
@@ -135,6 +143,7 @@ for (const [service, type, projectKey, field] of [
     await openBoard(page, board.boardId, board.slug);
     await page.evaluate(({ listId, type, projectKey, field }) => Meteor.callAsync('setListSyncSource', listId, {
       type, projectKey, token: 'fixture', fields: ['title', field, ...(type === 'linearapi' ? ['subtasks', 'dueDate'] : []), ...(type === 'todoistapi' ? ['subtasks', 'startDate', 'dueDate'] : []), ...(type === 'trellolist' ? ['startDate'] : []), ...(type === 'mstodo' ? ['labels', 'reminderDate'] : []), ...(type === 'googletasks' ? ['subtasks', 'taskOrder'] : []), ...(type === 'planka' ? ['labels'] : []), ...(['asana', 'clickupapi'].includes(type) ? ['startDate', 'dueDate'] : [])],
+      ...(type === 'confluence' ? { url: 'https://example.atlassian.net/wiki/spaces/TEAM', username: 'test@example.org' } : {}),
       ...(type === 'planka' ? { url: 'https://planka.example.com', username: 'fixture', writeBack: true } : {}),
       ...(type === 'todoistapi' ? { writeBack: true, writeBackState: true } : {}),
       ...(type === 'googletasks' ? { writeBack: true, writeBackState: true } : {}),
@@ -146,6 +155,10 @@ for (const [service, type, projectKey, field] of [
       expect(saved.syncSource.fields).toEqual(['title', field, ...(type === 'linearapi' ? ['subtasks', 'dueDate'] : []), ...(type === 'todoistapi' ? ['subtasks', 'startDate', 'dueDate'] : []), ...(type === 'trellolist' ? ['startDate'] : []), ...(type === 'mstodo' ? ['labels', 'reminderDate'] : []), ...(type === 'googletasks' ? ['subtasks', 'taskOrder'] : []), ...(type === 'planka' ? ['labels'] : []), ...(['asana', 'clickupapi'].includes(type) ? ['startDate', 'dueDate'] : [])]);
       if (type === 'todoistapi' || type === 'googletasks') expect(saved.syncSource.writeBack).toBe(true);
       if (type === 'todoistapi') expect(saved.syncSource.todoistStateSince).toBeTruthy();
+      if (type === 'confluence') {
+        expect(saved.syncSource.url).toBe('https://example.atlassian.net');
+        expect(saved.syncSource.token).toBeUndefined();
+      }
       if (type === 'planka') expect(saved.syncSource.plankaLabelWriteBackSince).toBeTruthy();
       if (type === 'googletasks') {
         expect(saved.syncSource.googleTaskParentWriteBackSince).toBeTruthy();
@@ -230,13 +243,19 @@ for (const [key, fetched] of Object.entries(FETCHED)) {
     let boardId;
     try {
       await navigateInApp(page, `/import/${key}`);
+      await selectFileMethod(page, key);
       await page.locator('#import-textarea').fill(JSON.stringify(fetched));
       await page.locator('.js-import-without-mapping').click();
       await waitForImportedBoard(page);
       boardId = page.url().match(/\/b\/([^/]+)/)[1];
       const cards = db.find('cards', { boardId });
       const titles = cards.map(card => card.title).sort();
-      if (key === 'mstodo') {
+      if (key === 'confluence') {
+        expect(titles).toEqual(['Guide', 'Setup']);
+        const guide = cards.find(card => card.title === 'Guide');
+        expect(guide.description).toContain('Start here');
+        expect(cards.find(card => card.title === 'Setup').parentId).toBe(guide._id);
+      } else if (key === 'mstodo') {
         expect(titles).toEqual(['Buy milk', 'Return books']);
         expect(cards.find(card => card.title === 'Return books').archived).toBe(true);
         const milk = cards.find(card => card.title === 'Buy milk');
@@ -510,6 +529,7 @@ for (const { type, url, id, externalId, columnId, data } of syncFormFixtures) {
     test(`Sync form import for ${type} ${edited ? 'drops the source after editing' : 'prefills Sync with the fetched source'}`, async ({ loggedInPage: page }) => {
       const project = { id, name: 'Form project', shortName: 'EX' };
       await navigateInApp(page, `/import/${type}`);
+      await page.locator('.js-method-api').check();
       await page.evaluate(({ project, data }) => {
         if (data.source && data.pages) {
           const apply = Meteor.applyAsync;
@@ -732,6 +752,7 @@ test('YouTrack import saves the project used to prefill List Sync', async ({ log
 test('API batch selection reports each project and keeps failed projects available', async ({ loggedInPage: page }) => {
   for (const service of ['jira', 'openproject', 'notionapi', 'planka', 'kanboard']) {
     await navigateInApp(page, `/import/${service}`);
+    await page.locator('.js-method-api, .js-jira-api').check();
     await page.evaluate(() => {
       const meteor = window.Meteor;
       if (window.__projectImportCalls) return;
@@ -769,10 +790,15 @@ test('API batch selection reports each project and keeps failed projects availab
     const remember = page.locator('.js-api-import-remember-sync');
     if (['notionapi', 'planka', 'kanboard'].includes(service)) await expect(remember).toHaveCount(0);
     else await expect(remember).not.toBeChecked();
-    if (service === 'jira') await remember.check();
+    if (service === 'jira') {
+      await remember.check();
+      await secret.press('Enter');
+      await expect(page.locator('.import-page > .warning')).toHaveCount(0);
+    }
     await page.locator('.js-api-import-projects').click();
     const results = page.locator('.js-import-many-results');
     await expect(results.locator('.is-imported')).toContainText('First project');
+    await expect(page.locator('.import-page > .warning')).toHaveCount(0);
     await expect(results.locator('.is-failed')).toContainText('Second project');
     if (service === 'notionapi') await expect(results.locator('.is-failed')).toContainText('Try again');
     const remaining = service === 'planka' ? '.planka-board-picker label' : '.js-api-import-item option';
@@ -1864,6 +1890,7 @@ test('Taiga API imports a selected project and its story tasks', async ({ logged
   let boardId;
   try {
     await navigateInApp(page, '/import/taiga');
+    await page.locator('.js-method-api').check();
     await page.locator('#api-import-url').fill(url);
     const token = page.locator('#api-import-token');
     await token.fill('taiga-token');
@@ -1892,8 +1919,8 @@ test('monday.com API documents import groups, dated cards and subitems', async (
   let boardId;
   try {
     await navigateInApp(page, '/import');
-    await page.locator('.js-select-import-source[data-source="mondayapi"]').click();
-    await expect(page.locator('#api-import-token')).toBeVisible();
+    await page.locator('.js-select-import-source[data-source="monday"]').click();
+    await selectFileMethod(page, 'mondayapi');
     await page.locator('#import-textarea').fill(JSON.stringify({
       board: { id: '90', name: 'Monday release', groups: [{ id: 'work', title: 'Work' }],
         columns: [{ id: 'due', title: 'Due Date', type: 'date' }] },
@@ -2028,8 +2055,9 @@ test('Notion API documents become cards in lists with their dates and labels', a
     const notionApi = page.locator('.js-select-import-source[data-source="notionapi"]');
     const group = 'xpath=../preceding-sibling::li[contains(@class, "import-source-group")][1]';
     await expect(notion.locator(group)).toBeVisible();
-    await expect(notionApi.locator(group)).toHaveText(await notion.locator(group).textContent());
-    await notionApi.click();
+    await expect(notionApi).toHaveCount(0);
+    await notion.click();
+    await selectFileMethod(page, 'notionapi');
     await page.locator('#import-textarea').fill(JSON.stringify({
       source: { name: 'Notion project', statuses: ['Doing', 'Done'] },
       pages: [{ id: '00aa1234-1234-1234-1234-123456789abc', title: 'Inspect pump', description: 'Computed summary',
@@ -2059,6 +2087,7 @@ test('Jira Cloud import shows top-level, inline and disclosure media references'
   try {
     await navigateInApp(page, '/import');
     await page.locator('.js-select-import-source[data-source="jira"]').click();
+    await page.locator('.js-jira-file').check();
     await page.locator('#import-textarea').fill(JSON.stringify({ issues: [{
       key: 'PROJ-1',
       fields: { summary: 'Check the media', status: { name: 'To do' },
@@ -2847,6 +2876,7 @@ test('Jira API import rejects issues with restricted or unknown security', async
   let boardId;
   try {
     await navigateInApp(page, '/import/jira');
+    await page.locator('.js-jira-dc').check();
     await page.locator('#api-import-url').fill(url);
     await page.locator('#api-import-token').fill('jira-visibility-fixture');
     await page.locator('.js-api-import-list').click();
@@ -2855,15 +2885,18 @@ test('Jira API import rejects issues with restricted or unknown security', async
       security = value;
       await page.locator('.js-api-import-fetch').click();
       await expect(page.locator('.js-api-import-message')).toContainText('cannot preserve their visibility');
-      await expect(page.locator('#import-textarea')).not.toHaveValue(/Visibility test issue/);
+      await expect(page.locator('#import-textarea')).toHaveCount(0);
     }
     security = null;
     await page.locator('.js-api-import-fetch').click();
     await expect(page.locator('#import-textarea')).toHaveValue(/Visibility test issue/);
+    await page.locator('.js-jira-back').click();
+    await page.locator('#api-import-url').fill(url);
     await page.locator('#api-import-token').fill('jira-visibility-fixture');
+    await page.locator('.js-api-import-list').click();
+    await page.locator('.js-api-import-item').selectOption({ label: 'Visibility project' });
     security = undefined;
     includeSnapshot = true;
-    await page.locator('#import-textarea').fill('');
     await page.locator('.js-api-import-fetch').click();
     await expect(page.locator('#import-textarea')).toHaveValue(/"security":null/);
     expect(verificationRequests).toBe(1);
@@ -2884,6 +2917,7 @@ test('Jira Data Center live import and Sync verify omitted issue security', asyn
   let listId;
   try {
     await navigateInApp(page, '/import/jira');
+    await page.locator('.js-jira-dc').check();
     for (const toggle of await page.locator('.js-import-part-toggle').all()) {
       const wanted = await toggle.getAttribute('data-field') === 'description';
       const checked = await toggle.locator('.materialCheckBox').evaluate(element => element.classList.contains('is-checked'));
@@ -2952,6 +2986,7 @@ test('Jira Data Center live import refuses restricted comments and worklogs', as
     expect(comment.visibility).toMatchObject({ type: 'role', value: 'Administrators' });
     const before = db.countDocuments('boards', {});
     await navigateInApp(page, '/import/jira');
+    await page.locator('.js-jira-dc').check();
     for (const toggle of await page.locator('.js-import-part-toggle').all()) {
       const wanted = ['description', 'comments', 'dates'].includes(await toggle.getAttribute('data-field'));
       const checked = await toggle.locator('.materialCheckBox').evaluate(element => element.classList.contains('is-checked'));
@@ -2967,7 +3002,7 @@ test('Jira Data Center live import refuses restricted comments and worklogs', as
     await page.locator('.js-api-import-item').selectOption(project);
     await page.locator('.js-api-import-fetch').click();
     await expect(page.locator('.js-api-import-message')).toContainText('cannot preserve their visibility');
-    await expect(page.locator('#import-textarea')).not.toHaveValue(/Restricted test comment/);
+    await expect(page.locator('#import-textarea')).toHaveCount(0);
     expect(db.countDocuments('boards', {})).toBe(before);
 
     await jira(`/rest/api/2/issue/${issueId}/comment/${encodeURIComponent(comment.id)}`, 'DELETE');
@@ -3298,6 +3333,7 @@ test('Planka repeat import fills missing files and card details without duplicat
   let boardId;
   try {
     await navigateInApp(page, '/import/planka');
+    await page.locator('.js-method-api').check();
     await page.locator('#api-import-url').fill(url);
     await page.locator('#api-import-username').fill('reader');
     await page.locator('#api-import-password').fill('fixture');
@@ -3395,6 +3431,7 @@ test('Planka interrupted downloads resume at the next byte and cancellation keep
   let boardId;
   try {
     await navigateInApp(page, '/import/planka');
+    await page.locator('.js-method-api').check();
     await page.locator('#api-import-url').fill(url);
     await page.locator('#api-import-username').fill('reader');
     await page.locator('#api-import-password').fill('fixture');
@@ -3427,5 +3464,194 @@ test('Planka interrupted downloads resume at the next byte and cancellation keep
     server.closeAllConnections();
     server.close();
     if (boardId) db.cleanup({ boardIds: [boardId] });
+  }
+});
+
+test('import picker groups methods and discards stale files and credentials', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import');
+  const source = key => page.locator(`.js-select-import-source[data-source="${key}"]`);
+  for (const key of ['mondayapi', 'teamworkapi', 'tasksorgcaldav', 'wordpressjson', 'businessmapapi']) {
+    await expect(source(key)).toHaveCount(0);
+  }
+  const heading = key => source(key).locator('xpath=../preceding-sibling::li[@class="import-source-group"][1]');
+  const kanban = await heading('kanboard').textContent();
+  for (const key of ['planka', 'kanbanflow']) {
+    await expect(heading(key)).toHaveText(kanban);
+  }
+  await source('monday').click();
+  const api = page.locator('.js-method-api');
+  const file = page.locator('.js-method-file');
+  await expect(api).not.toBeChecked();
+  await expect(file).not.toBeChecked();
+  await expect(page.locator('.js-import-file, .js-api-import-field')).toHaveCount(0);
+  await file.check();
+  await expect(page.locator('#import-file')).toHaveAttribute('accept', '.xlsx');
+  await page.locator('#import-file').setInputFiles({ name: 'board.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('test') });
+  await api.check();
+  await expect(page.locator('input[type=file], .import-attachment-auth, #import-textarea')).toHaveCount(0);
+  await page.locator('#api-import-token').fill('transient');
+  await file.check();
+  await expect(page.locator('#import-file')).toBeEmpty();
+  await expect(page.locator('.js-api-import-field')).toHaveCount(0);
+  await api.check();
+  await expect(page.locator('#api-import-token')).toBeEmpty();
+  await source('tasksorg').click();
+  await expect(page.locator('.import-method')).toContainText('CalDAV');
+  await api.check();
+  await expect(page.locator('.js-api-import-list')).toBeVisible();
+  await source('wordpress').click();
+  await file.check();
+  await expect(page.locator('#import-file')).toHaveAttribute('accept', '.xml');
+  await api.check();
+  await expect(page.locator('#import-file')).toHaveAttribute('accept', '.json');
+  await source('github').click();
+  await api.check();
+  await expect(page.locator('#github-org-owner')).toBeVisible();
+  await expect(page.locator('#import-file')).toHaveCount(0);
+  await file.check();
+  await expect(page.locator('#github-org-owner')).toHaveCount(0);
+  await expect(page.locator('#import-file')).toBeVisible();
+});
+
+test('Sandstorm Radicale selects one backup type and clears the old ZIP', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import');
+  const source = page.locator('.js-select-import-source[data-source^="sandstormradicale"]');
+  await expect(source).toHaveText('Radicale');
+  await source.click();
+  const calendar = page.getByRole('radio', { name: 'Calendar', exact: true });
+  const contacts = page.getByRole('radio', { name: 'Address Book', exact: true });
+  await expect(calendar).toBeVisible();
+  await expect(contacts).toBeVisible();
+  const file = page.locator('#import-file');
+  await expect(file).toHaveCount(0);
+  await calendar.check();
+  await expect(page).toHaveURL(/\/import\/sandstormradicalecalendar$/);
+  await expect(file).toHaveAttribute('accept', '.zip');
+  await file.setInputFiles({ name: 'calendar.zip', mimeType: 'application/zip', buffer: Buffer.from('test') });
+  await contacts.check();
+  await expect(page).toHaveURL(/\/import\/sandstormradicalecontacts$/);
+  await expect(file).toBeEmpty();
+  await expect(file).toHaveAttribute('accept', '.zip');
+  await expect(page.locator('label[for="import-textarea"]')).toContainText('Radicale address book');
+  await page.goBack();
+  await expect(calendar).toBeChecked();
+  await expect(page.locator('label[for="import-textarea"]')).toContainText('Radicale calendar');
+});
+
+test('import picker alphabetizes the visible products under each heading', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import');
+  const groups = await page.locator('.import-source-list').evaluate(list => {
+    const result = [];
+    for (const row of list.children) {
+      if (row.matches('.import-source-group')) result.push([]);
+      else result.at(-1).push(row.querySelector('span').textContent.trim());
+    }
+    return result;
+  });
+  expect(groups.length).toBeGreaterThan(5);
+  const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+  for (const names of groups) {
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).toEqual([...names].sort(collator.compare));
+  }
+});
+
+test('Confluence API export uses the selected space, card and fields', async ({ boardPage: page, board }) => {
+  const card = db.findOne('cards', { boardId: board.boardId, title: 'Alpha Card' });
+  await page.evaluate(source => {
+    const call = Meteor.callAsync;
+    const apply = Meteor.applyAsync;
+    Meteor.callAsync = function (method, ...args) {
+      if (method !== 'apiExportListConfluence') return call.call(this, method, ...args);
+      return Promise.resolve([{ id: '32', name: 'Team' }]);
+    };
+    Meteor.applyAsync = function (method, args, options) {
+      if (method !== 'apiExportConfluence') return apply.call(this, method, args, options);
+      window.confluenceCall = [...args, options.noRetry];
+      return Promise.resolve({ created: [{ id: '44' }] });
+    };
+    Popup.open('exportCard', { dataContext: source })({
+      currentTarget: document.body, target: document.body, preventDefault() {}, stopPropagation() {},
+    });
+  }, card);
+  const summary = page.getByText('Confluence API', { exact: true });
+  await summary.click();
+  const form = page.locator('details').filter({ has: summary }).locator('form');
+  const credentials = { url: 'https://example.atlassian.net', username: 'test@example.org', token: 'fixture' };
+  for (const [name, value] of Object.entries(credentials)) await form.locator('[name="' + name + '"]').fill(value);
+  await form.locator('[value="list"]').click();
+  await form.locator('[name="project"]').selectOption('32');
+  await form.locator('[value="export"]').click();
+  await expect(form.getByText('Completed 1')).toBeVisible();
+  await expect(form.locator('[name="token"]')).toHaveValue('');
+  expect(await page.evaluate(() => window.confluenceCall)).toEqual([
+    board.boardId, { cardId: card._id, listId: card.listId }, credentials, '32', expect.arrayContaining(['title', 'description']), true,
+  ]);
+});
+
+test('Confluence space reimport keeps local cards and adds only new pages', async ({ loggedInPage: page }) => {
+  const boardIds = new Set();
+  const importSpace = async doc => {
+    const id = await page.evaluate(document => Meteor.callAsync('importBoard', document, {
+      apiImportProject: '32', apiImportUrl: 'https://example.atlassian.net/wiki/spaces/TEAM', membersMode: 'me',
+    }, 'confluence').catch(error => { throw new Error(error.reason || error.message || error.error); }), doc);
+    boardIds.add(id);
+    return id;
+  };
+  try {
+    const doc = structuredClone(FETCHED.confluence);
+    const boardId = await importSpace(doc);
+    const guide = db.findOne('cards', { boardId, syncExternalId: '44' });
+    expect(guide.syncSourceKey).toBe(JSON.stringify(['confluence', 'https://example.atlassian.net', '32']));
+    expect(await page.evaluate(id => Meteor.callAsync('listSyncImportSource', id), guide.listId)).toEqual({
+      type: 'confluence', url: 'https://example.atlassian.net', projectKey: '32', hasCredential: false,
+    });
+    db.updateOne('cards', { _id: guide._id }, { $set: { title: 'Local guide' } });
+    doc.results.push({ ...doc.results[1], id: '46', title: 'Next' });
+    expect(await importSpace(doc)).toBe(boardId);
+    const cards = db.find('cards', { boardId });
+    expect(cards.map(card => card.title).sort()).toEqual(['Local guide', 'Next', 'Setup']);
+    expect(cards.find(card => card.title === 'Next').parentId).toBe(guide._id);
+  } finally {
+    db.cleanup({ boardIds: [...boardIds] });
+  }
+});
+
+test('Confluence API selection offers the same sign-in to List Sync only by request', async ({ loggedInPage: page }) => {
+  await navigateInApp(page, '/import');
+  const source = page.locator('.js-select-import-source[data-source="confluence"]');
+  await expect(source.locator('xpath=../preceding-sibling::li[@class="import-source-group"][1]')).toHaveText('Atlassian');
+  await source.click();
+  await page.locator('.js-method-api').check();
+  await page.evaluate(data => {
+    const call = Meteor.call;
+    Meteor.call = function (method, ...args) {
+      if (method === 'apiImportList') return args.at(-1)(null, [data.space]);
+      if (method === 'apiImportFetch') return args.at(-1)(null, data);
+      return call.call(this, method, ...args);
+    };
+  }, FETCHED.confluence);
+  await page.locator('#api-import-url').fill('https://example.atlassian.net/wiki/spaces/TEAM');
+  await page.locator('#api-import-username').fill('test@example.org');
+  await page.locator('#api-import-token').fill('example-token');
+  await page.locator('.js-api-import-list').click();
+  await page.locator('.js-api-import-item').selectOption('32');
+  const remember = page.locator('.js-api-import-remember-sync');
+  await expect(remember).not.toBeChecked();
+  await remember.check();
+  await page.locator('.js-api-import-fetch').click();
+  await expect(page.locator('#import-textarea')).toHaveValue(/Start here/);
+  await expect(page.locator('#api-import-token')).toHaveValue('');
+  await page.locator('.js-import-without-mapping').click();
+  await waitForImportedBoard(page);
+  const boardId = page.url().match(/\/b\/([^/]+)/)[1];
+  try {
+    const card = db.findOne('cards', { boardId, syncExternalId: '44' });
+    const suggestion = await page.evaluate(id => Meteor.callAsync('listSyncImportSource', id), card.listId);
+    expect(suggestion).toEqual({ type: 'confluence', projectKey: '32', url: 'https://example.atlassian.net', hasCredential: true });
+    expect(JSON.stringify(db.findOne('boards', { _id: boardId }))).not.toContain('example-token');
+  } finally {
+    db.deleteMany('importSyncCredentials', { _id: boardId });
+    db.cleanup({ boardIds: [boardId] });
   }
 });

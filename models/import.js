@@ -140,16 +140,25 @@ Meteor.methods({
     await assertMayCreateBoardOnServer(this.userId, 'method:importBoard');
     let uploadId = null;
     let uploadedFile;
+    let whiteboard;
     if (data.uploadId) {
       if (!Meteor.isServer) return undefined;
       uploadId = data.uploadId;
       try {
         const Settings = require('/models/settings').default;
         uploadedFile = require('/server/lib/importUpload').takeUpload(uploadId, this.userId, importSource)?.file;
-        board = await require('/server/lib/importUploadSource').uploadedImportValue(uploadId, this.userId, importSource, {
+        const { WHITEBOARD_PDF, uploadedImportValue } = require('/server/lib/importUploadSource');
+        board = await uploadedImportValue(uploadId, this.userId, importSource, {
           setting: (await Settings.findOneAsync({}, { fields: { importMaxMegabytes: 1 } })) || {},
           spec: require('/models/lib/importSources').importSource(importSource),
         });
+        if (board === WHITEBOARD_PDF) {
+          if (data.previewPeople === true) return [];
+          whiteboard = importSource === 'applefreeform'
+            ? await require('/server/lib/appleFreeform').readFreeform(uploadedFile)
+            : await require('/server/lib/confluenceWhiteboard').readWhiteboard(uploadedFile);
+          board = { results: [] };
+        }
       } catch (error) {
         throw new Meteor.Error(error.code || 'invalid-import-format', error.message);
       }
@@ -221,6 +230,11 @@ Meteor.methods({
         if (source) creator.importSyncSource = source;
         break;
       }
+      case 'hackernews':
+        if (!Meteor.isServer) return;
+        if (!uploadedFile && Meteor.settings.public?.sandstorm) throw new Meteor.Error('error-notAuthorized');
+        creator = new KanboardCreator(data, importSource);
+        break;
       case 'kanboard':
         check(board, Object);
         // Resolve Kanboard's ids and nested subtasks/comments into the shared
@@ -616,6 +630,19 @@ Meteor.methods({
         importedBoard = sanitizeImported(importedBoard, 'planner', this);
         creator = new KanboardCreator(data, 'planner');
         break;
+      case 'applefreeform':
+      case 'confluence':
+        if (whiteboard) {
+          const product = importSource === 'applefreeform' ? 'Apple Freeform' : 'Confluence';
+          const title = product === 'Confluence' ? 'Confluence Whiteboard' : product;
+          importedBoard = { board: { name: title }, columns: [{ title: product }],
+            swimlanes: [{ name: 'Default' }], warnings: [], unsupported: [],
+            tasks: [{ title, column_name: product, swimlane_name: 'Default' }] };
+          creator = new KanboardCreator(data, importSource);
+          creator.whiteboard = whiteboard;
+          break;
+        }
+        // falls through
       case 'focalboardapi':
       case 'planka':
       case 'vikunjaapi':
@@ -651,6 +678,11 @@ Meteor.methods({
             const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
             const base = attachmentSignIn(importSource, data.attachmentAuth)?.base;
             linkedImportSource = plannedApiImportSource(importSource, base, data.apiImportProject);
+          }
+          if (Meteor.isServer && importSource === 'confluence' && data.apiImportProject &&
+              data.apiImportProject === (board.database ? `database-${board.database.id}` : board.space?.id) && data.apiImportUrl) {
+            const { plannedApiImportSource } = require('./lib/listSyncSourceIdentity');
+            linkedImportSource = plannedApiImportSource(importSource, data.apiImportUrl, data.apiImportProject);
           }
           if (Meteor.isServer && importSource === 'focalboardapi' && data.apiImportProject &&
               data.apiImportProject === board.board?.id && data.apiImportUrl) {
@@ -774,7 +806,7 @@ Meteor.methods({
     // The upload has been read and parsed: it is not kept on the disk. (One
     // that failed to parse is removed by the hourly sweep.)
     // The people preview reads the same upload once more for the import itself.
-    if (uploadId && data.previewPeople !== true) await require('/server/lib/importUpload').removeUpload(uploadId);
+    if (uploadId && importSource !== 'hackernews' && data.previewPeople !== true) await require('/server/lib/importUpload').removeUpload(uploadId);
     if (!creator) {
       throw new Meteor.Error('invalid-import-source', `Unknown import source: ${importSource}`);
     }
@@ -813,6 +845,37 @@ Meteor.methods({
       }
       return boardId;
     };
+    if (importSource === 'hackernews') {
+      const { withStories } = require('/server/lib/hackerNewsImport');
+      const execute = async job => {
+        const replaceId = await replaceableBoardId(this.userId, currentBoard);
+        creator.plankaTransfer = job;
+        return withStories({
+          file: uploadedFile, url: board.url, job,
+          comments: !data.importFields?.length || data.importFields.includes('comments'),
+          sanitize: value => sanitizeImported(value, importSource, this),
+        }, async (parsed, rows) => {
+          creator.hackerNewsComments = rows;
+          pruneImportDocument(parsed, data.importFields, importSource);
+          const id = await require('/server/importRuns').trackImport({
+            userId: this.userId, source: importSource, creator,
+            execute: () => createWithProfile(creator, parsed, replaceId),
+          }).promise;
+          await placeBoard(id);
+          return id;
+        });
+      };
+      try {
+        return await (data.plankaTransferId
+          ? require('/server/lib/plankaTransfer').run(this, data.plankaTransferId, execute) : execute());
+      } catch (error) {
+        if (error instanceof Meteor.Error) throw error;
+        const reason = error.code ? String(error.code) : error.message;
+        throw new Meteor.Error('hackernews-read-failed', reason);
+      } finally {
+        if (uploadId) await require('/server/lib/importUpload').removeUpload(uploadId);
+      }
+    }
     // "One board per project" (the import page's checkbox, or splitBy in the
     // REST body): a document of the generalized importer becomes one board per
     // swimlane (models/lib/importSplit.js) - a tool's export that holds several

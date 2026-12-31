@@ -61,11 +61,23 @@ async function startsAsJiraCsv(file) {
 async function uploadedImportValue(uploadId, userId, source, { setting = {}, spec } = {}) {
   const upload = takeUpload(uploadId, userId, source);
   if (!upload) throw new UploadError('import-upload-not-found', 'The uploaded file is not there any more; choose it again');
+  if (source === 'hackernews') return {}; // withStories streams the owner-checked file.
   const { file } = upload;
   const limit = importLimitBytes(setting);
   if (spec && spec.zipSend === 'zip' && await startsAsZip(file)) {
     const room = await roomFor(require('path').dirname(file));
     return { zipFile: file, maxBytes: limit, inflateLimit: limit || (room === Infinity ? 0 : room) };
+  }
+  if (source === 'confluence' || source === 'applefreeform') {
+    const fd = await fs.promises.open(file, 'r');
+    const head = Buffer.alloc(4096);
+    try { await fd.read(head, 0, head.length, 0); } finally { await fd.close(); }
+    const first = head.toString('utf8').trimStart()[0];
+    if (first === '%' && head.toString('ascii', 0, 5) === '%PDF-') return WHITEBOARD_PDF;
+    if (source === 'applefreeform') throw new UploadError('invalid-import-format', 'Expected a Freeform PDF.');
+    if (first && !['{', '['].includes(first)) {
+      return require('./confluenceDatabaseFile').readDatabaseFile(fs.createReadStream(file, { encoding: 'utf8' }), first === '<');
+    }
   }
   if (source === 'mail') return { mboxFile: file };
   // An Outlook .msg or the Teams export's .tar: read as bytes from the disk.
@@ -140,4 +152,6 @@ async function uploadedImportValue(uploadId, userId, source, { setting = {}, spe
 }
 const MAX_TEXT_BYTES = 256 * 1024 * 1024;
 
-module.exports = { uploadedImportValue, UploadError, MAX_TEXT_BYTES };
+// A private marker. Neither a JSON upload nor DDP can supply this value.
+const WHITEBOARD_PDF = Symbol('Whiteboard PDF');
+module.exports = { WHITEBOARD_PDF, uploadedImportValue, UploadError, MAX_TEXT_BYTES };

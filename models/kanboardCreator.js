@@ -1,5 +1,6 @@
 import { restorePortableAttachmentComment, restorePortableAttachmentLinks } from './lib/portableAttachments';
 import { membersMode, membersMappingFor, importedPeople } from '/models/lib/importMembersMode';
+import { Random } from 'meteor/random';
 import { Meteor } from 'meteor/meteor';
 import { ReactiveCache } from '/imports/reactiveCache';
 import Activities from '/models/activities';
@@ -373,6 +374,9 @@ export class KanboardCreator {
         userId: this._user(),
         labelIds: [],
       };
+      if (this.whiteboard && index === 0) {
+        cardToCreate.drawings = [{ ...this.whiteboard, _id: Random.id(), updatedAt: this._now() }];
+      }
       // Keep the values read by the API import
       // so the normal three-way merge can distinguish a rename from a local edit.
       if ([
@@ -478,7 +482,7 @@ export class KanboardCreator {
         });
       }
       const urls = await this.createAttachments(task.attachments, { boardId, cardId, index, syncSourceKey: cardToCreate.syncSourceKey });
-      const comments = urls && Object.keys(urls).length
+      const comments = this.hackerNewsComments ? this.hackerNewsComments(index) : urls && Object.keys(urls).length
         ? plan.comments.map(comment => restorePortableAttachmentComment(comment, urls)) : plan.comments;
       await insertImportedComments(comments, { boardId, cardId, now: this._now(), importerId: this._user(),
         keepSyncIds: ['github', 'taiga', 'openproject', 'redmineapi', 'kanboard', 'quireapi', 'youtrackapi', 'businessmapapi', 'basecamp', 'fizzyapi', 'planka', 'focalboardapi', 'vikunjaapi'].includes(this.source) && !!cardToCreate.syncSourceKey });
