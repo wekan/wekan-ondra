@@ -53,23 +53,22 @@ What is not done yet, and why, is in [TODO.md](TODO.md).
 <details>
 <summary>Databases</summary>
 
-Which databases WeKan supports
-([docs/Databases/Supported.md](docs/Databases/Supported.md)):
+See [supported databases](https://wekan.fi/docs/Databases/Supported/) for
+the full list of tested versions and FerretDB backends.
 
-- FerretDB v1 with SQLite: the default on every platform - bundle, Docker, Snap
-  and Kubernetes.
-- FerretDB v1 with PostgreSQL: works. With MySQL or MariaDB: experimental. With
-  SAP HANA: experimental, amd64 only.
-- FerretDB 2 with PostgreSQL/DocumentDB: not tested.
-- MongoDB 6, 7, 8 and 9: the query conformance catalogue answers the same on
-  6.0.28, 7.0.43, 8.0.32 and 9.0.2. WeKan's Mocha tests and dev server run on
-  Meteor's bundled MongoDB 8.0.29, and docker-compose-mongodb-v7.yml runs WeKan
-  on MongoDB 7.
+- FerretDB v1 with embedded SQLite is the default. PostgreSQL also works
+  with the Meteor client. Other FerretDB v1 backends are experimental.
+- FerretDB 2 with PostgreSQL 17 and DocumentDB passed a separate quick check.
+- Direct connections require **MongoDB 4.4 or newer** for the application and
+  the optional oplog. Older versions are migration sources only. Migrate to
+  a newer MongoDB server or a supported database through FerretDB.
+- MongoDB 4.4 and 5.x meet the driver minimum. The query conformance tests
+  covered MongoDB 6.0.28, 7.0.43, 8.0.32 and 9.0.2. WeKan's Mocha tests and
+  dev server use Meteor's bundled MongoDB 8.0.29. The MongoDB profile in
+  docker-compose.yml uses MongoDB 7.
 - MongoDB refuses to start on Linux kernels 6.19 to 7.0.13 (Ubuntu 26.04
   included) until MongoDB 8.0.35 or 9.0.4 or kernel 7.0.14; FerretDB is not
   affected.
-- MongoDB 3.x to 5.x: not tested with current WeKan; only to dump an old
-  database and restore it into a supported one.
 
 </details>
 
@@ -97,6 +96,37 @@ Which databases WeKan supports
   cards are visible.
 
 </details>
+
+# v14.21 2026-12-31 WeKan ® release
+
+**In short:** **Version Control** history now shows custom field names
+and values. The database guide explains the **MongoDB 4.4** minimum
+for direct connections since WeKan 14.20. Older servers can supply data
+for migration to a newer MongoDB server or to a database through **FerretDB**.
+
+This release fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/228bd1a58c0ce206dd3633bbd472c9d4a89f5034">Show custom field values in History</a>. Thanks to xet7.</summary>
+
+The Details column showed `[object Object]` for each custom field. It now
+pairs saved values with current field names and shows dropdown choice names
+when available.
+
+</details>
+
+This release updates the following documentation:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8f292e6ebb7beaa227a73790fe771ef7c35ee4c2">Clarify MongoDB requirements and migration options</a>. Thanks to xet7.</summary>
+
+The README and Compose instructions cover both the application and oplog
+connections. The [database guide](https://wekan.fi/docs/Databases/Supported/)
+distinguishes the driver minimum from the versions tested with WeKan.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
 
 # v14.20 2026-12-31 WeKan ® release
 
@@ -8887,93 +8917,6 @@ over WebSocket, signup, board creation and anonymous mutation rejection.
 Apply the Meteor transport patch to WeKan's local DDP package in the Bun
 release build. This preserves WeKan's DDP diagnostics and lets Chromium
 connect directly to the WebSocket endpoint.
-
-</details>
-
-Thanks to above GitHub users for their contributions and translators for their translations.
-
-# v13.55 2026-12-13 WeKan ® release
-
-**In short:** This release upgrades to Meteor 3.6.3 and updates browser push
-notifications, Google Cloud backup storage, and build and test dependencies.
-Web Push 4 keeps Kerberos proxy authentication optional. Blockly stays at
-13.4.0 until the new labels are translated. The server stays on PDFKit 0.20.2
-for Meteor compatibility.
-AppImage release jobs can select architectures again, and LoongArch repacks
-run npm without the V8 JIT under QEMU and build native addons with verified
-Node.js headers.
-
-This release upgrades the application framework:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/cc6be2f85ec8129e801e6e87d6dea19647f171e2">Upgrade WeKan to Meteor 3.6.3</a>. Thanks to the Meteor team and xet7.</summary>
-
-The [Meteor release](https://docs.meteor.com/history#v3-6-3-2026-12-11) includes
-Node.js 26.15.0 and fixes for DDP, account recovery, and collection permissions.
-WeKan's local DDP, allow/deny, and Facebook OAuth packages include the
-upstream changes.
-
-</details>
-
-This release updates the following dependencies:
-
-- [Use PDFKit 0.21.0 in Playwright fixtures](https://github.com/wekan/wekan/commit/4903465b34c321b9ee5b88ff56d7acf966fa8ebf).
-- [Update Web Push to 4.0.0](https://github.com/wekan/wekan/commit/94e7d830af966dedeb0b85532452f0be68cadb95).
-- [Update Google Cloud Storage to 9.0.0](https://github.com/wekan/wekan/commit/3c98679cfcebb8ab9ec9e533a5f310d238e22b20).
-- [Use MongoDB 7.10.0 in Playwright](https://github.com/wekan/wekan/commit/fdbaa58e421b407119b04fc2bedcf94b95ed9717).
-- [Update enhanced-resolve to 5.27.2](https://github.com/wekan/wekan/commit/251bf1aefdd0fe4b57c54db720cfa30b5b9ea09d).
-- [Update setup-go to 7.1.0](https://github.com/wekan/wekan/commit/953fcb28d067b721a6a5e5702a2aec9c4dfe931c).
-
-Thanks to dependabot.
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/6ff6f8279b339616eb1489dfe5a12e10251805bf">Keep Web Push 4 buildable and Blockly labels translated</a>. Thanks to xet7.</summary>
-
-The Web Push server uses the library's named exports. Its proxy dependency
-can still load Kerberos at runtime when configured. Blockly 13.5.1 adds four
-color-picker labels without upstream translations, so WeKan retains 13.4.0
-until its catalogs can cover the new labels.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/17810c1d1bbb02447c7aa6a83735474eb4064613">Retain PDFKit 0.20.2 in the Meteor server</a>. Thanks to xet7.</summary>
-
-The [0.21.0 app upgrade](https://github.com/wekan/wekan/commit/a349b51432e26df6f7b57c22734a1553a5b7de58)
-introduced a Unicode trie module the packaged Meteor server failed to load.
-Playwright's standalone PDF fixtures can use 0.21.0.
-
-</details>
-
-This release fixes platform builds:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/0c971977520aa9475da15a148d0a8c84e425cdb7">Avoid V8 crashes during LoongArch repacks</a>. Thanks to xet7.</summary>
-
-The shared release installer runs Node and npm in jitless mode during the
-LoongArch repack. It checks JavaScript execution before starting npm. The
-shipped Node binary and launcher keep their default runtime settings.
-
-The installer also [verifies and stages matching Node headers](https://github.com/wekan/wekan/commit/8f4f8d3e0980dcb50af9db79403981de1ebdf55f)
-so node-gyp can build bcrypt without its WebAssembly-based HTTP client.
-
-</details>
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/01b72117e6f96cd4e29a5c49593a15cf9c67cca5">Pass architecture selections to AppImage release jobs</a>. Thanks to xet7.</summary>
-
-The shared planner receives the architecture selection for both regular and
-musl AppImages. An empty selection schedules every supported architecture.
-
-</details>
-
-This release improves release tests:
-
-<details>
-<summary><a href="https://github.com/wekan/wekan/commit/711e3867be7aea8884c0755d6d5364e9b4adee0d">Harden release workflow test helpers</a>. Thanks to xet7.</summary>
-
-The release inventory test passes its fixture script through standard input to
-Bash. The single-file test reads the recovery job's dependency list directly.
 
 </details>
 
