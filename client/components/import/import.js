@@ -598,7 +598,8 @@ Template.import.onCreated(function () {
   };
 
   this.finishImport = async () => {
-    this.workspaceName = chosenWorkspace();
+    // The member mapping step can replace the source form, including its workspace input.
+    if (document.getElementById('import-workspace-name')) this.workspaceName = chosenWorkspace();
     // #6506: build the member mapping from the (optional) map-members step —
     // { importedMemberId: existingWekanUserId } for members the user mapped (or that
     // auto-matched by username). Members left unmapped, or skipped entirely, are sent
@@ -812,7 +813,11 @@ Template.import.helpers({
       checked: importSelection.get(field),
     }));
   },
+  showImportParts() {
+    return !!Session.get('importSource') && Session.get('importSource') !== 'rss';
+  },
   currentTemplate() {
+    if (Session.get('importSource') === 'rss') return 'importRss';
     return Template.instance().steps[Template.instance()._currentStepIndex.get()];
   },
   zipImporting() {
@@ -1580,11 +1585,13 @@ function currentOrgJob() {
 }
 
 Template.importGithubOrg.onCreated(function () {
+  this.rememberToken = new ReactiveVar(false);
   this.error = new ReactiveVar('');
   this.subscribe('githubImportJobs');
 });
 
 Template.importGithubOrg.helpers({
+  rememberToken() { return Template.instance().rememberToken; },
   error() { return Template.instance().error; },
   orgParts() { return ORG_PARTS.map(p => ({ ...p, checked: !p.off })); },
   currentJob() {
@@ -1601,6 +1608,9 @@ Template.importGithubOrg.helpers({
 });
 
 Template.importGithubOrg.events({
+  'change .js-github-org-remember'(event, tpl) {
+    tpl.rememberToken.set(event.currentTarget.checked);
+  },
   'submit .js-github-org-form'(event, tpl) {
     event.preventDefault();
     tpl.error.set('');
@@ -1613,6 +1623,7 @@ Template.importGithubOrg.events({
     };
     const token = String(tpl.$('.js-github-org-token').val() || '');
     if (token) input.token = token;
+    if (token) input.rememberToken = tpl.rememberToken.get();
     Meteor.call('githubOrgStartImport', input, (error) => {
       if (error) tpl.error.set(String(error.error || error.reason || 'error'));
       // The token is not kept on the page once it was handed to the server.
@@ -1626,7 +1637,7 @@ Template.importGithubOrg.events({
   'click .js-github-org-resume'(event, tpl) {
     const job = currentOrgJob();
     const token = String(tpl.$('.js-github-org-token').val() || '');
-    if (job) Meteor.call('githubOrgResumeImport', job._id, token || undefined, (error) => {
+    if (job) Meteor.call('githubOrgResumeImport', job._id, token || undefined, tpl.rememberToken.get(), (error) => {
       if (error) tpl.error.set(String(error.error || error.reason || 'error'));
       tpl.$('.js-github-org-token').val('');
     });
@@ -1874,6 +1885,63 @@ Template.apiImportFetch.events({
       applyFetchedDocument(null, tpl.notionImportProgress.progress.document);
     } catch (error) {
       if (!tpl.view.isDestroyed) applyFetchedDocument(error);
+    }
+  },
+});
+
+Template.importRss.onCreated(function () {
+  this.busy = new ReactiveVar(false);
+  this.failure = new ReactiveVar('');
+  this.subscriptions = new ReactiveVar([]);
+  this.refresh = async () => {
+    try {
+      const rows = await Meteor.callAsync('rssSubscriptions');
+      this.subscriptions.set(rows.map(row => ({ ...row, label: new URL(row.url).hostname + ' · ' +
+        (row.lastSync ? new Date(row.lastSync).toLocaleString() : 'RSS') })));
+    } catch (_) {
+      this.failure.set(TAPi18n.__('server-error'));
+    }
+  };
+  this.refresh();
+});
+
+Template.importRss.helpers({
+  busy() { return Template.instance().busy.get(); },
+  failure() { return Template.instance().failure.get(); },
+  subscriptions() { return Template.instance().subscriptions.get(); },
+});
+
+Template.importRss.events({
+  'click .js-rss-edit'(event, tpl) {
+    tpl.find('#rss-url').value = this.url;
+    tpl.find('#rss-interval').value = this.interval;
+    tpl.find('#rss-media').checked = this.media;
+    tpl.find('#rss-notify').checked = this.notify;
+    tpl.find('#rss-url').focus();
+  },
+  async 'click .js-rss-stop'(event, tpl) {
+    try {
+      await Meteor.callAsync('stopRss', this._id);
+      await tpl.refresh();
+    } catch (_) {
+      tpl.failure.set(TAPi18n.__('server-error'));
+    }
+  },
+  async 'submit .js-rss-import'(event, tpl) {
+    event.preventDefault();
+    if (tpl.busy.get()) return;
+    tpl.busy.set(true);
+    tpl.failure.set('');
+    const feed = { url: tpl.find('#rss-url').value.trim(), interval: Number(tpl.find('#rss-interval').value),
+      media: tpl.find('#rss-media').checked, notify: tpl.find('#rss-notify').checked };
+    try {
+      const boardId = await Meteor.callAsync('importBoard', feed, { workspaceName: chosenWorkspace() }, 'rss', null);
+      goToImportedBoard(boardId, 'board');
+    } catch (error) {
+      tpl.failure.set(error.reason || TAPi18n.__('server-error'));
+      await tpl.refresh();
+    } finally {
+      tpl.busy.set(false);
     }
   },
 });

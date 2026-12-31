@@ -97,6 +97,151 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# v14.24 2026-12-31 WeKan ® release
+
+**In short:** WeKan checks current permissions for comments, attachments,
+automation and history. Board admins can remove members again.
+**RSS and Atom** feeds can create cards, download podcast
+episodes and notify you of new ones. Export lists as RSS. Imported boards
+appear in the workspace you choose while the import runs.
+Cross-board list and swimlane moves, storage moves, scheduled rules,
+**GitHub imports** and **Admin Panel → Problems** checks
+and repairs can continue after a WeKan update.
+WeKan skips completed repositories and fills gaps in the current board.
+If you use a token, you can save it encrypted for the duration of the job.
+
+This release fixes the following CRITICAL SECURITY ISSUES:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/be45f3d10bb682b1d4981ec39f8bda0c27afdbee">Check current permissions before sharing automation settings or changing board content</a>. Thanks to MerttTuran and xet7 !</summary>
+
+- [AssignedRenameBleed](https://wekan.fi/hall-of-fame/assignedrenamebleed/).
+  Renaming a file requires access to the current card and list.
+- [CommentAccessBleed](https://wekan.fi/hall-of-fame/commentaccessbleed/).
+  Authors who lose access can no longer edit or delete their comments.
+- [RuleVisibilityBleed](https://wekan.fi/hall-of-fame/rulevisibilitybleed/).
+  Public board visitors do not receive automation settings. Removing a
+  member ends their live subscription.
+- [ListRestoreBleed](https://wekan.fi/hall-of-fame/listrestorebleed/).
+  History checks current list restrictions. Only board administrators
+  can restore work-in-progress limits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/9272a14708d8ddc34f37a6703bd6d8923cccd7e4">Update the security regression test inventory</a>. Thanks to xet7.</summary>
+
+The coverage checks now include December’s board access, import, profile
+and automation reports. Each entry points to its regression tests.
+
+</details>
+
+This release fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/136b491d7c924e2f3bcec106f8ba17973aacd6da">Keep board members signed in after a denied label deletion</a>. Thanks to AhmedLukman and xet7 !</summary>
+
+[PR #7089](https://github.com/wekan/wekan/pull/7089) keeps label deletion
+restricted to administrators. A member can still use the label on a card
+after the server refuses deletion.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3620906aca38c63e43677d49b31742c858f89426">Remove members from the board sidebar</a>. Thanks to xet7.</summary>
+
+The server checks the administrator and updates the current membership.
+The removed member disappears from the sidebar and loses card assignments.
+
+</details>
+
+This release fixes the following build issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0865b2a817c0053961b06d50c7b236cde76c78fa">Use the extracted Free Pascal compiler in Windows desktop builds</a>. Thanks to xet7.</summary>
+
+The build checks for the compiler and target units after extraction and
+invokes the selected executable by path.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a9b1dbdb3b850a9aa693ba0a6011fade7510e9fd">Load Meteor email modules when starting WeKan with Bun</a>. Thanks to xet7.</summary>
+
+Both the runtime and ahead-of-time build resolve the mail composer and
+service settings through the module names Nodemailer exports.
+
+</details>
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/add09a3c0e5a0c8b2154c2fffc060c0fd007e926">Import podcasts and other RSS or Atom feeds and export a list as RSS</a>. Thanks to xet7.</summary>
+
+Choose Websites → RSS. Each episode gets a card with Markdown and links.
+Optionally download media as attachments. Check for new episodes every
+5, 10 or 30 minutes or daily, and receive alerts through your notification
+settings. List menus offer an XML download and public boards also offer
+a subscription URL.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a370fcaa5d597792ca2ee6f13e4af489f13b06c8">Show imported boards in the requested workspace as soon as they are created</a>. Thanks to xet7.</summary>
+
+Open All Boards to find the workspace while GitHub is still downloading
+attachments. WeKan keeps the workspace name through member mapping and
+reuses an existing workspace with that name.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3a1b84f1034c3a3d1ee91f3cc55151181be04d06">Resume cross-board moves, scheduled rules and recurring cards after a restart</a>. Thanks to xet7.</summary>
+
+WeKan records the destination of a list or swimlane move and checks
+access again before continuing. Scheduled rules keep their place within
+a card. The <a href="https://github.com/wekan/wekan/commit/e5ac6dc031c23b5a616ec155501e490dcace885e">rule tests</a> check that an email can
+follow only a move made by that run.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8fab6b06a8f17d7a07e09d98eb6a8670dd28ce72">Continue moving attachments and avatars after a restart</a>. Thanks to xet7.</summary>
+
+The migration keeps the original file selection and reuses the reserved
+destination ID when converting to or from CollectionFS.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a43bdaff3ab340b0aaea7623933ff73b9fbb52ff">Check card cover previews alongside whiteboard controls</a>. Thanks to xet7.</summary>
+
+The test checks the session used to load a cover image independently
+of the order of the card detail helpers.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/369a3fbcd48e65b7b06a0b42b932780c3d6e81f7">Continue Fix all and Check overall status after a restart</a>. Thanks to xet7.</summary>
+
+WeKan keeps finished steps and their results for the downloadable ZIP.
+It retries the interrupted step and rechecks the administrator's access.
+Fix all keeps the original confirmation. Repairs introduced by the update
+wait for a new run.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/24ecc7bb0c56672a128d83b136442e7d1be78a97">Resume GitHub imports after a server restart</a>. Thanks to xet7.</summary>
+
+A Snap refresh can interrupt a large import. WeKan remembers the current
+repository, reuses saved issue and comment pages, and skips completed
+stages. To resume automatically with a token, select **Save GitHub Access
+token (Resume import)**. For older jobs or tokens kept only in memory,
+return to Import → GitHub and choose **Resume import**.
+
+</details>
+
 # v14.23 2026-12-31 WeKan ® release
 
 **In short:** Edit **Apple Freeform and Confluence Whiteboard PDFs**

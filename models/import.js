@@ -174,6 +174,10 @@ Meteor.methods({
     if (importSource === 'openproject') pruneImportDocument(board, data.importFields, importSource);
     try { validateImportSourceShape(importSource, board, { uploadedFile }); }
     catch (error) { throw new Meteor.Error('invalid-import-format', error.message); }
+    if (importSource === 'rss') {
+      if (!Meteor.isServer || data.previewPeople === true) return [];
+      return require('/server/rssFeeds').importRss(this.userId, board, data.workspaceName);
+    }
     let creator;
     let linkedImportSource;
     // The boards of an Excel workbook: one per sheet that has a header.
@@ -835,7 +839,11 @@ Meteor.methods({
       const { placeImportedBoards, workspaceName } = require('/server/lib/importWorkspace');
       await placeImportedBoards(this.userId, [boardId], workspaceName(data.workspaceName, batch ? importSource : null));
     };
+    if (data.workspaceName?.trim()) {
+      await require('/server/lib/importWorkspace').placeImportedBoards(this.userId, [], data.workspaceName);
+    }
     const createWithProfile = async (target, input, replaceId) => {
+      if (data.workspaceName?.trim()) target.importWorkspaceName = data.workspaceName;
       const { featureProfileBoardTemplate, applyProfileDefaultsToExternalImport } = require('/server/lib/featureProfileBoardTemplate');
       const template = await featureProfileBoardTemplate(this.userId);
       if (template && target instanceof WekanCreator) target.featureProfileBoardTemplate = template;
@@ -933,7 +941,12 @@ Meteor.methods({
     if (Meteor.isServer) {
       if (linkedImportSource) creator.importSyncSource = linkedImportSource;
       const github = importSource === 'github' && require('/server/lib/githubImportContext').githubImportContext.getStore();
-      if (github) creator.importSyncSource = github.source;
+      if (github) {
+        creator.importSyncSource = github.source;
+        creator.githubJobId = github.jobId;
+        creator.importWorkspaceName = github.workspaceName;
+        creator.githubLegacy = github.legacy;
+      }
       const projectId = importSource === 'businessmapapi' && Number.isSafeInteger(board.board?.board_id)
         ? String(board.board.board_id)
         : importSource === 'wrikeapi' ? board.folder?.id
@@ -1077,7 +1090,7 @@ Meteor.methods({
           () => { creator.importAborted = true; tracked?.abort(); return new Meteor.Error('import-timeout', 'Import took too long and was aborted'); },
         );
       }
-      if (github) github.reused = !!creator.resumeBoard;
+      if (github) github.reused = !!creator.resumeBoard && !creator.githubOwnBoard;
       await placeBoard(boardId);
       if (boardId && importSource !== 'planka' && data.rememberSyncCredential && data.attachmentAuth && creator.importSyncSource) {
         const { rememberImportSyncCredential } = require('/server/lib/importSyncCredentials');

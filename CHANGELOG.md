@@ -5,6 +5,21 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# v14.24 2026-12-31 WeKan ® release
+
+WeKan checks current permissions for comments, attachments,
+automation and history. Board admins can remove members again.
+**RSS and Atom** feeds can create cards, download podcast
+episodes and notify you of new ones. Export lists as RSS. Imported boards
+appear in the workspace you choose while the import runs.
+Cross-board list and swimlane moves, storage moves, scheduled rules,
+**GitHub imports** and **Admin Panel → Problems** checks
+and repairs can continue after a WeKan update.
+WeKan skips completed repositories and fills gaps in the current board.
+If you use a token, you can save it encrypted for the duration of the job.
+
+[All changes in v14.24](CHANGELOG-big.md#v1424-2026-12-31-wekan--release)
+
 # v14.23 2026-12-31 WeKan ® release
 
 Edit **Apple Freeform and Confluence Whiteboard PDFs**
@@ -47,13 +62,3 @@ check that both the application and oplog servers run **MongoDB 4.4 or newer**
 before upgrading.
 
 [All changes in v14.20](CHANGELOG-big.md#v1420-2026-12-31-wekan--release)
-
-# v14.19 2026-12-31 WeKan ® release
-
-Linked card assignments now return the saved members and
-assignees. Repeated ownership transfers select the active administrator,
-and old invitations cannot restore a former owner's membership.
-Windows builds skip macOS application links, and queued RISC-V snaps
-get a second wait on a fresh runner.
-
-[All changes in v14.19](CHANGELOG-big.md#v1419-2026-12-31-wekan--release)
