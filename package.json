@@ -1,6 +1,6 @@
 {
   "name": "wekan-ondra",
-  "version": "v14.19.0",
+  "version": "v14.20.0",
   "description": "Open-Source kanban",
   "private": true,
   "repository": {
@@ -38,7 +38,7 @@
     "postinstall": "node scripts/patch-yargs-dirname.cjs && node scripts/patch-pdfkit-entry.cjs && node scripts/patch-meteor-node-stubs-pbkdf2.cjs"
   },
   "devDependencies": {
-    "@meteorjs/rspack": "^3.0.0",
+    "@meteorjs/rspack": "3.1.0-beta.0",
     "@rsdoctor/rspack-plugin": "^1.6.4",
     "@rspack/cli": "^2.2.9",
     "@rspack/core": "^2.2.9",
@@ -135,9 +135,7 @@
   "overrides": {
     "cross-spawn": "^7.1.0",
     "engine.io": "^6.6.12",
-    "socket.io-adapter": {
-      "ws": "^8.23.0"
-    },
+    "ws": "^8.23.4",
     "terser": "^5.51.3",
     "sourcemap-codec": "npm:@jridgewell/sourcemap-codec@^1.4.15",
     "elliptic": "^6.6.1",
