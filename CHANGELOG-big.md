@@ -97,6 +97,56 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# v14.22 2026-12-31 WeKan ® release
+
+**In short:** Choose a **workspace** for a batch of boards. Import selected
+**GitHub repositories** together and run the import again to add missing
+items while keeping local edits.
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7211aa91b9a9c881ed63fd6b8da704df79396a66">Choose repositories and a workspace for bulk imports</a>. Thanks to xet7.</summary>
+
+Enter `wekan/wekan,wekan/wami` to import two repositories or `wekan` for the
+whole organization. By default, GitHub boards go into a personal workspace
+named for their owner. Enter a workspace name to group the whole batch there.
+WeKan creates the workspace if needed. The same choice works for file batches,
+API projects, Trello imports, split projects and multi-sheet workbooks.
+The `api.py importboardsfrom` command accepts `--workspace NAME`.
+
+A repeat GitHub import looks for a board you imported and still administer.
+It adds missing issues, comments, files, releases, workflow rules and wiki
+pages. Wiki imports now read the response headers correctly. If GitHub
+limits requests, the job pauses before creating the next board. Resume after
+the displayed reset time or supply a GitHub token with available quota.
+
+</details>
+
+This release fixes the following build issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/7694170d91912dfcb0db8f6bb60c79501831ae8c">Allow the GitHub reimport URLs in the release check</a>. Thanks to xet7.</summary>
+
+The release check now recognizes the two GitHub URLs used to identify
+repositories and older release cards. The exceptions apply only to the
+GitHub importer.
+
+</details>
+
+This release updates the following tests:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3365b1b1b81d2aa2f2f6684f0c316131a9dcbef7">Check bookmark import permissions and Trello attachment limits</a>. Thanks to xet7.</summary>
+
+The tests verify that disabling imports blocks bookmarks even when exports
+remain enabled. They also stream attachments in chunks to check the default
+and custom byte limits.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.21 2026-12-31 WeKan ® release
 
 **In short:** **Version Control** history now shows custom field names
