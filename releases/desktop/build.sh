@@ -72,7 +72,7 @@ if [[ ${GITHUB_ACTIONS:-} = true ]]; then
       if [[ "$target" != win32 ]]; then compiler+=(-Twin64); fi ;;
     gtk2)
       if [[ "$(uname)" = Linux ]]; then
-        bash ../apt-install.sh --no-install-recommends fp-compiler fp-units-fcl fp-units-gtk2 fp-units-misc fp-units-gfx fp-units-db libgtk2.0-dev patchelf
+        bash ../apt-install.sh --no-install-recommends fp-compiler fp-units-fcl fp-units-gtk2 fp-units-misc fp-units-gfx fp-units-db libgtk2.0-dev patchelf xvfb xauth
       fi ;;
   esac
 fi
@@ -139,10 +139,21 @@ if [[ "$widget" != win32 ]]; then nonWindowsUnits="-Fu$lcl/nonwin32"; fi
 # Gather dependencies before leaving the architecture-specific container/VM.
 if [[ $widget == gtk2 ]]; then
   bash desktop-libs.sh "$out" "$target"
+  # The build host has GTK development links. Exercise the packaged
+  # executable here too, where a second GDK can be found by dlopen.
+  if [[ ${GITHUB_ACTIONS:-} = true && $(uname) == Linux ]]; then
+    WRITABLE_PATH="$work/desktop-test" G_DEBUG=fatal-criticals \
+      timeout 45 xvfb-run -a "$out/WeKanDesktop" --smoke-ui > "$work/desktop.log" 2>&1 ||
+      { cat "$work/desktop.log" >&2; exit 1; }
+    grep -F 'Dashboard ready' "$work/desktop.log"
+  fi
 elif [[ ${GITHUB_ACTIONS:-} = true ]]; then
   # Launch on the target OS to catch missing DLLs and framework errors.
-  export WRITABLE_PATH="$work/desktop-test"
+  export WRITABLE_PATH="$compilerWork/desktop-test"
   exe="$out/WeKanDesktop"
   if [[ $widget == win32 ]]; then exe="$exe.exe"; fi
-  "$python" -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke-window"], timeout=45, check=True)' "$exe"
+  # Windows ARM runs the x64 Lazarus binary under emulation.
+  limit=45
+  if [[ $target == win-arm64 ]]; then limit=120; fi
+  "$python" -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke-window"], timeout=int(sys.argv[2]), check=True)' "$exe" "$limit"
 fi
