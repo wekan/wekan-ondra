@@ -6,9 +6,9 @@
 //       --version <version> --out <file>
 //
 // Run it WITH the bundle's own Bun, on that platform: the executable it makes
-// is that Bun with the launcher and the unchanged bundle ZIP inside, so the
+// is that Bun with the launcher and the staged bundle ZIP inside, so the
 // runtime is exactly the one the bundle was built and tested with, and nothing
-// is cross-compiled. The ZIP is embedded as it was published; its SHA-256 is
+// is cross-compiled. CI removes the duplicate runtime after verification. The staged ZIP's SHA-256 is
 // recorded in the executable and names the cache directory it extracts to.
 
 import { spawnSync } from 'node:child_process';
@@ -42,6 +42,7 @@ export function bundlePrefix(entries) {
   if (tops.size !== 1) throw new Error(`the bundle ZIP must hold one directory, found: ${[...tops].slice(0, 5).join(', ')}`);
   const [top] = tops;
   const names = new Set(entries.map(e => e.name));
+  if (/^wekan-[0-9.]+-bun-[a-z0-9-]+$/.test(top) && names.has(`${top}/bundle/index.mjs`)) return top + '/bundle';
   if (!names.has(`${top}/index.mjs`)) throw new Error(`${top}/index.mjs is missing: not a WeKan Bun bundle`);
   return top;
 }

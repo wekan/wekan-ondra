@@ -272,7 +272,7 @@ test('the environment: start-wekan.sh\'s defaults, wekan.env over them, the real
   assert.equal(cfg.env.WITH_API, 'true', 'exports need the API');
   assert.equal(cfg.env.CARDS_LOADING, 'auto');
   assert.equal(cfg.env.WRITABLE_PATH, '/opt/w/wekan-files');
-  assert.equal(cfg.env.WEKAN_PACKAGING, 'single-file', 'Admin Panel / Version names it');
+  assert.equal(cfg.env.WEKAN_PACKAGING, 'wekan-12.40-amd64-single-file', 'Admin Panel / Version names it');
   assert.equal(cfg.env.METEOR_REACTIVITY_ORDER, 'polling');
   assert.equal(cfg.env.METEOR_POLLING_INTERVAL_MS, '30000');
   assert.equal(cfg.env.FERRETDB_TELEMETRY, 'disable');
@@ -709,6 +709,36 @@ test('the single-file builder runs as a CLI through a linked directory', () => {
   }
 });
 
+test('desktop extracts only verified private libraries, including nested files', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const dir = tmp('desktop-libs-');
+  const bundle = path.join(dir, 'bundle');
+  const ctx = { appRoot: dir, exePath: path.join(dir, 'wekan') };
+  const manifestPath = path.join(dir, 'single-file.json');
+  const start = () => lib('cli.cjs').run(ctx, ['--desktop']);
+  try {
+    fakeBundle(bundle);
+    const libs = path.join(bundle, 'desktop-libs');
+    fs.mkdirSync(path.join(libs, 'gconv'), { recursive: true });
+    fs.writeFileSync(path.join(libs, 'gconv', 'UTF-16.so'), 'module');
+    fs.writeFileSync(path.join(bundle, 'WeKanDesktop'),
+      '#!/bin/sh\ntest "$(cat "$(dirname "$0")/desktop-libs/gconv/UTF-16.so")" = module\n');
+    const { archiveEntries } = await import(path.join(SF, 'build.mjs'));
+    const { manifest } = archiveEntries({ bundle, target: 'amd64', version: '1.0',
+      ferretdb: path.join(bundle, 'ferretdb') });
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    assert.equal(await start(), 0);
+    fs.writeFileSync(path.join(libs, 'gconv', 'UTF-16.so'), 'changed');
+    await assert.rejects(start(), /Invalid desktop library checksum/);
+    manifest.desktop.libraries[0].name = '../outside';
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    await assert.rejects(start(), /Invalid desktop library name/);
+    assert.deepEqual(fs.readdirSync(layout({ exePath: ctx.exePath, env: process.env }).bin)
+      .filter(name => name.startsWith('desktop-')), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('build, start, status, version, menu and stop a real single executable', {
   skip: (!HAS_VFS && 'needs --build-sea with useVfs (Node.js 26.11+)')
     || (!HAS_SEA && 'this Node.js was compiled without single executable applications (Homebrew\'s is)')
@@ -782,7 +812,7 @@ test('build, start, status, version, menu and stop a real single executable', {
     assert.equal(answer.program, 'stand-in', 'a RELATIVE read found program.json inside the archive');
     assert.match(answer.argv2, /program\.json$/);
     assert.equal(answer.written, 8 * 70000, 'a multi-chunk write stream wrote everything (fs.writev)');
-    assert.equal(answer.packaging, 'single-file');
+    assert.equal(answer.packaging, 'wekan-0.0-amd64-single-file');
     assert.equal(fs.statSync(path.join(dir, 'wekan-files', 'attachments', 'probe.bin')).size, 8 * 70000,
       'WRITABLE_PATH is wekan-files, and attachments are directly in it');
 

@@ -1,0 +1,74 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+test('portable ZIP keeps one desktop and a working CLI, then restores the build tree',
+  { skip: process.platform === 'win32' }, () => {
+    const tmp = path.resolve(__dirname, '../.tools/tmp');
+    fs.mkdirSync(tmp, { recursive: true });
+    const cwd = fs.mkdtempSync(path.join(tmp, 'portable zip '));
+    const root = 'wekan-14.28-arm64';
+    const zip = root + '.zip';
+    const tools = path.resolve(__dirname, '../releases');
+    const run = (cmd, ...args) => execFileSync(cmd, args, { cwd, encoding: 'utf8' });
+    try {
+      const bundle = path.join(cwd, 'bundle');
+      fs.mkdirSync(bundle);
+      for (const file of ['main.js', 'WeKanDesktop']) fs.writeFileSync(path.join(bundle, file), 'test', { mode: 0o755 });
+      fs.writeFileSync(path.join(bundle, 'start-wekan.sh'),
+        '#!/bin/sh\necho "$WRITABLE_PATH|$WEKAN_NO_UI|$1"\n', { mode: 0o755 });
+      run('python3', '-B', path.join(tools, 'zip_layout.py'), zip);
+      assert.ok(fs.existsSync(path.join(bundle, 'WeKanDesktop')));
+      run('unzip', '-q', zip, '-d', 'unpacked');
+      const unpacked = path.join(cwd, 'unpacked');
+      assert.deepEqual(fs.readdirSync(unpacked), [root]);
+      const dir = path.join(unpacked, root);
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['README.txt', 'WeKanDesktop', 'bundle', 'scripts', 'wekan-files']);
+      assert.ok(!fs.existsSync(path.join(dir, 'bundle/WeKanDesktop')));
+      const cli = path.join(dir, 'scripts/start-wekan.sh');
+      assert.equal(execFileSync(cli, ['one two'], { cwd, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim(),
+        path.join(dir, 'wekan-files') + '|1|one two');
+      const restore = path.join(tools, 'restore-bundle.sh');
+      run('sh', restore, zip, unpacked);
+      run('sh', restore, 'legacy.zip', unpacked);
+      assert.equal(fs.readFileSync(path.join(unpacked, 'bundle/WeKanDesktop'), 'utf8'), 'test');
+    } finally {
+      fs.rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+
+test('BSD packaging collects ports libraries and launches from a relocated ZIP', {
+  skip: process.platform === 'win32',
+}, () => {
+  const tmp = path.resolve(__dirname, '../.tools/tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(tmp, 'bsd desktop '));
+  const script = path.resolve(__dirname, '../releases/desktop/desktop-libs.sh');
+  const bundle = path.join(dir, 'bundle');
+  const gui = path.join(bundle, 'WeKanDesktop');
+  try {
+    fs.mkdirSync(bundle);
+    fs.writeFileSync(gui, '#!/bin/sh\necho "$WRITABLE_PATH|$LD_LIBRARY_PATH|$1"\n', { mode: 0o755 });
+    const pack = deps => execFileSync('bash', ['-ec', `
+      ldd() { printf '%s\\n' "$DEPS"; }
+      cp() { touch "$3/$(basename "$2")"; }
+      source "$0"
+    `, script, bundle, 'freebsd-x64'], { env: { ...process.env, DEPS: deps }, stdio: 'pipe' });
+    assert.throws(() => pack('libgtk-x11-2.0.so.0 => not found'));
+    pack([
+      'libgtk-x11-2.0.so.0 => /usr/local/lib/libgtk-x11-2.0.so.0 (0x1234)',
+      '0000 0000 dlib 0 0 /usr/pkg/lib/libgdk-x11-2.0.so.0',
+      'libc.so.7 => /lib/libc.so.7 (0x2345)',
+    ].join('\n'));
+    const libs = path.join(bundle, 'desktop-libs');
+    assert.deepEqual(fs.readdirSync(libs).sort(), ['dashboard', 'libgdk-x11-2.0.so.0', 'libgtk-x11-2.0.so.0']);
+    const moved = path.join(dir, 'WeKanDesktop');
+    fs.renameSync(gui, moved);
+    const out = execFileSync(moved, ['--test'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    assert.equal(out.trim(), path.join(dir, 'wekan-files') + '|' + libs + '|--test');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

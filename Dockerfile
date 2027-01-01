@@ -62,7 +62,7 @@ FROM --platform=$BUILDPLATFORM debian:trixie AS bundle
 
 ARG TARGETARCH
 ARG TARGETVARIANT
-ARG VERSION=14.28
+ARG VERSION=14.29
 ARG DEBIAN_FRONTEND=noninteractive
 
 COPY --chmod=755 releases/check-telemetry.py /tmp/check-telemetry.py
@@ -127,6 +127,7 @@ wget --tries=20 --waitretry=20 --retry-on-http-error=404,403,500,502,503 "${WEKA
 # The file the image is built from is the file the release published.
 sha256sum -c "${WEKAN_ZIP}.sha256sum"
 unzip -q "${WEKAN_ZIP}"
+if [ -d "${WEKAN_ZIP%.zip}/bundle" ]; then mv "${WEKAN_ZIP%.zip}/bundle" bundle; fi
 rm "${WEKAN_ZIP}" "${WEKAN_ZIP}.sha256sum"
 python3 /tmp/check-telemetry.py --bundle ./bundle
 
@@ -177,6 +178,7 @@ ln -s "/usr/local/bin/node" "/out/usr/local/bin/nodejs"
 # stays beside it. /build/ferretdb (used by the entrypoint) and the per-arch
 # MongoDB Database Tools stay, for backup/restore inside the container.
 rm -f bundle/WeKanDesktop
+rm -rf bundle/desktop-libs
 rm -f bundle/start-wekan.sh bundle/start-wekan.bat bundle/cpu-exec
 # Only the standalone launcher starts Caddy. Containers use an external
 # reverse proxy and have no reason to carry a second web server.
@@ -295,6 +297,7 @@ LABEL org.opencontainers.image.version="debian13"
 LABEL org.opencontainers.image.source="https://github.com/wekan/wekan-ondra"
 
 ENV \
+    WEKAN_DOCKER=1 \
     DEBUG=false \
     DDP_TRANSPORT=sockjs \
     NODE_VERSION=v26.15.1 \

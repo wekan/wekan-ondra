@@ -1,7 +1,7 @@
 // Reads a ZIP archive held in memory and writes it out to a directory, for the
 // Bun single-file launcher (releases/single-file/bun/launcher.mjs). Bun has no
 // unzip of its own, and the archive is the platform's published Bun bundle
-// exactly as released, so it can be any ZIP that `zip` or 7-Zip writes:
+// with optional staging edits. It can be any ZIP that `zip` or 7-Zip writes:
 // stored or deflated entries, ZIP64 (a bundle has more than 65,535 files),
 // Unix modes and symbolic links.
 //
@@ -125,7 +125,16 @@ export function extractZip(buf, root, { strip = '', skip = () => false } = {}) {
   fs.mkdirSync(base, { recursive: true });
   let files = 0;
   for (const entry of listEntries(buf)) {
-    const target = safeTarget(base, entry.name, strip);
+    let name = entry.name;
+    if (strip.endsWith('/bundle')) {
+      const prefix = strip.slice(0, -'bundle'.length);
+      if (name === prefix || name === prefix + 'README.txt' ||
+          name === prefix + 'wekan-files/' || name.startsWith(prefix + 'scripts/')) continue;
+      for (const gui of ['WeKanDesktop', 'WeKanDesktop.exe']) {
+        if (name === prefix + gui) name = strip + '/' + gui;
+      }
+    }
+    const target = safeTarget(base, name, strip);
     if (!target) continue;
     const rel = path.relative(base, target).split(path.sep).join('/');
     if (skip(rel)) continue;

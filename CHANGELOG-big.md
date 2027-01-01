@@ -97,6 +97,150 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# v14.29 2027-01-01 WeKan ® release
+
+**In short:** Drag locations on a card to change the order of its route.
+Table view sizes columns to their contents and remembers manual adjustments.
+History displays Markdown links and emoji.
+The Admin Panel opens reports faster and keeps your place in the left
+menu. Smaller downloads omit duplicate libraries and runtimes.
+Open WeKanDesktop in the extracted ZIP folder to see storage paths
+and choose your language. Linux and BSD desktop packages include GTK
+libraries. Flatpak now opens the dashboard in graphical sessions.
+On Ubuntu ARM64 choose the Bun download
+with `linux-arm64`. The `linux-arm64-musl` build is for systems such as Alpine.
+
+This release adds the following new features:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d744e7853e2847345f7a88e2f8d99abadc8cf8fc">Open WeKanDesktop from the top of a portable ZIP</a>. Thanks to xet7.</summary>
+
+Extract the ZIP into its own versioned folder. Open WeKanDesktop where
+available, or start the server from `scripts/`. Both use `wekan-files/`.
+Keep a backup when upgrading. To keep using an earlier ZIP's data, set
+`WRITABLE_PATH` to the absolute path of its existing `bundle/data` directory.
+
+Linux x86_64 and aarch64 AppImages and glibc Bun builds include the GTK 2
+libraries needed by WeKanDesktop. FerretDB writes its process state in
+a writable directory even when the application is mounted read-only.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ca991f91c150e52df76dc4ead4710ac1acc18290">Choose the desktop language from the dashboard or tray</a>. Thanks to xet7.</summary>
+
+The dashboard starts in the system language and remembers changes.
+The selected language stays above the scrollable list. The tray also
+opens the storage and log pages.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3b8ff4b3fbe7af8652740d67db27255883d21efe">Find local data in WeKanDesktop</a>. Thanks to xet7.</summary>
+
+Open Storage to find SQLite, uploads, avatars and settings. The Bun
+single file opens the dashboard and starts the server on desktops.
+Use `--server` for unattended operation or `--desktop` for settings only.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/05f4054286ce95180b5cc5d540b6515e46230f5b">Identify the running package and storage paths in Admin Panel → Version</a>. Thanks to xet7.</summary>
+
+Administrators can see the release filename when available, recognized
+container platforms such as Kubernetes and Univention, and the paths
+the server uses inside its environment.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/d854f54fb064d4c437e7bbb1feb14a129790a67d">Reorder route points on a card</a>. Thanks to xet7.</summary>
+
+Drag a location by its handle or focus the handle and press Up or Down.
+The card numbers the stops and shows coordinates for unnamed points
+without an address. The route and its exports follow the saved order.
+Read-only members can view the route without changing it.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ee4bdeb66dbadbf8448ed1544797bf3276706152">Adjust column widths and row heights in Table view</a>. Thanks to xet7.</summary>
+
+Columns fit the current page and the horizontal scrollbar stays at the
+bottom of the view. Board and site administrators can drag column headers'
+edges or row dividers to save sizes for everyone on the board. Double-click
+a divider to restore automatic sizing. Row heights follow the card when
+the table is sorted.
+
+</details>
+
+This release fixes the following bugs:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/66c00bd6f6a33a5f725c3695a9a3535917822523">Render Markdown links and emoji in History</a>. Thanks to xet7.</summary>
+
+Version Control and other History views use the same formatting as card
+titles. A Markdown issue reference appears as a clickable issue number.
+Stored changes and restore data stay intact.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/3f4a64c8f134909af508faefc188f9057e713a9d">Keep the left menu in place</a>. Thanks to xet7.</summary>
+
+Selecting a different pane in the Admin Panel or All Boards preserves
+the scroll position of that menu. Each menu remembers its own position
+in the current tab.
+
+</details>
+
+This release adds the following improvements:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/ebd3981770616f54b645ce51a49040bb821d8688">Include the libraries needed to open WeKanDesktop</a>. Thanks to xet7.</summary>
+
+Linux and BSD builds collect desktop libraries on the target system.
+Node single files verify and extract them alongside the dashboard.
+On Alpine the desktop has a private loader and UTF-8 conversion modules.
+The server continues to use musl.
+
+Flatpak opens the dashboard through X11 or XWayland and uses shared
+memory for the window. Set `WEKAN_NO_UI=1` for server-only operation.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/0d8d2d1c3fed217b99d7b2d96b4fd33a7c8f6e07">Open scheduled jobs sooner</a>. Thanks to xet7.</summary>
+
+The Problems indicator checks for one unacknowledged problem. Only the
+full report needs counts and examples. Scheduled jobs can load while
+the previous summary or calendar request finishes.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/38ba6d93454a0b0fc6ba6b7068195776a76c5694">Reduce release sizes and repeated build work</a>. Thanks to xet7.</summary>
+
+The build checks server imports before removing browser libraries. Bun
+builds share this step across platforms. The single-file build verifies
+the published archive before removing the runtime from its local copy.
+Database migration tools stay in place.
+
+GitHub Actions skips a redundant browser download during packaging and
+avoids compressing finished archives again for transfer between jobs.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c3872430d89cd6e4531743e338218ff58ebf2545">Share duration formatting for uploads and backups</a>. Thanks to xet7.</summary>
+
+Upload estimates use the same formatter as backup history, with extra
+precision for short transfers. This removes the pretty-ms dependency.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.28 2027-01-01 WeKan ® release
 
 **In short:** Schedule maintenance and review incidents by date under
