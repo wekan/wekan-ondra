@@ -1,3 +1,4 @@
+import { registerMaintenance } from '/server/lib/maintenance';
 import { Meteor } from 'meteor/meteor';
 import { Mongo } from 'meteor/mongo';
 import { WebApp } from 'meteor/webapp';
@@ -19,7 +20,6 @@ const { resolveClientKey } = require('/server/lib/loginAttemptThrottle');
 export const DataAccessLog = new Mongo.Collection('dataAccessLog');
 
 const PER_PAGE = 50;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Who the request's login token belongs to, through the same guard every
 // route uses (server/lib/activeUser.js).
@@ -38,18 +38,26 @@ function splitUrl(url) {
   };
 }
 
+export async function recordTransfer(userId, kind, target, ip = '') {
+  try {
+    const user = userId && await Meteor.users.findOneAsync(userId, { fields: { username: 1 } });
+    const data = { userId, username: user?.username, at: new Date(), ip, kind, target };
+    const { selector, modifier } = foldUpdate(data);
+    await DataAccessLog.rawCollection().updateOne(selector, modifier, { upsert: true });
+    writeStdout('data-access', data);
+  } catch (error) {
+    console.error('[data-access] could not record', kind, error.message);
+  }
+}
+
 export async function recordDataAccess(req, kind, target) {
   try {
     const query = req.query || splitUrl(req.url).query;
-    const user = await userOfToken(query.authToken, req);
+    const user = kind === 'admin-csv' ? null : await userOfToken(query.authToken, req);
+    const userId = user?._id || req.userId || await require('/server/lib/requestUser').getUserIdFromRequest(req);
     const ip = resolveClientKey({ headers: req.headers, socketAddress: req.socket && req.socket.remoteAddress,
       forwardedCount: process.env.HTTP_FORWARDED_COUNT }) || '';
-    const at = new Date();
-    const { selector, modifier } = foldUpdate({
-      userId: user && user._id, username: user && user.username, ip, kind, target, at,
-    });
-    await DataAccessLog.rawCollection().updateOne(selector, modifier, { upsert: true });
-    writeStdout('data-access', { at, userId: user && user._id, username: user && user.username, ip, kind, target });
+    await recordTransfer(userId, kind, target, ip);
   } catch (e) {
     // The log must never change what the export did or answered.
     console.error('[data-access] could not record', kind, e && e.message);
@@ -98,18 +106,16 @@ Meteor.methods({
 
 // Kept as long as the audit log (ADMIN_AUDIT_RETENTION_DAYS).
 async function prune() {
-  try {
-    const { retentionDays, cutoffDate } = require('/models/lib/retentionSettings');
-    const cutoff = cutoffDate(retentionDays('ADMIN_AUDIT_RETENTION_DAYS', { ADMIN_AUDIT_RETENTION_DAYS: process.env.ADMIN_AUDIT_RETENTION_DAYS }));
-    if (!cutoff) return;
-    await DataAccessLog.removeAsync({ at: { $lt: cutoff } });
-  } catch (e) {
-    console.error('[data-access] pruning failed:', e && e.message);
-  }
+  const { retentionDays, cutoffDate } = require('/models/lib/retentionSettings');
+  const cutoff = cutoffDate(retentionDays('ADMIN_AUDIT_RETENTION_DAYS', { ADMIN_AUDIT_RETENTION_DAYS: process.env.ADMIN_AUDIT_RETENTION_DAYS }));
+  if (!cutoff) return;
+  await DataAccessLog.removeAsync({ at: { $lt: cutoff } });
 }
 
 Meteor.startup(async () => {
   await ensureIndex(DataAccessLog, { at: -1 });
-  Meteor.setInterval(prune, DAY_MS);
-  Meteor.defer(prune);
 });
+
+registerMaintenance('data-access-retention', '05:00', ['data-access', 'attachment-retention'], prune, () =>
+  require('/models/lib/retentionSettings').retentionDays('ADMIN_AUDIT_RETENTION_DAYS',
+    { ADMIN_AUDIT_RETENTION_DAYS: process.env.ADMIN_AUDIT_RETENTION_DAYS }) > 0 ? '' : 'ADMIN_AUDIT_RETENTION_DAYS');

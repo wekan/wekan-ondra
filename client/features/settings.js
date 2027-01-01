@@ -1,4 +1,8 @@
+import '/client/components/boards/calendarDeliveryEntry';
 import '/client/components/settings/adminProblems.jade';
+import '/client/components/settings/adminSections.js';
+import '/client/components/settings/problemSchedule.jade';
+import '/client/components/settings/problemSchedule.js';
 import '/client/components/settings/adminAuditLog.jade';
 import '/client/components/settings/attachments.jade';
 import '/client/components/settings/attachmentEncryption.jade';

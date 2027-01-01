@@ -91,6 +91,7 @@ function buildUserErasure(user, mode = 'delete') {
     // A list sync that acted as this account no longer does: an administrator
     // picks another account for it (the sync refuses to run without one).
     { collection: 'listSyncCredentials', action: 'unset', selector: { runAsUserId: id }, fields: ['runAsUserId'] },
+    { collection: 'calendarFeeds', action: 'remove', selector: { userId: id } },
     { collection: 'importSyncCredentials', action: 'remove', selector: { userId: id } },
     // Assigned to a checklist item: the item stays, unassigned.
     ...(mode === 'delete' ? [
@@ -106,6 +107,9 @@ function buildUserErasure(user, mode = 'delete') {
     { collection: 'card_comment_reactions', action: 'transform', selector: { 'reactions.userIds': id },
       update: doc => ({ $set: { reactions: (doc.reactions || []).map(r => ({
         ...r, userIds: (r.userIds || []).filter(u => u !== id) })) } }) },
+    { collection: 'problemDays', action: 'unset',
+      selector: { $or: [{ userId: id }, { apiUserId: id }, { username: { $in: names } }] },
+      fields: ['userId', 'apiUserId', 'username', 'ip', 'ipv4', 'ipv6', 'location', 'detail', 'message'] },
     // Admin Panel / Problems summaries: the person leaves the tally, and the
     // row's "most recent" fields when they were the most recent.
     ...(names.length ? [{

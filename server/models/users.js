@@ -18,7 +18,7 @@ import { EJSON } from 'meteor/ejson';
 import { Random } from 'meteor/random';
 import { CollectionHooks } from 'meteor/matb33:collection-hooks';
 import { ReactiveCache } from '/imports/reactiveCache';
-import { debounce } from '/imports/lib/collectionHelpers';
+import { registerMaintenance } from '/server/lib/maintenance';
 import { boardMemberRestriction } from '/server/lib/orgTeamRestriction';
 import Org from '/models/org';
 import Team from '/models/team';
@@ -2484,8 +2484,6 @@ Accounts.onCreateUser(async (options, user) => {
   return user;
 });
 
-let notificationCleanupIntervalId = null;
-
 const runNotificationCleanup = async function runNotificationCleanup() {
   const envRemoveAge =
     process.env.NOTIFICATION_TRAY_AFTER_READ_DAYS_BEFORE_REMOVE;
@@ -2544,37 +2542,7 @@ const runNotificationCleanup = async function runNotificationCleanup() {
   }
 };
 
-const startNotificationCleanup = debounce(
-  function startNotificationCleanupDebounced() {
-    if (notificationCleanupIntervalId) {
-      return;
-    }
-
-    // Once a day for the whole installation, not once per server and per
-    // rollout (#6861): the first server to claim today's run does it, the rest
-    // skip. The timer looks hourly whether today's run is still unclaimed, so
-    // the cleanup happens daily even when no server restarts.
-    const oneHourMs = 60 * 60 * 1000;
-    const runClaimed = async () => {
-      const { claimDailyJob } = require('/models/lib/dailyClaim');
-      if (!(await claimDailyJob(Users.rawDatabase(), 'notification-cleanup'))) return;
-      await runNotificationCleanup();
-    };
-
-    Meteor.defer(() => {
-      runClaimed().catch(error => {
-        console.error('Notification cleanup failed:', error);
-      });
-    });
-
-    notificationCleanupIntervalId = Meteor.setInterval(() => {
-      runClaimed().catch(error => {
-        console.error('Notification cleanup failed:', error);
-      });
-    }, oneHourMs);
-  },
-  500,
-);
+registerMaintenance('notification-cleanup', '02:00', ['notifications', 'cleanup'], runNotificationCleanup);
 
 // Repair avatar URLs left pointing at a deleted legacy CollectionFS avatar after
 // a CFS -> Meteor-Files migration. The user's profile.avatarUrl is still the
@@ -2674,9 +2642,6 @@ Meteor.startup(async () => {
   await ensureIndex(Users, { 'services.ldap.id': 1 }, { sparse: true });
   Meteor.defer(() => {
     repairLegacyAvatarUrls();
-  });
-  Meteor.defer(() => {
-    startNotificationCleanup();
   });
 });
 
@@ -3208,39 +3173,53 @@ WebApp.handlers.post('/api/createtoken/:userId', async function(req, res) {
   }
 });
 
+/**
+ * @operation post_deletetoken
+ * @summary Revoke one or all login sessions for a user
+ * @description Only site administrators can revoke sessions. Passing the
+ * original `authToken` leaves the session active even if the response is HTTP 200.
+ * @param {string} userId The ID of the user whose sessions to revoke.
+ * @param {string} [token] The session's `hashedToken`, the Base64-encoded SHA-256 digest
+ * of the issued `authToken`. Omit this field or send an empty string to revoke
+ * all sessions for this user.
+ * @response 200 {message: string} The request completed, even if no session matched the hash.
+ * @response 400 {error: string} A non-empty userId string is required and token must be a string if supplied.
+ * @response 401 Authentication required
+ * @response 403 Site administrator access required
+ * @response 404 {error: string} No user matched the requested ID.
+ */
 WebApp.handlers.post('/api/deletetoken', async function(req, res) {
   try {
-    const { userId, token } = req.body;
     await Authentication.checkUserId(req.userId);
-
-    let data = {
-      message: 'Expected a userId to be set but received none.',
-    };
-
-    // A user that does not exist is 404, not a 200 saying its tokens were
-    // deleted. An unknown TOKEN of a real user stays 200: revoking makes sure
-    // it is gone, which it is.
-    if (userId) {
-      check(userId, String);
-      if (!(await Users.findOneAsync({ _id: userId }, { fields: { _id: 1 } }))) {
-        sendJsonResult(res, { code: 404, data: { error: 'User not found' } });
-        return;
-      }
+    if (!req.body || typeof req.body.userId !== 'string' || !req.body.userId) {
+      sendJsonResult(res, { code: 400, data: { error: 'A non-empty userId string is required' } });
+      return;
+    }
+    const { userId, token } = req.body;
+    if (token !== undefined && typeof token !== 'string') {
+      sendJsonResult(res, { code: 400, data: { error: 'token must be a string' } });
+      return;
     }
 
-    if (token && userId) {
-      await Accounts.destroyToken(userId, token);
-      data.message = `Delete token: [${token}] from user: ${userId}`;
-    } else if (userId) {
-      check(userId, String);
+    if (!(await Users.findOneAsync({ _id: userId }, { fields: { _id: 1 } }))) {
+      sendJsonResult(res, { code: 404, data: { error: 'User not found' } });
+      return;
+    }
+
+    let message;
+    if (token === undefined || token === '') {
       await Users.updateAsync(
         { _id: userId },
         { $set: { 'services.resume.loginTokens': [] } },
       );
-      data.message = `Delete all token from user: ${userId}`;
+      message = 'All sessions revoked.';
+    } else {
+      // An unknown hash is a successful no-op. Never echo a submitted credential.
+      await Accounts.destroyToken(userId, token);
+      message = 'Token revocation request completed.';
     }
 
-    sendJsonResult(res, { code: 200, data });
+    sendJsonResult(res, { code: 200, data: { message } });
   } catch (error) {
     sendJsonResult(res, publicErrorData(error));
   }

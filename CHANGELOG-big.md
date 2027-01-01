@@ -97,6 +97,102 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# v14.28 2027-01-01 WeKan ® release
+
+**In short:** Schedule maintenance and review incidents by date under
+**Admin Panel → Problems**. Find settings by tab, control imports and
+exports, and share calendars through files or private feeds. Choose **Year**
+to see board events or due dates at a glance. The REST API rejects invalid
+token values before they can sign a user out of every session.
+
+This release adds the following new features:
+
+**The Admin Panel** - find controls faster and review activity by date.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8d42ab13798e00e6619012e64be07a6675e3631b">Group settings and control calendar sharing</a>. Thanks to xet7.</summary>
+
+Appearance, Features, Security and E-mail have tabs. **Settings → Security
+→ Import / Export** can limit transfers to administrators or named accounts.
+**Problems → Calendar** shows recorded imports and exports by account,
+target and time.
+
+Export the day, week, month or year as CSV, Excel, PDF, ICS or VCS from
+board calendars or Problems. A read-only subscription can require a private
+URL or HTTP Basic credentials and restrict access by IP address. Revoke
+individual feeds without changing your login.
+
+Chromium checks covered downloads, revocation, account restrictions,
+import history and switching tabs with unsaved edits.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/1706d42f5bd242f1e663c6e38cabce95d25b5ee1">Schedule maintenance and see incidents by date in Problems</a>. Thanks to F-Stop and xet7 !</summary>
+
+**Scheduled Jobs** shows the last result and next start of 14 operations.
+Choose daily, weekly or monthly runs in UTC, or clear a checkbox to pause
+one job. All schedules start checked. Existing retention policies still
+apply. The change history check now runs daily by default.
+
+**Calendar** shows problems, maintenance and backups by day, week, month
+or year. Select a date to see details. High CPU reports include recent
+public board subscription counts when available.
+
+See [#7083](https://github.com/wekan/wekan/issues/7083).
+
+</details>
+
+**Board views** - see busy dates across a whole year.
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8a16acd5b7cc07b2ab46ec1f346c0c7fa6821f59">Show a year of calendar activity in one grid</a>. Thanks to xet7.</summary>
+
+Calendar and Multi Board Calendar show daily event counts. Calendar Mode
+counts cards by due date. Each row represents a month, with weekends shaded
+and today outlined. Select a month name to open Month or a date to open
+Day. The grid respects active filters.
+
+</details>
+
+This release fixes the following bug:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/6bf3d2b25b9bb4b97a68860ac481b56e5396572c">Prevent accidental sign-outs from malformed REST requests</a>. Thanks to AhmedLukman and xet7 !</summary>
+
+The <a href="https://github.com/wekan/wekan/commit/8d26c03061f13c89408c66160e6d19f9a50f402e">API reference</a>
+explains how to revoke one session with its stored hash. To revoke every
+session, omit the token or send an empty string. POST /api/deletetoken
+now returns HTTP 400 for a missing or invalid user ID or a non-string
+token. Success messages no longer repeat the submitted token.
+
+</details>
+
+This release fixes the following build issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/a6ded94e30360acf4516e6339737da47669aacb4">Use the native Windows Messages unit</a>. Thanks to xet7.</summary>
+
+Windows desktop builds for Node.js and Bun now skip the Lazarus
+compatibility unit that caused a circular reference with LMessages.
+
+</details>
+
+This release improves translations:
+
+**Languages updated:** Arabic, Algerian Arabic, Egyptian Arabic, Moroccan Arabic
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/4c7e4d6e47d4dfb601112ba4cc0284d164c00ca7">Correct Arabic activity messages and Blockly search wording</a>. Thanks to the reporter and xet7 !</summary>
+
+The activity feed now describes creating a custom field and removing an
+item from its source correctly. The Blockly label for finding the first
+occurrence of an item no longer repeats a preposition.
+
+</details>
+
+Thanks to above GitHub users for their contributions and translators for their translations.
+
 # v14.27 2026-12-31 WeKan ® release
 
 **In short:** Windows desktop builds now use the Lazarus menu controls
