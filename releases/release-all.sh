@@ -35,7 +35,7 @@ if [ -n "${ZSH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
 # parallel where possible:
 #   - bump:    runs releases/version.sh + releases/rebuild-docs.sh on the runner
 #              (updates Node/MongoDB/WeKan versions, rebuilds API docs), commits
-#              and pushes the bump to wekan/wekan main.
+#              and pushes the bump to wekan/wekan-ondra main.
 #   - website: updates the wekan/wekan.fi repo (install page + API docs) and pushes.
 #   - charts:  updates and publishes the wekan/charts Helm chart and pushes.
 #   - builds:  tags v<new>, builds amd64/arm64/win64/mac bundles, creates the
@@ -49,7 +49,7 @@ if [ -n "${ZSH_VERSION:-}" ]; then exec /bin/bash "$0" "$@"; fi
 # "Binaries in these bundles" or a provenance table; retain provenance.tsv
 # build artifacts and checksum verification separately.
 #
-# Track progress at: https://github.com/wekan/wekan/actions
+# Track progress at: https://github.com/wekan/wekan-ondra/actions
 #
 # Required GitHub secrets (DOCKERHUB_AUTH, QUAY_AUTH, GHCR_AUTH, SNAP_AUTH,
 # LP_CREDENTIALS, and WEKAN_REPO_TOKEN for pushing to wekan.fi + charts) are
@@ -75,10 +75,10 @@ python3 "$REPO_DIR/releases/remote-release.py" --audit
 [ "$(git branch --show-current)" = main ] || { echo "Error: Release from main only." >&2; exit 1; }
 
 case "$(git remote get-url origin)" in
-  git@github.com:wekan/wekan|git@github.com:wekan/wekan.git|\
-  ssh://git@github.com/wekan/wekan|ssh://git@github.com/wekan/wekan.git|\
-  https://github.com/wekan/wekan.git|https://github.com/wekan/wekan) ;;
-  *) echo 'Error: origin must point to wekan/wekan.' >&2; exit 1 ;;
+  git@github.com:wekan/wekan-ondra|git@github.com:wekan/wekan-ondra.git|\
+  ssh://git@github.com/wekan/wekan-ondra|ssh://git@github.com/wekan/wekan-ondra.git|\
+  https://github.com/wekan/wekan-ondra.git|https://github.com/wekan/wekan-ondra) ;;
+  *) echo 'Error: origin must point to wekan/wekan-ondra.' >&2; exit 1 ;;
 esac
 
 # Install the tools this trigger needs if missing.
@@ -168,7 +168,7 @@ echo "--- Pushing to remote ---"
 "$REPO_DIR/build.sh" git-push || {
   echo "Error: the push did not finish, so the release workflow was NOT dispatched." >&2
   echo "       Fix what build.sh said, then run ./build.sh git-push and dispatch it:" >&2
-  echo "       gh workflow run release-all.yml --repo wekan/wekan --ref main -f old_version=$OLD -f new_version=$NEW" >&2
+  echo "       gh workflow run release-all.yml --repo wekan/wekan-ondra --ref main -f old_version=$OLD -f new_version=$NEW" >&2
   exit 1
 }
 echo ""
@@ -176,7 +176,7 @@ echo ""
 # ── Step 2: Trigger the GitHub Actions release workflow ─────────────────────
 echo "--- Triggering GitHub Actions release workflow (release-all.yml) ---"
 bash "$REPO_DIR/releases/stop-wekan-builds.sh" --wait
-gh workflow run release-all.yml --repo wekan/wekan --ref main \
+gh workflow run release-all.yml --repo wekan/wekan-ondra --ref main \
   -f old_version="$OLD" \
   -f new_version="$NEW"
 echo ""
@@ -184,4 +184,4 @@ echo ""
 echo "=== Remote release triggered for v$NEW ==="
 echo "    Everything else (version bump, docs, website, charts, builds, Docker,"
 echo "    snap) now runs on GitHub Actions, in parallel where possible."
-echo "    Follow at: https://github.com/wekan/wekan/actions"
+echo "    Follow at: https://github.com/wekan/wekan-ondra/actions"

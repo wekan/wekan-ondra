@@ -2,7 +2,7 @@
 # Cancel active GitHub Actions builds in the WeKan repository.
 set -euo pipefail
 
-repo=wekan/wekan
+repo=wekan/wekan-ondra
 endpoint="repos/$repo/actions/runs"
 command -v gh >/dev/null || { echo "Install the GitHub CLI (gh) first." >&2; exit 1; }
 

@@ -580,28 +580,28 @@ test('stop WeKan builds cancels active build runs only and reports failures', ()
   try {
     fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/bash
 case "$*" in
-  'api --hostname github.com --method GET --paginate repos/wekan/wekan/actions/runs -f status=pending '*)
+  'api --hostname github.com --method GET --paginate repos/wekan/wekan-ondra/actions/runs -f status=pending '*)
     [ "$SCENARIO" != lookup-error ]
     ;;
-  'api --hostname github.com --method GET --paginate repos/wekan/wekan/actions/runs -f status=queued '*)
+  'api --hostname github.com --method GET --paginate repos/wekan/wekan-ondra/actions/runs -f status=queued '*)
     if [ "$SCENARIO" != empty ]; then
       printf '100\\t.github/workflows/release-all-missing.yml\\n300\\t.github/workflows/codeql.yml\\n'
     fi
     ;;
-  'api --hostname github.com --method GET --paginate repos/wekan/wekan/actions/runs -f status=in_progress '*)
+  'api --hostname github.com --method GET --paginate repos/wekan/wekan-ondra/actions/runs -f status=in_progress '*)
     if [ "$SCENARIO" != empty ]; then
       printf '100\\t.github/workflows/release-all-missing.yml\\n200\\t.github/workflows/windows.yml\\n'
     fi
     ;;
-  'api --hostname github.com --method GET --paginate repos/wekan/wekan/actions/runs -f status='*) ;;
-  'api --hostname github.com --method POST repos/wekan/wekan/actions/runs/'*/cancel)
+  'api --hostname github.com --method GET --paginate repos/wekan/wekan-ondra/actions/runs -f status='*) ;;
+  'api --hostname github.com --method POST repos/wekan/wekan-ondra/actions/runs/'*/cancel)
     printf '%s\\n' "$6" >> "$CANCEL_LOG"
-    [ "$SCENARIO" != cancel-error ] || [ "$6" != repos/wekan/wekan/actions/runs/100/cancel ]
+    [ "$SCENARIO" != cancel-error ] || [ "$6" != repos/wekan/wekan-ondra/actions/runs/100/cancel ]
     ;;
   *) exit 11 ;;
 esac
 `, { mode: 0o755 });
-    const endpoints = [100, 200].map(id => `repos/wekan/wekan/actions/runs/${id}/cancel`);
+    const endpoints = [100, 200].map(id => `repos/wekan/wekan-ondra/actions/runs/${id}/cancel`);
     for (const [scenario, status, expected] of [
       ['ok', 0, endpoints], ['empty', 0, []],
       ['lookup-error', 1, []], ['cancel-error', 1, endpoints],
