@@ -97,15 +97,22 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
-# Upcoming WeKan ® release
+# v14.32 2027-01-02 WeKan ® release
 
-**In short:** The build menus and GitHub Actions calculate the next
-release number automatically and target this fork.
+**In short:** The musl AppImage can start WeKan on Ubuntu as well as Alpine.
+Desktop logs show failed launches and their exit codes. The Storage tab
+keeps paths and folder buttons visible on Windows. Windows ZIPs omit
+long build paths that caused password prompts during extraction.
+The Linux dashboard avoids incompatible desktop modules.
+WeKan icons identify the desktop window and Windows launchers. GNOME
+Files users can set the icon on a downloaded AppImage. OpenBSD bundles
+can start from a home directory without changing mount permissions.
+The build menus and GitHub Actions calculate the next release number.
 
-This release improves the build scripts:
+This release improves desktop packaging and release builds:
 
 <details>
-<summary><a href="https://github.com/wekan/wekan-ondra/commit/647ebd0074beae96a153f17dbead13963238fee9">Calculate the next release number automatically</a>. Thanks to xet7.</summary>
+<summary><a href="https://github.com/wekan/wekan/commit/7d8beb8899888f36d0781e0e41584f3cc2a1717b">Calculate the next release number automatically</a>. Thanks to xet7.</summary>
 
 The build menus and GitHub Actions advance one step even after a gap in
 release history. For example, 9.99 becomes 10.00. The version preview
@@ -114,10 +121,56 @@ leaves the checkout unchanged.
 </details>
 
 <details>
-<summary><a href="https://github.com/wekan/wekan-ondra/commit/7142f30fc51b21acbd89283424ea5d38b39ecf4f">Share release instructions with WeKan</a>. Thanks to xet7.</summary>
+<summary><a href="https://github.com/wekan/wekan/commit/afc378901007317a08252a5e550a105752444a68">Preserve OpenBSD executable notes and start without JIT on restricted mounts</a>. Thanks to xet7.</summary>
 
-The companion checkout uses the same version rules as WeKan. Its tests
-read the shared instructions when run under WeKan's .tools/w directory.
+The single-file build keeps the OpenBSD identification note separate
+from the application archive. It requires the updated OpenBSD Node.js
+runtime. ZIP bundles retain JIT on wxallowed filesystems. In JIT-less
+mode the status check uses Node's HTTP client without WebAssembly.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b2051fa9df6c277605f634d9b41e234580a02e4c">Remove Windows build logs from ZIPs and report runtime launch errors</a>. Thanks to xet7.</summary>
+
+Windows packages omit the MSBuild tracking files that triggered password
+prompts in the Windows XP extraction wizard. The dashboard logs errors
+when Windows cannot start the database probe. The Win32 package targets
+32-bit x86. Its Node.js and FerretDB executables require newer Windows
+APIs than XP provides.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/c204e97d0e2c308657c953b152ff321de7c3a026">Start musl builds on Ubuntu and show startup errors in desktop logs</a>. Thanks to xet7.</summary>
+
+The musl ZIP and AppImage carry the loader needed by Node.js. The
+dashboard, database helper and server can run without a system musl
+installation. If startup fails silently, the log identifies the executable
+and shows the exit code. The previous status 32512 now reads 127.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/96a8e1130e76422947d8851c389ca2ce4f47dfa8">Show all five storage paths and folder buttons on Windows</a>. Thanks to xet7.</summary>
+
+The dashboard sizes each path field from the folder button beside it.
+This avoids relying on the width of a hidden tab. Desktop builds check
+that all five rows are visible when the Storage tab opens.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/73029896e0768029cc08b87eadb726c47b9f4b4b">Fix Linux desktop startup warnings and add WeKan icons</a>. Thanks to xet7.</summary>
+
+The GTK dashboard uses local file access and skips the missing Canberra
+sound module. The GNOME tray menu remains available. Its Ayatana library
+can still print a deprecation warning.
+
+AppImage and Flatpak launchers identify the dashboard window. On GNOME
+Files, run the AppImage with <code>--set-file-icon</code> to give that
+download a persistent icon. Windows desktop, native launcher and Bun
+builds include the WeKan icon.
 
 </details>
 

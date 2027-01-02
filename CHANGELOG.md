@@ -5,12 +5,19 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
-# Upcoming WeKan ® release
+# v14.32 2027-01-02 WeKan ® release
 
-The build menus and GitHub Actions calculate the next
-release number automatically and target this fork.
+The musl AppImage can start WeKan on Ubuntu as well as Alpine.
+Desktop logs show failed launches and their exit codes. The Storage tab
+keeps paths and folder buttons visible on Windows. Windows ZIPs omit
+long build paths that caused password prompts during extraction.
+The Linux dashboard avoids incompatible desktop modules.
+WeKan icons identify the desktop window and Windows launchers. GNOME
+Files users can set the icon on a downloaded AppImage. OpenBSD bundles
+can start from a home directory without changing mount permissions.
+The build menus and GitHub Actions calculate the next release number.
 
-[All changes so far](CHANGELOG-big.md#upcoming-wekan--release)
+[All changes in v14.32](CHANGELOG-big.md#v1432-2027-01-02-wekan--release)
 
 # v14.31 2027-01-02 WeKan ® release
 
@@ -51,10 +58,3 @@ to see board events or due dates at a glance. The REST API rejects invalid
 token values before they can sign a user out of every session.
 
 [All changes in v14.28](CHANGELOG-big.md#v1428-2027-01-01-wekan--release)
-
-# v14.27 2026-12-31 WeKan ® release
-
-Windows desktop builds now use the Lazarus menu controls
-for both Node.js and Bun bundles.
-
-[All changes in v14.27](CHANGELOG-big.md#v1427-2026-12-31-wekan--release)

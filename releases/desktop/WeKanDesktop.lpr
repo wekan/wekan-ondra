@@ -5,6 +5,7 @@ program WeKanDesktop;
 uses
   {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
   {$IFDEF DARWIN}MacOSAll,{$ENDIF}
+  {$IF DEFINED(LINUX) AND DEFINED(gtk2)}WeKanGtk,{$ENDIF}
   Interfaces, Math, Grids, Translations, Forms, Controls, Graphics, StdCtrls, ExtCtrls, Menus, Dialogs, ComCtrls,
   Classes, SysUtils, LazFileUtils, Process, fpjson, jsonparser, LCLIntf;
 
@@ -41,6 +42,7 @@ type
     Root, DataDir, Config, Engine, Script: string;
     Bun, Restarting, Quitting, Stopping: Boolean;
     procedure SmokeLanguage(Sender: TObject);
+    procedure SmokeStorage(Sender: TObject);
     procedure InitLanguage;
     function Tr(ID: TCaptionID): string;
     procedure BindText(Widget: TComponent; ID: TCaptionID);
@@ -61,6 +63,7 @@ type
     procedure SaveDatabase;
     procedure ShowSettings(Sender: TObject);
     function Command: TProcess;
+    function ExecuteCommand(var Child: TProcess): Boolean;
     procedure ActionButton(Bar: TPanel; ID: TCaptionID; Handler: TNotifyEvent);
     procedure StartServer(Sender: TObject);
     procedure StopServer(Sender: TObject);
@@ -130,15 +133,17 @@ var Files, DB, LastDir: string; Y: Integer;
     if IsDatabase then L.Caption := 'SQLite' else BindText(L,ID);
     Field := TEdit.Create(Self);
     Field.Parent := StoragePage;
-    Field.SetBounds(140,Y,StoragePage.ClientWidth-275,30);
-    Field.Anchors := [akLeft,akTop,akRight];
+    // A hidden Win32 tab may not have a client width until first shown.
+    Field.SetBounds(140,Y,400,30);
     Field.ReadOnly := True;
     Field.Text := Value;
     Field.Hint := Value;
     Button := TButton.Create(Self);
     Button.Parent := StoragePage;
-    Button.SetBounds(StoragePage.ClientWidth-126,Y,112,30);
-    Button.Anchors := [akTop,akRight];
+    Button.SetBounds(0,Y,112,30);
+    Button.Anchors := [akTop];
+    Button.AnchorParallel(akRight,14,StoragePage);
+    Field.AnchorToNeighbour(akRight,9,Button);
     BindText(Button,txFolder);
     if IsFile then Button.Hint := ExtractFileDir(Value) else Button.Hint := Value;
     Button.OnClick := @OpenFolder;
@@ -210,6 +215,7 @@ begin
   end else begin
     Engine := Root + 'node' + Suffix;
     if FileExists(Root + 'bundle/node') then Engine := Root + 'bundle/node';
+    if FileExists(Root + 'node-runtime/run-node') then Engine := Root + 'node-runtime/run-node';
     Script := Root + 'run-wekan.cjs';
   end;
   if FileExists(Config) then begin
@@ -274,6 +280,8 @@ begin
     IconStream.Position := 0;
     Picture.LoadFromStream(IconStream);
     Tray.Icon.Assign(Picture.Bitmap);
+    Application.Icon.Assign(Tray.Icon);
+    Icon.Assign(Tray.Icon);
   finally Picture.Free; IconStream.Free end;
   ApplyLanguage;
   Tray.Visible := True;
@@ -293,19 +301,53 @@ begin
   if (ParamStr(1)='--smoke-language') and (GetEnvironmentVariable('WRITABLE_PATH')<>'') then
     Poll.OnTimer := @SmokeLanguage;
   if ParamStr(1)='--smoke-window' then begin
+    {$IFDEF WINDOWS}
+    // CreateProcess must reject a directory. The window should still open
+    // and show the launch error before the storage-tab check runs.
+    Helper := Command;
+    Helper.Executable := Root;
+    if ExecuteCommand(Helper) then Halt(1);
+    if Assigned(Helper) or (Logs.GetTextLen=0) or (Pages.ActivePage<>LogPage) then Halt(1);
+    {$ENDIF}
     Poll.Interval := 1000;
-    Poll.OnTimer := @QuitDesktop;
+    Poll.OnTimer := @SmokeStorage;
   end;
   if ParamStr(1)='--smoke-ui' then begin
     Pages.ActivePage := StoragePage;
+    if Icon.Empty or Application.Icon.Empty or Tray.Icon.Empty then
+      raise Exception.Create('Missing WeKan icon');
     WriteLn('Dashboard ready');
     WriteLn(SelectedLanguage.Caption);
     for I := 0 to StoragePage.ControlCount-1 do
       if StoragePage.Controls[I] is TEdit then WriteLn(TEdit(StoragePage.Controls[I]).Text);
     Flush(Output);
     Poll.Interval := 2000;
-    Poll.OnTimer := @QuitDesktop;
+    Poll.OnTimer := @SmokeStorage;
   end;
+end;
+
+procedure TDashboard.SmokeStorage(Sender: TObject);
+var I, Fields, Buttons: Integer; Widget: TControl;
+begin
+  // Exercise the first tab switch after the native window is visible.
+  if Pages.ActivePage <> StoragePage then begin
+    Pages.ActivePage := StoragePage;
+    Exit;
+  end;
+  Fields := 0;
+  Buttons := 0;
+  for I := 0 to StoragePage.ControlCount-1 do begin
+    Widget := StoragePage.Controls[I];
+    if Widget is TEdit then begin
+      Inc(Fields);
+      if (TEdit(Widget).Text = '') or (Widget.Width < 200) then Halt(1);
+    end else if Widget is TButton then Inc(Buttons)
+    else Continue;
+    if not TWinControl(Widget).Showing or (Widget.Left < 0) or (Widget.Width <= 0) or
+       (Widget.Left + Widget.Width > StoragePage.ClientWidth) then Halt(1);
+  end;
+  if (Fields <> 5) or (Buttons <> 5) then Halt(1);
+  QuitDesktop(Sender);
 end;
 
 procedure TDashboard.Save(Sender: TObject);
@@ -336,17 +378,12 @@ procedure TDashboard.StartServer(Sender: TObject);
 begin
   if Assigned(Server) then Exit;
   Server := Command;
-  try
-    if SingleFile then Server.Parameters.Add('start');
-    if Bun and FileExists(Root+'bunaot'+Suffix) then Server.Parameters.Add('--aot');
-    Pages.ActivePage := LogPage;
-    Server.Execute;
-    Status.Caption := Tr(txRunning)+' · ' + DataDir;
-    Tray.Hint := 'WeKan · '+Tr(txRunning);
-  except
-    FreeAndNil(Server);
-    raise;
-  end;
+  if SingleFile then Server.Parameters.Add('start');
+  if Bun and FileExists(Root+'bunaot'+Suffix) then Server.Parameters.Add('--aot');
+  Pages.ActivePage := LogPage;
+  if not ExecuteCommand(Server) then Exit;
+  Status.Caption := Tr(txRunning)+' · ' + DataDir;
+  Tray.Hint := 'WeKan · '+Tr(txRunning);
 end;
 
 procedure TDashboard.StopServer(Sender: TObject);
@@ -386,8 +423,11 @@ begin
     if Logs.GetTextLen>65536 then Logs.Clear;
     Logs.Append(TrimRight(Buf));
   end;
-  if Server.Running then Exit;
-  Status.Caption := Tr(txStopped)+' · ' + IntToStr(Server.ExitStatus);
+  // A short-lived child can write between the first pipe check and exit.
+  if Server.Running or (Server.Output.NumBytesAvailable>0) then Exit;
+  Status.Caption := Tr(txStopped)+' · ' + IntToStr(Server.ExitCode);
+  if (Server.ExitCode<>0) and not Stopping then
+    Logs.Append(Tr(txError)+' · '+Engine+' · '+Status.Caption);
   FreeAndNil(Server);
   Tray.Hint := 'WeKan · '+Tr(txStopped);
   Stopping := False;

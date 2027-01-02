@@ -2,8 +2,8 @@
 
 ## Copilot SDK in VS Code
 
-At the start of every task, read and apply the shared WeKan
-[AGENTS.md](https://github.com/wekan/wekan/blob/main/AGENTS.md) before editing files, running tests, or creating or
+At the start of every task, read and apply the repository-root
+[AGENTS.md](../AGENTS.md) before editing files, running tests, or creating or
 amending Git commits. `AGENTS.md` is the canonical source for repository
 workflow and overrides generic commit-formatting instructions.
 

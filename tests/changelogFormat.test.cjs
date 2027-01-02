@@ -214,7 +214,7 @@ test('the newest release follows the rules to the letter', () => {
     // not in this repository points at the wrong change, so the link follows the
     // code rather than the changelog.
     assert.ok(
-      /<a href="https:\/\/github\.com\/wekan\/(wekan|wekan-ondra|FerretDB|charts|mongo-tools-patches)\/commit\//
+      /<a href="https:\/\/github\.com\/wekan\/(wekan|FerretDB|charts|mongo-tools-patches)\/commit\//
         .test(b.summary),
       `line ${b.line}: the summary links the commit it describes`);
   }
@@ -261,7 +261,7 @@ test('the Upcoming section, when there is one, follows the same rules', () => {
     assert.ok(summaryText(b.summary).length <= 120,
       `line ${b.line}: a summary must be a title (${summaryText(b.summary).length} chars)`);
     assert.ok(
-      /<a href="https:\/\/github\.com\/wekan\/(wekan|wekan-ondra|FerretDB|mongo-tools-patches)\/commit\//
+      /<a href="https:\/\/github\.com\/wekan\/(wekan|FerretDB|mongo-tools-patches)\/commit\//
         .test(b.summary),
       `line ${b.line}: the summary links the commit it describes`);
   }
@@ -406,42 +406,36 @@ test('a RELEASED section never claims its binaries were not rebuilt', () => {
     `kept separately in build artifacts)`);
 });
 
-// In a WeKan checkout the companion repositories share the root instructions.
-const sharedRoot = path.resolve(__dirname, '../../../..');
-const readShared = doc => fs.readFileSync(path.join(sharedRoot, doc), 'utf8');
-if (path.basename(path.resolve(__dirname, '../../..')) === '.tools' &&
-    fs.existsSync(path.join(sharedRoot, 'AGENTS.md'))) {
-  test('CLAUDE.md states these rules, so they are not folklore', () => {
-    const claude = readShared('CLAUDE.md');
-    assert.ok(/Every entry is a `<details>` block/.test(claude));
-    assert.ok(/The file's shape, top to bottom/.test(claude));
-    assert.ok(/The summary is one line at a glance/.test(claude));
-    assert.ok(/The hash is never the link text/.test(claude));
-    assert.ok(/Never show a long URL as visible text/.test(claude));
-    assert.ok(/Word-wrap both CHANGELOGs at 80 chars/.test(claude));
-    assert.ok(/TODO\.md/.test(claude), 'and where what is not done is kept');
-    assert.ok(/The Upcoming section opens with an `\*\*In short:\*\*` paragraph/.test(claude));
-    assert.ok(/Inside a subsection, entries are GROUPED BY TOPIC\/AREA/.test(claude));
-    assert.ok(/release summary → topic summary → commit\s+detail/.test(claude));
-  });
+test('CLAUDE.md states these rules, so they are not folklore', () => {
+  const claude = read('CLAUDE.md');
+  assert.ok(/Every entry is a `<details>` block/.test(claude));
+  assert.ok(/The file's shape, top to bottom/.test(claude));
+  assert.ok(/The summary is one line at a glance/.test(claude));
+  assert.ok(/The hash is never the link text/.test(claude));
+  assert.ok(/Never show a long URL as visible text/.test(claude));
+  assert.ok(/Word-wrap both CHANGELOGs at 80 chars/.test(claude));
+  assert.ok(/TODO\.md/.test(claude), 'and where what is not done is kept');
+  assert.ok(/The Upcoming section opens with an `\*\*In short:\*\*` paragraph/.test(claude));
+  assert.ok(/Inside a subsection, entries are GROUPED BY TOPIC\/AREA/.test(claude));
+  assert.ok(/release summary → topic summary → commit\s+detail/.test(claude));
+});
 
-  test('CLAUDE.md and AGENTS.md keep changelogs and direct commits to maintainer mode', () => {
-    for (const doc of ['CLAUDE.md', 'AGENTS.md']) {
-      const s = readShared(doc);
-      assert.ok(/Changelogs are updated only in maintainer mode/.test(s), doc);
-      assert.ok(/only mode that\s+updates changelogs/.test(s), doc);
-      assert.ok(/One feature or one fix per pull request/.test(s), doc);
-      assert.ok(/\*\*No changelog changes\.\*\*/.test(s), doc);
-      // "good practice for everyone" used to include the CHANGELOG structure, which
-      // told a contributor to write the entries a pull request must now leave out.
-      assert.ok(!/The rest \([^)]*CHANGELOG[^)]*\) is\s+good practice for everyone/.test(s), doc);
-    }
-  });
-}
+test('CLAUDE.md and AGENTS.md keep changelogs and direct commits to maintainer mode', () => {
+  for (const doc of ['CLAUDE.md', 'AGENTS.md']) {
+    const s = read(doc);
+    assert.ok(/Changelogs are updated only in maintainer mode/.test(s), doc);
+    assert.ok(/only mode that\s+updates changelogs/.test(s), doc);
+    assert.ok(/One feature or one fix per pull request/.test(s), doc);
+    assert.ok(/\*\*No changelog changes\.\*\*/.test(s), doc);
+    // "good practice for everyone" used to include the CHANGELOG structure, which
+    // told a contributor to write the entries a pull request must now leave out.
+    assert.ok(!/The rest \([^)]*CHANGELOG[^)]*\) is\s+good practice for everyone/.test(s), doc);
+  }
+});
 
 test('Copilot instructions use AGENTS.md as the canonical repository guidance', () => {
   const instructions = read('.github/copilot-instructions.md');
-  assert.match(instructions, /WeKan\s+\[AGENTS\.md\]\(https:\/\/github\.com\/wekan\/wekan\/blob\/main\/AGENTS\.md\)/);
+  assert.match(instructions, /repository-root\s+\[AGENTS\.md\]\(\.\.\/AGENTS\.md\)/);
   assert.match(instructions, /canonical source/);
   assert.match(instructions, /never push changes/i);
   assert.match(instructions, /never add\s+`Co-authored-by`,\s+`Generated with`, or any other AI attribution/i);
