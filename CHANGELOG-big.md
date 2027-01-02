@@ -97,6 +97,106 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# v14.33 2027-01-02 WeKan ® release
+
+**In short:** Website releases keep corrected translations for checklist
+actions, storage settings and other board controls. Existing calendar
+subscription links keep working as their credentials are upgraded.
+Desktop packaging fixes cover Windows, 32-bit ARM and musl AppImages.
+Sandstorm starts without a home directory and new portable installs keep
+their data in the files directory beside WeKanDesktop.
+Large boards load cards near the visible columns and swimlanes as you scroll.
+
+This release fixes startup and data storage:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/b75888d79077310377b23d72ef5fb19e5e4811c3">Start Sandstorm grains without a home directory</a>. Thanks to ocdtrekkie and xet7.</summary>
+
+WeKan 14.32 could stop before the board opened when Node.js tried to
+locate the service account's home directory. GitHub imports now look
+up the key only when a user needs to save or restore a private token.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/8b273b3718ed722c59d6dbd9e73d2bf224784a5b">Keep portable data in the files directory</a>. Thanks to ocdtrekkie and xet7.</summary>
+
+Point WRITABLE_PATH directly at files. Portable launchers reuse an
+existing wekan-files directory. Temporary files, import keys and runtime
+caches use the writable volume. Mount continuous backup storage under
+the files directory and update any older external target before resuming.
+The installation guides describe the layout and the README covers
+recent changes to large boards, imports and automation.
+
+</details>
+
+This release improves large boards:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/37cfbc0985600001be9d4ba9c4072d2a1d0925a4">Load nearby columns, swimlanes and cards as the board scrolls</a>. Thanks to xet7.</summary>
+
+In lazy loading mode the desktop board keeps a place for each column and
+swimlane while releasing offscreen list contents and their subscriptions.
+Each regular list loads up to 30 cards at a time. The window moves in steps
+of ten, fetching ahead and keeping overlapping cards visible during loading.
+The scrollbar can reach cards beyond the former 5,000-card window limit.
+
+Browser tests cover scrolling in both directions, releasing old cards and
+keeping the visible row in place. They measure opening a board and jumping
+between the ends of lists with 1,000 to 100,000 cards.
+
+</details>
+
+This release improves calendar subscription security:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/80e964fbf6b643cc5fbf891fdb5b91e5e510f69c">Use salted scrypt verification for calendar feeds</a>. Thanks to xet7.</summary>
+
+New subscriptions store a salted verifier for the generated access key.
+Older feeds upgrade after a successful, authorized request. Both URL keys
+and HTTP Basic credentials continue to work.
+
+</details>
+
+This release fixes the following build issues:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/62adf33c0ac21b626b21ef5f76fa83f81926e58b">Embed the Windows dashboard icon after linking</a>. Thanks to xet7.</summary>
+
+The Windows and Bun builds use the Windows resource API to add and check
+the icon. This avoids the intermediate resource file that stopped the
+Free Pascal build.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/e595f8028447605fb8edfcd256605db580fdbcf9">Collect GTK libraries for 32-bit ARM dashboards</a>. Thanks to xet7.</summary>
+
+ARMv6, ARMv7 and armhf builds now trace the executable's dependencies
+through its own startup loader. They check that the packaged dashboard
+finds its bundled GDK library.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/bd1cf2d33efb493a186ef1828bfc16cd7317635c">Keep separate AppImage startup logs for Alpine and Ubuntu</a>. Thanks to xet7.</summary>
+
+The Alpine container writes its own log so the Ubuntu runner can start
+the second test without a file permission error.
+
+</details>
+
+This release fixes the following translation issue:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan/commit/813effd02c1b9a9233adb6210ccc5cf312f4ec5c">Keep reviewed translations when updating wekan.fi</a>. Thanks to xet7.</summary>
+
+WeKan now includes the corrected labels from 52 website catalogs. This
+keeps the release export from undoing those corrections. The export tests
+check Hindi checklist actions and the S3/MinIO product name.
+
+</details>
+
 # v14.32 2027-01-02 WeKan ® release
 
 **In short:** The musl AppImage can start WeKan on Ubuntu as well as Alpine.

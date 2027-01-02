@@ -1,5 +1,15 @@
 # TODO
 
+## First priority — large board release checks
+
+- Check horizontal column virtualization with custom widths and RTL layouts.
+- Check vertical swimlane virtualization with saved heights and collapsed lanes.
+- Check moving card windows with mixed cover sizes on touch devices.
+- Profile memory and subscription cleanup during long scrolling sessions.
+- Check prefetching on a high-latency connection.
+- Run the automated 1,000, 5,000, 10,000, 50,000 and 100,000 card benchmarks
+  on the release hardware with FerretDB and compare with MongoDB.
+
 What is not done yet in WeKan, with the reason it is not done. This used to be
 the TODO Later block inside `# Status` of `CHANGELOG-big.md`; it lives here so
 the changelog only says what changed.

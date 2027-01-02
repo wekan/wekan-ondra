@@ -7,6 +7,81 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { recoveryStore } = require('../server/lib/githubImportRecovery');
 
+test('a Sandstorm grain can start and resume imports without a home directory', async () => {
+  const source = fs.readFileSync(require.resolve('../server/lib/githubImportRecovery'), 'utf8');
+  const env = { SANDSTORM: '1', WEKAN_IMPORT_KEY_DIR: '/outside' };
+  const writes = [];
+  const files = new Map();
+  const storage = {
+    async mkdir(dir, options) { writes.push([dir, options.mode]); },
+    async writeFile(file, data, options) {
+      writes.push([file, options.mode]);
+      files.set(file, data);
+    },
+    async readFile(file) {
+      if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return files.get(file);
+    },
+  };
+  const load = () => {
+    const mod = { exports: {} };
+    vm.runInNewContext(source, {
+      Buffer, module: mod, process: { env },
+      require(name) {
+        if (name === 'node:os') return { homedir() {
+          throw Object.assign(new Error('uv_os_homedir returned ENOENT'), { code: 'ENOENT' });
+        } };
+        if (name === 'node:fs/promises') return storage;
+        if (name === 'node:path') return path.posix;
+        if (name === './runtimePaths') return {
+          dataPath: part => require('../server/lib/runtimePaths').dataPath(part, env),
+        };
+        return require(name);
+      },
+    });
+    return mod.exports.recoveryStore(rows);
+  };
+  let row;
+  const rows = { insertOne(data) { row = data; }, findOne() { return row; } };
+  const store = load();
+  assert.equal((await store.prepare('user', '', false)).authMode, 'public');
+  assert.equal((await store.prepare('user', 'token', false)).authMode, 'memory');
+  assert.deepEqual(writes, []);
+  await assert.rejects(store.prepare('user', 'token', true), /WRITABLE_PATH/);
+  env.WRITABLE_PATH = 'relative';
+  await assert.rejects(store.prepare('user', 'token', true), /WRITABLE_PATH/);
+  assert.deepEqual(writes, []);
+  env.WRITABLE_PATH = '/grain/custom/files';
+  const job = { userId: 'user', ...await store.prepare('user', 'token', true) };
+  const oldRow = row;
+  assert.deepEqual(writes, [
+    ['/grain/custom/files/private', 0o700], ['/grain/custom/files/private/github-import.key', 0o600],
+  ]);
+  assert.equal(await load().restore(job), 'token');
+
+  delete env.SANDSTORM;
+  delete env.WEKAN_IMPORT_KEY_DIR;
+  delete env.WRITABLE_PATH;
+  const noHome = load();
+  assert.equal(await noHome.restore({ authMode: 'public' }), '');
+  await assert.rejects(noHome.prepare('user', 'token', true), /WRITABLE_PATH/);
+  env.SNAP_COMMON = '/snap-data';
+  env.WRITABLE_PATH = '/snap-data/files';
+  await load().prepare('user', 'token', true);
+  assert.ok(files.has('/snap-data/files/private/github-import.key'));
+  env.WEKAN_IMPORT_KEY_DIR = '/private';
+  await load().prepare('user', 'token', true);
+  assert.ok(!files.has('/private/github-import.key'));
+
+  // A deployment with a pre-existing key can still resume an old job.
+  files.set('/private/github-import.key', files.get('/grain/custom/files/private/github-import.key'));
+  env.WRITABLE_PATH = '/new/files';
+  row = oldRow;
+  assert.equal(await load().restore(job), 'token');
+  assert.equal(files.get('/new/files/private/github-import.key'), files.get('/private/github-import.key'));
+  assert.ok(!writes.some(([name]) => name.startsWith('/private/')));
+});
+
 test('only opt-in tokens survive restart, bound to owner and job and removed on completion', async t => {
   const root = path.resolve(__dirname, '../.tools/tmp');
   fs.mkdirSync(root, { recursive: true });
