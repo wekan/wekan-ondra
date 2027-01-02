@@ -35,14 +35,20 @@ const code = src => src.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
 // The VirtualBox appliance is a Linux VM with its own fixed /home/wekan layout.
 const LINUX_VM = /^releases\/virtualbox\//;
 
-test('CLAUDE.md and AGENTS.md name the checkout on each system', () => {
-  for (const doc of ['CLAUDE.md', 'AGENTS.md']) {
-    const s = read(doc);
-    assert.match(s, /\| Linux \| `~\/repos\/wekan` \|/, doc);
-    assert.match(s, /\| macOS \| `~\/Documents\/repos\/wekan` \|/, doc);
-    assert.match(s, /\| Windows \| `Downloads\\repos\\wekan`/, doc);
-  }
-});
+// In a WeKan checkout the companion repositories share the root instructions.
+const sharedRoot = path.resolve(__dirname, '../../../..');
+const readShared = doc => fs.readFileSync(path.join(sharedRoot, doc), 'utf8');
+if (path.basename(path.resolve(__dirname, '../../..')) === '.tools' &&
+    fs.existsSync(path.join(sharedRoot, 'AGENTS.md'))) {
+  test('CLAUDE.md and AGENTS.md name the checkout on each system', () => {
+    for (const doc of ['CLAUDE.md', 'AGENTS.md']) {
+      const s = readShared(doc);
+      assert.match(s, /\| Linux \| `~\/repos\/wekan` \|/, doc);
+      assert.match(s, /\| macOS \| `~\/Documents\/repos\/wekan` \|/, doc);
+      assert.match(s, /\| Windows \| `Downloads\\repos\\wekan`/, doc);
+    }
+  });
+}
 
 test('no script hard-codes one system\'s checkout path', () => {
   const offenders = scripts().filter(rel => !LINUX_VM.test(rel))
