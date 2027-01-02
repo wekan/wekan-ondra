@@ -214,7 +214,7 @@ test('the newest release follows the rules to the letter', () => {
     // not in this repository points at the wrong change, so the link follows the
     // code rather than the changelog.
     assert.ok(
-      /<a href="https:\/\/github\.com\/wekan\/(wekan|FerretDB|charts|mongo-tools-patches)\/commit\//
+      /<a href="https:\/\/github\.com\/wekan\/(wekan|wekan-ondra|FerretDB|charts|mongo-tools-patches)\/commit\//
         .test(b.summary),
       `line ${b.line}: the summary links the commit it describes`);
   }
@@ -261,7 +261,7 @@ test('the Upcoming section, when there is one, follows the same rules', () => {
     assert.ok(summaryText(b.summary).length <= 120,
       `line ${b.line}: a summary must be a title (${summaryText(b.summary).length} chars)`);
     assert.ok(
-      /<a href="https:\/\/github\.com\/wekan\/(wekan|FerretDB|mongo-tools-patches)\/commit\//
+      /<a href="https:\/\/github\.com\/wekan\/(wekan|wekan-ondra|FerretDB|mongo-tools-patches)\/commit\//
         .test(b.summary),
       `line ${b.line}: the summary links the commit it describes`);
   }

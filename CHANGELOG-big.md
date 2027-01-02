@@ -97,6 +97,30 @@ the full list of tested versions and FerretDB backends.
 
 </details>
 
+# Upcoming WeKan ® release
+
+**In short:** The build menus and GitHub Actions calculate the next
+release number automatically and target this fork.
+
+This release improves the build scripts:
+
+<details>
+<summary><a href="https://github.com/wekan/wekan-ondra/commit/647ebd0074beae96a153f17dbead13963238fee9">Calculate the next release number automatically</a>. Thanks to xet7.</summary>
+
+The build menus and GitHub Actions advance one step even after a gap in
+release history. For example, 9.99 becomes 10.00. The version preview
+leaves the checkout unchanged.
+
+</details>
+
+<details>
+<summary><a href="https://github.com/wekan/wekan-ondra/commit/7142f30fc51b21acbd89283424ea5d38b39ecf4f">Share release instructions with WeKan</a>. Thanks to xet7.</summary>
+
+The companion checkout uses the same version rules as WeKan. Its tests
+read the shared instructions when run under WeKan's .tools/w directory.
+
+</details>
+
 # v14.31 2027-01-02 WeKan ® release
 
 **In short:** Release builds can collect GTK libraries under ARM emulation

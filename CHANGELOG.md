@@ -5,6 +5,13 @@ each one changed and the project status are in
 Written by `node releases/changelog-short.mjs` from CHANGELOG-big.md:
 make changes there.
 
+# Upcoming WeKan ® release
+
+The build menus and GitHub Actions calculate the next
+release number automatically and target this fork.
+
+[All changes so far](CHANGELOG-big.md#upcoming-wekan--release)
+
 # v14.31 2027-01-02 WeKan ® release
 
 Release builds can collect GTK libraries under ARM emulation
